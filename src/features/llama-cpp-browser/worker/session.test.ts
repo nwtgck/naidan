@@ -97,7 +97,7 @@ afterEach(async () => {
 
 describe('Q2 placement measurement sessions', () => {
   it('leaves ordinary requests alone, inspects both arms, and reloads on a policy change', async () => {
-    const device = { buft: 30n, maxAllocation: 268435456n };
+    const device = { buft: 30n, maxAllocation: 268435456n, limits: undefined };
     using lookup = vi.spyOn(q2PlacementModule, 'resolveQ2PlacementDevice').mockResolvedValue(device);
     using inspect = vi.spyOn(q2PlacementModule, 'inspectQ2Placement').mockResolvedValue(['blk.1.ffn_down_exps.weight']);
     using overrides = vi.spyOn(q2PlacementModule, 'setQ2PlacementOverrides').mockImplementation(() => {});

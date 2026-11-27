@@ -20,6 +20,9 @@ const limits = {
 type Tensor = { name: string, kind: number, shape: bigint[], size: bigint };
 const shape = [640n, 2560n, 512n, 1n];
 const size = 235929600n;
+const inklingShape = [1152n, 2304n, 128n, 1n];
+const inklingSize = 95551488n;
+const flashNextDown = { width: 640n, rows: 2560n, experts: 512n, selected: 10n };
 
 const valid = ({ name }: { name: string }): Tensor => ({ name, kind: 34, shape, size });
 
@@ -130,7 +133,7 @@ describe('Q2 placement device admission', () => {
     vi.mocked(core.hasFunction).mockReturnValueOnce(false);
     await expect(resolveQ2PlacementDevice({ core, profile: 'webgpu-wasm64-jspi' })).rejects.toThrow('lacks the required');
     expect(api.ggml_backend_dev_by_type).not.toHaveBeenCalled();
-    await expect(resolveQ2PlacementDevice({ core, profile: 'webgpu-wasm64-jspi' })).resolves.toEqual({ buft: 72n, maxAllocation: 268435456n });
+    await expect(resolveQ2PlacementDevice({ core, profile: 'webgpu-wasm64-jspi' })).resolves.toEqual({ buft: 72n, maxAllocation: 268435456n, limits });
     const marker = api.ggml_backend_reg_get_proc_address.mock.calls[0]?.[1];
     expect(marker).toBeDefined();
     if (marker !== undefined) {
@@ -143,13 +146,14 @@ describe('Q2 placement device admission', () => {
 
   it('checks actual allocation, two-binding and alignment boundaries', () => {
     const selected = { ...limits, maxBufferSize: Number(size), maxStorageBufferBindingSize: Number(size / 2n) };
-    expect(TEST_ONLY.checkDeviceLimits({ limits: selected })).toBe(size);
-    expect(() => TEST_ONLY.checkDeviceLimits({ limits: { ...selected, maxBufferSize: Number(size) - 1 } })).toThrow('maxBufferSize');
-    expect(() => TEST_ONLY.checkDeviceLimits({ limits: { ...selected, maxStorageBufferBindingSize: Number(size / 2n) - 4 } })).toThrow('two aligned');
-    expect(() => TEST_ONLY.checkDeviceLimits({ limits: { ...selected, maxBufferSize: limits.maxBufferSize, minStorageBufferOffsetAlignment: 16777216 } })).toThrow('two aligned');
-    expect(() => TEST_ONLY.checkDeviceLimits({ limits: { ...selected, maxStorageBuffersPerShaderStage: 5 } })).toThrow('maxStorageBuffersPerShaderStage');
-    expect(TEST_ONLY.checkDeviceLimits({ limits: { ...selected, maxStorageBufferBindingSize: Number(size), maxStorageBuffersPerShaderStage: 5 } })).toBe(size);
-    expect(() => TEST_ONLY.checkDeviceLimits({ limits: undefined })).toThrow('selected WebGPU device limit unavailable');
+    const check = ({ limits }: { limits: typeof selected | undefined }) => TEST_ONLY.checkDeviceLimits({ limits, shape: flashNextDown });
+    expect(check({ limits: selected })).toBe(size);
+    expect(() => check({ limits: { ...selected, maxBufferSize: Number(size) - 1 } })).toThrow('maxBufferSize');
+    expect(() => check({ limits: { ...selected, maxStorageBufferBindingSize: Number(size / 2n) - 4 } })).toThrow('two aligned');
+    expect(() => check({ limits: { ...selected, maxBufferSize: limits.maxBufferSize, minStorageBufferOffsetAlignment: 16777216 } })).toThrow('two aligned');
+    expect(() => check({ limits: { ...selected, maxStorageBuffersPerShaderStage: 5 } })).toThrow('maxStorageBuffersPerShaderStage');
+    expect(check({ limits: { ...selected, maxStorageBufferBindingSize: Number(size), maxStorageBuffersPerShaderStage: 5 } })).toBe(size);
+    expect(() => check({ limits: undefined })).toThrow('selected WebGPU device limit unavailable');
   });
 });
 
@@ -161,13 +165,26 @@ describe('Q2 placement metadata and overrides', () => {
     const pointer = BigInt(core.module.HEAPU8.byteLength - name.length - 1);
     core.bytes({ pointer, length: name.length }).set(name);
     api.gguf_get_tensor_name.mockResolvedValueOnce(pointer);
-    await expect(inspectQ2Placement({ core, paths: ['/models/shard0.gguf'], device: { buft: 72n, maxAllocation: size }, allocations, signal: undefined })).resolves.toEqual([target.name]);
+    await expect(inspectQ2Placement({ core, paths: ['/models/shard0.gguf'], device: { buft: 72n, maxAllocation: size, limits }, allocations, signal: undefined })).resolves.toEqual([target.name]);
   });
 
-  it('declines more than the measured nine packed weights', async () => {
+  it('admits the Inkling expert-down shape with a single 128 MiB binding and five storage buffers', async () => {
+    const target = { ...valid({ name: 'blk.1.ffn_down_exps.weight' }), shape: inklingShape, size: inklingSize };
+    const { api, core, allocations } = fixture({ entries: [[target]], pointerBytes: 8 });
+    api.ggml_backend_buft_get_alloc_size.mockResolvedValue(inklingSize);
+    const device = {
+      buft: 72n,
+      maxAllocation: 134217728n,
+      limits: { ...limits, maxBufferSize: 134217728, maxStorageBuffersPerShaderStage: 5, maxBindingsPerBindGroup: 6 },
+    };
+    await expect(inspectQ2Placement({ core, paths: ['/models/shard0.gguf'], device, allocations, signal: undefined })).resolves.toEqual([target.name]);
+  });
+
+  it('applies the packed-byte ceiling across eligible shapes', async () => {
     const entries = Array.from({ length: 10 }, (_, index) => valid({ name: `blk.${index}.ffn_down_exps.weight` }));
+    entries[9] = { ...valid({ name: 'blk.9.ffn_down_exps.weight' }), shape: inklingShape, size: inklingSize };
     const { api, core, allocations } = fixture({ entries: [entries], pointerBytes: 8 });
-    await expect(inspectQ2Placement({ core, paths: ['/models/shard0.gguf'], device: { buft: 72n, maxAllocation: size }, allocations, signal: undefined })).rejects.toThrow('exceed 2123366400 bytes');
+    await expect(inspectQ2Placement({ core, paths: ['/models/shard0.gguf'], device: { buft: 72n, maxAllocation: size, limits }, allocations, signal: undefined })).rejects.toThrow('exceed 2123366400 bytes');
     expect(api.ggml_backend_buft_get_alloc_size).toHaveBeenCalledTimes(9);
     expect(api.ggml_free).toHaveBeenCalledExactlyOnceWith(100n);
     expect(api.gguf_free).toHaveBeenCalledExactlyOnceWith(1n);
@@ -184,7 +201,7 @@ describe('Q2 placement metadata and overrides', () => {
         [{ ...second, name: 'blk.3.ffn_down_exps.weight', kind: 2 }, { ...second, name: 'blk.4.ffn_up_exps.weight' }, second],
       ],
     });
-    const names = await inspectQ2Placement({ core, paths, device: { buft: 72n, maxAllocation: size }, allocations, signal: undefined });
+    const names = await inspectQ2Placement({ core, paths, device: { buft: 72n, maxAllocation: size, limits }, allocations, signal: undefined });
     expect(names).toEqual([first.name, second.name]);
     expect(api.gguf_init_from_file.mock.calls.map(([pointer]) => strings.get(pointer))).toEqual(paths);
     expect(api.ggml_free.mock.calls).toEqual([[100n], [101n]]);
@@ -213,7 +230,7 @@ describe('Q2 placement metadata and overrides', () => {
     ]) {
       const { api, core, allocations } = fixture({ entries, pointerBytes: 8 });
       const paths = entries.map((_, index) => `/models/shard${index}.gguf`);
-      await expect(inspectQ2Placement({ core, paths, device: { buft: 72n, maxAllocation: capacity }, allocations, signal: undefined })).rejects.toThrow(message);
+      await expect(inspectQ2Placement({ core, paths, device: { buft: 72n, maxAllocation: capacity, limits }, allocations, signal: undefined })).rejects.toThrow(message);
       expect(api.ggml_free).toHaveBeenCalledTimes(entries.length);
       expect(api.gguf_free).toHaveBeenCalledTimes(entries.length);
     }
