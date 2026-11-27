@@ -1496,6 +1496,42 @@ user:Q ;assistant: R
     expect(initialize).toHaveBeenCalledTimes(2);
   }, 30000);
 
+  it('releases the model and retries context capacity unchanged after optional expert storage OOM', async () => {
+    await releaseSession({ releaseRuntime: false });
+    const core = host.core!;
+    const previous = core.expertStorageRecovery;
+    const initialize = vi.fn<NonNullable<Core['expertStorageRecovery']>['initialize']>().mockResolvedValue({ context: 0n, retry: true });
+    const reload = vi.fn<NonNullable<Core['expertStorageRecovery']>['reload']>(async ({ paths, count, params }) => {
+      expect(count).toBe(1);
+      expect(sessionTesting.residentModel()).toBeUndefined();
+      const span = core.bytes({ pointer: paths, length: core.pointerBytes });
+      const view = new DataView(span.buffer, span.byteOffset, span.byteLength);
+      const path = core.pointerBytes === 8 ? view.getBigUint64(0, true) : BigInt(view.getUint32(0, true));
+      return core.api.llama_model_load_from_file(path, params);
+    });
+    core.expertStorageRecovery = { initialize, reload };
+    const freeModel = vi.spyOn(core.api, 'llama_model_free');
+    const setField = vi.spyOn(core, 'setField');
+    using _cleanupResource = {
+      [Symbol.dispose]() {
+        core.expertStorageRecovery = previous;
+        freeModel.mockRestore();
+        setField.mockRestore();
+      },
+    };
+    const req = request({ messages: [{ role: 'user', content: 'capacity' }] });
+    await generate({ request: req, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+    expect(initialize).toHaveBeenCalledOnce();
+    expect(reload).toHaveBeenCalledOnce();
+    expect(freeModel).toHaveBeenCalledWith(initialize.mock.calls[0]![0].model);
+    expect(freeModel.mock.invocationCallOrder[0]).toBeLessThan(reload.mock.invocationCallOrder[0]!);
+    for (const field of ['n_ctx', 'n_batch', 'n_ubatch']) {
+      const values = setField.mock.calls.filter(([args]) => args.field === field).map(([args]) => args.value);
+      expect(values).toHaveLength(2);
+      expect(values[0]).toBe(values[1]);
+    }
+  }, 30000);
+
   it('does not retry a trapped context initialization and discards the runtime', async () => {
     await releaseSession({ releaseRuntime: false });
     const core = host.core!;

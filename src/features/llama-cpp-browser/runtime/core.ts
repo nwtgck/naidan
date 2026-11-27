@@ -6,7 +6,7 @@ import { createAbiCaller, fromEmscriptenPointer, toEmscriptenPointer, type Publi
 import { createLowLevelFunctions } from 'llama-cpp-browser-core/llama-cpp/api/functions';
 import type { MainModule } from 'llama-cpp-browser-core/llama-cpp/profiles/webgpu-wasm64-jspi/browser/core.mjs';
 import type { ChatParams, NativeChat } from './chat-bindings';
-import { gpuProfilingProfile, usesWebGpu, type LlamaCppProfile } from '@/features/llama-cpp-browser/types';
+import { gpuProfilingProfile, LlamaCppBrowserError, usesWebGpu, type LlamaCppProfile } from '@/features/llama-cpp-browser/types';
 import { createCoreWebGpuNavigator } from './webgpu-dispatch';
 import { logDiagnostic } from '@/features/llama-cpp-browser/debug-log';
 import type { Q8DiagnosticAccess, Q8KernelDiagnosticAdapter } from './q8-kernel-diagnostic';
@@ -82,6 +82,40 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
   // The typed invoker owns one completion Promise through native decoding and
   // gate release. The generated facade returns that Promise without wrapping it.
   const api = createLowLevelFunctions({ invoker: calls.invoker });
+  const expertStorageRecovery = (() => {
+    const initialize = 'llama_init_from_model_with_allocation_status';
+    const reload = 'llama_model_load_without_optional_expert_storage';
+    const retryStatus = 'LLAMA_CONTEXT_INIT_RETRY_WITHOUT_OPTIONAL_EXPERT_STORAGE';
+    const terminalStatus = 'LLAMA_CONTEXT_INIT_WEBGPU_ALLOCATION_FAILED';
+    if (![initialize, reload].every(name => {
+      const entry = schema.functions.find(fn => fn.name === name);
+      return entry && typeof Reflect.get(module, entry.export) === 'function';
+    }) || ![retryStatus, terminalStatus].every(name => schema.constants.includes(name))) {
+      return undefined;
+    }
+    const retry = constant({ name: retryStatus });
+    const terminal = constant({ name: terminalStatus });
+    return {
+      async initialize({ model, params }: { model: bigint, params: bigint }) {
+        const status = alloc({ bytes: 4 });
+        try {
+          bytes({ pointer: status, length: 4 }).fill(0);
+          const context = await calls.invoker.bigint({ name: initialize, args: [model, params, status] });
+          const span = bytes({ pointer: status, length: 4 });
+          const result = new DataView(span.buffer, span.byteOffset, span.byteLength).getInt32(0, true);
+          if (context === 0n && result === terminal) {
+            throw new LlamaCppBrowserError({ code: 'runtime-error', details: 'WebGPU context allocation failed.' });
+          }
+          return { context, retry: context === 0n && result === retry };
+        } finally {
+          free({ pointer: status });
+        }
+      },
+      reload({ paths, count, params }: { paths: bigint, count: number, params: bigint }) {
+        return calls.invoker.bigint({ name: reload, args: [paths, BigInt(count), params] });
+      },
+    };
+  })();
   // ABI metadata belongs to this module instance. Never retain heap views or
   // request/model pointers here: heap growth and allocator reuse are unrelated
   // to the immutable record layouts. Only known schema entries enter the maps.
@@ -289,6 +323,7 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     tryAlloc,
     recordSize,
     fieldLayout,
+    expertStorageRecovery,
     visionBf16Diagnostics: attachVisionBf16Diagnostics({ schema, module, invoker: calls.invoker, assertIdle, alloc, bytes, free }),
     hasFunction({ name }: { name: string }): boolean {
       return schema.functions.some(fn => fn.name === name);

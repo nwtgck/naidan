@@ -65,7 +65,22 @@ describe('native call adaptation', () => {
     expect(await api.gguf_write_to_file(gguf, file, 1)).toBeTruthy();
     expect(module.FS.readFile(path).byteLength).toBeLessThan(1024);
     const buft = await api.ggml_backend_dev_buffer_type(await api.ggml_backend_dev_get(0n));
-    await expect(inspectQ2Placement({ core, device: { buft, maxAllocation: 268435456n }, paths: [path], allocations, signal: undefined })).resolves.toEqual([tensorName]);
+    // The CPU core exercises the real GGUF ABI. Supply the device limits
+    // of a WebGPU placement that would accept this metadata.
+    const limits = {
+      maxBufferSize: 268435456,
+      maxStorageBufferBindingSize: 268435456,
+      minStorageBufferOffsetAlignment: 256,
+      maxStorageBuffersPerShaderStage: 8,
+      maxBindingsPerBindGroup: 8,
+      maxUniformBuffersPerShaderStage: 12,
+      maxUniformBufferBindingSize: 65536,
+      maxComputeWorkgroupStorageSize: 16384,
+      maxComputeInvocationsPerWorkgroup: 256,
+      maxComputeWorkgroupSizeX: 256,
+      maxComputeWorkgroupsPerDimension: 65535,
+    };
+    await expect(inspectQ2Placement({ core, device: { buft, maxAllocation: 268435456n, limits }, paths: [path], allocations, signal: undefined })).resolves.toEqual([tensorName]);
   });
 
   it('allows optional allocations to decline without hiding native traps', () => {
