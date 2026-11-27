@@ -911,8 +911,29 @@ describe('measured generation terminal reports', () => {
     expect(settled).toBe(false);
     expect(summary.mock.calls[0]?.[0].diagnostic.performance.preparationEvents).toMatchObject([{ event: 'load-complete', elapsedMs: 45 }, { event: 'context-retry', contextTokens: 4096, batchTokens: 128 }]);
     expect(summary.mock.calls[0]?.[0].diagnostic.performance.modelReads).toEqual(modelReads);
+    expect(summary.mock.calls[0]?.[0].diagnostic.performance.modelReadAttempts).toBeUndefined();
     gate.resolve();
     await pending;
+    await api.release();
+  });
+
+  it('keeps read counters for both attempts on an expert placement reload', async () => {
+    const api = createWorkerApi();
+    const summary = vi.fn();
+    const first = { target: 'model' as const, mode: 'direct' as const, requests: 4, sourceCalls: 4, sourceBytes: 800, deliveredBytes: 800, directReads: 4, fills: 0, hits: 0, hitBytes: 0, peakBufferBytes: 0, allocationFallbacks: 1 };
+    const second = { ...first, requests: 8, sourceCalls: 8, sourceBytes: 1600, deliveredBytes: 1600, directReads: 8 };
+    calls.generate.mockImplementationOnce(async ({ onSummary }) => {
+      logDiagnostic({ diagnostic: { event: 'file-read-performance', fileReads: first } });
+      logDiagnostic({ diagnostic: { event: 'file-read-performance', fileReads: { ...first, target: 'projector' } } });
+      logDiagnostic({ diagnostic: { event: 'file-read-performance', fileReads: second } });
+      onSummary?.({ diagnostic: performanceReport() });
+      return completed();
+    });
+    await api.generate({ ...request({ generationId: 1 }), debug: 'off', measurement: { sequence: 'fresh' } }, async () => {}, () => {}, undefined, summary);
+    expect(summary.mock.calls[0]?.[0].diagnostic.performance).toMatchObject({
+      modelReads: second,
+      modelReadAttempts: [first, second],
+    });
     await api.release();
   });
 

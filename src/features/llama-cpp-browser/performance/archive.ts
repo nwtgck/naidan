@@ -551,7 +551,9 @@ in plan.notes.
 runtimeAssetBaseURL is the asset location, not a model download URL.
 preparationEvents contains up to 64 existing low-frequency observations; their
 observedMs is relative to request acceptance, not the event's own elapsedMs.
-modelReads uses existing byte/read counters, without extra per-read clock calls.
+modelReads contains the last model load's byte/read counters. If the model was
+loaded more than once, modelReadAttempts lists the counters in load order.
+These observations use existing counters without extra per-read clock calls.
 lastProgress survives forced termination when its notification was received.
 The archive does not include model weights, account credentials, or saved chats.
 `;

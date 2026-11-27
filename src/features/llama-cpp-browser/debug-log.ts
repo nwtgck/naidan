@@ -110,6 +110,7 @@ export const diagnosticSchema = z.object({
     vision: visionDiagnosticSchema.optional(),
     // Existing load counters, without enabling per-read clocks in standard measurement.
     modelReads: fileReadSchema.optional(),
+    modelReadAttempts: z.array(fileReadSchema).min(2).optional(),
     backendCensus: backendCensusSchema.optional(),
     gpuProfile: gpuProfileSchema.optional(),
     nativeGraphCounters: nativeGraphCountersSchema.optional(),
