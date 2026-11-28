@@ -1,7 +1,7 @@
 import { installSecretEqualityTester } from '@/utils/secret.test-support';
 import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
-import { MemoryStorageProvider } from '@/00-storage/service/memory-storage';
+import { MemoryStorageProvider } from '@/storage/service/memory-storage';
 import { DEFAULT_SETTINGS, EMPTY_LM_PARAMETERS, type Chat, type ChatGroup, type HttpEndpoint, type Settings } from '@/01-models/types';
 import { toChatId, toChatGroupId, toProviderProfileId } from '@/01-models/ids';
 import { Secret } from '@/utils/secret';

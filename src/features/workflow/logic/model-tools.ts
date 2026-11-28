@@ -4,7 +4,7 @@ import type { ToolConfig, ToolExecutionOutcome } from '@/01-models/tool';
 import type { WorkflowToolExecutionPolicy, WorkflowToolSelection } from '@/01-models/workflow';
 import type { ToolCall } from '@/01-models/types';
 import { resolveWorkflowToolPolicy } from './tool-policy';
-import { parseWorkflowJson } from '@/00-storage/service/workflow-json';
+import { parseWorkflowJson } from '@/storage/service/workflow-json';
 import { zodToJsonSchema } from '@/utils/lm-tools';
 import { ChoicesArgsSchema, renderChoicesResult } from '@/features/tools/choices';
 import { resolveWorkflowToolRequest, workflowToolArgumentsSchema } from './tool-input';

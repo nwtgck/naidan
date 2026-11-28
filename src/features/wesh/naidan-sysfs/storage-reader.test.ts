@@ -1,9 +1,9 @@
 import { installSecretEqualityTester } from '@/utils/secret.test-support';
-import { OPFSStorageProvider } from '@/00-storage/service/opfs-storage';
+import { OPFSStorageProvider } from '@/storage/service/opfs-storage';
 import { Secret } from '@/utils/secret';
 import { EMPTY_LM_PARAMETERS, type ChatMeta, type ChatGroup, type HttpEndpoint } from '@/01-models/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { toChatGroupId, toChatId } from '@/01-models/ids';
 import {
   naidanSysfsRemoteChatContentPayloadSchema,

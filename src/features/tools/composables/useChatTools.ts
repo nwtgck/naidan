@@ -31,7 +31,7 @@ import {
   rootItems,
 } from '@/composables/chat/global/chat-core-singletons';
 import { idToRaw } from '@/01-models/ids';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { useSettings } from '@/composables/useSettings';
 import { ensureChatWorkspaceMounted } from '@/features/tools/wesh/chat-workspace';
 

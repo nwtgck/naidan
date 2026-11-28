@@ -5,7 +5,7 @@ import { migrateLegacyDownloads } from './legacy';
 import type { HuggingFaceFile } from './source';
 import type { DownloadDestination } from '@/01-models/download';
 const host = vi.hoisted(() => ({ get: vi.fn() }));
-vi.mock('@/00-storage/service/host-model-handles', () => ({ hostModelHandles: host }));
+vi.mock('@/storage/service/host-model-handles', () => ({ hostModelHandles: host }));
 let root: MemoryDirectory;
 const files: HuggingFaceFile[] = ['first.gguf', 'parts/second.gguf'].map(path => ({ repository: 'org/repo', revision: 'a'.repeat(40), path, size: 128, sha256: 'b'.repeat(64) }));
 const legacyName = '.llama-cpp-import-pending';

@@ -6,7 +6,7 @@ import { ref } from 'vue';
 import { UNKNOWN_STEPS } from '@/01-models/lm';
 import { useSettings } from '@/composables/useSettings';
 import { useGlobalEvents } from '@/composables/useGlobalEvents';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import {
   getImageGenerationModels,
   SENTINEL_IMAGE_PENDING,

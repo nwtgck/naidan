@@ -1,4 +1,4 @@
-import { createChatContentWrite, readChatContentWrite, chatContentFingerprint, type ChatContentModelBinding } from '@/00-storage/service/chat-content-binding';
+import { createChatContentWrite, readChatContentWrite, chatContentFingerprint, type ChatContentModelBinding } from '@/storage/service/chat-content-binding';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { reactive, toRaw } from 'vue';
 import type { AssistantMessageNode, Chat, ChatContent, ChatMeta, Hierarchy, MessageNode } from '@/01-models/types';
@@ -48,7 +48,7 @@ vi.mock('@/composables/chat/chat-scoped/chat-processing-abort', () => ({
   },
 }));
 vi.mock('@/composables/chat/ui/useChatNavigation', () => ({ useChatNavigation: () => ({ openChat: state.opened }) }));
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   ChatContentBindingChangedError: class extends Error {},
   storageService: {
     createChatContentWrite: state.captureWrite,

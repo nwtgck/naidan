@@ -1,6 +1,6 @@
 import type { ChatContent, MessageNode } from '@/01-models/types';
 import { toMessageId, toToolCallId } from '@/01-models/ids';
-import { roundTripChatContentPersistenceSerialization } from '@/00-storage/service/chat-content-serialization';
+import { roundTripChatContentPersistenceSerialization } from '@/storage/service/chat-content-serialization';
 import type { ModelSupportInvestigationPersistencePartsRoundTrip } from '@/features/transformers-js/model-support-investigation/types';
 import { serializeInvestigationError } from '@/features/transformers-js/model-support-investigation/logic/serialize-investigation-error';
 import {

@@ -1,5 +1,5 @@
 import { idToRaw, type ImageGenerationOperationId } from '@/01-models/ids';
-import type { ImageGenerationStoreAccess } from '@/00-storage/service/image-generation';
+import type { ImageGenerationStoreAccess } from '@/storage/service/image-generation';
 import { imagePendingRuns } from './pending-runs';
 import { imagePendingOperations } from './pending-operations';
 

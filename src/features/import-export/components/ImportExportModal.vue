@@ -9,7 +9,7 @@ import {
   DatabaseIcon, Settings2Icon, FolderInputIcon, ChevronDownIcon, FolderOpenIcon, CheckIcon,
 } from 'lucide-vue-next';
 import { ImportExportService } from '@/features/import-export/service';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { useToast } from '@/composables/useToast';
 import type {
   ExportOptions,

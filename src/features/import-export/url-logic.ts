@@ -1,5 +1,5 @@
 import { ImportExportService } from './service';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { ExportExclusions, ImportConfig } from './types';
 import { decodeZipBase64, encodeZipStreamAsBase64 } from './zip-base64';
 

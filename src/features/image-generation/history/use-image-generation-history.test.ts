@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ImageGenerationHistoryPage, ImageGenerationHistoryQuery, ImageGenerationRecord } from '@/01-models/image-generation-history';
-import type { ChangeListener } from '@/00-storage/service/synchronizer';
+import type { ChangeListener } from '@/storage/service/synchronizer';
 import type { StorageType } from '@/01-models/types';
 import { toBinaryObjectId, toImageGenerationId } from '@/01-models/ids';
 import { createImageForm } from '@/features/image-generation/form';
 
 const mocks = vi.hoisted(() => ({ query: vi.fn(), dispose: vi.fn(), load: vi.fn(), remove: vi.fn(), removeImage: vi.fn(), getFile: vi.fn(), subscribe: vi.fn() }));
 vi.mock('./worker/client-hosted', () => ({ createImageHistoryClient: () => ({ query: mocks.query, dispose: mocks.dispose }) }));
-vi.mock('@/00-storage/service', () => ({ storageService: { loadImageGeneration: mocks.load, deleteImageGeneration: mocks.remove, deleteBinaryObject: mocks.removeImage, getFile: mocks.getFile, subscribeToChanges: mocks.subscribe } }));
+vi.mock('@/storage/service', () => ({ storageService: { loadImageGeneration: mocks.load, deleteImageGeneration: mocks.remove, deleteBinaryObject: mocks.removeImage, getFile: mocks.getFile, subscribeToChanges: mocks.subscribe } }));
 import { useImageGenerationHistory } from './use-image-generation-history';
 
 function deferred<T>() {

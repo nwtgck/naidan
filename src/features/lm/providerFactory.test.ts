@@ -1,6 +1,6 @@
 import { installSecretEqualityTester } from '@/utils/secret.test-support';
 import { Secret } from '@/utils/secret';
-import { LocalStorageProvider } from '@/00-storage/service/local-storage';
+import { LocalStorageProvider } from '@/storage/service/local-storage';
 import { DEFAULT_SETTINGS } from '@/01-models/types';
 import type { Settings } from '@/01-models/types';
 import { toNaidanRpcRegistrationId } from '@/01-models/ids';

@@ -19,7 +19,7 @@ const {
   mockActiveGenerations: new Map<string, unknown>(),
 }));
 
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     notify: mockNotify,
   },

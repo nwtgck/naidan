@@ -1,5 +1,5 @@
 import { clonePlainData } from '@/utils/clone-plain-data';
-import { sameLocalModelBinding } from '@/00-storage/service/local-model-references';
+import { sameLocalModelBinding } from '@/storage/service/local-model-references';
 import { configureRpcFeature } from '@/features/naidan-rpc-integration/runtime/feature';
 import { canInitializeModelLaunchDefaults, type ModelLaunchDefaultSnapshot } from '@/features/llama-cpp-browser/model-launch/defaults';
 import { llamaCppBrowserService } from '@/features/llama-cpp-browser';
@@ -23,7 +23,7 @@ import {
   type ProviderProfile,
   type UiLocale,
 } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { applyLocalModelPromotion, normalizeSavedLocalModelFields, type LocalModelPromotionFields } from '@/features/llama-cpp-browser/model-reference-promotion';
 import { checkOPFSSupport } from '@/utils/opfs-detection';
 import { loadLmProvider, prefetchLmProvider } from '@/features/lm/providerFactory';
@@ -34,7 +34,7 @@ import { scheduleIdleTask, type ScheduledIdleTask } from '@/utils/idle-task';
 import {
   readStoredBootstrapStorageType,
   writeStoredBootstrapStorageType,
-} from '@/00-storage/service/bootstrap-storage-type';
+} from '@/storage/service/bootstrap-storage-type';
 import { useGlobalEvents } from './useGlobalEvents';
 import { useConfirm } from './useConfirm';
 import { areEndpointsEqual, cloneEndpoint, isConfiguredEndpoint, isHttpEndpoint, isSupportedEndpoint } from '@/01-models/endpoint';

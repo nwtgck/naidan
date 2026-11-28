@@ -1,11 +1,11 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { hostModelHandles, type HostModelDirectoryHandle } from '@/00-storage/service/host-model-handles';
+import { hostModelHandles, type HostModelDirectoryHandle } from '@/storage/service/host-model-handles';
 import { MemoryDirectory } from '@/features/stable-diffusion-cpp-browser/test-utils/storage.test-support';
 import { ggufFixture, zImageTensors } from '@/features/stable-diffusion-cpp-browser/test-utils/weights.test-support';
 import { createInventoryWorker } from './impl';
 
-vi.mock('@/00-storage/service/host-model-handles', () => ({ hostModelHandles: { get: vi.fn() } }));
+vi.mock('@/storage/service/host-model-handles', () => ({ hostModelHandles: { get: vi.fn() } }));
 vi.mock('@/utils/worker-transport', () => ({ releaseWorkerRemote: vi.fn() }));
 
 const directories = [{ directoryId: 'linked', directoryName: 'Linked models' }];

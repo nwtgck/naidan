@@ -1,4 +1,4 @@
-import type { StorageService } from '@/00-storage/service';
+import type { StorageService } from '@/storage/service';
 import type { LmProvider } from '@/01-models/lm';
 import { createChatGenerationStream } from '@/logic/create-chat-generation-stream';
 import { getMessageText } from '@/01-models/message-text';
@@ -7,7 +7,7 @@ import { describe, it, expect, beforeEach, afterEach, afterAll, vi } from 'vites
 import { nextTick } from 'vue';
 import { idToRaw, toChatGroupId, toChatId } from '@/01-models/ids';
 
-vi.unmock('../00-storage/service');
+vi.unmock('../storage/service');
 vi.unmock('./useSettings');
 vi.unmock('./useToast');
 vi.unmock('./useConfirm');
@@ -87,7 +87,7 @@ describe('useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBe
   async function createTab() {
     vi.resetModules();
 
-    vi.doMock('../00-storage/service', () => ({
+    vi.doMock('../storage/service', () => ({
       storageService: {
         subscribeLocalModelPromotions: vi.fn(() => () => {}),
         getModelLaunch: vi.fn<StorageService['getModelLaunch']>().mockReturnValue(undefined),
@@ -289,7 +289,7 @@ describe('useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBe
   it('should reload sidebar when settings change (settings event)', async () => {
     await createTab();
     await createTab();
-    const { storageService } = await import('@/00-storage/service');
+    const { storageService } = await import('@/storage/service');
     await storageService.updateSettings({ updater: ({ current: curr }: { current: any }) => ({ ...curr, someNewSetting: true }) });
     vi.advanceTimersByTime(600);
     await nextTick();
@@ -304,7 +304,7 @@ describe('useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBe
     await tabB.openChat({ id: idToRaw({ id: chat!.id }) });
     expect(tabB.currentChat.value).not.toBeNull();
 
-    const { storageService } = await import('@/00-storage/service');
+    const { storageService } = await import('@/storage/service');
     await storageService.clearAll();
     vi.advanceTimersByTime(600);
     await nextTick();

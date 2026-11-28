@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, onScopeDispose, ref, watch } from 'vue';
 import { RouterLink } from 'vue-router';
 import { ExternalLinkIcon, UnplugIcon, XIcon, PanelRightIcon, PanelsTopLeftIcon, InfoIcon, ChevronDownIcon } from 'lucide-vue-next';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { useChatListData } from '@/composables/chat/ui/useChatListData';
 import { chatDataStore } from '@/composables/chat/global/chat-core-singletons';
 import { idToRaw, type ChatId, type ImageGenerationBindingId } from '@/01-models/ids';

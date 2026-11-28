@@ -7,7 +7,7 @@ import { modelFileMarker } from '@/logic/model-file-publication';
 const io = vi.hoisted(() => ({ folder: vi.fn(), journal: vi.fn(), directories: vi.fn(), inspect: vi.fn(), registrations: vi.fn(), root: vi.fn() }));
 vi.mock('../hugging-face/storage', () => ({ repositoryFolder: io.folder, readJournal: io.journal, repositoryDirectories: io.directories, isMissing: ({ error }: { error: unknown }) => error instanceof Error && error.message === 'missing' }));
 vi.mock('../hugging-face/metadata-session', () => ({ getMetadataSession: () => ({ inspect: io.inspect }) }));
-vi.mock('@/00-storage/service', () => ({ storageService: { loadHostModelDirectories: io.registrations } }));
+vi.mock('@/storage/service', () => ({ storageService: { loadHostModelDirectories: io.registrations } }));
 vi.mock('../runtime/model-destination', () => ({ hostModelRoot: io.root }));
 const catalog: RepositoryCatalog = { repository: 'owner/Model-GGUF', revision: 'b'.repeat(40), projectors: [], models: [{ label: 'Model-Q4_K_M', size: 256, files: [{ path: 'Model-Q4_K_M.gguf', size: 256 }] }] };
 const target = resolveModelLaunchTarget({ input: catalog.repository, catalog }).target;

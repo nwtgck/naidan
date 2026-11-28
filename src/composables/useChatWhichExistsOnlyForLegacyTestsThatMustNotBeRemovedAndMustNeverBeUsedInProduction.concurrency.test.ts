@@ -1,13 +1,13 @@
 import { autoTitleScheduler } from '@/composables/chat/global/auto-title-runtime';
 import { chatRuntimeStore } from '@/composables/chat/global/chat-core-singletons';
-import type { StorageService } from '@/00-storage/service';
+import type { StorageService } from '@/storage/service';
 import type { LmProvider } from '@/01-models/lm';
 import { getMessageText } from '@/01-models/message-text';
 import { createChatGenerationStream } from '@/logic/create-chat-generation-stream';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction } from './useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction.test-support';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { Chat, SidebarItem, Hierarchy, Settings, AssistantMessageNode } from '@/01-models/types';
 import { useGlobalEvents } from './useGlobalEvents';
 import type { ChatId } from '@/01-models/ids';
@@ -19,7 +19,7 @@ const mockRootItems: SidebarItem[] = [];
 const mockChatStorage = new Map<string, Chat>();
 let mockHierarchy: Hierarchy = { items: [] };
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     getModelLaunch: vi.fn<StorageService['getModelLaunch']>().mockReturnValue(undefined),

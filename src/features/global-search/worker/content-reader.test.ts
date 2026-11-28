@@ -1,8 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createGlobalSearchRemoteContentReader } from './content-reader';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     getCurrentType: vi.fn(),
     loadChatContentWithoutAttachments: vi.fn(),

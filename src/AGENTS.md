@@ -18,7 +18,7 @@ Do not introduce conceptual layers or directory names that do not exist in the r
 src/00-format/
   Persisted formats, compatibility conversions, and migration definitions
 
-src/00-storage/
+src/storage/
   Persistence operations and browser storage implementations
 
 src/01-models/
@@ -92,7 +92,7 @@ Application code may depend on:
 
 ```text
 src/01-models/**
-src/00-storage/service/**
+src/storage/service/**
 src/strings/**
 src/constants.ts
 src/utils/**
@@ -105,7 +105,7 @@ src/00-format/00-dto/**
 src/00-format/mapper/**
 ```
 
-Use the public API under `src/00-storage/service/**` for persistence operations.
+Use the public API under `src/storage/service/**` for persistence operations.
 Application code that owns a storage boundary can refer to its definition under `src/00-format`.
 
 Type-only imports, dynamic imports, test mocks, worker URLs, and other static module references count as dependencies.

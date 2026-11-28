@@ -3,7 +3,7 @@ import { openDirectoryPath } from '@/utils/file-system-directory-path';
 import { hostDownloadMarker } from './host-download-marker';
 import { isHostDestination, hostModelRoot, type ModelDestination } from '@/features/llama-cpp-browser/runtime/model-destination';
 import { formatHuggingFaceModelId, matchingRepositoryModelVariants, parseRepositoryModelId } from '@/01-models/llama-cpp-browser-model-id';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { idToRaw, type HostModelDirectoryId } from '@/01-models/ids';
 import { formatHostModelId } from '@/features/llama-cpp-browser/runtime/host-model-aliases';
 import { quantizationName, rankedProjectors } from './presentation';

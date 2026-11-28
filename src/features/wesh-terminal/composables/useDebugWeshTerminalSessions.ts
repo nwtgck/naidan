@@ -2,7 +2,7 @@ import { openDirectoryPath } from '@/utils/file-system-directory-path';
 import { opfsFormat } from '@/00-format/01-layout/layout';
 import { useSettings } from '@/composables/useSettings';
 import { createWeshTerminalSessions } from '@/features/wesh-terminal/composables/useWeshTerminalSessions';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { WeshMount } from '@/features/wesh/types';
 import { volumeAccessToWeshMount } from '@/features/wesh/volume-mount';
 

@@ -1,6 +1,6 @@
 import { ref, shallowRef, type Ref } from 'vue';
 import type { SidebarItem, StorageType } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { createGlobalSearchWorkerClient } from '@/features/global-search/worker/client';
 import { createSearchSource, filterSearchChats, searchTitles } from '@/features/global-search/logic/catalog';
 import { createSearchResultStore } from '@/features/global-search/logic/result-store';

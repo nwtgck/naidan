@@ -32,7 +32,7 @@ vi.mock('@/composables/useSettings', () => ({
   }),
 }));
 
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     resolveVolumeAccess: mocks.resolveVolumeAccess,
   },

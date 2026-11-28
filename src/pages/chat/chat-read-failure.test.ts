@@ -3,7 +3,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { computed, defineComponent, effectScope, nextTick, ref, watch } from 'vue';
 import type { Chat, ChatContent, ChatMeta } from '@/01-models/types';
 import { toChatId } from '@/01-models/ids';
-import { LocalStorageProvider } from '@/00-storage/service/local-storage';
+import { LocalStorageProvider } from '@/storage/service/local-storage';
 import { createChatDataStore } from '@/composables/chat/global/chat-data-store';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import ChatPage from './[id].vue';
@@ -16,7 +16,7 @@ const { mockLoadChat, mockSetCurrentChatId, mockUpdateContent, mockUpdateMeta, m
   mockSend: vi.fn(),
 }));
 
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     loadChat: mockLoadChat,

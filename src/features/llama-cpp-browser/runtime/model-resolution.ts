@@ -1,4 +1,4 @@
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { resolveRepositoryModel, parseModelReference } from '@/features/llama-cpp-browser/hugging-face/storage';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
 import { resolveHostModel } from './host-model-store';

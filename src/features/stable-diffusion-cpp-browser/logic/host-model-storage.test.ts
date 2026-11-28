@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
-import { hostModelHandles, type HostModelDirectoryHandle } from '@/00-storage/service/host-model-handles';
+import { hostModelHandles, type HostModelDirectoryHandle } from '@/storage/service/host-model-handles';
 import { toHostModelDirectoryId } from '@/01-models/ids';
 import { MemoryDirectory, MemoryFile } from '@/features/stable-diffusion-cpp-browser/test-utils/storage.test-support';
 import { listHostImageRepositories, listImageRepositories } from './repository-store';
@@ -10,7 +10,7 @@ import type { CatalogFetch } from '@/features/stable-diffusion-cpp-browser/downl
 import type { ImageFileIdentity } from './catalog-source';
 import { openModelDownloadAccess } from './model-download-access';
 
-vi.mock('@/00-storage/service/host-model-handles', () => ({ hostModelHandles: { get: vi.fn() } }));
+vi.mock('@/storage/service/host-model-handles', () => ({ hostModelHandles: { get: vi.fn() } }));
 let root: MemoryDirectory, opfs: MemoryDirectory;
 const bytes = new Uint8Array(32);
 new DataView(bytes.buffer).setUint32(0, 0x46554747, true);

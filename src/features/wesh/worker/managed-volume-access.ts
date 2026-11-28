@@ -31,7 +31,7 @@ export async function createManagedVolumeRemoteAccess({ mounts, signal }: {
     return { remote: undefined, async dispose() {} };
   }
 
-  const { storageService } = await import('@/00-storage/service');
+  const { storageService } = await import('@/storage/service');
   const connections = new Map<string, {
     access: RemoteDirectoryAccess,
     root: RemoteDirectoryEntry,

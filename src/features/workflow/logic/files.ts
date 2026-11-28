@@ -1,5 +1,5 @@
 import { workflowResultsFormat } from '@/00-format/workflow-results';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { createRemoteDirectoryHandle } from '@/utils/remote-directory-handle';
 import { idToRaw, type VolumeId } from '@/01-models/ids';
 import type { WorkflowRuntimeServices, WorkflowRunResult } from './runtime';

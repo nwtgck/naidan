@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
-import { roundTripChatContentPersistenceSerialization } from '@/00-storage/service/chat-content-serialization';
+import { roundTripChatContentPersistenceSerialization } from '@/storage/service/chat-content-serialization';
 import { toMessageId } from '@/01-models/ids';
 import type { AssistantMessageNode, ChatContent, LmParameters, MessageNode, ToolMessageNode, UserMessageNode } from '@/01-models/types';
 import type { Tool } from '@/01-models/tool';

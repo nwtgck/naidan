@@ -5,7 +5,7 @@ import { runImageGenerationOperation, type ImageOperationProgress } from '@/feat
 import { withImageOperationExecution } from '@/features/image-generation/session/operation-lock';
 import { protectImageOperationSaves } from '@/features/image-generation/session/operation-saves';
 import { imagePendingOperations } from '@/features/image-generation/session/pending-operations';
-import { listImageGenerationOperations } from '@/00-storage/service/image-generation/operations';
+import { listImageGenerationOperations } from '@/storage/service/image-generation/operations';
 import type { ImageGenerationOperation } from '@/01-models/image-generation';
 import { compareImageGenerationSessions } from '@/01-models/image-generation';
 import { isRemoteImageRuntime } from '@/01-models/image-generation-remote';
@@ -13,10 +13,10 @@ import { imagePendingSessionUses } from '@/features/image-generation/session/pen
 import { useImageSessionPresentation } from './use-image-session-presentation';
 import { createImageTranslationMemory } from '@/features/image-generation/translation/memory';
 import { type Ref, computed, onMounted, onScopeDispose, ref, shallowRef, watch } from 'vue';
-import { storageService } from '@/00-storage/service';
-import * as persistence from '@/00-storage/service/image-generation';
-import { listImageGenerationRunAssets, setImageGenerationAssetState } from '@/00-storage/service/image-generation-curation';
-import type { ImageGenerationStoreAccess } from '@/00-storage/service/image-generation';
+import { storageService } from '@/storage/service';
+import * as persistence from '@/storage/service/image-generation';
+import { listImageGenerationRunAssets, setImageGenerationAssetState } from '@/storage/service/image-generation-curation';
+import type { ImageGenerationStoreAccess } from '@/storage/service/image-generation';
 import { generateId } from '@/01-models/id';
 import { idToRaw } from '@/01-models/ids';
 import type { BinaryObjectId, ChatId, ImageGenerationAssetId, ImageGenerationRunId, ImageGenerationDraftRevisionId, ImageGenerationSessionId, ImageGenerationTagId } from '@/01-models/ids';

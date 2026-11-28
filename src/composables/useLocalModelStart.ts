@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router';
 import { generateId } from '@/01-models/id';
 import { idToRaw, type ChatGroupId, type ChatId } from '@/01-models/ids';
 import type { SettingsTitleGeneration } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { handoffAppEntryToChat, useAppEntry, type ModelLaunchStartContext } from '@/composables/useAppEntry';
 import { useSettings } from '@/composables/useSettings';
 import { useToast } from '@/composables/useToast';

@@ -12,7 +12,7 @@ import { chatContentToDto, chatGroupToDto, chatMetaToDomain, chatMetaToDto } fro
 import { createFileExplorerWorker } from './impl';
 import { ZipArchiveView } from './zip-archive-view';
 import { MockFileSystemDirectoryHandle } from '@/features/wesh/mocks/InMemoryFileSystem';
-import { OPFSStorageProvider } from '@/00-storage/service/opfs-storage';
+import { OPFSStorageProvider } from '@/storage/service/opfs-storage';
 import type { ChatContent, ChatGroup, ChatMeta } from '@/01-models/types';
 import { renderChatMetadataMarkdown } from '@/features/wesh/naidan-sysfs/render/metadata-markdown';
 import {

@@ -1,4 +1,4 @@
-import type { StorageService } from '@/00-storage/service';
+import type { StorageService } from '@/storage/service';
 import type { LmProvider } from '@/01-models/lm';
 import { createChatGenerationStream } from '@/logic/create-chat-generation-stream';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
@@ -6,7 +6,7 @@ import { useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeU
 import { useSettings } from './useSettings';
 import { reactive, nextTick } from 'vue';
 import { idToRaw, toChatGroupId } from '@/01-models/ids';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 
 afterEach(() => {
   for (const providerChat of [mockOpenAIChat]) {
@@ -18,7 +18,7 @@ afterEach(() => {
 });
 
 // Mock storage
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     getModelLaunch: vi.fn<StorageService['getModelLaunch']>().mockReturnValue(undefined),

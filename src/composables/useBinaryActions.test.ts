@@ -1,10 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { useBinaryActions } from './useBinaryActions';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { toBinaryObjectId } from '@/01-models/ids';
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     getBinaryObject: vi.fn(),
     getFile: vi.fn(),

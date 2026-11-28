@@ -1,4 +1,4 @@
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { VolumeId } from '@/01-models/ids';
 import { createFileProtocolCompatibleWeshWorkerClient } from '@/features/wesh/worker/client';
 import { volumeAccessToWeshMount } from '@/features/wesh/volume-mount';

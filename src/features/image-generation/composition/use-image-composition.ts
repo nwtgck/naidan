@@ -1,8 +1,8 @@
 import { computed, onScopeDispose, ref, shallowRef, watch, type Ref } from 'vue';
 import { generateId } from '@/01-models/id';
 import { idToRaw, type ImageGenerationJobId, type ImageGenerationSessionId } from '@/01-models/ids';
-import type { ImageGenerationStoreAccess } from '@/00-storage/service/image-generation';
-import { loadImageGenerationComposition, saveImageGenerationComposition } from '@/00-storage/service/image-generation/composition';
+import type { ImageGenerationStoreAccess } from '@/storage/service/image-generation';
+import { loadImageGenerationComposition, saveImageGenerationComposition } from '@/storage/service/image-generation/composition';
 import type { ImageCompositionDraft } from '@/01-models/image-generation';
 import type { ImageGenerationDraft } from '@/features/image-generation/generation-draft';
 import { captureImageModelConfiguration, type ImageCompositionJob, type ImageCompositionSlot } from './draft';

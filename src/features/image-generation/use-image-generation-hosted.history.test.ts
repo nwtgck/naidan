@@ -57,7 +57,7 @@ const mocks = vi.hoisted(() => {
 const preferenceSettings = ref<Settings>({ ...DEFAULT_SETTINGS, storageType: 'local', endpoint: { type: 'openai', url: '' } });
 const preferencesInitialized = ref(false);
 vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: preferenceSettings, initialized: preferencesInitialized, updateExperimental: vi.fn(), captureExperimentalStorage: () => () => true, updateExperimentalForStorage: vi.fn(async () => 'saved' as const) }) }));
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     getCurrentType: () => mocks.storageType,
     subscribeToChanges: ({ listener }: { listener: ({ event }: { event: { type: 'migration', timestamp: number } }) => void }) => {

@@ -1,6 +1,6 @@
 import type { Chat, Mount } from '@/01-models/types';
 import type { ChatId, VolumeId } from '@/01-models/ids';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { scheduleIdleTask } from '@/utils/idle-task';
 import { normalizePath } from '@/features/wesh/path';
 

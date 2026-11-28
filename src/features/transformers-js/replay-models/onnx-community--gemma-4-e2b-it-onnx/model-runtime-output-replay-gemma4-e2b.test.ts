@@ -7,7 +7,7 @@ import { consumeChatGeneration } from '@/logic/consume-chat-generation';
 import { buildGemma4TemplateInput, type Gemma4ProcessorLike } from '@/features/transformers-js/models/gemma4';
 import { prepareInferenceRequest } from '@/features/transformers-js/message-projection';
 import { buildChatGenerationMessages } from '@/logic/build-chat-generation-messages';
-import { MemoryStorageProvider } from '@/00-storage/service/memory-storage';
+import { MemoryStorageProvider } from '@/storage/service/memory-storage';
 import { toChatId, toMessageId } from '@/01-models/ids';
 import type { AssistantMessageNode, ChatContent, UserMessageNode, ToolMessageNode } from '@/01-models/types';
 import type { InferenceGenerationEvent } from '@/features/transformers-js/generation-events';

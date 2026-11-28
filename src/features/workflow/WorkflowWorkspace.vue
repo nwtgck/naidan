@@ -2,8 +2,8 @@
 import { computed, ref, watch, onBeforeUnmount } from 'vue';
 import { RouterView, useRoute, useRouter, onBeforeRouteUpdate } from 'vue-router';
 import { ArrowLeftIcon, RefreshCwIcon } from 'lucide-vue-next';
-import { createWorkflowDocumentStore } from '@/00-storage/service/workflow-document';
-import { storageService } from '@/00-storage/service';
+import { createWorkflowDocumentStore } from '@/storage/service/workflow-document';
+import { storageService } from '@/storage/service';
 import { lazyStrings } from '@/strings';
 import { useWorkflowWorkspace } from './composables/use-workflow-workspace';
 import { workflowLocation, workflowDocumentPath } from './logic/locations';

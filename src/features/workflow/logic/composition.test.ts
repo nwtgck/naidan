@@ -3,7 +3,7 @@ import { validateJsonAssignments, replaceJsonValue, validateJsonCompositionBaseE
 import { workflowRangeItems } from './range';
 import { runtimeFixture, baseStep, stepId, literal, reference, valueStep } from './workflow.test-support';
 import { materializeJson, readText } from './values';
-import { parseWorkflowValue, formatWorkflowValue, applyWorkflowStepJson, parseWorkflowModelConfiguration } from '@/00-storage/service/workflow-json';
+import { parseWorkflowValue, formatWorkflowValue, applyWorkflowStepJson, parseWorkflowModelConfiguration } from '@/storage/service/workflow-json';
 import { copyWorkflowSteps, validateWorkflow } from './definition';
 import type { WorkflowValue } from '@/01-models/workflow';
 

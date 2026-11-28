@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { reactive } from 'vue';
-import { storageService, StorageService } from '@/00-storage/service';
-import { LocalStorageProvider } from '@/00-storage/service/local-storage';
+import { storageService, StorageService } from '@/storage/service';
+import { LocalStorageProvider } from '@/storage/service/local-storage';
 import { DEFAULT_SETTINGS, type ChatMeta, type ChatGroup } from '@/01-models/types';
 import { idToRaw, toChatId, toChatGroupId, toMessageId } from '@/01-models/ids';
 import { LOCK_METADATA } from '@/constants';

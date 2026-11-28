@@ -4,7 +4,7 @@ import type { RemoteDirectoryAccess } from '@/utils/remote-directory-handle';
 import { createManagedVolumeRemoteAccess, observeManagedVolumeWorker } from './managed-volume-access';
 
 const mocks = vi.hoisted(() => ({ createAccess: vi.fn() }));
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: { createManagedVolumeAccess: mocks.createAccess },
 }));
 

@@ -24,7 +24,7 @@ vi.mock('@/composables/chat/global/chat-core-singletons', () => ({
   updateChatScopedSettings: mocks.updateChatScopedSettings,
 }));
 
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     loadChatMeta: mocks.loadChatMeta,
   },

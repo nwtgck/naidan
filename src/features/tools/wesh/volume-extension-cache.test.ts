@@ -10,7 +10,7 @@ import {
 import { toVolumeId } from '@/01-models/ids';
 
 const mocks = vi.hoisted(() => ({ createManagedVolumeAccess: vi.fn() }));
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: { createManagedVolumeAccess: mocks.createManagedVolumeAccess },
 }));
 

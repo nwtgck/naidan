@@ -3,7 +3,7 @@ import { chatContentToDomain, chatMetaToDomain, lmParametersToDomain } from '@/0
 import { idToRaw, toChatGroupId, toChatId } from '@/01-models/ids';
 import type { BinaryObjectId, ChatGroupId, ChatId } from '@/01-models/ids';
 import type { ChatGroup } from '@/01-models/types';
-import { OPFSStorageProvider } from '@/00-storage/service/opfs-storage';
+import { OPFSStorageProvider } from '@/storage/service/opfs-storage';
 import {
   naidanSysfsRemoteBinaryObjectSchema,
   naidanSysfsRemoteChatContentPayloadSchema,

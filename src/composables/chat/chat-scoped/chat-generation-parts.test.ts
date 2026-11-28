@@ -1,6 +1,6 @@
 import { openChatLocalModelInput } from '@/composables/chat/chat-scoped/chat-local-model-input.test-support';
-import { createChatContentWrite, readChatContentWrite, chatContentFingerprint, type ChatContentModelBinding } from '@/00-storage/service/chat-content-binding';
-import type { StorageService } from '@/00-storage/service';
+import { createChatContentWrite, readChatContentWrite, chatContentFingerprint, type ChatContentModelBinding } from '@/storage/service/chat-content-binding';
+import type { StorageService } from '@/storage/service';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { reactive, toRaw } from 'vue';
 import { z } from 'zod';
@@ -93,7 +93,7 @@ vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ showConfirm: v
 vi.mock('@/composables/useStoragePersistence', () => ({ useStoragePersistence: () => ({ requestPersistence: vi.fn() }) }));
 vi.mock('@/composables/chat/ui/useChatNavigation', () => ({ useChatNavigation: () => ({ openChat: vi.fn() }) }));
 vi.mock('@/composables/chat/ui/useChatOrganization', () => ({ useChatOrganization: () => ({ reorderSidebarChatAfterSend: vi.fn() }) }));
-vi.mock('@/00-storage/service', async () => ({ ChatContentBindingChangedError: (await import('@/00-storage/service/chat-content-binding')).ChatContentBindingChangedError, storageService: { getModelLaunch: vi.fn<StorageService['getModelLaunch']>().mockReturnValue(undefined), createChatContentWrite: state.captureWrite, captureSettingsStorage: () => () => true, loadChatContentWithoutAttachments: async () => null, notify: state.notify, getFile: vi.fn(), saveFile: state.saveAttachment, canPersistBinary: true } }));
+vi.mock('@/storage/service', async () => ({ ChatContentBindingChangedError: (await import('@/storage/service/chat-content-binding')).ChatContentBindingChangedError, storageService: { getModelLaunch: vi.fn<StorageService['getModelLaunch']>().mockReturnValue(undefined), createChatContentWrite: state.captureWrite, captureSettingsStorage: () => () => true, loadChatContentWithoutAttachments: async () => null, notify: state.notify, getFile: vi.fn(), saveFile: state.saveAttachment, canPersistBinary: true } }));
 
 import { generateResponseForAssistant, regenerateMessageForChat, sendMessageToTargetChat } from './chat-generation-flow';
 import { withChatModelBindingFinalization } from './chat-model-binding-operations';

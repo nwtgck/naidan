@@ -12,7 +12,7 @@ import { createInferenceBudget } from '@/features/naidan-rpc-integration/handler
 import type { ReadOnlyInferenceResources } from '@/features/naidan-rpc-integration/handlers/inference/resources';
 import type { NaidanRpcRegistration } from '@/01-models/naidan-rpc';
 import { toNaidanRpcRegistryId } from '@/01-models/ids';
-import type { NaidanRpcRegistryAccess } from '@/00-storage/service/naidan-rpc';
+import type { NaidanRpcRegistryAccess } from '@/storage/service/naidan-rpc';
 import { prepareTranscript, receiveEvents } from '@/features/naidan-rpc-integration/codecs/chat-wire';
 import { startPeerImage } from '@/features/naidan-rpc-integration/adapters/image-provider';
 import { promiseAllKeyed } from '@/utils/promise';

@@ -2,7 +2,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { computed, defineComponent, h, ref, shallowRef } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { DEFAULT_SETTINGS, type Settings } from '@/01-models/types';
 import { idToRaw } from '@/01-models/ids';
 import { provideAppEntry, type AppEntry } from '@/composables/useAppEntry';

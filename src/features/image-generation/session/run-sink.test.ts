@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { toBinaryObjectId, toImageGenerationId, toImageGenerationOperationId, toImageGenerationSessionId } from '@/01-models/ids';
 import type { ImageGenerationRun } from '@/01-models/image-generation';
-import { generationRunFixture } from '@/00-storage/service/image-generation/index.test-support';
+import { generationRunFixture } from '@/storage/service/image-generation/index.test-support';
 import { copyImageGenerationSnapshot, finishImageGenerationSnapshot, type ImageGenerationSnapshot } from '@/features/image-generation/history/snapshot';
 import { createImageGenerationRunSink, type ImageGenerationRunPersistence } from './run-sink';
 

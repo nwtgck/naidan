@@ -4,7 +4,7 @@ import { idToRaw, type WorkflowStepId } from '@/01-models/ids';
 import { analyzeWorkflowTypes, type WorkflowValueBinding } from './value-types';
 import { workflowReferenceChoices } from './value-inputs';
 import { validateWorkflow } from './definition';
-import { formatWorkflowValue } from '@/00-storage/service/workflow-json';
+import { formatWorkflowValue } from '@/storage/service/workflow-json';
 import { findWorkflowStep, moveWorkflowStep, type WorkflowDropTarget } from './editor';
 
 export type WorkflowGraphScope = {

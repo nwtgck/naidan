@@ -14,7 +14,7 @@ const route = ref<{ params: { id: string }, query: Record<string, string> }>({ p
 vi.mock('vue-router', () => ({ useRouter: () => ({ currentRoute: route }) }));
 vi.mock('@/composables/chat/ui/useChatNavigation', () => ({ useChatNavigation: () => ({ loadAndOpenChatGroup: mocks.open }) }));
 vi.mock('@/composables/useAppEntry', () => ({ useAppEntry: () => ({ recoverNotFound: mocks.recover }) }));
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     captureSettingsStorage: () => {
       const captured = generation;

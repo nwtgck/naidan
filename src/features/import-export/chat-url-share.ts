@@ -1,6 +1,6 @@
 import { appUrlFromLocation } from '@/logic/app-location';
-import { storageService } from '@/00-storage/service';
-import { MemoryStorageProvider } from '@/00-storage/service/memory-storage';
+import { storageService } from '@/storage/service';
+import { MemoryStorageProvider } from '@/storage/service/memory-storage';
 import { ImportExportService, type IImportExportStorage } from './service';
 import type { MessageNode, Settings } from '@/01-models/types';
 import { toBinaryObjectId, type BinaryObjectId, type ChatId } from '@/01-models/ids';

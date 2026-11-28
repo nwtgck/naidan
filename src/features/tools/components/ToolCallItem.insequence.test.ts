@@ -24,7 +24,7 @@ vi.mock('lucide-vue-next', async (importOriginal) => {
   };
 });
 
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: { getFile: vi.fn() },
 }));
 

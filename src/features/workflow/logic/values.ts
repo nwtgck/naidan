@@ -1,5 +1,5 @@
 import { workflowResultsFormat } from '@/00-format/workflow-results';
-import { parseWorkflowJson, parseWorkflowModelConfiguration } from '@/00-storage/service/workflow-json';
+import { parseWorkflowJson, parseWorkflowModelConfiguration } from '@/storage/service/workflow-json';
 import type { JsonValue } from '@/01-models/lm';
 import type { WorkflowMessage } from '@/01-models/workflow';
 import type { ToolCallId } from '@/01-models/ids';

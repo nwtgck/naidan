@@ -23,7 +23,7 @@ const {
   mockStorageCurrent: vi.fn(() => true),
 }));
 
-vi.mock('@/00-storage/service', () => ({ storageService: { loadChatGroup: mockLoadChatGroup, captureSettingsStorage: () => mockStorageCurrent } }));
+vi.mock('@/storage/service', () => ({ storageService: { loadChatGroup: mockLoadChatGroup, captureSettingsStorage: () => mockStorageCurrent } }));
 
 vi.mock('@/composables/useSettings', () => ({
   useSettings: () => ({

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { searchChatTree, searchLinearBranch } from './chat-search';
 import { toChatId, toMessageId, toToolCallId } from '@/01-models/ids';
 import type { AssistantMessageNode, MessageNode } from '@/01-models/types';
-import { MemoryStorageProvider } from '@/00-storage/service/memory-storage';
+import { MemoryStorageProvider } from '@/storage/service/memory-storage';
 import { createGlobalSearchWorker } from '@/features/global-search/worker/impl';
 
 function assistant({ parts }: { parts: AssistantMessageNode['parts'] }): AssistantMessageNode {

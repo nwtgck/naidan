@@ -10,7 +10,7 @@ const { mockExportData, mockVerify, mockExecuteImport } = vi.hoisted(() => ({
   mockExecuteImport: vi.fn(),
 }));
 
-vi.mock('../../00-storage/service', () => ({
+vi.mock('../../storage/service', () => ({
   storageService: {
     getCurrentType: vi.fn().mockReturnValue('local'),
   },

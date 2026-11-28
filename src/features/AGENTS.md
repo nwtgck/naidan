@@ -95,7 +95,7 @@ src/components/**
 src/composables/**
 src/logic/**
 src/01-models/**
-src/00-storage/service/**
+src/storage/service/**
 src/strings/**
 src/constants.ts
 src/utils/**

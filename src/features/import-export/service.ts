@@ -1,4 +1,4 @@
-import { buildChatGroup } from '@/00-storage/service/sidebar-items';
+import { buildChatGroup } from '@/storage/service/sidebar-items';
 import { ensureStrings } from '@/strings';
 import { generateId } from '@/01-models/id';
 import type {

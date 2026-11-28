@@ -11,7 +11,7 @@ import { encodePeerKey } from './identity';
 import { transportPair } from '@/features/naidan-rpc/test-transport';
 import { createInferenceBudget } from '@/features/naidan-rpc-integration/handlers/inference/budget';
 import type { NaidanRpcRegistration } from '@/01-models/naidan-rpc';
-import type { NaidanRpcStorage, NaidanRpcRegistryAccess, NaidanRpcRegistrySnapshot } from '@/00-storage/service/naidan-rpc';
+import type { NaidanRpcStorage, NaidanRpcRegistryAccess, NaidanRpcRegistrySnapshot } from '@/storage/service/naidan-rpc';
 import { toNaidanRpcRegistrationId, toNaidanRpcPeerPublicKey, toNaidanRpcRegistryId } from '@/01-models/ids';
 import type { ReadOnlyInferenceResources } from '@/features/naidan-rpc-integration/handlers/inference/resources';
 import { createRpcProtocolAdvertisement, NaidanRpcProtocolError, expose, NaidanRpcPeer } from '@/features/naidan-rpc';

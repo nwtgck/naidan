@@ -1,13 +1,13 @@
-import { sameLocalModelBinding } from '@/00-storage/service/local-model-references';
+import { sameLocalModelBinding } from '@/storage/service/local-model-references';
 import { watch } from 'vue';
 import { chatLocalModelInputs } from './chat-local-model-input';
 import { idToRaw, type ChatId, type MessageId } from '@/01-models/ids';
 import type { AssistantMessageNode, Chat, Endpoint } from '@/01-models/types';
 import { chatModelBindingAssistantFingerprint } from '@/01-models/chat-message';
 import { areEndpointsEqual, cloneEndpoint } from '@/01-models/endpoint';
-import { storageService, ChatContentBindingChangedError, type ChatContentWrite, type ChatContentModelBinding } from '@/00-storage/service';
+import { storageService, ChatContentBindingChangedError, type ChatContentWrite, type ChatContentModelBinding } from '@/storage/service';
 import { retainLocalRepositorySource } from '@/features/llama-cpp-browser/local-repository-lifetime';
-import { chatContentFingerprint, readChatContentWrite } from '@/00-storage/service/chat-content-binding';
+import { chatContentFingerprint, readChatContentWrite } from '@/storage/service/chat-content-binding';
 import { useSettings } from '@/composables/useSettings';
 import { getLiveChatById, isProcessing, loadData, rootItems, synchronizeModelBindingContent } from '@/composables/chat/global/chat-core-singletons';
 import { resolveChatSettings } from '@/logic/chat-settings-resolver';

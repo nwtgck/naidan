@@ -1,7 +1,7 @@
 import { generateId } from '@/01-models/id';
 import { LlamaCppBrowserProvider } from '@/features/llama-cpp-browser/provider';
 import type { AssistantMessageNode, ChatMessage, Endpoint, MessageNode, MultimodalContent } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { LmProvider } from '@/01-models/lm';
 import { copyChatMessage, createChatMessageSnapshot } from '@/01-models/chat-message';
 import { copyMessageWithoutReplies } from '@/logic/copy-message-node';

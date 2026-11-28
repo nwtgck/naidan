@@ -7,7 +7,7 @@ import { temporaryImageRepositories, restoreTemporaryImageFiles } from './logic/
 import { imageModelLocation, sameImageModelLocation } from './logic/model-location';
 import { createDownloadManager, getDownloadManager, type DownloadExecution, type DownloadManager } from '@/logic/download-manager';
 import { downloadFilesForDisplay } from '@/logic/hugging-face-download/presentation';
-import { hostModelHandles } from '@/00-storage/service/host-model-handles';
+import { hostModelHandles } from '@/storage/service/host-model-handles';
 import { awaitInspection } from './logic/inspection-abort';
 import { inspectImageInventory } from './inventory-worker/client';
 import type { InspectionProgress } from './inventory-worker/types';

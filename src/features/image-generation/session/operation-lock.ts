@@ -1,5 +1,5 @@
 import { idToRaw, type ImageGenerationOperationId } from '@/01-models/ids';
-import type { ImageGenerationStoreAccess } from '@/00-storage/service/image-generation';
+import type { ImageGenerationStoreAccess } from '@/storage/service/image-generation';
 
 /** Execution ownership is deliberately separate from the short metadata lock.
  * Recovery uses this same lease and cannot interrupt a live owner in another tab. */

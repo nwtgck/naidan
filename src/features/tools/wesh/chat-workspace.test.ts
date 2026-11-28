@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   deleteVolumeIfEmptyAndUnreferenced: vi.fn(),
 }));
 
-vi.mock('@/00-storage/service', () => ({ storageService: mocks }));
+vi.mock('@/storage/service', () => ({ storageService: mocks }));
 
 import {
   CHAT_WORKSPACE_MOUNT_PATH,

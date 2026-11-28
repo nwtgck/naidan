@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createWorkflowTestFileSystem } from '@/00-storage/service/workflow-files.test-support';
+import { createWorkflowTestFileSystem } from '@/storage/service/workflow-files.test-support';
 import { openWorkflowHistoryResults } from './history-results';
 
 describe('Workflow history result locations', () => {

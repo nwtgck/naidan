@@ -1,5 +1,5 @@
-import { pruneSavedLocalModelReferences } from '@/00-storage/service/local-model-references';
-import { storageService } from '@/00-storage/service';
+import { pruneSavedLocalModelReferences } from '@/storage/service/local-model-references';
+import { storageService } from '@/storage/service';
 import { temporaryModelFiles } from '@/logic/temporary-model-files';
 import { temporaryModels } from './runtime/temporary-model-store';
 import { directoryForModelFile } from './runtime/model-directory-input';

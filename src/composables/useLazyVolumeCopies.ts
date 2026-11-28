@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, ref, type Ref } from 'vue';
 import type { VolumeId } from '@/01-models/ids';
-import { listLazyVolumeStates, subscribeLazyVolumeState } from '@/00-storage/service/lazy-volume-state';
+import { listLazyVolumeStates, subscribeLazyVolumeState } from '@/storage/service/lazy-volume-state';
 
 /** Observe page-local copy state without loading the managed filesystem. */
 export function useLazyVolumeCopies({ volumeIds }: { volumeIds: Readonly<Ref<readonly VolumeId[]>> | undefined }) {

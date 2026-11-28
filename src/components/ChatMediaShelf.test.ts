@@ -6,7 +6,7 @@ import { toAttachmentId, toBinaryObjectId, toChatId, toMessageId } from '@/01-mo
 import type { UserMessageNode } from '@/01-models/types';
 
 const { getFile, openPreview, detectSupport } = vi.hoisted(() => ({ getFile: vi.fn(), openPreview: vi.fn(), detectSupport: vi.fn() }));
-vi.mock('@/00-storage/service', () => ({ storageService: { getFile } }));
+vi.mock('@/storage/service', () => ({ storageService: { getFile } }));
 vi.mock('@/composables/useBinaryActions', () => ({ useBinaryActions: () => ({ downloadBinaryObject: vi.fn() }) }));
 vi.mock('@/composables/useImagePreview', () => ({ useImagePreview: () => ({ openPreview }) }));
 vi.mock('@/composables/useGlobalEvents', () => ({ useGlobalEvents: () => ({ addErrorEvent: vi.fn() }) }));

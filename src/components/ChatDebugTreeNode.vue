@@ -2,7 +2,7 @@
 import { lazyStrings } from '@/strings';
 import { ref, computed, onUnmounted, watch } from 'vue';
 import { ChevronRightIcon, ChevronDownIcon, CopyIcon, CheckIcon, ImageIcon, CpuIcon, EyeIcon, EyeOffIcon, FileIcon } from 'lucide-vue-next';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { useGlobalEvents } from '@/composables/useGlobalEvents';
 import { stripNaidanSentinels } from '@/utils/image-generation';
 import type { MessageNode } from '@/01-models/types';

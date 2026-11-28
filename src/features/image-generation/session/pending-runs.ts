@@ -1,7 +1,7 @@
 import { generateId } from '@/01-models/id';
 import type { ImageGenerationId, ImageGenerationOperationId, ImageGenerationSessionId } from '@/01-models/ids';
 import type { ImageGenerationRun, ImageGenerationSource } from '@/01-models/image-generation';
-import type { ImageGenerationStoreAccess } from '@/00-storage/service/image-generation';
+import type { ImageGenerationStoreAccess } from '@/storage/service/image-generation';
 import type { ImageGenerationSubmission } from '@/features/image-generation/generation-submission';
 import { createImageGenerationRunSink, type ImageGenerationRunPersistence } from './run-sink';
 

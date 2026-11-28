@@ -8,7 +8,7 @@ const { createStandaloneWorkerMock, createManagedVolumeAccessMock } = vi.hoisted
   createManagedVolumeAccessMock: vi.fn(),
 }));
 
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: { createManagedVolumeAccess: createManagedVolumeAccessMock },
 }));
 

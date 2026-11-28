@@ -120,7 +120,7 @@ import { resolveChatTextSubmissionAction, type ChatTextSubmissionAction } from '
 import { scrollIntoViewSafe } from '@/utils/dom';
 import { tw } from 'virtual:naidan-tailwind';
 import { useToast } from '@/composables/useToast';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { createCompactInstruction, type ContextCompactProgress, type ContextCompactPromptMode } from '@/logic/context-compact';
 import { useApproval } from '@/features/tools/composables/useApproval';
 import { useChoices } from '@/features/tools/composables/useChoices';

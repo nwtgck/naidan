@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toChatGroupId, toVolumeId } from '@/01-models/ids';
 import type { ChatGroupId } from '@/01-models/ids';
 import type { ChatGroup } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 
 const {
   mockCurrentChatGroupRef,
@@ -28,7 +28,7 @@ const {
   };
 });
 
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     addMountToChatGroup: mockAddMountToChatGroup,
     removeMountFromChatGroup: mockRemoveMountFromChatGroup,

@@ -1,5 +1,5 @@
 import type { DownloadDestination } from '@/01-models/download';
-import { hostModelHandles } from '@/00-storage/service/host-model-handles';
+import { hostModelHandles } from '@/storage/service/host-model-handles';
 import { toHostModelDirectoryId } from '@/01-models/ids';
 import { hostModelDirectoryLock, hostModelPermissionGranted } from '@/logic/host-model-directories';
 import { opfsFormat } from '@/00-format/01-layout/layout';

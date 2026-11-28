@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref, shallowRef, useId, watch } from 'vue';
 import { ArrowDownIcon, AudioLinesIcon, DownloadIcon, FolderOpenIcon, InfoIcon, Loader2Icon, MessageSquarePlusIcon, SlidersHorizontalIcon, SquareIcon, Trash2Icon, MicIcon, MicOffIcon, Volume2Icon, VolumeXIcon } from 'lucide-vue-next';
 import { currentLocale, ensureStrings, lazyStrings } from '@/strings';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { idToRaw } from '@/01-models/ids';
 import type { Volume } from '@/01-models/types';
 import type { LocalModel } from '@/features/llama-cpp-browser/types';

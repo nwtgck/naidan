@@ -2,7 +2,7 @@
 import { ensureStrings, lazyStrings } from '@/strings';
 import { ref, computed, onMounted, onUnmounted, watch, inject } from 'vue';
 import { GeneratedImageBlockSchema, getDisplayDimensions } from '@/utils/image-generation';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { ImageIcon, AlertTriangleIcon } from 'lucide-vue-next';
 import ImageDownloadButton from '@/components/ImageDownloadButton.vue';
 import ImageInfoDisplay from '@/components/ImageInfoDisplay.vue';

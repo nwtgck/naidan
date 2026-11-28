@@ -2,10 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { mount, flushPromises } from '@vue/test-utils';
 import VolumeSettingsTab from './VolumeSettingsTab.vue';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { Volume, Mount } from '@/01-models/types';
 import { toVolumeId } from '@/01-models/ids';
-import { listLazyVolumeStates, publishLazyVolumeState, removeLazyVolumeState } from '@/00-storage/service/lazy-volume-state';
+import { listLazyVolumeStates, publishLazyVolumeState, removeLazyVolumeState } from '@/storage/service/lazy-volume-state';
 
 const mockShowConfirm = vi.hoisted(() => vi.fn());
 
@@ -28,7 +28,7 @@ vi.mock('../composables/useConfirm', () => ({
   useConfirm: vi.fn(() => ({ showConfirm: mockShowConfirm })),
 }));
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     listVolumes: vi.fn(),
     loadSettings: vi.fn(),

@@ -4,7 +4,7 @@ import { captureChatOptions, captureProjectorOptions, captureChatInputOptions, c
 import { defaultChatContextTokens, runtimeOptionsSchema } from '@/features/llama-cpp-browser/types';
 
 const host = vi.hoisted(() => ({ load: vi.fn<() => Promise<Settings | null>>() }));
-vi.mock('@/00-storage/service', () => ({ storageService: { loadSettings: host.load } }));
+vi.mock('@/storage/service', () => ({ storageService: { loadSettings: host.load } }));
 
 beforeEach(() => {
   host.load.mockReset().mockResolvedValue(null);

@@ -1,5 +1,5 @@
-import { storageService } from '@/00-storage/service';
-import type { HostModelDirectoryHandle } from '@/00-storage/service/host-model-handles';
+import { storageService } from '@/storage/service';
+import type { HostModelDirectoryHandle } from '@/storage/service/host-model-handles';
 import type { ModelLaunchTarget } from '@/01-models/llama-cpp-browser-model-launch';
 import type { DownloadDestination } from '@/01-models/download';
 import { isMissing, readJournal, repositoryFolder } from '@/features/llama-cpp-browser/hugging-face/storage';

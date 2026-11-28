@@ -1,7 +1,7 @@
 import { Secret } from '@/utils/secret';
 import { clonePlainData } from '@/utils/clone-plain-data';
 import type { WorkflowDefinition, WorkflowStep, WorkflowValue } from '@/01-models/workflow';
-import { formatWorkflowDefinition, parseWorkflowDefinition } from '@/00-storage/service/workflow-json';
+import { formatWorkflowDefinition, parseWorkflowDefinition } from '@/storage/service/workflow-json';
 import { describe, expect, it } from 'vitest';
 import { copyWorkflowSteps } from './definition';
 import { createWorkflowHistory, moveWorkflowStep, replaceWorkflowStep } from './editor';

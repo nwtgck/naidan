@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({
   loadHierarchy: vi.fn(),
   loadChat: vi.fn(),
 }));
-vi.mock('@/00-storage/service', () => ({ storageService: { prepareLocalModelChat: mocks.prepare, captureModelLaunchStorage: mocks.captureStorage } }));
+vi.mock('@/storage/service', () => ({ storageService: { prepareLocalModelChat: mocks.prepare, captureModelLaunchStorage: mocks.captureStorage } }));
 vi.mock('@/features/llama-cpp-browser/model-files', () => ({ llamaCppBrowserModelFiles: { getModelEntry: mocks.listModelEntries, subscribeModelList: () => () => {} }, captureTemporaryModelSource: vi.fn() }));
 vi.mock('@/composables/chat/global/chat-core-singletons', () => ({ registerLiveInstance: mocks.registerLive, loadData: vi.fn(async () => {}) }));
 vi.mock('@/composables/chat/chat-scoped/chat-model-binding-operations', () => ({ registerChatModelBindingOrigin: vi.fn() }));

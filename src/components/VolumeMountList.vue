@@ -62,7 +62,7 @@ const pendingCopies = computed(() => new Map(pendingStates.value.map(state => [s
 
 async function resumeCopy({ volumeId }: { volumeId: VolumeId }): Promise<void> {
   try {
-    const { storageService } = await import('@/00-storage/service');
+    const { storageService } = await import('@/storage/service');
     await storageService.retryLazyVolumeCopy({ volumeId });
   } catch (error) {
     console.error('Failed to resume folder copy:', error);
@@ -70,7 +70,7 @@ async function resumeCopy({ volumeId }: { volumeId: VolumeId }): Promise<void> {
 }
 
 async function pauseCopy({ volumeId }: { volumeId: VolumeId }): Promise<void> {
-  const { storageService } = await import('@/00-storage/service');
+  const { storageService } = await import('@/storage/service');
   storageService.pauseLazyVolumeCopy({ volumeId });
 }
 

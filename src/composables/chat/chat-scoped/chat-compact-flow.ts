@@ -16,7 +16,7 @@ import { getChatBranchIterator } from '@/logic/chat-tree';
 import { copyMessageWithoutReplies } from '@/logic/copy-message-node';
 import { consumeChatGeneration } from '@/logic/consume-chat-generation';
 import { getMessageText } from '@/01-models/message-text';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { generateId } from '@/01-models/id';
 import { useGlobalEvents } from '@/composables/useGlobalEvents';
 import { useSettings } from '@/composables/useSettings';

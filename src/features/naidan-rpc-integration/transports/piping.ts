@@ -7,7 +7,7 @@ import { createRpcProtocolAdvertisement, validateRpcProtocolAdvertisement, Naida
 import { PipingRetirementError } from '@/features/naidan-piping-duplex';
 import type { NaidanPipingIdentity, NaidanPipingPeerVerifier } from '@/features/naidan-piping-duplex';
 import type { NaidanRpcTransportSettings } from '@/01-models/naidan-rpc';
-import { validateRpcTransport } from '@/00-storage/service/naidan-rpc';
+import { validateRpcTransport } from '@/storage/service/naidan-rpc';
 import { encodePeerKey, decodePeerKey } from '@/features/naidan-rpc-integration/runtime/identity';
 import { normalizeRpcPairingCode } from '@/features/naidan-rpc-integration/runtime/pairing-code';
 

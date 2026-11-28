@@ -1,6 +1,6 @@
 import { Secret } from '@/utils/secret';
 import { expect, it, vi } from 'vitest';
-import { createWorkflowTestFileSystem } from '@/00-storage/service/workflow-files.test-support';
+import { createWorkflowTestFileSystem } from '@/storage/service/workflow-files.test-support';
 import { toToolCallId } from '@/01-models/ids';
 import { copyImportedChatHistory } from '@/logic/imported-chat-history';
 import { createOutputStoreFixture } from './output-store.test-support';
@@ -11,7 +11,7 @@ import { stepId } from './workflow.test-support';
 import type { WorkflowRunResult } from './runtime';
 import { imageResult } from './image-generation.test-support';
 
-vi.mock('@/00-storage/service', () => ({ storageService: {} }));
+vi.mock('@/storage/service', () => ({ storageService: {} }));
 
 const signal = (): AbortSignal => new AbortController().signal;
 

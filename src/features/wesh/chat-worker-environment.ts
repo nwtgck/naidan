@@ -1,4 +1,4 @@
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { ChatGroupId, ChatId, VolumeId } from '@/01-models/ids';
 import type { Mount, Settings } from '@/01-models/types';
 import type { VolumeAccess } from '@/01-models/volume-access';

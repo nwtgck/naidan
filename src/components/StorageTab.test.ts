@@ -4,7 +4,7 @@ import { ref, nextTick, reactive } from 'vue';
 import StorageTab from './StorageTab.vue';
 import SettingsModal from './SettingsModal.vue';
 import { useSettings } from '@/composables/useSettings';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { DEFAULT_SETTINGS, type ProviderProfile, type Settings } from '@/01-models/types';
 import { clonePlainData } from '@/utils/clone-plain-data';
 import { useRouter, useRoute } from 'vue-router';
@@ -88,7 +88,7 @@ vi.mock('../composables/useToast', () => ({
   })),
 }));
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     init: vi.fn(),

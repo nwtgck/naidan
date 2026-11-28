@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, computed, watch } from 'vue';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { Volume, Mount } from '@/01-models/types';
 import { useToast } from '@/composables/useToast';
 import { useConfirm } from '@/composables/useConfirm';

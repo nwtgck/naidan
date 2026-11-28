@@ -35,13 +35,13 @@ vi.mock('@/components/ChatPane.vue', async () => {
 });
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
-import { storageService } from '@/00-storage/service';
-import * as persistence from '@/00-storage/service/image-generation';
-import { deleteImageGenerationAsset } from '@/00-storage/service/image-generation-curation';
+import { storageService } from '@/storage/service';
+import * as persistence from '@/storage/service/image-generation';
+import { deleteImageGenerationAsset } from '@/storage/service/image-generation-curation';
 import ImageGenerationCurationActions from '@/features/image-generation/components/ImageGenerationCurationActions.vue';
-import { createImageGenerationStorageHarness, generationRunFixture } from '@/00-storage/service/image-generation/index.test-support';
-import { MemoryStorageProvider } from '@/00-storage/service/memory-storage';
-import { publishImageGenerationBinaries } from '@/00-storage/service/image-generation-binaries';
+import { createImageGenerationStorageHarness, generationRunFixture } from '@/storage/service/image-generation/index.test-support';
+import { MemoryStorageProvider } from '@/storage/service/memory-storage';
+import { publishImageGenerationBinaries } from '@/storage/service/image-generation-binaries';
 import { idToRaw, toChatId, toImageGenerationId, toImageGenerationSessionId, toNaidanRpcRegistrationId, toNaidanRpcPeerPublicKey, toBinaryObjectId } from '@/01-models/ids';
 import ImageGenerationTranslationButton from '@/features/image-generation/components/ImageGenerationTranslationButton.vue';
 import ImageGenerationTranslationSettings from '@/features/image-generation/components/ImageGenerationTranslationSettings.vue';
@@ -66,7 +66,7 @@ import { useImageGenerationWorkspace, type ImageGenerationWorkspaceView } from '
 
 const mocks = vi.hoisted(() => ({ remove: vi.fn(), confirm: vi.fn(), publish: vi.fn(), subscribe: vi.fn(), getFile: vi.fn(), storage: 'opfs' as StorageType, query: vi.fn() }));
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ showConfirm: mocks.confirm }) }));
-vi.mock('@/00-storage/service', () => ({ storageService: { subscribeLocalModelPromotions: vi.fn(() => () => {}), deleteImageGenerationOutput: mocks.remove, publishImageGeneration: mocks.publish, getCurrentType: () => mocks.storage, subscribeToChanges: mocks.subscribe, getFile: mocks.getFile } }));
+vi.mock('@/storage/service', () => ({ storageService: { subscribeLocalModelPromotions: vi.fn(() => () => {}), deleteImageGenerationOutput: mocks.remove, publishImageGeneration: mocks.publish, getCurrentType: () => mocks.storage, subscribeToChanges: mocks.subscribe, getFile: mocks.getFile } }));
 vi.mock('@/features/image-generation/session/query-worker/client', () => ({ createImageGenerationQueryClient: () => ({ query: mocks.query, async dispose() {} }) }));
 type Publication = Parameters<typeof storageService.publishImageGeneration>[0];
 type Listener = Parameters<typeof storageService.subscribeToChanges>[0]['listener'];

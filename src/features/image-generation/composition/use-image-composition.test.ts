@@ -4,10 +4,10 @@ import { flushPromises } from '@vue/test-utils';
 import { useImageComposition } from './use-image-composition';
 import { compositionDraftFixture } from './draft.test-support';
 import { toImageGenerationSessionId, toImageGenerationStoreId } from '@/01-models/ids';
-import type { ImageGenerationStoreAccess } from '@/00-storage/service/image-generation';
+import type { ImageGenerationStoreAccess } from '@/storage/service/image-generation';
 import type { ImageCompositionDraft } from '@/01-models/image-generation';
 const storage = vi.hoisted(() => ({ load: vi.fn(), save: vi.fn() }));
-vi.mock('@/00-storage/service/image-generation/composition', () => ({ loadImageGenerationComposition: storage.load, saveImageGenerationComposition: storage.save }));
+vi.mock('@/storage/service/image-generation/composition', () => ({ loadImageGenerationComposition: storage.load, saveImageGenerationComposition: storage.save }));
 
 function open({ bound }: { bound: boolean }) {
   const scope = effectScope(), store = shallowRef<ImageGenerationStoreAccess>(), sessionId = shallowRef<ReturnType<typeof toImageGenerationSessionId>>(), blocked = ref(false), count = ref(2);

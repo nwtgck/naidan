@@ -99,7 +99,7 @@ function expectLatestGroupUpdate({
   expect(latest).toEqual(expect.objectContaining(partial));
 }
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     getVolumeDirectoryHandle: mocks.getVolumeDirectoryHandle,
     resolveVolumeAccess: mocks.resolveVolumeAccess,

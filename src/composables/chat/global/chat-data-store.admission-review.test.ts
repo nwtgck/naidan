@@ -2,8 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Chat, ChatContent, ChatGroup, Settings } from '@/01-models/types';
 import { DEFAULT_SETTINGS } from '@/01-models/types';
 import { idToRaw, toChatGroupId, toChatId, toMessageId } from '@/01-models/ids';
-import { createChatContentWrite } from '@/00-storage/service/chat-content-binding';
-import { rememberSavedLocalModelReference, TEST_ONLY as localReferences, type LocalModelPromotion } from '@/00-storage/service/local-model-references';
+import { createChatContentWrite } from '@/storage/service/chat-content-binding';
+import { rememberSavedLocalModelReference, TEST_ONLY as localReferences, type LocalModelPromotion } from '@/storage/service/local-model-references';
 
 const state = vi.hoisted(() => ({
   loadChat: vi.fn(),
@@ -22,7 +22,7 @@ vi.mock('@/composables/useSettings', () => ({
     },
   }),
 }));
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: ({ listener }: { listener({ promotion }: { promotion: LocalModelPromotion }): void }) => {
       state.promotions.add(listener);

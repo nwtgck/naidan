@@ -6,7 +6,7 @@ import { resolveWorkflowAudioRequest, type WorkflowAudioRequest } from './audio-
 import type { WorkflowDefinition, WorkflowStep, WorkflowValue, WorkflowMessage } from '@/01-models/workflow';
 import type { WorkflowStepId, VolumeId } from '@/01-models/ids';
 import type { WorkflowOutputStore } from './output-store';
-import { parseWorkflowJson } from '@/00-storage/service/workflow-json';
+import { parseWorkflowJson } from '@/storage/service/workflow-json';
 import { validateWorkflowRange, workflowRangeItems } from './range';
 import { validateJsonAssignments, replaceJsonValue } from './json-composition';
 import { createWorkflowExecutionControl, resolveWorkflowExecutionLimits } from './execution-control';

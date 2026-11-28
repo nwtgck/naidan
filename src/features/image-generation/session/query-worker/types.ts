@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { idToRaw, toBinaryObjectId, toImageGenerationAssetId, toImageGenerationRunId, toImageGenerationOperationId, toImageGenerationSessionId, toImageGenerationStoreId, toImageGenerationTagId } from '@/01-models/ids';
 import type { ImageGenerationAssetPage, ImageGenerationAssetQuery, ImageGenerationReadResult, ImageGenerationRunSummary } from '@/01-models/image-generation';
-import type { ImageGenerationStoreAccess } from '@/00-storage/service/image-generation';
+import type { ImageGenerationStoreAccess } from '@/storage/service/image-generation';
 import { missingAsUndefined, resolveMissingAsUndefined } from '@/utils/zod/missingAsUndefined';
 
 // Worker transport, not a persisted DTO or a Chat tool protocol.

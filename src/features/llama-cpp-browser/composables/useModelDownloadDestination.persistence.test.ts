@@ -4,9 +4,9 @@ import { defineComponent, h } from 'vue';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { DEFAULT_BROWSER_IMAGE_GENERATION_SETTINGS, DEFAULT_SETTINGS, type Settings } from '@/01-models/types';
 import { idToRaw, toHostModelDirectoryId } from '@/01-models/ids';
-import { storageService } from '@/00-storage/service';
-import { LocalStorageProvider } from '@/00-storage/service/local-storage';
-import { hostModelHandles, type HostModelDirectoryHandle } from '@/00-storage/service/host-model-handles';
+import { storageService } from '@/storage/service';
+import { LocalStorageProvider } from '@/storage/service/local-storage';
+import { hostModelHandles, type HostModelDirectoryHandle } from '@/storage/service/host-model-handles';
 import { useSettings } from '@/composables/useSettings';
 import { useHostModelDirectories } from '@/composables/useHostModelDirectories';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
@@ -16,7 +16,7 @@ import { downloadDestinationControl } from '@/features/llama-cpp-browser/compone
 import { createDownloadQueue } from '@/features/llama-cpp-browser/hugging-face/download-queue';
 import { TEST_ONLY, useModelDownloadDestination } from './useModelDownloadDestination';
 
-vi.mock('@/00-storage/service/host-model-handles', async original => ({ ...await original<typeof import('@/00-storage/service/host-model-handles')>(), hostModelHandles: { get: vi.fn(), put: vi.fn(), delete: vi.fn() } }));
+vi.mock('@/storage/service/host-model-handles', async original => ({ ...await original<typeof import('@/storage/service/host-model-handles')>(), hostModelHandles: { get: vi.fn(), put: vi.fn(), delete: vi.fn() } }));
 vi.mock('@/features/naidan-peer-rpc/runtime/feature', () => ({ configureRpcFeature: vi.fn(async () => {}) }));
 vi.mock('@/utils/idle-task', () => ({ scheduleIdleTask: vi.fn(() => ({ cancel: vi.fn() })) }));
 vi.mock('@/composables/useGlobalEvents', () => ({ useGlobalEvents: () => ({ addErrorEvent: vi.fn(), addInfoEvent: vi.fn() }) }));

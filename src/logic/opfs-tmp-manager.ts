@@ -4,7 +4,7 @@ import { opfsFormat } from '@/00-format/01-layout/layout';
 import { generateId } from '@/01-models/id';
 import type { OPFSTmpDirectoryId, OPFSTmpOwnerScopeId } from '@/01-models/ids';
 import { OPFS_TMP_CLEANUP_LOCK_KEY } from '@/constants';
-import { StorageSynchronizer } from '@/00-storage/service/synchronizer';
+import { StorageSynchronizer } from '@/storage/service/synchronizer';
 
 type PendingOwnerCleanup = {
   ownerScopeIds: OPFSTmpOwnerScopeId[],

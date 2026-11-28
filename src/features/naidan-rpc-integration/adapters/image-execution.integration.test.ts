@@ -1,5 +1,5 @@
 // @vitest-environment node
-import type { NaidanRpcRegistryAccess } from '@/00-storage/service/naidan-rpc';
+import type { NaidanRpcRegistryAccess } from '@/storage/service/naidan-rpc';
 import { expect, it, vi } from 'vitest';
 import { preparePeerImageExecution } from './image-execution';
 import { NaidanPeerManager } from '@/features/naidan-rpc-integration/runtime/manager';

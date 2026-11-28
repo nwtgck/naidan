@@ -9,8 +9,8 @@ import { MockFileSystemDirectoryHandle, MockFileSystemFileHandle } from '@/featu
 import { TEST_ONLY as FILE_SYSTEM_HANDLE_TRANSPORT_TEST_ONLY } from '@/utils/worker-transport';
 import { createFileExplorerWorker } from './impl';
 import type { FileExplorerZipUploadPlacement } from './types';
-import { storageService } from '@/00-storage/service';
-import { createLazyVolumeTestHarness } from '@/00-storage/service/lazy-volumes.test-support';
+import { storageService } from '@/storage/service';
+import { createLazyVolumeTestHarness } from '@/storage/service/lazy-volumes.test-support';
 
 type MessageListener = (event: MessageEvent) => void;
 

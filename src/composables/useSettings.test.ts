@@ -13,7 +13,7 @@ import {
   type StringBoundaryModule,
 } from '@/strings/runtime';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
-import type { ChangeListener } from '@/00-storage/service/synchronizer';
+import type { ChangeListener } from '@/storage/service/synchronizer';
 
 installSecretEqualityTester();
 
@@ -84,7 +84,7 @@ const mocks = vi.hoisted(() => ({
   notify: vi.fn(),
 }));
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: mocks,
 }));
 

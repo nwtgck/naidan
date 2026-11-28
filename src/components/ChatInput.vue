@@ -27,7 +27,7 @@ import { useChatImageGeneration } from '@/composables/chat/useChatImageGeneratio
 import { useChatModels } from '@/composables/chat/useChatModels';
 import { useChatMounts } from '@/composables/chat/useChatMounts';
 import { useChatMetadata } from '@/composables/chat/useChatMetadata';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { startVolumeAccessExtensionScan } from '@/features/tools/wesh/volume-extension-cache';
 import { scheduleUnusedEmptyVolumeCleanup } from '@/features/tools/wesh/chat-workspace';
 import { checkFileSystemAccessSupport } from '@/utils/opfs-detection';

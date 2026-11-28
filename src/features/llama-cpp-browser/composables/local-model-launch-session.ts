@@ -1,4 +1,4 @@
-import { sameLocalModelBinding } from '@/00-storage/service/local-model-references';
+import { sameLocalModelBinding } from '@/storage/service/local-model-references';
 import { shallowReactive, shallowRef, watch } from 'vue';
 import type { ChatId } from '@/01-models/ids';
 import type { Chat, Endpoint } from '@/01-models/types';

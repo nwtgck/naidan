@@ -9,7 +9,7 @@ import AssistantWaitingIndicator from './AssistantWaitingIndicator.vue';
 import LlamaCppBrowserLoadingIndicator from '@/features/llama-cpp-browser/components/LlamaCppBrowserLoadingIndicator.vue';
 
 vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: ref({}) }) }));
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     getFile: vi.fn().mockResolvedValue(undefined),

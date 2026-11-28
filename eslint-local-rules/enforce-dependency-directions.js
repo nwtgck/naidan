@@ -102,7 +102,7 @@ function classifyPath({ rootDir, filePath }) {
   if (firstSegment === '01-models') {
     return '01-models';
   }
-  if (relativePath === '00-storage/service' || relativePath.startsWith('00-storage/service/')) {
+  if (relativePath === 'storage/service' || relativePath.startsWith('storage/service/')) {
     return 'storage-service';
   }
   if (relativePath === '00-format/mapper' || relativePath.startsWith('00-format/mapper/')) {

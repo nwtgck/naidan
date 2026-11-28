@@ -244,7 +244,7 @@ describe('enforce-dependency-directions rule', () => {
     'src/features/privacy-fetch/broker-entry.ts',
     'src/logic/execute-chat-tool-calls.ts',
     'src/composables/useSettings.ts',
-    'src/00-storage/service/index.ts',
+    'src/storage/service/index.ts',
     'src/01-models/tool.ts',
     'src/components/ConnectionTab.vue',
   ])('keeps CSP parser data out of execution and ordinary UI code: %s', async filePath => {
@@ -276,7 +276,7 @@ describe('enforce-dependency-directions rule', () => {
     { filePath: 'src/components/csp/CspMessageHint.vue', code: `import type * as Snapshot from '@/logic/csp-message-hints/types';` },
     { filePath: 'src/composables/useCspMessageHintsOnly.ts', code: `import { getOwner } from '@/logic/csp-message-hints/observation';` },
     { filePath: 'src/logic/csp-message-hints/index.ts', code: `import { loadLmProvider } from '@/features/lm/provider-factory';` },
-    { filePath: 'src/logic/csp-message-hints/observation.ts', code: `import { storageService } from '@/00-storage/service';` },
+    { filePath: 'src/logic/csp-message-hints/observation.ts', code: `import { storageService } from '@/storage/service';` },
     { filePath: 'src/components/ConnectionTab.vue', code: `import Content from './csp/CspMessageHintContent.vue';` },
     { filePath: 'src/components/ConnectionTab.vue', code: `import Content from './csp/CspMessageHintContent';` },
     { filePath: 'src/components/DeveloperTab.vue', code: `import Content from './csp/DeveloperCspDiagnosticsContent.vue';` },
@@ -337,7 +337,7 @@ describe('enforce-dependency-directions rule', () => {
 
   it('allows application code to depend on storage service', async () => {
     await expectAllowed({
-      code: `import { storageService } from '@/00-storage/service';`,
+      code: `import { storageService } from '@/storage/service';`,
       filePath: 'src/features/example/example.ts',
     });
   });
@@ -365,7 +365,7 @@ describe('enforce-dependency-directions rule', () => {
     '@/composables/useExample',
     '@/logic/example',
     '@/pages/example.vue',
-    '@/00-storage/service',
+    '@/storage/service',
     '@/00-format/mapper/mappers',
     '@/00-format/00-dto/dto',
     '@/strings',
@@ -386,14 +386,14 @@ describe('enforce-dependency-directions rule', () => {
   it('allows storage service dependencies on mapper and DTO', async () => {
     await expectAllowed({
       code: `import { map } from '@/00-format/mapper/mappers'; import type { Dto } from '@/00-format/00-dto/dto';`,
-      filePath: 'src/00-storage/service/example.ts',
+      filePath: 'src/storage/service/example.ts',
     });
   });
 
   it('rejects storage service dependencies on application code', async () => {
     await expectForbidden({
       code: `import { useExample } from '@/composables/useExample';`,
-      filePath: 'src/00-storage/service/example.ts',
+      filePath: 'src/storage/service/example.ts',
     });
   });
 
@@ -406,7 +406,7 @@ describe('enforce-dependency-directions rule', () => {
 
   it('rejects mapper dependencies on storage service', async () => {
     await expectForbidden({
-      code: `import { storageService } from '@/00-storage/service';`,
+      code: `import { storageService } from '@/storage/service';`,
       filePath: 'src/00-format/mapper/example.ts',
     });
   });

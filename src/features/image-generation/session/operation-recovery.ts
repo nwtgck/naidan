@@ -1,6 +1,6 @@
 import type { ImageGenerationOperationId, ImageGenerationSessionId } from '@/01-models/ids';
-import { loadImageGenerationRun, updateImageGenerationRunExecution, type ImageGenerationStoreAccess } from '@/00-storage/service/image-generation';
-import { loadImageGenerationOperation } from '@/00-storage/service/image-generation/operations';
+import { loadImageGenerationRun, updateImageGenerationRunExecution, type ImageGenerationStoreAccess } from '@/storage/service/image-generation';
+import { loadImageGenerationOperation } from '@/storage/service/image-generation/operations';
 import { withImageOperationExecution } from './operation-lock';
 import { imageOperationSaveLockName } from './operation-saves';
 

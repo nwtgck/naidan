@@ -1,6 +1,6 @@
 # Storage Operations
 
-This file applies to `src/00-storage/**`.
+This file applies to `src/storage/**`.
 
 Use the record primitives and migration definitions in `src/00-format` for persisted data.
 This directory owns provider implementations, browser I/O, locks, transactions,

@@ -1,4 +1,4 @@
-import type { NaidanRpcRegistryAccess } from '@/00-storage/service/naidan-rpc';
+import type { NaidanRpcRegistryAccess } from '@/storage/service/naidan-rpc';
 import { expect, it, vi } from 'vitest';
 import { NaidanPeerManager } from './manager';
 import type { RpcLink } from './manager';

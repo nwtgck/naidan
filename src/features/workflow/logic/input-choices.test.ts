@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { parseWorkflowDefinition, formatWorkflowDefinition } from '@/00-storage/service/workflow-json';
+import { parseWorkflowDefinition, formatWorkflowDefinition } from '@/storage/service/workflow-json';
 import { workflowChoicesSchema } from './input-choices';
 import { baseStep, runtimeFixture, reference, valueStep } from './workflow.test-support';
 import type { WorkflowDefinition } from '@/01-models/workflow';

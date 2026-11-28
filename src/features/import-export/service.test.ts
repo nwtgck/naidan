@@ -1,6 +1,6 @@
 import { installSecretEqualityTester } from '@/utils/secret.test-support';
 import { Secret } from '@/utils/secret';
-import { LocalStorageProvider } from '@/00-storage/service/local-storage';
+import { LocalStorageProvider } from '@/storage/service/local-storage';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ImportExportService, type IImportExportStorage } from './service';
 import JSZip from 'jszip';

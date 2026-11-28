@@ -26,7 +26,7 @@ Code under `src/01-models/**` must not depend on:
 
 ```text
 src/00-format/**
-src/00-storage/**
+src/storage/**
 src/features/**
 src/components/**
 src/composables/**

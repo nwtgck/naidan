@@ -1,4 +1,4 @@
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { modelGraphRequestRegistrations } from './request-registry';
 
 /** Read at request admission, not during token generation. Do not cache across

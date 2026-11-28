@@ -4,7 +4,7 @@ import { modelFileIsPending, modelFileMarker, publishModelFile, readModelFileRec
 import { readJournal } from '@/features/llama-cpp-browser/hugging-face/storage';
 import { z } from 'zod';
 import { validModelPath } from './model-path';
-import { hostModelHandles } from '@/00-storage/service/host-model-handles';
+import { hostModelHandles } from '@/storage/service/host-model-handles';
 import { toHostModelDirectoryId } from '@/01-models/ids';
 import { hostModelPermissionGranted } from '@/logic/host-model-directories';
 import { readStoredModelFile } from '@/logic/model-file-system';

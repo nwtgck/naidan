@@ -12,8 +12,8 @@ import type { NaidanPipingIdentity, NaidanPipingPeerVerifier } from '@/features/
 import type { NaidanRpcRegistration, NaidanRpcTransportSettings } from '@/01-models/naidan-rpc';
 import { idToRaw, toNaidanRpcRegistrationId, toNaidanRpcPeerPublicKey } from '@/01-models/ids';
 import type { NaidanRpcRegistrationId } from '@/01-models/ids';
-import type { NaidanRpcStorage, NaidanRpcRegistryAccess, NaidanRpcRegistrySnapshot } from '@/00-storage/service/naidan-rpc';
-import { validateRpcTransport, sameNaidanRpcRegistry } from '@/00-storage/service/naidan-rpc';
+import type { NaidanRpcStorage, NaidanRpcRegistryAccess, NaidanRpcRegistrySnapshot } from '@/storage/service/naidan-rpc';
+import { validateRpcTransport, sameNaidanRpcRegistry } from '@/storage/service/naidan-rpc';
 import { describePeerMethods, naidanPeerContract, peerAllowedMethodsSchema } from '@/features/naidan-rpc-integration/contract';
 import type { NaidanPeerClient, NaidanPeerControlledMethodName, PeerProvidedMethods } from '@/features/naidan-rpc-integration/contract';
 import { createNaidanPeerImplementation } from '@/features/naidan-rpc-integration/implementation';

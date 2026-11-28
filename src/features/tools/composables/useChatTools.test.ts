@@ -6,9 +6,9 @@ import type { ChatId } from '@/01-models/ids';
 import { toChatGroupId, toChatId, toVolumeId } from '@/01-models/ids';
 import { currentChatRef, liveChatRegistry, rootItems } from '@/composables/chat/global/chat-core-singletons';
 import { useSettings } from '@/composables/useSettings';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     subscribeToChanges: vi.fn().mockReturnValue(() => {}),

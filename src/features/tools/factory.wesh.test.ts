@@ -12,7 +12,7 @@ vi.mock('@/features/wesh/worker/client', () => ({
   createFileProtocolCompatibleWeshWorkerClient: mockCreateClient,
 }));
 
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     resolveVolumeAccess: mockResolveVolumeAccess,
   },

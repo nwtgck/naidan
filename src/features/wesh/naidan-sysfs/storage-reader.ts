@@ -3,7 +3,7 @@ import { chatContentToDto, chatGroupToDto, chatMetaToDto } from '@/00-format/map
 import { idToRaw, toBinaryObjectId, toChatGroupId, toChatId } from '@/01-models/ids';
 import type { ChatGroupId, ChatId } from '@/01-models/ids';
 import type { ChatGroup, SidebarItem } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { WeshMount } from '@/features/wesh/types';
 import type { WeshWorkerMount } from '@/features/wesh/worker/types';
 import { getEffectiveWeshMounts } from '@/features/wesh/mount-policy';

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import JSZip from 'jszip';
-import { OPFSStorageProvider } from '@/00-storage/service/opfs-storage';
-import { storageService } from '@/00-storage/service';
+import { OPFSStorageProvider } from '@/storage/service/opfs-storage';
+import { storageService } from '@/storage/service';
 import { toBinaryObjectId, toChatId, toMessageId } from '@/01-models/ids';
 import type { Chat } from '@/01-models/types';
 import { MockFileSystemDirectoryHandle } from '@/features/wesh/mocks/InMemoryFileSystem';

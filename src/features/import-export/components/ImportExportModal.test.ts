@@ -43,7 +43,7 @@ vi.mock('@/features/import-export/service', () => ({
   },
 }));
 
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {},
 }));
 

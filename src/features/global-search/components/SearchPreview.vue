@@ -2,7 +2,7 @@
 import { ref, shallowRef, watch, computed, onUnmounted } from 'vue';
 import type { ContentMatch, SearchResultItem } from '@/features/global-search/composables/useChatSearch';
 import { GitBranchIcon, Loader2Icon, MessageSquareIcon } from 'lucide-vue-next';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { getChatBranchIterator } from '@/logic/chat-tree';
 import type { MessageNode, ChatContent } from '@/01-models/types';
 import { useSettings } from '@/composables/useSettings';

@@ -1,7 +1,7 @@
 import { computed, shallowReactive, shallowRef, type Ref } from 'vue';
 import type { ChatGroupId, ChatId } from '@/01-models/ids';
 import { replaceAssistantModelReferences } from '@/01-models/chat-message';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { useSettings } from '@/composables/useSettings';
 import { getLiveChatById, loadData, rootItems, synchronizeModelBindingContent, updateChatScopedSettings } from '@/composables/chat/global/chat-core-singletons';
 import { withChatModelBindingFinalization } from '@/composables/chat/chat-scoped/chat-model-binding-operations';

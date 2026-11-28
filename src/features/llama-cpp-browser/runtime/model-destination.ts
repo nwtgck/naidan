@@ -1,4 +1,4 @@
-import { hostModelHandles, type HostModelDirectoryHandle } from '@/00-storage/service/host-model-handles';
+import { hostModelHandles, type HostModelDirectoryHandle } from '@/storage/service/host-model-handles';
 import { toHostModelDirectoryId } from '@/01-models/ids';
 import { hostModelDirectoryLock, hostModelPermissionGranted } from '@/logic/host-model-directories';
 import { modelDestinationSchema, type ModelDestination } from './model-destination-types';

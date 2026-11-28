@@ -20,7 +20,7 @@ vi.mock('@/composables/useSettings', async () => {
   const { ref } = await import('vue');
   return { useSettings: () => ({ settings: ref({ experimental: undefined }), updateExperimental: vi.fn() }) };
 });
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     createImageGenerationHistoryWriter: () => ({ ready: async () => {}, save: (...args: unknown[]) => mocks.save(...args) }),
     saveImageGeneration: (...args: unknown[]) => mocks.save(...args),

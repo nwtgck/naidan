@@ -3,7 +3,7 @@ import { imageStep, imageRequest } from './image-generation.test-support';
 import { workflowImageLiteralIssues, resolveWorkflowImageRequest, workflowImageParameterKeys } from './image-input';
 import { literal, reference, valueStep, runtimeFixture, baseStep, stepId } from './workflow.test-support';
 import { validateWorkflow, copyWorkflowSteps } from './definition';
-import { formatWorkflowDefinition, parseWorkflowDefinition, applyWorkflowStepJson } from '@/00-storage/service/workflow-json';
+import { formatWorkflowDefinition, parseWorkflowDefinition, applyWorkflowStepJson } from '@/storage/service/workflow-json';
 import { analyzeWorkflowTypes } from './value-types';
 import type { RuntimeValue } from './values';
 

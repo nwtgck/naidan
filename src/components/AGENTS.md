@@ -23,4 +23,4 @@ Naidan-specific non-Vue behavior → shared or Feature-owned logic
 Naidan-wide concepts → src/01-models
 ```
 
-Components may depend on `src/strings/**` and `src/00-storage/service/**`. They must not depend directly on Storage DTOs or mappers.
+Components may depend on `src/strings/**` and `src/storage/service/**`. They must not depend directly on Storage DTOs or mappers.

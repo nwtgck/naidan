@@ -29,7 +29,7 @@ const {
   };
 });
 
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     addMountToChat: mockAddMountToChat,
     removeMountFromChat: mockRemoveMountFromChat,

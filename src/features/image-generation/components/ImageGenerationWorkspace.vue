@@ -10,7 +10,7 @@ import { useElementSize } from '@vueuse/core';
 import { onBeforeRouteLeave } from 'vue-router';
 import { RefreshCwIcon, MessageSquareIcon, DownloadIcon, InfoIcon } from 'lucide-vue-next';
 import { useConfirm } from '@/composables/useConfirm';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { idToRaw, type ImageGenerationSessionId } from '@/01-models/ids';
 import { IMAGE_GENERATION_MAX_RUN_IMAGES } from '@/01-models/image-generation';
 import { ensureStrings, lazyStrings } from '@/strings';

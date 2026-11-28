@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { hostModelHandles, type HostModelDirectoryHandle } from '@/00-storage/service/host-model-handles';
+import { hostModelHandles, type HostModelDirectoryHandle } from '@/storage/service/host-model-handles';
 import { toHostModelDirectoryId } from '@/01-models/ids';
 import { findLocalSuggestedModel } from '@/features/llama-cpp-browser/hugging-face/suggestion-plan';
 import { generateInputSchema, modelSchema } from '@/features/llama-cpp-browser/types';
@@ -8,7 +8,7 @@ import { destinationKey, hostModelRoot, withDestinationLock } from './model-dest
 import { formatHostModelId } from './host-model-aliases';
 import { parsePublicHostModelReference } from './model-destination-types';
 
-vi.mock('@/00-storage/service/host-model-handles', () => ({ hostModelHandles: { get: vi.fn() } }));
+vi.mock('@/storage/service/host-model-handles', () => ({ hostModelHandles: { get: vi.fn() } }));
 
 beforeEach(() => {
   vi.mocked(hostModelHandles.get).mockReset();

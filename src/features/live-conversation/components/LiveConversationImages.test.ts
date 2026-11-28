@@ -1,13 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DOMWrapper, flushPromises, mount } from '@vue/test-utils';
 import { toBinaryObjectId } from '@/01-models/ids';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { downloadBlob } from '@/utils/stream-download';
 import type { LiveTurnImage } from '@/features/live-conversation/logic/controller';
 import LiveConversationImages from './LiveConversationImages.vue';
 
-vi.mock('@/00-storage/service', () => ({ storageService: { getFile: vi.fn() } }));
+vi.mock('@/storage/service', () => ({ storageService: { getFile: vi.fn() } }));
 vi.mock('@/utils/stream-download', () => ({ downloadBlob: vi.fn() }));
 
 beforeEach(async () => {

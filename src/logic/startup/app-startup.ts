@@ -13,7 +13,7 @@ import { hasModelEntryQuery, hasSelectedGlobalChatModel, resolveAppEntryKind, sh
 import { currentLocale, prepareLocale } from '@/strings';
 import { getActiveAppEntry } from '@/composables/useAppEntry';
 import { startRpcAutomaticConnections } from '@/features/naidan-rpc-integration/runtime/feature';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import {
   readFirstQueryValue,
   resolveInitialRoute,

@@ -9,7 +9,7 @@ const storageMocks = vi.hoisted(() => ({
   subscribeLocalModelPromotions: vi.fn().mockReturnValue(() => {}),
 }));
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: storageMocks,
 }));
 
