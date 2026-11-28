@@ -1,6 +1,5 @@
-import { rpcRegistrationFromDto, rpcRegistrationToDto } from '@/00-storage/mapper/naidan-rpc';
+import { normalizeNaidanRpcTransport, normalizeStoredRpcRegistration } from '@/00-format/mapper/naidan-rpc';
 import type { NaidanRpcRegistration, NaidanRpcIdentity, NaidanRpcTransportSettings } from '@/01-models/naidan-rpc';
-import { normalizeNaidanRpcTransport } from '@/01-models/naidan-rpc';
 import type { NaidanRpcRegistrationId } from '@/01-models/ids';
 import { storageService } from './index';
 import { readRpcIdentity, rememberRpcIdentity } from './naidan-rpc-identity';
@@ -17,7 +16,7 @@ export const naidanRpcStorage = {
   async remember({ access, registration, identity }: {
     access: NaidanRpcRegistryAccess, registration: NaidanRpcRegistration, identity: NaidanRpcIdentity,
   }): Promise<NaidanRpcRegistryAccess> {
-    const normalized = rpcRegistrationFromDto({ value: rpcRegistrationToDto({ registration }) });
+    const normalized = normalizeStoredRpcRegistration({ registration });
     if (normalized.revision !== 0 || normalized.localPublicKey !== identity.publicKey) {
       throw new Error('Invalid new RPC registration');
     }
@@ -48,7 +47,7 @@ export const naidanRpcStorage = {
   async update({ access, registration, expectedRevision }: {
     access: NaidanRpcRegistryAccess, registration: NaidanRpcRegistration, expectedRevision: number,
   }): Promise<number> {
-    const normalized = rpcRegistrationFromDto({ value: rpcRegistrationToDto({ registration }) });
+    const normalized = normalizeStoredRpcRegistration({ registration });
     if (normalized.revision !== expectedRevision + 1) {
       throw new Error('Invalid RPC registration revision');
     }

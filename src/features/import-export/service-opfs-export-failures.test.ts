@@ -39,7 +39,7 @@ async function createFixture() {
   vi.stubGlobal('navigator', { storage: { getDirectory: async () => root } });
   await storageService.init({ type: 'opfs' });
   expect(storageService.getCurrentType()).toBe('opfs');
-  const provider = new OPFSStorageProvider();
+  const provider = await OPFSStorageProvider.create();
   await provider.init();
   const chat: Chat = {
     id: toChatId({ raw: 'saved-chat' }),

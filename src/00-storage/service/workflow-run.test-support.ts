@@ -5,13 +5,13 @@ import { acquireWorkflowRunLease } from './workflow-run-ownership';
 import type { createWorkflowTestLocks } from './workflow-locks.test-support';
 
 /** Each caller models a different store/tab, sharing filesystem and lock queue. */
-export function createWorkflowRunTestStore({ directory, locks, wait }: {
+export async function createWorkflowRunTestStore({ directory, locks, wait }: {
   directory: FileSystemDirectoryHandle,
   locks: ReturnType<typeof createWorkflowTestLocks>['locks'],
   wait: Promise<void> | undefined,
 }) {
   const ids = new Set<WorkflowRunId>();
-  const store = runStoreTest.createStore({
+  const store = await runStoreTest.createStore({
     access: {
       acquireRun: ({ id }) => acquireWorkflowRunLease({ locks, id }),
       directory: async () => directory,

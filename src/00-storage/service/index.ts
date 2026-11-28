@@ -1,10 +1,10 @@
+import { writeStoredBootstrapStorageType } from './bootstrap-storage-type';
 import type { ModelGraphRegistration } from '@/01-models/model-graph-registry';
 import { readModelGraphRegistry, writeModelGraphRegistry, sameModelGraphRegistry, type ModelGraphRegistryAccess, type ModelGraphRegistrySnapshot } from './model-graph-registry';
 export { areModelBindingSnapshotsEqual } from './model-binding';
 import { cloneOptionalEndpoint } from '@/01-models/endpoint';
-import { imageGenerationDraftToDto, imageGenerationDraftToDomain } from '@/00-storage/mapper/image-generation';
-import { ExperimentalImageGenerationDtoSchema, ExperimentalImageGenerationDraftDtoSchema } from '@/00-storage/00-dto/experimental-image-generation.dto';
-import { imageGenerationToDomain, imageGenerationToDto } from '@/00-storage/mapper/image-generation-history';
+import { captureImageGenerationDraft } from '@/00-format/mapper/image-generation';
+import { captureImageGenerationRecord } from '@/00-format/mapper/image-generation-history';
 import type { ImageGenerationOperationId, ImageGenerationSessionId } from '@/01-models/ids';
 import type { ImageGenerationResultExportSnapshot } from './image-generation-results-export';
 import type { ImageGenerationExportSnapshot } from './image-generation-export';
@@ -29,14 +29,13 @@ import type { Chat, Settings, ChatGroup, SidebarItem, ChatSummary, ChatMeta, Cha
 import { ensureStrings } from '@/strings';
 import type { IStorageProvider } from './interface';
 import { LocalStorageProvider } from './local-storage';
-import { OPFSStorageProvider } from './opfs-storage';
 import { MemoryStorageProvider } from './memory-storage';
 import { checkOPFSSupport } from '@/utils/opfs-detection';
 // eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Replace the application event dependency with a storage service event API.
 import { useGlobalEvents } from '@/composables/useGlobalEvents';
-import { STORAGE_BOOTSTRAP_KEY, SYNC_LOCK_KEY, LOCK_METADATA, LOCK_CHAT_CONTENT_PREFIX } from '@/constants';
-import { chatToDto, hierarchyToDomain, hierarchyToDto } from '@/00-storage/mapper/mappers';
-import type { MigrationChunkDto } from '@/00-storage/00-dto/dto';
+import { SYNC_LOCK_KEY, LOCK_METADATA, LOCK_CHAT_CONTENT_PREFIX } from '@/constants';
+import { chatToDto } from '@/00-format/mapper/mappers';
+import type { MigrationChunkDto } from '@/00-format/00-dto/dto';
 import type { BinaryObjectId, ChatGroupId, ChatId, VolumeId } from '@/01-models/ids';
 import { StorageSynchronizer, type ChangeListener, type StorageChangeEvent } from './synchronizer';
 import { idToRaw, toChatId, toBinaryObjectId } from '@/01-models/ids';
@@ -49,6 +48,20 @@ import type { LazyVolumeState, ManagedVolumeReference, VolumeAccess } from '@/01
 import type { LazyVolumeManager, ManagedVolumeConnection } from './lazy-volumes';
 import { readLazyVolumeState, subscribeLazyVolumeState } from './lazy-volume-state';
 
+async function createStorageProvider({ type }: { type: 'local' | 'opfs' | 'memory' }): Promise<IStorageProvider> {
+  switch (type) {
+  case 'opfs': {
+    const { OPFSStorageProvider } = await import('./opfs-storage');
+    return OPFSStorageProvider.create();
+  }
+  case 'local': return new LocalStorageProvider();
+  case 'memory': return new MemoryStorageProvider();
+  default: {
+    const exhaustive: never = type;
+    throw new Error(`Unhandled storage type: ${exhaustive}`);
+  }
+  }
+}
 
 // Match Wesh VFS lexical mount normalization without introducing a storage -> feature dependency.
 function normalizeMountPathForComparison({ mountPath }: { mountPath: string }): string {
@@ -405,30 +418,11 @@ export class StorageService {
             this.emitRpcRegistryChange();
           }
           const isOPFSSupported = await checkOPFSSupport();
-          let targetType: 'local' | 'opfs' | 'memory' = type;
-
-          if (targetType === 'opfs' && !isOPFSSupported) {
-            targetType = 'local';
-          }
-
+          const targetType = type === 'opfs' && !isOPFSSupported ? 'local' : type;
+          const provider = await createStorageProvider({ type: targetType });
           this.currentType = targetType;
-
-          switch (this.currentType) {
-          case 'opfs':
-            this.provider = new OPFSStorageProvider();
-            break;
-          case 'local':
-            this.provider = new LocalStorageProvider();
-            break;
-          case 'memory':
-            this.provider = new MemoryStorageProvider();
-            break;
-          default: {
-            const _exhaustiveCheck: never = this.currentType;
-            throw new Error(`Unhandled currentType: ${_exhaustiveCheck}`);
-          }
-          }
-          await this.provider.init();
+          this.provider = provider;
+          await provider.init();
         },
         lockKey: SYNC_LOCK_KEY,
         ...this.getLockOptions({ source: 'init' }),
@@ -492,8 +486,7 @@ export class StorageService {
   // --- Hierarchy Management (Atomic) ---
 
   async loadHierarchy(): Promise<Hierarchy> {
-    const dto = await this.getProvider().loadHierarchy();
-    return dto ? hierarchyToDomain({ dto }) : { items: [] };
+    return await this.getProvider().loadHierarchy() ?? { items: [] };
   }
 
   /**
@@ -517,7 +510,7 @@ export class StorageService {
           assertCurrent();
           const stored = await provider.loadHierarchy();
           assertCurrent();
-          const current = stored === null ? { items: [] } : hierarchyToDomain({ dto: stored });
+          const current = stored ?? { items: [] };
           const before = structuredClone(current);
           const updated = await updater({ current: current });
           assertCurrent();
@@ -527,7 +520,7 @@ export class StorageService {
               assertCurrent();
               await detachRemovedModelLaunchOwners({ provider, after: updated });
               assertCurrent();
-              await provider.saveHierarchy({ hierarchy: hierarchyToDto({ domain: updated }) });
+              await provider.saveHierarchy({ hierarchy: updated });
             },
           });
           const locationFor = ({ hierarchy, chatId }: { hierarchy: Hierarchy, chatId: ChatId }): string | undefined => {
@@ -1401,7 +1394,7 @@ export class StorageService {
     }): Promise<void> => {
         // Capture the provider before awaiting. A storage switch must not split
         // one generation's bytes between OPFS and another storage provider.
-        const snapshot = imageGenerationToDomain({ dto: ExperimentalImageGenerationDtoSchema.parse(imageGenerationToDto({ record })) });
+        const snapshot = captureImageGenerationRecord({ record });
         const images = files.map(file => ({ ...file }));
         const { saveImageGenerationRecord } = await historyModule;
         const expectedDirectory = await target;
@@ -1475,14 +1468,13 @@ export class StorageService {
       throw new Error('Image Generation requires the original OPFS storage provider.');
     }
     const provider = this.getProvider();
-    const accepted = (() => {
+    const accepted = ((): typeof publication => {
       switch (publication.type) {
       case 'run': case 'asset': return structuredClone(publication);
       case 'draft': return {
-        ...publication,
-        draft: imageGenerationDraftToDomain({
-          dto: ExperimentalImageGenerationDraftDtoSchema.parse(imageGenerationDraftToDto({ draft: publication.draft })),
-        }),
+        type: 'draft',
+        draft: captureImageGenerationDraft({ draft: publication.draft }),
+        expectedRevision: publication.expectedRevision,
       };
       default: {
         const exhaustive: never = publication;
@@ -1979,25 +1971,12 @@ export class StorageService {
           }
 
           const oldProvider = activeProvider;
-          const rpcRegistry = await oldProvider.loadNaidanRpcRegistry();
-          const modelGraphRegistry = await oldProvider.loadModelGraphRegistry();
+          const rpcRegistry = await oldProvider.readNaidanRpcRegistryForTransfer();
+          const modelGraphRegistry = await oldProvider.readModelGraphRegistryForTransfer();
           const snapshot = await oldProvider.dump();
 
           const isOPFSSupported = await checkOPFSSupport();
-          const newProvider = (() => {
-            switch (type) {
-            case 'opfs':
-              return isOPFSSupported ? new OPFSStorageProvider() : new LocalStorageProvider();
-            case 'memory':
-              return new MemoryStorageProvider();
-            case 'local':
-              return new LocalStorageProvider();
-            default: {
-              const _ex: never = type;
-              throw new Error(`Unhandled storage type: ${_ex}`);
-            }
-            }
-          })();
+          const newProvider = await createStorageProvider({ type: type === 'opfs' && !isOPFSSupported ? 'local' : type });
 
           await newProvider.init();
 
@@ -2069,13 +2048,11 @@ export class StorageService {
           });
           // Transfer local trust only during an explicit provider switch. It is
           // absent from general JSON backups, which cannot carry CryptoKey.
-          await newProvider.saveNaidanRpcRegistry({ registry: rpcRegistry });
-          await newProvider.saveModelGraphRegistry({ registry: modelGraphRegistry });
+          await newProvider.writeNaidanRpcRegistryForTransfer({ registry: rpcRegistry });
+          await newProvider.writeModelGraphRegistryForTransfer({ registry: modelGraphRegistry });
           const actualType = type === 'opfs' && !isOPFSSupported ? 'local' : type;
 
-          if (typeof localStorage !== 'undefined') {
-            localStorage.setItem(STORAGE_BOOTSTRAP_KEY, actualType);
-          }
+          writeStoredBootstrapStorageType({ type: actualType });
           this.provider = newProvider;
           this.currentType = actualType;
           this.providerGeneration++;

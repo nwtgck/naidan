@@ -2,13 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocalStorageProvider } from './local-storage';
 import { MemoryStorageProvider } from './memory-storage';
 import { OPFSStorageProvider } from './opfs-storage';
-import { STORAGE_KEY_PREFIX } from '@/constants';
 import { toChatGroupId } from '@/01-models/ids';
-import * as mappers from '@/00-storage/mapper/mappers';
+import * as mappers from '@/00-format/mapper/mappers';
 
 const rawId = 'group-read-integrity';
 const id = toChatGroupId({ raw: rawId });
-const key = `${STORAGE_KEY_PREFIX}lsp:chat_group:${rawId}`;
+const key = `naidan:lsp:chat_group:${rawId}`;
 const chatGroup = { id, name: 'Saved chat group', items: [], updatedAt: 1, isCollapsed: false };
 const valid = JSON.stringify({ id: rawId, name: chatGroup.name, updatedAt: 1, isCollapsed: false });
 
@@ -76,7 +75,7 @@ for (const backend of ['local', 'opfs'] as const) {
       };
       case 'opfs': {
         const fs = installOpfs();
-        const provider = new OPFSStorageProvider();
+        const provider = await OPFSStorageProvider.create();
         await provider.init();
         return {
           provider,
@@ -126,7 +125,7 @@ it('keeps missing and failed in-memory group reads distinct', async () => {
   await expect(provider.loadChatGroup({ id })).resolves.toBeNull();
   await provider.saveChatGroup({ chatGroup });
   const error = new Error('Stored group could not be decoded');
-  vi.spyOn(mappers, 'chatGroupToDomain').mockImplementationOnce(() => {
+  vi.spyOn(mappers, 'chatGroupConfigurationToDomain').mockImplementationOnce(() => {
     throw error;
   });
   await expect(provider.loadChatGroup({ id })).rejects.toBe(error);
@@ -137,7 +136,7 @@ it.each(['NotAllowedError', 'NotReadableError', 'TypeMismatchError'])('propagate
   const fs = installOpfs();
   const error = new DOMException('Unreadable group', name);
   fs.groups.getFileHandle.mockRejectedValue(error);
-  const provider = new OPFSStorageProvider();
+  const provider = await OPFSStorageProvider.create();
   await provider.init();
   await expect(provider.loadChatGroup({ id })).rejects.toBe(error);
 });
@@ -148,7 +147,7 @@ it('does not turn a failed acquired group file read into a missing lookup', asyn
   fs.groups.files.set(file.name, file);
   const error = new DOMException('Disappeared after lookup', 'NotFoundError');
   file.getFile.mockRejectedValue(error);
-  const provider = new OPFSStorageProvider();
+  const provider = await OPFSStorageProvider.create();
   await provider.init();
   await expect(provider.loadChatGroup({ id })).rejects.toBe(error);
 });
@@ -157,7 +156,7 @@ it('does not turn a failed storage root lookup into a missing group', async () =
   const fs = installOpfs();
   const error = new DOMException('Storage unavailable', 'NotFoundError');
   fs.getDirectory.mockRejectedValue(error);
-  await expect(new OPFSStorageProvider().loadChatGroup({ id })).rejects.toBe(error);
+  await expect((await OPFSStorageProvider.create()).loadChatGroup({ id })).rejects.toBe(error);
 });
 
 it('propagates LocalStorage group read failures without writing', async () => {

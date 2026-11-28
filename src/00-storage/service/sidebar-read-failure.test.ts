@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocalStorageProvider } from './local-storage';
 import { OPFSStorageProvider } from './opfs-storage';
-import { STORAGE_KEY_PREFIX } from '@/constants';
 
 type RecordKind = 'hierarchy' | 'chat-meta' | 'chat-group';
 const rawChatId = 'sidebar-saved-chat';
@@ -58,9 +57,9 @@ function installOpfs() {
 
 function localRecordKey({ record }: { record: RecordKind }) {
   switch (record) {
-  case 'hierarchy': return `${STORAGE_KEY_PREFIX}lsp:hierarchy`;
-  case 'chat-meta': return `${STORAGE_KEY_PREFIX}lsp:chat_meta:${rawChatId}`;
-  case 'chat-group': return `${STORAGE_KEY_PREFIX}lsp:chat_group:${rawChatGroupId}`;
+  case 'hierarchy': return `naidan:lsp:hierarchy`;
+  case 'chat-meta': return `naidan:lsp:chat_meta:${rawChatId}`;
+  case 'chat-group': return `naidan:lsp:chat_group:${rawChatGroupId}`;
   default: {
     const exhaustive: never = record;
     throw new Error(String(exhaustive));
@@ -68,7 +67,7 @@ function localRecordKey({ record }: { record: RecordKind }) {
   }
 }
 
-function setup({ backend }: { backend: 'local' | 'opfs' }) {
+async function setup({ backend }: { backend: 'local' | 'opfs' }) {
   switch (backend) {
   case 'local': return {
     provider: new LocalStorageProvider(),
@@ -91,7 +90,7 @@ function setup({ backend }: { backend: 'local' | 'opfs' }) {
       }
     }
     return {
-      provider: new OPFSStorageProvider(),
+      provider: await OPFSStorageProvider.create(),
       write: ({ record, text }: { record: RecordKind, text: string }) => {
         const { directory, name } = locate({ record });
         directory.files.set(name, createFile({ name, text }));
@@ -120,7 +119,7 @@ afterEach(() => {
 for (const backend of ['local', 'opfs'] as const) {
   describe(`${backend} sidebar read integrity`, () => {
     it('treats a missing hierarchy as empty and reads saved chat and empty chat group records', async () => {
-      const { provider, write } = setup({ backend });
+      const { provider, write } = await setup({ backend });
       await expect(provider.getSidebarStructure()).resolves.toEqual([]);
       write({ record: 'hierarchy', text: savedHierarchy });
       write({ record: 'chat-meta', text: savedChatMeta });
@@ -133,7 +132,7 @@ for (const backend of ['local', 'opfs'] as const) {
 
     for (const record of ['hierarchy', 'chat-meta', 'chat-group'] as const) {
       it.each(['', '{', 'null', '{}'])(`rejects malformed ${record} %j without changing saved records`, async text => {
-        const { provider, write, read } = setup({ backend });
+        const { provider, write, read } = await setup({ backend });
         write({ record: 'hierarchy', text: savedHierarchy });
         write({ record: 'chat-meta', text: savedChatMeta });
         write({ record: 'chat-group', text: savedChatGroup });
@@ -150,7 +149,7 @@ it.each(['NotAllowedError', 'NotReadableError', 'TypeMismatchError'])('propagate
   const fs = installOpfs();
   const error = new DOMException('Hierarchy unavailable', name);
   fs.storage.getFileHandle.mockRejectedValue(error);
-  await expect(new OPFSStorageProvider().getSidebarStructure()).rejects.toBe(error);
+  await expect((await OPFSStorageProvider.create()).getSidebarStructure()).rejects.toBe(error);
 });
 
 it('does not treat a failed acquired hierarchy file read as a missing lookup', async () => {
@@ -159,7 +158,7 @@ it('does not treat a failed acquired hierarchy file read as a missing lookup', a
   fs.storage.files.set(file.name, file);
   const error = new DOMException('Disappeared after lookup', 'NotFoundError');
   file.getFile.mockRejectedValue(error);
-  await expect(new OPFSStorageProvider().getSidebarStructure()).rejects.toBe(error);
+  await expect((await OPFSStorageProvider.create()).getSidebarStructure()).rejects.toBe(error);
   file.getFile.mockRestore();
   expect(await (await file.getFile()).text()).toBe(savedHierarchy);
 });
@@ -172,7 +171,7 @@ for (const collection of ['metas', 'chatGroups'] as const) {
       yield createFile({ name: 'saved.json', text: collection === 'metas' ? savedChatMeta : savedChatGroup });
       throw error;
     });
-    await expect(new OPFSStorageProvider().getSidebarStructure()).rejects.toBe(error);
+    await expect((await OPFSStorageProvider.create()).getSidebarStructure()).rejects.toBe(error);
   });
 
   it(`propagates OPFS ${collection} file read failures instead of silently omitting saved records`, async () => {
@@ -181,7 +180,7 @@ for (const collection of ['metas', 'chatGroups'] as const) {
     fs[collection].files.set(file.name, file);
     const error = new DOMException('File unreadable', 'NotReadableError');
     file.getFile.mockRejectedValue(error);
-    await expect(new OPFSStorageProvider().getSidebarStructure()).rejects.toBe(error);
+    await expect((await OPFSStorageProvider.create()).getSidebarStructure()).rejects.toBe(error);
   });
 }
 
@@ -189,7 +188,7 @@ it('does not treat a failed OPFS storage root lookup as empty history', async ()
   const fs = installOpfs();
   const error = new DOMException('Storage unavailable', 'NotFoundError');
   fs.getDirectory.mockRejectedValue(error);
-  await expect(new OPFSStorageProvider().getSidebarStructure()).rejects.toBe(error);
+  await expect((await OPFSStorageProvider.create()).getSidebarStructure()).rejects.toBe(error);
 });
 
 it('propagates LocalStorage read failures without writing', async () => {

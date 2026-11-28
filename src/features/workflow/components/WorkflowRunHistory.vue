@@ -98,7 +98,7 @@ async function load(): Promise<void> {
     if (id === undefined) {
       await workspace.refreshRuns();
     } else {
-      const store = createWorkflowRunStore({ storageType: storageService.getCurrentType() });
+      const store = await createWorkflowRunStore({ storageType: storageService.getCurrentType() });
       const loaded = await store.load({ id });
       if (request !== token) {
         return;
@@ -164,7 +164,11 @@ async function removeRecord(): Promise<void> {
     if (!await showConfirm({ message: await ensureStrings.workflow__delete_run_history(), confirmButtonVariant: 'danger' }) || token !== request) {
       return;
     }
-    await createWorkflowRunStore({ storageType: storageService.getCurrentType() }).remove({ previous: selected });
+    const store = await createWorkflowRunStore({ storageType: storageService.getCurrentType() });
+    if (token !== request) {
+      return;
+    }
+    await store.remove({ previous: selected });
     await workspace.refreshRuns();
     if (token === request) {
       await router.push('/workflows/runs');
@@ -189,7 +193,11 @@ async function markInterrupted(): Promise<void> {
     if (token !== request || !await showConfirm({ message, confirmButtonVariant: 'danger' }) || token !== request) {
       return;
     }
-    const updated = await createWorkflowRunStore({ storageType: storageService.getCurrentType() }).interrupt({ previous: selected });
+    const store = await createWorkflowRunStore({ storageType: storageService.getCurrentType() });
+    if (token !== request) {
+      return;
+    }
+    const updated = await store.interrupt({ previous: selected });
     if (token === request) {
       snapshot.value = updated;
       activity.value = 'finished';

@@ -1,9 +1,11 @@
 import { clonePlainData } from '@/utils/clone-plain-data';
-import { chatContentToDomain, chatContentToDto } from '@/00-storage/mapper/mappers';
+import { capturePersistedChatContent, chatContentFingerprint } from '@/00-format/core-records';
 import type { ChatContent, Endpoint } from '@/01-models/types';
 import type { ChatId } from '@/01-models/ids';
 import { iterateAttachmentParts } from './message-attachments';
 import { cloneLmParameters } from '@/utils/lm-parameters';
+
+export { chatContentFingerprint } from '@/00-format/core-records';
 
 export type ChatContentModelBinding = {
   groupId: string | undefined,
@@ -25,13 +27,9 @@ type WriteState = {
 };
 const writes = new WeakMap<ChatContentWrite, WriteState>();
 
-export function chatContentFingerprint({ content }: { content: ChatContent }): string {
-  return JSON.stringify(chatContentToDto({ domain: { root: content.root, currentLeafId: content.currentLeafId } }));
-}
-
 /** Normalize persisted fields, retaining immutable in-memory attachment bodies. */
 export function snapshotChatContent({ content }: { content: ChatContent }): ChatContent {
-  const snapshot = chatContentToDomain({ dto: chatContentToDto({ domain: { root: content.root, currentLeafId: content.currentLeafId } }) });
+  const snapshot = capturePersistedChatContent({ content });
   // The mapper normalizes parameter fields but may retain stop-array identity.
   // Detach mutable parameters before any asynchronous persistence can yield.
   const pending = [...snapshot.root.items];

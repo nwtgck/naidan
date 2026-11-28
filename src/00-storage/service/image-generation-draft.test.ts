@@ -1,8 +1,8 @@
 import * as dtozod from '@/utils/dtozod';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { idToRaw, toImageGenerationSessionId, toHostModelDirectoryId } from '@/01-models/ids';
-import { imageGenerationDraftToDto, imageGenerationDraftToDomain } from '@/00-storage/mapper/image-generation';
-import { ExperimentalImageGenerationDraftDtoSchema, ExperimentalImageGenerationRunDtoSchema } from '@/00-storage/00-dto/experimental-image-generation.dto';
+import { idToRaw, toImageGenerationSessionId, toHostModelDirectoryId, toImageGenerationStoreId } from '@/01-models/ids';
+import { imageGenerationDraftToDto, imageGenerationDraftToDomain } from '@/00-format/mapper/image-generation';
+import { ExperimentalImageGenerationDraftDtoSchema, ExperimentalImageGenerationRunDtoSchema } from '@/00-format/00-dto/experimental-image-generation.dto';
 import * as service from './image-generation';
 import { createImageGenerationStorageHarness, generationDraftFixture, generationSessionFixture } from './image-generation/index.test-support';
 let fs: ReturnType<typeof createImageGenerationStorageHarness>;
@@ -25,6 +25,18 @@ async function setup() {
 }
 
 describe('session draft checkpoints', () => {
+  it('captures the draft and its store before awaiting the format', async () => {
+    const h = await setup();
+    const store = { ...h.store };
+    h.draft.request.parameters.prompt = 'before saving';
+    const saving = service.saveImageGenerationDraft({ store, draft: h.draft, expectedRevision: undefined, writeInputs: async () => {} });
+    h.draft.request.parameters.prompt = 'later edit';
+    store.storeId = toImageGenerationStoreId({ raw: 'another-store' });
+    await saving;
+    const loaded = await service.loadImageGenerationDraft({ store: h.store, sessionId: h.session.id });
+    expect(loaded?.request.parameters.prompt).toBe('before saving');
+  });
+
   it('round-trips a blank or incomplete form without treating it as a valid generation', async () => {
     const h = await setup();
     const writeInputs = vi.fn(async () => {});

@@ -1,6 +1,7 @@
 import { generateId } from '@/01-models/id';
 import type { ModelGraphRegistrationId } from '@/01-models/ids';
-import { modelGraphSourceDigest, type ModelGraphRegistration } from '@/01-models/model-graph-registry';
+import { modelGraphSourceDigest } from '@/00-format/model-graph-registry';
+import type { ModelGraphRegistration } from '@/01-models/model-graph-registry';
 import { parseModelGraphDefinitions } from './definition';
 import type { ModelGraphRequestRegistration } from './request-registry';
 

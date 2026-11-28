@@ -224,6 +224,8 @@ export default defineConfig(({ mode, command }) => {
     ...transformersJsFixes,
     worker: {
       ...transformersJsFixes.worker,
+      // Keep lazily imported modules out of hosted Worker entry chunks.
+      ...(isHosted ? { format: 'es' as const } : {}),
       plugins: () => {
         const llamaWorker = createLlamaCppBrowserBuild({ rootDir: import.meta.dirname, mode: llamaCppBuildMode });
         return [
@@ -317,7 +319,8 @@ export default defineConfig(({ mode, command }) => {
           // policy assumptions change; output-level guards remain enabled below.
           mode: 'external',
           evidence: 'Reviewed the configured standalone Worker source graph for Worker-reachable UI-only globals '
-            + 'and source-candidate Raw Worker constructors. build/llama-cpp-browser-standalone.test.ts additionally '
+            + 'and source-candidate Raw Worker constructors. Ran both source guards on dependencies reachable from the OPFS layout, '
+            + 'including the dynamically imported storage formats. build/llama-cpp-browser-standalone.test.ts additionally '
             + 'builds the real llama inference/download Workers with the inline source audit and verifies their lazy native graph '
             + 'in all eight release ZIP variants; renew when the Worker/source graph or these assumptions change.',
         },

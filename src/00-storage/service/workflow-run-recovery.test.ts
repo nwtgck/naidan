@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { idToRaw, toWorkflowStepId } from '@/01-models/ids';
 import type { WorkflowRunEntry } from '@/01-models/workflow';
-import { workflowRunToDto } from '@/00-storage/mapper/workflow';
+import { workflowRunToDto } from '@/00-format/mapper/workflow';
 import { createWorkflowTestFileSystem } from './workflow-files.test-support';
 import { createWorkflowTestLocks } from './workflow-locks.test-support';
 import { createWorkflowRunTestStore } from './workflow-run.test-support';
@@ -27,8 +27,8 @@ describe('Workflow history ownership and recovery', () => {
   it('protects an active run from another store without blocking unrelated storage locks', async () => {
     using files = createWorkflowTestFileSystem();
     const { locks, held } = createWorkflowTestLocks();
-    await using owner = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
-    await using other = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using owner = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using other = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
     const original = await owner.create({ workflowId: undefined, definition });
     expect(await other.activity({ previous: original })).toBe('active');
     await expect(other.interrupt({ previous: original })).rejects.toThrow('active');
@@ -43,7 +43,7 @@ describe('Workflow history ownership and recovery', () => {
   it('does not infer abandonment from stale timestamps or a suspended clock', async () => {
     using files = createWorkflowTestFileSystem();
     const { locks } = createWorkflowTestLocks();
-    await using owner = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using owner = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
     const original = await owner.create({ workflowId: undefined, definition });
     vi.spyOn(Date, 'now').mockReturnValue(original.record.startedAt + 365 * 24 * 60 * 60 * 1000);
     expect(await owner.activity({ previous: original })).toBe('active');
@@ -54,8 +54,8 @@ describe('Workflow history ownership and recovery', () => {
   it('records an abandoned checkpoint explicitly without replay or modifying its definition', async () => {
     using files = createWorkflowTestFileSystem();
     const { locks, held } = createWorkflowTestLocks();
-    await using owner = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
-    await using other = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using owner = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using other = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
     const original = await owner.create({ workflowId: undefined, definition });
     const progress = await owner.checkpoint({ previous: original, entries: [entry({ preview: 'saved output' })] });
     await owner.release({ id: original.record.id });
@@ -77,7 +77,7 @@ describe('Workflow history ownership and recovery', () => {
   it('keeps legacy running records unverifiable even when no lock exists', async () => {
     using files = createWorkflowTestFileSystem();
     const { locks } = createWorkflowTestLocks();
-    await using store = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using store = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
     const original = await store.create({ workflowId: undefined, definition });
     await store.release({ id: original.record.id });
     const { ownership, checkpointAt, ...legacy } = workflowRunToDto({ domain: original.record });
@@ -96,7 +96,7 @@ describe('Workflow history ownership and recovery', () => {
   it('still reads completed legacy records without an ownership marker', async () => {
     using files = createWorkflowTestFileSystem();
     const { locks } = createWorkflowTestLocks();
-    await using store = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using store = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
     const original = await store.create({ workflowId: undefined, definition });
     const terminal = await finish({ store, previous: original });
     const { ownership, checkpointAt, ...legacy } = workflowRunToDto({ domain: terminal.record });
@@ -113,7 +113,7 @@ describe('Workflow history ownership and recovery', () => {
   it('does not interpret a failed lock request as proof of abandonment', async () => {
     using files = createWorkflowTestFileSystem();
     const { locks } = createWorkflowTestLocks();
-    await using store = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using store = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
     const original = await store.create({ workflowId: undefined, definition });
     await store.release({ id: original.record.id });
     vi.spyOn(locks, 'request').mockRejectedValueOnce(new Error('lock service unavailable'));
@@ -125,7 +125,7 @@ describe('Workflow history ownership and recovery', () => {
   it('releases the ownership lock when the initial snapshot cannot be persisted', async () => {
     using files = createWorkflowTestFileSystem();
     const { locks, held } = createWorkflowTestLocks();
-    await using store = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using store = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
     files.failClose({ error: new Error('quota exceeded') });
     await expect(store.create({ workflowId: undefined, definition })).rejects.toThrow('quota exceeded');
     expect(held.size).toBe(0);
@@ -135,7 +135,7 @@ describe('Workflow history ownership and recovery', () => {
   it('freezes checkpoint content before waiting and never moves its timestamp backwards', async () => {
     using files = createWorkflowTestFileSystem();
     const { locks } = createWorkflowTestLocks();
-    await using store = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using store = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
     const original = await store.create({ workflowId: undefined, definition });
     const entries = [entry({ preview: 'captured' })];
     vi.spyOn(Date, 'now').mockReturnValue(original.record.startedAt - 1000);
@@ -153,7 +153,7 @@ describe('Workflow history ownership and recovery', () => {
   it('requires the latest checkpoint for terminal persistence and keeps ownership on conflict', async () => {
     using files = createWorkflowTestFileSystem();
     const { locks } = createWorkflowTestLocks();
-    await using store = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using store = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
     const original = await store.create({ workflowId: undefined, definition });
     const progress = await store.checkpoint({ previous: original, entries: [entry({ preview: 'one' })] });
     await expect(finish({ store, previous: original })).rejects.toThrow('changed');
@@ -166,7 +166,7 @@ describe('Workflow history ownership and recovery', () => {
   it('preserves the previous checkpoint and its owner after a checkpoint write failure', async () => {
     using files = createWorkflowTestFileSystem();
     const { locks } = createWorkflowTestLocks();
-    await using store = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using store = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
     const original = await store.create({ workflowId: undefined, definition });
     files.failClose({ error: new Error('disk full') });
     await expect(store.checkpoint({ previous: original, entries: [entry({ preview: 'not saved' })] })).rejects.toThrow('disk full');
@@ -179,8 +179,8 @@ describe('Workflow history ownership and recovery', () => {
   it('keeps failed terminal saves owned until retry succeeds', async () => {
     using files = createWorkflowTestFileSystem();
     const { locks, held } = createWorkflowTestLocks();
-    await using store = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
-    await using other = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using store = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using other = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
     const original = await store.create({ workflowId: undefined, definition });
     files.failClose({ error: new Error('terminal write failed') });
     await expect(finish({ store, previous: original })).rejects.toThrow('terminal write failed');
@@ -193,8 +193,8 @@ describe('Workflow history ownership and recovery', () => {
   it('drains an admitted checkpoint before releasing and rejects new writes during release', async () => {
     using files = createWorkflowTestFileSystem();
     const { locks } = createWorkflowTestLocks();
-    await using store = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
-    await using other = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using store = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using other = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
     const original = await store.create({ workflowId: undefined, definition });
     const gate = Promise.withResolvers<void>();
     using unblock = {
@@ -229,7 +229,7 @@ describe('Workflow history ownership and recovery', () => {
   it('rechecks exact source bytes under the recovery lock and releases it after a conflict', async () => {
     using files = createWorkflowTestFileSystem();
     const { locks, held } = createWorkflowTestLocks();
-    await using store = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using store = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
     const original = await store.create({ workflowId: undefined, definition });
     const updated = await store.checkpoint({ previous: original, entries: [entry({ preview: 'newer' })] });
     await store.release({ id: original.record.id });
@@ -242,8 +242,8 @@ describe('Workflow history ownership and recovery', () => {
   it('allows only one of two competing recovery operations to write', async () => {
     using files = createWorkflowTestFileSystem();
     const { locks, held } = createWorkflowTestLocks();
-    await using first = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
-    await using second = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using first = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using second = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
     const original = await first.create({ workflowId: undefined, definition });
     await first.release({ id: original.record.id });
     const results = await Promise.allSettled([first.interrupt({ previous: original }), second.interrupt({ previous: original })]);
@@ -257,7 +257,7 @@ describe('Workflow history ownership and recovery', () => {
   it('cannot revive writer authority after explicit abandonment', async () => {
     using files = createWorkflowTestFileSystem();
     const { locks } = createWorkflowTestLocks();
-    await using store = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using store = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
     const original = await store.create({ workflowId: undefined, definition });
     await store.release({ id: original.record.id });
     await store.release({ id: original.record.id });
@@ -269,7 +269,7 @@ describe('Workflow history ownership and recovery', () => {
   it('deletes an interrupted record without touching its files or accepting a stale snapshot', async () => {
     using files = createWorkflowTestFileSystem();
     const { locks } = createWorkflowTestLocks();
-    await using store = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using store = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
     const original = await store.create({ workflowId: undefined, definition });
     await store.release({ id: original.record.id });
     const recovered = await store.interrupt({ previous: original });
@@ -283,7 +283,7 @@ describe('Workflow history ownership and recovery', () => {
   it('keeps a recoverable checkpoint intact when recovery persistence fails', async () => {
     using files = createWorkflowTestFileSystem();
     const { locks, held } = createWorkflowTestLocks();
-    await using store = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using store = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
     const original = await store.create({ workflowId: undefined, definition });
     await store.release({ id: original.record.id });
     files.failClose({ error: new Error('recovery write failed') });
@@ -296,7 +296,7 @@ describe('Workflow history ownership and recovery', () => {
   it('enforces preview bounds on checkpoints, not just final records', async () => {
     using files = createWorkflowTestFileSystem();
     const { locks } = createWorkflowTestLocks();
-    await using store = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using store = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
     const original = await store.create({ workflowId: undefined, definition });
     const entries = Array.from({ length: 200 }, (_, index) => ({ ...entry({ preview: 'x'.repeat(4096) }), number: index + 1 }));
     const allowed = await store.checkpoint({ previous: original, entries });
@@ -309,7 +309,7 @@ describe('Workflow history ownership and recovery', () => {
   it('rejects invalid ownership checkpoint timestamps without rewriting the bytes', async () => {
     using files = createWorkflowTestFileSystem();
     const { locks } = createWorkflowTestLocks();
-    await using store = createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
+    await using store = await createWorkflowRunTestStore({ directory: files.root, locks, wait: undefined });
     const original = await store.create({ workflowId: undefined, definition });
     await store.release({ id: original.record.id });
     for (const checkpointAt of [undefined, original.record.startedAt - 1, 0.25]) {

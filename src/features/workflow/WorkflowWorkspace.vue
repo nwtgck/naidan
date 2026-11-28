@@ -62,7 +62,7 @@ async function loadLocation(): Promise<void> {
     if (request !== token) {
       return;
     }
-    const snapshot = await createWorkflowDocumentStore({ storageType: storageService.getCurrentType() }).load({ id: target.id });
+    const snapshot = await (await createWorkflowDocumentStore({ storageType: storageService.getCurrentType() })).load({ id: target.id });
     // A slow deep-link load must not replace a later route or a newly selected document.
     if (request === token) {
       workspace.adoptDocument({ snapshot });

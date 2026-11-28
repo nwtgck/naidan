@@ -36,7 +36,7 @@ export function createGlobalSearchWorker(): WorkerServerApi<IGlobalSearchWorker>
         if (remoteContentReader !== undefined) {
           throw new Error('Global Search OPFS storage must not receive a remote content reader');
         }
-        const provider = new OPFSStorageProvider();
+        const provider = await OPFSStorageProvider.create();
         await provider.init();
         contentReader = {
           loadChatContentWithoutAttachments({ chatId }) {

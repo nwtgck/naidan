@@ -8,6 +8,8 @@ import { hostModelHandles } from '@/00-storage/service/host-model-handles';
 import { toHostModelDirectoryId } from '@/01-models/ids';
 import { hostModelPermissionGranted } from '@/logic/host-model-directories';
 import { readStoredModelFile } from '@/logic/model-file-system';
+import { opfsFormat } from '@/00-format/01-layout/layout';
+import { openDirectoryPath } from '@/utils/file-system-directory-path';
 
 // Use the existing model-import marker and mutation lock. Other model readers
 // therefore cannot expose an incomplete repository while the copy is in flight.
@@ -39,9 +41,9 @@ function unreadableRepository({ error, signal }: { error: unknown, signal: Abort
   return { files: [], issues: [{ relativePath: '', message: error instanceof Error ? error.message : String(error) }] };
 }
 
-async function optionalDirectory({ parent, name }: { parent: FileSystemDirectoryHandle, name: string }): Promise<FileSystemDirectoryHandle | undefined> {
+async function optionalDirectory({ root, path }: { root: FileSystemDirectoryHandle, path: readonly string[] }): Promise<FileSystemDirectoryHandle | undefined> {
   try {
-    return await parent.getDirectoryHandle(name);
+    return await openDirectoryPath({ root, path, create: undefined });
   } catch (error) {
     if (missing({ error })) {
       return undefined;
@@ -154,7 +156,7 @@ export async function listImageRepositories({ signal, onProgress, repositoryKeys
   if (!navigator.storage?.getDirectory) {
     throw new Error('Local model storage is unavailable');
   }
-  const root = await optionalDirectory({ parent: await navigator.storage.getDirectory(), name: 'models' });
+  const root = await optionalDirectory({ root: await navigator.storage.getDirectory(), path: opfsFormat.models.path });
   if (!root) {
     return [];
   }
@@ -198,7 +200,7 @@ export async function listImageRepositories({ signal, onProgress, repositoryKeys
       result.push({ repositoryKey, repositoryLabel: repositoryKey, ...unreadableRepository({ error, signal }) });
     }
   }
-  const user = await optionalDirectory({ parent: root, name: 'user' });
+  const user = await optionalDirectory({ root, path: ['user'] });
   if (user) {
     for await (const [name, entry] of user.entries()) {
       if (entry.kind === 'directory' && !name.startsWith('.')) {
@@ -208,7 +210,7 @@ export async function listImageRepositories({ signal, onProgress, repositoryKeys
   }
   // Existing cached repositories are useful as companions. This is storage
   // enumeration, not a downloader or a change to their source paths.
-  const hf = await optionalDirectory({ parent: root, name: 'huggingface.co' });
+  const hf = await optionalDirectory({ root, path: ['huggingface.co'] });
   if (hf) {
     for await (const [owner, ownerDir] of hf.entries()) {
       switch (ownerDir.kind) {
@@ -228,7 +230,7 @@ export async function listImageRepositories({ signal, onProgress, repositoryKeys
           throw new Error(String(exhaustive));
         }
         }
-        const resolve = await optionalDirectory({ parent: repoDir, name: 'resolve' });
+        const resolve = await optionalDirectory({ root: repoDir, path: ['resolve'] });
         if (!resolve) {
           continue;
         }
@@ -343,7 +345,7 @@ export async function importImageRepository({ input, signal, onProgress }: {
   }
   return navigator.locks.request(lockName, { mode: 'exclusive', signal }, async () => {
     signal?.throwIfAborted();
-    const models = await (await navigator.storage.getDirectory()).getDirectoryHandle('models', { create: true });
+    const models = await openDirectoryPath({ root: await navigator.storage.getDirectory(), path: opfsFormat.models.path, create: true });
     const user = await models.getDirectoryHandle('user', { create: true });
     // Reject files as well as directories with that name; never overwrite, rename
     // or merge a previous import (including incomplete ones) implicitly.

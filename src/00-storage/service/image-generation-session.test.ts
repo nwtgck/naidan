@@ -2,9 +2,9 @@ import { installSecretEqualityTester } from '@/utils/secret.test-support';
 import { Secret } from '@/utils/secret';
 import { Blob as NodeBlob } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { toImageGenerationRunId, toImageGenerationSessionId } from '@/01-models/ids';
-import { ExperimentalImageGenerationCatalogDtoSchema, ExperimentalImageGenerationSessionDtoSchema } from '@/00-storage/00-dto/experimental-image-generation.dto';
-import { imageGenerationCatalogToDomain, imageGenerationCatalogToDto, imageGenerationSessionToDomain, imageGenerationSessionToDto } from '@/00-storage/mapper/image-generation';
+import { toImageGenerationRunId, toImageGenerationSessionId, toNaidanRpcRegistrationId } from '@/01-models/ids';
+import { ExperimentalImageGenerationCatalogDtoSchema, ExperimentalImageGenerationSessionDtoSchema } from '@/00-format/00-dto/experimental-image-generation.dto';
+import { imageGenerationCatalogToDomain, imageGenerationCatalogToDto, imageGenerationSessionToDomain, imageGenerationSessionToDto } from '@/00-format/mapper/image-generation';
 import { createImageGenerationStorageHarness, generationSessionFixture, generationRunFixture, generationDraftFixture } from './image-generation/index.test-support';
 import * as service from './image-generation';
 import { collectImageGenerationSessionMetadata } from './image-generation-export';
@@ -320,6 +320,26 @@ it('keeps unsupported translation endpoints non-executable and preserves revisio
   expect(second.translation?.modelId).toBe('translation-model-B');
   expect(second.translation?.endpoint?.type).toBe('unsupported_experimental_endpoint');
   expect(second.translation?.lmParameters).toMatchObject({ temperature: 0, stop: [], reasoning: { effort: 'none' } });
+});
+
+it('preserves an old RPC endpoint when assigning a session activity order', async () => {
+  const h = await setup();
+  const session = {
+    ...h.session,
+    revision: 1,
+    translation: {
+      endpoint: { type: 'naidan_rpc' as const, registrationId: toNaidanRpcRegistrationId({ raw: 'old' }) },
+      modelId: 'legacy-translator',
+      lmParameters: undefined,
+    },
+  };
+  const saved = await service.saveImageGenerationSession({ store: h.store, session, expectedRevision: 0 });
+  expect(saved.translation?.endpoint?.type).toBe('unsupported_experimental_endpoint');
+  const file = await fs.file({ path: `${root}/sessions/aa/session-aa/session.json` });
+  const bytes = file.text;
+  expect(JSON.parse(bytes).translation.endpoint).toEqual({ type: 'experimental_type', experimental: { endpoint: { type: 'naidan_rpc', registrationId: 'old' } } });
+  await service.saveImageGenerationSession({ store: h.store, session, expectedRevision: 0 });
+  expect(file.text).toBe(bytes);
 });
 
 it.each(['invalid-json', 'wrong-shard'] as const)('preflights %s session indexes before reserving activity', async corruption => {

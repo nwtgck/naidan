@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { idToRaw, toChatId } from '@/01-models/ids';
-import { createLegacyUploadedFileId } from './legacy-uploaded-file-id';
+import { createLegacyUploadedFileId } from '@/00-format/migrations/legacy-uploaded-file-id';
 
 vi.mock('../../01-models/id', () => ({
   generateId: vi.fn(() => Math.random().toString(36).substring(2)),
@@ -174,7 +174,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     await setupLegacyFile(naidanDir, VALID_UUID_1, 'img.png', 'DATA');
     await setupLegacyChat(naidanDir, CHAT_ID_1, [{ id: VALID_UUID_1, originalName: 'img.png', status: 'persisted', mimeType: 'image/png', size: 4, uploadedAt: 0 }]);
 
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
 
     const chat = await provider.loadChat({ id: toChatId({ raw: CHAT_ID_1 }) });
@@ -193,7 +193,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     const naidanDir = await mockRoot.getDirectoryHandle('naidan-storage', { create: true });
     await setupLegacyChat(naidanDir, CHAT_ID_1, []);
 
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
 
     const chat = await provider.loadChat({ id: toChatId({ raw: CHAT_ID_1 }) });
@@ -202,7 +202,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
   });
 
   it('should initialize successfully on a fresh installation with no data', async () => {
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
 
     const naidanDir = await mockRoot.getDirectoryHandle('naidan-storage');
@@ -214,7 +214,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     const naidanDir = await mockRoot.getDirectoryHandle('naidan-storage', { create: true });
     await naidanDir.getDirectoryHandle('uploaded-files', { create: true });
 
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
 
     await expect(naidanDir.getDirectoryHandle('uploaded-files')).rejects.toThrow();
@@ -227,7 +227,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     await setupLegacyChat(naidanDir, CHAT_ID_1, [{ id: VALID_UUID_1, originalName: 'shared.png', status: 'persisted', mimeType: 'image/png', size: 11, uploadedAt: 0 }]);
     await setupLegacyChat(naidanDir, CHAT_ID_2, [{ id: VALID_UUID_1, originalName: 'shared.png', status: 'persisted', mimeType: 'image/png', size: 11, uploadedAt: 0 }]);
 
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
 
     const chatA = await provider.loadChat({ id: toChatId({ raw: CHAT_ID_1 }) });
@@ -246,7 +246,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
 
     await setupLegacyChat(naidanDir, CHAT_ID_1, [{ id: VALID_UUID_1, originalName: 'lost.png', status: 'persisted', mimeType: 'image/png', size: 0, uploadedAt: 0 }]);
 
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
 
     const chat = await provider.loadChat({ id: toChatId({ raw: CHAT_ID_1 }) });
@@ -264,7 +264,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     await w.write('MALFORMED_JSON');
     await w.close();
 
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
 
     const chat = await provider.loadChat({ id: toChatId({ raw: CHAT_ID_1 }) });
@@ -289,7 +289,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     await writer.write(JSON.stringify({ root: { items: [{ role: 'user' }] } }));
     await writer.close();
 
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
 
     const chat = await provider.loadChat({ id: toChatId({ raw: CHAT_ID_1 }) });
@@ -301,7 +301,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     await setupLegacyFile(naidanDir, VALID_UUID_1, 'img.png', 'DATA');
     await setupLegacyChat(naidanDir, CHAT_ID_1, [{ id: VALID_UUID_1, originalName: 'img.png', status: 'persisted', mimeType: 'image/png', size: 4, uploadedAt: 0 }]);
 
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
 
     const chat1 = await provider.loadChat({ id: toChatId({ raw: CHAT_ID_1 }) });
@@ -358,7 +358,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     await mw.write(JSON.stringify({ id: CHAT_ID_1, title: 'D', createdAt: 0, updatedAt: 0, debugEnabled: false }));
     await mw.close();
 
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
 
     const chat = await provider.loadChat({ id: toChatId({ raw: CHAT_ID_1 }) });
@@ -386,7 +386,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     await w2.write('DATA2');
     await w2.close();
 
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
 
     const binDir = await naidanDir.getDirectoryHandle('binary-objects');
@@ -412,7 +412,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     }));
     await sw.close();
 
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
 
     const updatedState = JSON.parse(await (await (await naidanDir.getFileHandle('migration-state.json')).getFile()).text());
@@ -430,7 +430,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     const writer = await broken.createWritable();
     await writer.write('{broken');
     await writer.close();
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
     expect(await broken.getFile().then(file => file.text())).toBe('{broken');
     expect(dir.entries.has('uploaded-files')).toBe(true);
@@ -447,7 +447,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     const before = await (await chatFile.getFile()).text();
     const failure = new Error('Unable to commit chat');
     const stub = vi.spyOn(chatFile, 'createWritable').mockRejectedValueOnce(failure);
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
     expect(await (await chatFile.getFile()).text()).toBe(before);
     expect(dir.entries.has('uploaded-files')).toBe(true);
@@ -468,7 +468,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     const failure = new Error('Source disappeared after enumeration');
     failure.name = 'NotFoundError';
     const stub = vi.spyOn(source, 'getFile').mockRejectedValueOnce(failure);
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await expect(provider.init()).rejects.toBe(failure);
     expect(dir.entries.has('uploaded-files')).toBe(true);
     expect(dir.entries.has('migration-state.json')).toBe(false);
@@ -490,7 +490,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     const writer = await file.createWritable();
     await writer.write(JSON.stringify(original));
     await writer.close();
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
     const rewritten = JSON.parse(await (await file.getFile()).text());
     const attachment = rewritten.root.items[0].attachments[0];
@@ -505,7 +505,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     const dir = await mockRoot.getDirectoryHandle('naidan-storage', { create: true });
     await setupLegacyFile(dir, VALID_UUID_1, 'img.png', 'DATA');
     await setupLegacyChat(dir, CHAT_ID_1, [{ id: VALID_UUID_1, originalName: 'img.png', status: 'persisted', mimeType: 'image/custom', size: 4, uploadedAt: 0 }]);
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
     const id = toChatId({ raw: CHAT_ID_1 });
     const first = await provider.loadChatContent({ id });
@@ -561,7 +561,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     await setupLegacyFile(dir, VALID_UUID_1, 'second.png', 'SECOND');
     await setupLegacyChat(dir, CHAT_ID_1, [{ id: VALID_UUID_1, originalName: 'first.png', status: 'persisted', mimeType: 'image/png', size: 5, uploadedAt: 7 }]);
     await setupLegacyChat(dir, CHAT_ID_2, [{ id: VALID_UUID_1, originalName: 'second.png', status: 'persisted', mimeType: 'image/png', size: 6, uploadedAt: 9 }]);
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
     for (const [raw, expected, time] of [[CHAT_ID_1, 'FIRST', 7], [CHAT_ID_2, 'SECOND', 9]] as const) {
       const chat = await provider.loadChatContent({ id: toChatId({ raw }) });
@@ -582,7 +582,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     const contents = await dir.getDirectoryHandle('chat-contents');
     const file = await contents.getFileHandle(`${CHAT_ID_1}.json`);
     const before = await (await file.getFile()).text();
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
     expect(await (await file.getFile()).text()).toBe(before);
     expect(dir.entries.has('uploaded-files')).toBe(true);
@@ -598,7 +598,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     const writer = await broken.createWritable();
     await writer.write('{broken');
     await writer.close();
-    const first = new OPFSStorageProvider();
+    const first = await OPFSStorageProvider.create();
     await first.init();
     const firstObjects = [];
     for await (const object of first.listBinaryObjects()) {
@@ -607,7 +607,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     expect(firstObjects).toHaveLength(1);
     const chatFile = await contents.getFileHandle(`${CHAT_ID_1}.json`);
     const once = await (await chatFile.getFile()).text();
-    const second = new OPFSStorageProvider();
+    const second = await OPFSStorageProvider.create();
     await second.init();
     const secondObjects = [];
     for await (const object of second.listBinaryObjects()) {
@@ -627,7 +627,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     for (const [id, uploadedAt] of [[CHAT_ID_1, 0], [CHAT_ID_2, 7]] as const) {
       await setupLegacyChat(dir, id, [{ id: VALID_UUID_1, originalName: 'img.png', status: 'persisted', mimeType: 'image/png', size: 4, uploadedAt }]);
     }
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
     expect(dir.entries.has('uploaded-files')).toBe(true);
     expect(dir.entries.has('migration-state.json')).toBe(false);
@@ -657,7 +657,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     const bodyWriter = await body.createWritable();
     await bodyWriter.write('EXISTING BODY');
     await bodyWriter.close();
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await expect(provider.init()).rejects.toThrow();
     expect(await (await index.getFile()).text()).toBe('{retained-corrupt-index');
     expect(await (await body.getFile()).text()).toBe('EXISTING BODY');
@@ -672,7 +672,7 @@ describe('OPFSStorageProvider - Migration Logic', () => {
     const writer = await unknown.createWritable();
     await writer.write('KEEP');
     await writer.close();
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
     expect(dir.entries.has('uploaded-files')).toBe(true);
     expect(await (await unknown.getFile()).text()).toBe('KEEP');

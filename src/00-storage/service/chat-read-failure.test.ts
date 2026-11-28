@@ -1,13 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LocalStorageProvider } from './local-storage';
 import { OPFSStorageProvider } from './opfs-storage';
-import { STORAGE_KEY_PREFIX } from '@/constants';
 import { toChatId } from '@/01-models/ids';
 
 const rawId = 'read-integrity';
 const id = toChatId({ raw: rawId });
-const contentKey = `${STORAGE_KEY_PREFIX}lsp:chat_content:${rawId}`;
-const metaKey = `${STORAGE_KEY_PREFIX}lsp:chat_meta:${rawId}`;
+const contentKey = `naidan:lsp:chat_content:${rawId}`;
+const metaKey = `naidan:lsp:chat_meta:${rawId}`;
 const meta = JSON.stringify({ id: rawId, title: 'Saved chat', createdAt: 0, updatedAt: 1, debugEnabled: false });
 const content = JSON.stringify({
   root: {
@@ -99,7 +98,7 @@ for (const backend of ['local', 'opfs'] as const) {
         };
       }
       const fs = installOpfs();
-      const provider = new OPFSStorageProvider();
+      const provider = await OPFSStorageProvider.create();
       await provider.init();
       return {
         provider,
@@ -218,7 +217,7 @@ for (const name of ['NotAllowedError', 'NotReadableError', 'TypeMismatchError'])
     const fs = installOpfs();
     const error = new DOMException('Unreadable', name);
     fs.contentDirectory.getFileHandle.mockRejectedValue(error);
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
     await expect(provider.loadChatContent({ id })).rejects.toBe(error);
     await expect(provider.loadChatContentWithoutAttachments({ id })).rejects.toBe(error);
@@ -231,7 +230,7 @@ it('does not mistake a removed or unreadable acquired file for a missing lookup'
   fs.contentDirectory.files.set(file.name, file);
   const error = new DOMException('Disappeared after lookup', 'NotFoundError');
   file.getFile.mockRejectedValue(error);
-  const provider = new OPFSStorageProvider();
+  const provider = await OPFSStorageProvider.create();
   await provider.init();
   await expect(provider.loadChatContent({ id })).rejects.toBe(error);
 });
@@ -240,7 +239,7 @@ it('does not interpret failure to acquire the storage directory as a missing cha
   const fs = installOpfs();
   const error = new DOMException('Root unavailable', 'NotFoundError');
   fs.getDirectory.mockRejectedValue(error);
-  await expect(new OPFSStorageProvider().loadChatContent({ id })).rejects.toBe(error);
+  await expect((await OPFSStorageProvider.create()).loadChatContent({ id })).rejects.toBe(error);
 });
 
 it('propagates LocalStorage read failures without writing', async () => {

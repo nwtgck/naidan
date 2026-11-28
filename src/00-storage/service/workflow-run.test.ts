@@ -3,7 +3,6 @@ import { createWorkflowRunTestStore } from './workflow-run.test-support';
 import { createWorkflowTestLocks } from './workflow-locks.test-support';
 import { createWorkflowTestFileSystem } from './workflow-files.test-support';
 import { idToRaw, toWorkflowId, toWorkflowRunId, toWorkflowStepId } from '@/01-models/ids';
-import { OPFS_TMP_DIR } from '@/constants';
 import type { WorkflowRunSnapshot, WorkflowRunStore } from './workflow-run';
 
 function store({ directory, wait }: { directory: FileSystemDirectoryHandle, wait: Promise<void> | undefined }) {
@@ -17,7 +16,7 @@ function finish({ runs, previous }: { runs: WorkflowRunStore, previous: Workflow
 describe('Workflow run persistence', () => {
   it('snapshots the exact unsaved definition without depending on a source document', async () => {
     using files = createWorkflowTestFileSystem();
-    await using runs = store({ directory: files.root, wait: undefined });
+    await using runs = await store({ directory: files.root, wait: undefined });
     const definition = { name: 'Before', steps: [] };
     const pending = runs.create({ workflowId: undefined, definition });
     definition.name = 'After';
@@ -30,7 +29,7 @@ describe('Workflow run persistence', () => {
 
   it('creates a new identity for every run and retains incomplete records', async () => {
     using files = createWorkflowTestFileSystem();
-    await using runs = store({ directory: files.root, wait: undefined });
+    await using runs = await store({ directory: files.root, wait: undefined });
     const args = { workflowId: toWorkflowId({ raw: 'deleted-workflow' }), definition: { name: 'Standalone history', steps: [] } };
     const first = await runs.create(args), second = await runs.create(args);
     expect(first.record.id).not.toBe(second.record.id);
@@ -42,7 +41,7 @@ describe('Workflow run persistence', () => {
 
   it('keeps the snapshot independent of later mutation while recording bounded progress', async () => {
     using files = createWorkflowTestFileSystem();
-    await using runs = store({ directory: files.root, wait: undefined });
+    await using runs = await store({ directory: files.root, wait: undefined });
     const original = await runs.create({ workflowId: undefined, definition: { name: 'Original', steps: [] } });
     original.record.definition.name = 'Mutated by caller';
     const final = await runs.finish({
@@ -50,7 +49,7 @@ describe('Workflow run persistence', () => {
       status: 'failed',
       entries: [{ number: 1, stepId: toWorkflowStepId({ raw: 'step' }), name: 'Generate', trace: [0], phase: 'running', preview: 'partial', inputPreview: 'question' }],
       error: 'Provider failed',
-      resultsPath: [OPFS_TMP_DIR, 'owner', 'workflow-results-test'],
+      resultsPath: ['naidan-tmp', 'owner', 'workflow-results-test'],
       resultError: undefined,
     });
     expect(final.record.definition.name).toBe('Original');
@@ -61,7 +60,7 @@ describe('Workflow run persistence', () => {
 
   it('does not clobber a terminal record with a stale second completion or deletion', async () => {
     using files = createWorkflowTestFileSystem();
-    await using runs = store({ directory: files.root, wait: undefined });
+    await using runs = await store({ directory: files.root, wait: undefined });
     const original = await runs.create({ workflowId: undefined, definition: { name: 'One', steps: [] } });
     const final = await finish({ runs, previous: original });
     await expect(finish({ runs, previous: original })).rejects.toThrow('no longer owns');
@@ -71,7 +70,7 @@ describe('Workflow run persistence', () => {
 
   it('does not recreate a history record removed before completion', async () => {
     using files = createWorkflowTestFileSystem();
-    await using runs = store({ directory: files.root, wait: undefined });
+    await using runs = await store({ directory: files.root, wait: undefined });
     const original = await runs.create({ workflowId: undefined, definition: { name: 'Deleted', steps: [] } });
     // Simulate an older writer that did not participate in run ownership.
     await files.root.removeEntry(`${idToRaw({ id: original.record.id })}.json`);
@@ -81,7 +80,7 @@ describe('Workflow run persistence', () => {
 
   it('preserves the last durable record when closing fails', async () => {
     using files = createWorkflowTestFileSystem();
-    await using runs = store({ directory: files.root, wait: undefined });
+    await using runs = await store({ directory: files.root, wait: undefined });
     const original = await runs.create({ workflowId: undefined, definition: { name: 'Start', steps: [] } });
     files.failClose({ error: new Error('disk full') });
     await expect(finish({ runs, previous: original })).rejects.toThrow('disk full');
@@ -90,9 +89,9 @@ describe('Workflow run persistence', () => {
 
   it('rejects path traversal and paths outside runtime result folders', async () => {
     using files = createWorkflowTestFileSystem();
-    await using runs = store({ directory: files.root, wait: undefined });
+    await using runs = await store({ directory: files.root, wait: undefined });
     const original = await runs.create({ workflowId: undefined, definition: { name: 'Safe', steps: [] } });
-    for (const path of [['naidan-storage', 'settings'], [OPFS_TMP_DIR, '..', 'workflow-results-a'], [OPFS_TMP_DIR, 'owner', 'other']]) {
+    for (const path of [['naidan-storage', 'settings'], ['naidan-tmp', '..', 'workflow-results-a'], ['naidan-tmp', 'owner', 'other']]) {
       await expect(runs.finish({ previous: original, status: 'completed', entries: [], error: undefined, resultsPath: path, resultError: undefined })).rejects.toThrow('temporary');
     }
     await expect(runs.load({ id: toWorkflowRunId({ raw: '../settings' }) })).rejects.toThrow('Invalid');
@@ -100,7 +99,7 @@ describe('Workflow run persistence', () => {
 
   it('lists corrupt or mismatched identities without deleting the original bytes', async () => {
     using files = createWorkflowTestFileSystem();
-    await using runs = store({ directory: files.root, wait: undefined });
+    await using runs = await store({ directory: files.root, wait: undefined });
     const original = await runs.create({ workflowId: undefined, definition: { name: 'Good', steps: [] } });
     files.setText({ path: 'broken.json', text: '{invalid' });
     files.setText({ path: 'different.json', text: original.source });
@@ -112,7 +111,7 @@ describe('Workflow run persistence', () => {
 
   it('rejects oversized previews instead of storing unbounded generation output', async () => {
     using files = createWorkflowTestFileSystem();
-    await using runs = store({ directory: files.root, wait: undefined });
+    await using runs = await store({ directory: files.root, wait: undefined });
     const original = await runs.create({ workflowId: undefined, definition: { name: 'Bounded', steps: [] } });
     await expect(runs.finish({
       previous: original,
@@ -126,7 +125,7 @@ describe('Workflow run persistence', () => {
 
   it('never deletes result files when removing a record', async () => {
     using files = createWorkflowTestFileSystem();
-    await using runs = store({ directory: files.root, wait: undefined });
+    await using runs = await store({ directory: files.root, wait: undefined });
     const original = await runs.create({ workflowId: undefined, definition: { name: 'Kept files', steps: [] } });
     const final = await finish({ runs, previous: original });
     files.setText({ path: 'retained-result.txt', text: 'keep' });

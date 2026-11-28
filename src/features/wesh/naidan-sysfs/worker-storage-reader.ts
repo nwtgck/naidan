@@ -1,5 +1,5 @@
 // eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Replace the mapper dependency with the storage service API.
-import { chatContentToDomain, chatMetaToDomain, hierarchyToDomain, lmParametersToDomain } from '@/00-storage/mapper/mappers';
+import { chatContentToDomain, chatMetaToDomain, lmParametersToDomain } from '@/00-format/mapper/mappers';
 import { idToRaw, toChatGroupId, toChatId } from '@/01-models/ids';
 import type { BinaryObjectId, ChatGroupId, ChatId } from '@/01-models/ids';
 import type { ChatGroup } from '@/01-models/types';
@@ -23,13 +23,12 @@ import type {
 } from './types';
 
 export async function createOpfsNaidanSysfsStorageReader(): Promise<NaidanSysfsStorageReader> {
-  const provider = new OPFSStorageProvider();
+  const provider = await OPFSStorageProvider.create();
   await provider.init();
 
   return {
     async loadHierarchy() {
-      const dto = await provider.loadHierarchy();
-      return dto ? hierarchyToDomain({ dto }) : { items: [] };
+      return await provider.loadHierarchy();
     },
     async getSidebarStructure() {
       return (await provider.getSidebarStructure()).map(item => redactSysfsSidebarItem({ item }));

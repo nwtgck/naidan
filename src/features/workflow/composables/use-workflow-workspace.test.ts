@@ -7,7 +7,6 @@ import WorkflowWorkspaceView from '@/features/workflow/WorkflowWorkspace.vue';
 import { formatWorkflowDefinition } from '@/00-storage/service/workflow-json';
 import { createWorkflowRunStore } from '@/00-storage/service/workflow-run';
 import * as runStoreModule from '@/00-storage/service/workflow-run';
-import { OPFS_TMP_DIR } from '@/constants';
 import WorkflowView from '@/features/workflow/WorkflowView.vue';
 import WorkflowGraph from '@/features/workflow/components/WorkflowGraph.vue';
 import SettingsSelect from '@/components/SettingsSelect.vue';
@@ -38,7 +37,12 @@ vi.mock('@/00-storage/service', () => ({ storageService: { getCurrentType: () =>
 vi.mock('@/features/llama-cpp-browser', () => ({ llamaCppBrowserService: { generateAudio: mocks.generateAudio } }));
 vi.mock('@/features/audio-generation/reference-audio', () => ({ normalizeReferenceAudio: mocks.normalizeReference }));
 vi.mock('@/features/lm/providerFactory', () => ({ loadLmProvider: mocks.loadLmProvider }));
-vi.mock('@/logic/opfs-tmp-manager', () => ({ getOPFSTmpManager: () => ({ createTmpDirectory: mocks.createTmpDirectory }) }));
+vi.mock('@/logic/opfs-tmp-manager', () => ({
+  getOPFSTmpManager: () => ({
+    createTmpDirectory: mocks.createTmpDirectory,
+    createWorkflowResultsDirectory: () => mocks.createTmpDirectory({ prefix: 'workflow-results' }),
+  }),
+}));
 vi.mock('@/features/file-explorer/composables/useFileExplorerModal', () => ({ useFileExplorerModal: () => ({ openFileExplorer: mocks.openFileExplorer }) }));
 vi.mock('@/utils/stream-download', () => ({ downloadFile: mocks.downloadFile, downloadBlob: mocks.downloadBlob }));
 
@@ -332,7 +336,7 @@ function historyFileSystem({ files }: { files: ReturnType<typeof createWorkflowT
   });
   let serial = 0;
   mocks.createTmpDirectory.mockImplementation(async ({ prefix }: { prefix: string }) => {
-    const root = await files.root.getDirectoryHandle(OPFS_TMP_DIR, { create: true });
+    const root = await files.root.getDirectoryHandle('naidan-tmp', { create: true });
     const owner = await root.getDirectoryHandle('owner', { create: true });
     return owner.getDirectoryHandle(`${prefix}-${++serial}`, { create: true });
   });
@@ -377,7 +381,7 @@ describe('Workflow durable history and routing', () => {
     await state.start();
     expect(state.runState.value).toBe('completed');
     expect(state.historyError.value).toBe('');
-    const runs = createWorkflowRunStore({ storageType: 'opfs' });
+    const runs = await createWorkflowRunStore({ storageType: 'opfs' });
     const firstId = state.activeRunId.value!;
     const first = await runs.load({ id: firstId });
     expect(first.record.status).toBe('completed');
@@ -402,7 +406,7 @@ describe('Workflow durable history and routing', () => {
     const state = workspace();
     await adopt({ workspace: state, definition: { name: 'Budget', steps: [valueStep({ id: 'a', value: 'keep' })] } });
     await state.start();
-    const stored = await createWorkflowRunStore({ storageType: 'opfs' }).load({ id: state.activeRunId.value! });
+    const stored = await (await createWorkflowRunStore({ storageType: 'opfs' })).load({ id: state.activeRunId.value! });
     expect(stored.record.definition.executionLimits).toEqual(DEFAULT_WORKFLOW_EXECUTION_LIMITS);
     expect(state.definition.value.executionLimits).toBeUndefined();
     mocks.confirm.mockResolvedValue(true);
@@ -445,7 +449,7 @@ describe('Workflow durable history and routing', () => {
     state.respond({ token: state.pending.value!.token, text: 'continue' });
     await pending;
     expect(state.runState.value).toBe('completed');
-    const stored = await createWorkflowRunStore({ storageType: 'opfs' }).load({ id: state.activeRunId.value! });
+    const stored = await (await createWorkflowRunStore({ storageType: 'opfs' })).load({ id: state.activeRunId.value! });
     expect(stored.record.definition.executionLimits?.maxStepExecutions).toBe(2);
     await state.start();
     expect(state.runState.value).toBe('failed');
@@ -470,7 +474,7 @@ describe('Workflow durable history and routing', () => {
     await vi.waitFor(() => expect(state.pending.value).toBeDefined());
     state.stop();
     await pending;
-    const stored = await createWorkflowRunStore({ storageType: 'opfs' }).load({ id: state.activeRunId.value! });
+    const stored = await (await createWorkflowRunStore({ storageType: 'opfs' })).load({ id: state.activeRunId.value! });
     expect(stored.record.status).toBe('cancelled');
     expect(stored.record.entries[0]?.preview).toContain('keep');
     expect(stored.record.definition.steps).toHaveLength(2);
@@ -493,7 +497,7 @@ describe('Workflow durable history and routing', () => {
     using files = createWorkflowTestFileSystem();
     historyFileSystem({ files });
     const state = workspace();
-    const runs = createWorkflowRunStore({ storageType: 'opfs' });
+    const runs = await createWorkflowRunStore({ storageType: 'opfs' });
     const snapshot = await runs.create({
       workflowId: toWorkflowId({ raw: 'removed' }),
       definition: {
@@ -559,9 +563,9 @@ describe('Workflow durable history and routing', () => {
   it('keeps the editor mounted across history navigation and copies expired-result snapshots', async () => {
     using files = createWorkflowTestFileSystem();
     historyFileSystem({ files });
-    const runs = createWorkflowRunStore({ storageType: 'opfs' });
+    const runs = await createWorkflowRunStore({ storageType: 'opfs' });
     const initial = await runs.create({ workflowId: undefined, definition: { name: 'Historical', steps: [valueStep({ id: 'old', value: 'old data' })] } });
-    const completed = await runs.finish({ previous: initial, status: 'completed', entries: [], error: undefined, resultsPath: [OPFS_TMP_DIR, 'expired', 'workflow-results-gone'], resultError: undefined });
+    const completed = await runs.finish({ previous: initial, status: 'completed', entries: [], error: undefined, resultsPath: ['naidan-tmp', 'expired', 'workflow-results-gone'], resultError: undefined });
     const state = workspace();
     const { router, wrapper } = await routedWorkspace({ state, path: '/workflows' });
     state.updateName({ name: 'Editing' });
@@ -586,8 +590,8 @@ describe('Workflow history failure recovery', () => {
     historyFileSystem({ files });
     const originalFactory = runStoreModule.createWorkflowRunStore;
     let shouldFail = true, finishes = 0;
-    vi.spyOn(runStoreModule, 'createWorkflowRunStore').mockImplementation(args => {
-      const store = originalFactory(args);
+    vi.spyOn(runStoreModule, 'createWorkflowRunStore').mockImplementation(async args => {
+      const store = await originalFactory(args);
       return {
         ...store,
         async finish(input) {
@@ -608,7 +612,7 @@ describe('Workflow history failure recovery', () => {
     const directoryCount = mocks.createTmpDirectory.mock.calls.length;
     const entries = [...state.log.value];
     const id = state.activeRunId.value!;
-    const other = originalFactory({ storageType: 'opfs' });
+    const other = await originalFactory({ storageType: 'opfs' });
     const durable = await other.load({ id });
     expect(await other.activity({ previous: durable })).toBe('active');
     await expect(other.interrupt({ previous: durable })).rejects.toThrow('active');
@@ -624,15 +628,15 @@ describe('Workflow history failure recovery', () => {
     expect(state.historyError.value).toBe('');
     expect(state.log.value).toEqual(entries);
     expect(mocks.createTmpDirectory).toHaveBeenCalledTimes(directoryCount);
-    expect((await originalFactory({ storageType: 'opfs' }).load({ id })).record.status).toBe('completed');
+    expect((await (await originalFactory({ storageType: 'opfs' })).load({ id })).record.status).toBe('completed');
   });
 
   it('does not discard a pending completion save without explicit confirmation', async () => {
     using files = createWorkflowTestFileSystem();
     historyFileSystem({ files });
     const originalFactory = runStoreModule.createWorkflowRunStore;
-    vi.spyOn(runStoreModule, 'createWorkflowRunStore').mockImplementation(args => {
-      const store = originalFactory(args);
+    vi.spyOn(runStoreModule, 'createWorkflowRunStore').mockImplementation(async args => {
+      const store = await originalFactory(args);
       return {
         ...store,
         finish: async () => {
@@ -644,7 +648,7 @@ describe('Workflow history failure recovery', () => {
     await adopt({ workspace: state, definition: { name: 'Abandoned completion', steps: [valueStep({ id: 'a', value: 'x' })] } });
     await state.start();
     const id = state.activeRunId.value!;
-    const other = originalFactory({ storageType: 'opfs' });
+    const other = await originalFactory({ storageType: 'opfs' });
     const durable = await other.load({ id });
     await state.discardHistorySave();
     expect(state.historySavePending.value).toBe(true);
@@ -665,8 +669,8 @@ describe('Workflow history operation races', () => {
     const originalFactory = runStoreModule.createWorkflowRunStore;
     const gate = Promise.withResolvers<void>();
     let requested = false;
-    vi.spyOn(runStoreModule, 'createWorkflowRunStore').mockImplementation(args => {
-      const store = originalFactory(args);
+    vi.spyOn(runStoreModule, 'createWorkflowRunStore').mockImplementation(async args => {
+      const store = await originalFactory(args);
       return {
         ...store,
         async create(input) {
@@ -687,7 +691,7 @@ describe('Workflow history operation races', () => {
     expect(state.log.value).toEqual([]);
     expect(mocks.createTmpDirectory).not.toHaveBeenCalled();
     expect(mocks.loadLmProvider).not.toHaveBeenCalled();
-    const snapshot = await originalFactory({ storageType: 'opfs' }).load({ id: state.activeRunId.value! });
+    const snapshot = await (await originalFactory({ storageType: 'opfs' })).load({ id: state.activeRunId.value! });
     expect(snapshot.record.status).toBe('cancelled');
     expect(snapshot.record.resultsPath).toBeUndefined();
   });
@@ -696,7 +700,7 @@ describe('Workflow history operation races', () => {
     using files = createWorkflowTestFileSystem();
     historyFileSystem({ files });
     const state = workspace();
-    const seedStore = createWorkflowRunStore({ storageType: 'opfs' });
+    const seedStore = await createWorkflowRunStore({ storageType: 'opfs' });
     const snapshot = await seedStore.create({ workflowId: undefined, definition: { name: 'Old history', steps: [] } });
     await seedStore.release({ id: snapshot.record.id });
     state.updateName({ name: 'Keep draft' });
@@ -724,7 +728,7 @@ describe('Workflow history operation races', () => {
     const state = workspace();
     await adopt({ workspace: state, definition: { name: 'Archive failure', steps: [valueStep({ id: 'a', value: 'successful output' })] } });
     await state.start();
-    const snapshot = await createWorkflowRunStore({ storageType: 'opfs' }).load({ id: state.activeRunId.value! });
+    const snapshot = await (await createWorkflowRunStore({ storageType: 'opfs' })).load({ id: state.activeRunId.value! });
     expect(snapshot.record.status).toBe('completed');
     expect(snapshot.record.definition.name).toBe('Archive failure');
     expect(snapshot.record.resultsPath).toBeUndefined();
@@ -793,7 +797,7 @@ describe('Historical result downloads', () => {
     await adopt({ workspace: state, definition: { name: 'Failed download', steps: [valueStep({ id: 'a', value: 'retained result' })] } });
     await state.start();
     const id = state.activeRunId.value!;
-    const history = await createWorkflowRunStore({ storageType: 'opfs' }).load({ id });
+    const history = await (await createWorkflowRunStore({ storageType: 'opfs' })).load({ id });
     const original = [...files.files.keys()].filter(path => path.startsWith(history.record.resultsPath!.join('/')));
     mocks.downloadFile.mockRejectedValue(new Error('download setup failed'));
     const { wrapper } = await routedWorkspace({ state, path: `/workflows/runs/${idToRaw({ id })}` });
@@ -802,7 +806,7 @@ describe('Historical result downloads', () => {
     await flushPromises();
     expect([...files.files.keys()].some(path => path.includes('/workflow-history-zip-'))).toBe(false);
     expect(original.every(path => files.files.has(path))).toBe(true);
-    expect((await createWorkflowRunStore({ storageType: 'opfs' }).load({ id })).record.status).toBe('completed');
+    expect((await (await createWorkflowRunStore({ storageType: 'opfs' })).load({ id })).record.status).toBe('completed');
   });
 });
 
@@ -955,7 +959,7 @@ describe('Workflow connection review integration', () => {
     const definition = { name: 'History', steps: [baseStep({ type: 'text_generation', id: 'generate' })] };
     await adopt({ workspace: state, definition });
     state.reviewModel({ target: state.defaults() });
-    const seedStore = createWorkflowRunStore({ storageType: 'opfs' });
+    const seedStore = await createWorkflowRunStore({ storageType: 'opfs' });
     const snapshot = await seedStore.create({ workflowId: undefined, definition });
     await seedStore.release({ id: snapshot.record.id });
     mocks.confirm.mockResolvedValue(true);
@@ -1239,7 +1243,7 @@ describe('Workflow audio authorization and history', () => {
     state.reviewAudioModel({ modelId: 'voice.gguf' });
     await state.start();
     expect(state.runState.value).toBe('completed');
-    const snapshot = await createWorkflowRunStore({ storageType: 'opfs' }).load({ id: state.activeRunId.value! });
+    const snapshot = await (await createWorkflowRunStore({ storageType: 'opfs' })).load({ id: state.activeRunId.value! });
     expect(snapshot.record.definition.steps[0]).toEqual(step);
     expect(snapshot.record.entries[0]?.preview).toContain('complete: false');
     expect([...files.files.keys()].some(path => path.endsWith('.wav'))).toBe(true);
@@ -1279,7 +1283,7 @@ describe('Workflow binary reference audio', () => {
     expect(mocks.generateAudio.mock.calls[0]?.[0].input.reference).toBe(normalized);
     expect(state.log.value.find(entry => entry.stepId === source.id)?.preview).toContain('not valid UTF-8 text');
     expect(state.historyError.value).toBe('');
-    const snapshot = await createWorkflowRunStore({ storageType: 'opfs' }).load({ id: state.activeRunId.value! });
+    const snapshot = await (await createWorkflowRunStore({ storageType: 'opfs' })).load({ id: state.activeRunId.value! });
     expect(snapshot.record.status).toBe('completed');
     const manifestBytes = [...history.files.entries()].find(([path]) => path.endsWith('/index.json') && new TextDecoder().decode(history.files.get(path)!).includes('source'))?.[1];
     expect(manifestBytes).toBeDefined();
@@ -1499,7 +1503,7 @@ describe('Workflow image authorization, cancellation and history', () => {
     state.reviewImageModel({ selection: imageSelection() });
     await state.start();
     expect(state.runState.value).toBe('completed');
-    const snapshot = await createWorkflowRunStore({ storageType: 'opfs' }).load({ id: state.activeRunId.value! });
+    const snapshot = await (await createWorkflowRunStore({ storageType: 'opfs' })).load({ id: state.activeRunId.value! });
     expect(snapshot.record.definition.steps[0]).toEqual(step);
     const png = [...files.files.entries()].find(([path]) => path.endsWith('.png'))?.[1];
     expect(png?.slice(0, 8)).toEqual(new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]));
@@ -1523,7 +1527,7 @@ describe('Workflow image authorization, cancellation and history', () => {
     });
     await state.start();
     expect(state.runState.value).toBe('failed');
-    const snapshot = await createWorkflowRunStore({ storageType: 'opfs' }).load({ id: state.activeRunId.value! });
+    const snapshot = await (await createWorkflowRunStore({ storageType: 'opfs' })).load({ id: state.activeRunId.value! });
     expect(snapshot.record.status).toBe('failed');
     expect(snapshot.record.error).toContain('retirement failed');
     expect([...files.files.keys()].some(path => path.endsWith('.png'))).toBe(true);
@@ -1604,7 +1608,7 @@ describe('Explicit workflow tools', () => {
     await state.start();
     expect(state.pending.value).toBeUndefined();
     expect(state.runState.value).toBe(onError === 'continue' ? 'completed' : 'failed');
-    const snapshot = await createWorkflowRunStore({ storageType: 'opfs' }).load({ id: state.activeRunId.value! });
+    const snapshot = await (await createWorkflowRunStore({ storageType: 'opfs' })).load({ id: state.activeRunId.value! });
     expect(snapshot.record.status).toBe(onError === 'continue' ? 'completed' : 'failed');
     expect(snapshot.record.definition.steps[0]).toEqual(step);
     if (onError === 'continue') {
@@ -1637,7 +1641,7 @@ describe('Explicit workflow tools', () => {
     gate.resolve({ outcome: { status: 'success', content: 'late-private-tool-output' }, metadata: {} });
     await pending.run;
     expect(state.runState.value).toBe('cancelled');
-    const snapshot = await createWorkflowRunStore({ storageType: 'opfs' }).load({ id: state.activeRunId.value! });
+    const snapshot = await (await createWorkflowRunStore({ storageType: 'opfs' })).load({ id: state.activeRunId.value! });
     expect(snapshot.record.status).toBe('cancelled');
     expect([...files.files.values()].some(bytes => new TextDecoder().decode(bytes).includes('late-private-tool-output'))).toBe(false);
     void settle;
@@ -1654,7 +1658,7 @@ describe('Explicit workflow tools', () => {
       state.respond({ token: state.pending.value!.token, text: 'allow' });
       await pending.run;
     }
-    const snapshot = await createWorkflowRunStore({ storageType: 'opfs' }).load({ id: state.activeRunId.value! });
+    const snapshot = await (await createWorkflowRunStore({ storageType: 'opfs' })).load({ id: state.activeRunId.value! });
     mocks.confirm.mockResolvedValue(true);
     await state.copyRun({ snapshot, canApply: () => true });
     await using pending = runningWorkflow({ state });
@@ -1821,7 +1825,7 @@ describe('Workflow graph workspace transactions', () => {
 });
 
 async function seededRecoveryRun({ name, owned }: { name: string, owned: boolean }) {
-  const store = createWorkflowRunStore({ storageType: 'opfs' });
+  const store = await createWorkflowRunStore({ storageType: 'opfs' });
   const snapshot = await store.create({ workflowId: undefined, definition: { name, steps: [valueStep({ id: 'seed', value: 'never executed by history' })] } });
   if (!owned) {
     await store.release({ id: snapshot.record.id });
@@ -1850,7 +1854,7 @@ describe('Workflow checkpoints and abandoned-run history', () => {
     });
     await using pending = runningWorkflow({ state });
     await vi.waitFor(() => expect(state.pending.value?.kind).toBe('text'));
-    const store = createWorkflowRunStore({ storageType: 'opfs' });
+    const store = await createWorkflowRunStore({ storageType: 'opfs' });
     const durable = await store.load({ id: state.activeRunId.value! });
     expect(durable.record.status).toBe('running');
     expect(durable.record.entries[0]).toMatchObject({ phase: 'completed', preview: expect.stringContaining('durable preview') });
@@ -1871,8 +1875,8 @@ describe('Workflow checkpoints and abandoned-run history', () => {
     vi.spyOn(performance, 'now').mockReturnValue(100);
     const factory = runStoreModule.createWorkflowRunStore;
     let checkpoints = 0;
-    vi.spyOn(runStoreModule, 'createWorkflowRunStore').mockImplementation(args => {
-      const store = factory(args);
+    vi.spyOn(runStoreModule, 'createWorkflowRunStore').mockImplementation(async args => {
+      const store = await factory(args);
       return {
         ...store,
         async checkpoint(input) {
@@ -1886,7 +1890,7 @@ describe('Workflow checkpoints and abandoned-run history', () => {
     await state.start();
     expect(state.runState.value).toBe('completed');
     expect(checkpoints).toBe(1);
-    const durable = await factory({ storageType: 'opfs' }).load({ id: state.activeRunId.value! });
+    const durable = await (await factory({ storageType: 'opfs' })).load({ id: state.activeRunId.value! });
     expect(durable.record.entries).toHaveLength(100);
     expect(durable.record.entries.every(item => item.phase === 'completed')).toBe(true);
     expect(durable.record.entries.at(-1)?.preview).toContain('99');
@@ -1896,8 +1900,8 @@ describe('Workflow checkpoints and abandoned-run history', () => {
     using files = createWorkflowTestFileSystem();
     const manager = historyFileSystem({ files });
     const factory = runStoreModule.createWorkflowRunStore;
-    vi.spyOn(runStoreModule, 'createWorkflowRunStore').mockImplementation(args => {
-      const store = factory(args);
+    vi.spyOn(runStoreModule, 'createWorkflowRunStore').mockImplementation(async args => {
+      const store = await factory(args);
       return {
         ...store,
         checkpoint: async () => {
@@ -1912,7 +1916,7 @@ describe('Workflow checkpoints and abandoned-run history', () => {
     expect(state.error.value).toContain('checkpoint quota exhausted');
     expect(mocks.loadLmProvider).not.toHaveBeenCalled();
     expect(state.pending.value).toBeUndefined();
-    const durable = await factory({ storageType: 'opfs' }).load({ id: state.activeRunId.value! });
+    const durable = await (await factory({ storageType: 'opfs' })).load({ id: state.activeRunId.value! });
     expect(durable.record.status).toBe('failed');
     expect(durable.record.error).toContain('checkpoint quota exhausted');
     expect(state.historySavePending.value).toBe(false);
@@ -1924,8 +1928,8 @@ describe('Workflow checkpoints and abandoned-run history', () => {
     historyFileSystem({ files });
     const factory = runStoreModule.createWorkflowRunStore;
     let finishes = 0;
-    vi.spyOn(runStoreModule, 'createWorkflowRunStore').mockImplementation(args => {
-      const store = factory(args);
+    vi.spyOn(runStoreModule, 'createWorkflowRunStore').mockImplementation(async args => {
+      const store = await factory(args);
       return {
         ...store,
         finish: async () => {
@@ -1937,7 +1941,7 @@ describe('Workflow checkpoints and abandoned-run history', () => {
     const state = workspace();
     await adopt({ workspace: state, definition: { name: 'Pending decision', steps: [] } });
     await state.start();
-    const store = factory({ storageType: 'opfs' });
+    const store = await factory({ storageType: 'opfs' });
     const durable = await store.load({ id: state.activeRunId.value! });
     const answer = Promise.withResolvers<boolean>();
     using unblock = {
@@ -2034,8 +2038,8 @@ describe('Workflow checkpoints and abandoned-run history', () => {
     await using seed = await seededRecoveryRun({ name: 'Readable snapshot', owned: false });
     const factory = runStoreModule.createWorkflowRunStore;
     let fail = true;
-    vi.spyOn(runStoreModule, 'createWorkflowRunStore').mockImplementation(args => {
-      const store = factory(args);
+    vi.spyOn(runStoreModule, 'createWorkflowRunStore').mockImplementation(async args => {
+      const store = await factory(args);
       return { ...store, activity: input => fail ? Promise.reject(new Error('activity check unavailable')) : store.activity(input) };
     });
     const state = workspace();
@@ -2110,8 +2114,8 @@ describe('Workflow checkpoints and abandoned-run history', () => {
       },
     };
     let requested = false;
-    vi.spyOn(runStoreModule, 'createWorkflowRunStore').mockImplementation(args => ({
-      ...factory(args),
+    vi.spyOn(runStoreModule, 'createWorkflowRunStore').mockImplementation(async args => ({
+      ...await factory(args),
       activity: async () => {
         requested = true;
         return gate.promise;
@@ -2170,7 +2174,7 @@ describe('Integrated Workflow completion capabilities', () => {
       },
     };
     await vi.waitFor(() => expect(state.pending.value?.choices).toEqual(['Keep', 'Change']));
-    const durable = await createWorkflowRunStore({ storageType: 'opfs' }).load({ id: state.activeRunId.value! });
+    const durable = await (await createWorkflowRunStore({ storageType: 'opfs' })).load({ id: state.activeRunId.value! });
     expect(durable.record.entries.at(-1)?.phase).toBe('running');
     const token = state.pending.value!.token;
     state.respond({ token, text: 'Other' });
@@ -2228,7 +2232,7 @@ describe('Integrated Workflow completion capabilities', () => {
     state.respond({ token: state.pending.value!.token, text: 'allow' });
     await vi.waitFor(() => expect(state.pending.value?.prompt).toContain('wikipedia_get_page'));
     expect(mocks.executeTool).not.toHaveBeenCalled();
-    const durable = await createWorkflowRunStore({ storageType: 'opfs' }).load({ id: state.activeRunId.value! });
+    const durable = await (await createWorkflowRunStore({ storageType: 'opfs' })).load({ id: state.activeRunId.value! });
     expect(durable.record.entries[0]?.phase).toBe('running');
     state.respond({ token: state.pending.value!.token, text: 'allow' });
     await running.run;
@@ -2244,7 +2248,7 @@ describe('Integrated Workflow completion capabilities', () => {
     }
     expect(view.messages.map(message => message.role)).toEqual(['user', 'assistant', 'tool', 'assistant']);
     expect(view.messages[2]?.parts).toMatchObject([{ type: 'tool_result', result: { content: { text: 'Article content' } } }]);
-    const final = await createWorkflowRunStore({ storageType: 'opfs' }).load({ id: state.activeRunId.value! });
+    const final = await (await createWorkflowRunStore({ storageType: 'opfs' })).load({ id: state.activeRunId.value! });
     expect(final.record.status).toBe('completed');
   });
 });

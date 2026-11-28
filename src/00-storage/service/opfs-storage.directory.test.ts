@@ -88,7 +88,7 @@ describe('OPFSStorageProvider Directory Isolation', () => {
   });
 
   it('should create and use "naidan-storage" directory within OPFS root', async () => {
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
 
     // Initial state: root is empty
     expect(mockOpfsRoot.entries.size).toBe(0);
@@ -115,7 +115,7 @@ describe('OPFSStorageProvider Directory Isolation', () => {
   });
 
   it('should only clear contents within the "naidan-storage" directory', async () => {
-    const provider = new OPFSStorageProvider();
+    const provider = await OPFSStorageProvider.create();
     await provider.init();
     const storageDir = mockOpfsRoot.entries.get('naidan-storage') as MockFileSystemDirectoryHandle;
 

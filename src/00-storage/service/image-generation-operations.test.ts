@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as service from './image-generation';
 import { saveImageGenerationOperation, listImageGenerationOperations, loadImageGenerationOperation } from './image-generation/operations';
 import { saveImageGenerationComposition, loadImageGenerationComposition } from './image-generation/composition';
-import { toImageGenerationOperationId } from '@/01-models/ids';
+import { toImageGenerationOperationId, toNaidanRpcPeerPublicKey, toNaidanRpcRegistrationId } from '@/01-models/ids';
 import type { ImageGenerationOperation } from '@/01-models/image-generation';
 import { createImageGenerationStorageHarness, generationRunFixture, generationSessionFixture, generationDraftFixture } from './image-generation/index.test-support';
 
@@ -125,4 +125,46 @@ it('stores model configuration metadata through the service without persisting b
   const raw = (await fs.file({ path: '/naidan-storage/experimental/image-generation/sessions/aa/session-aa/composition-draft.json' })).text;
   expect(raw).not.toContain('private bytes');
   expect(raw).not.toContain('modelFiles');
+});
+
+it('preserves a stored RPC location even when reading it as unavailable', async () => {
+  const h = await setup();
+  const common = generationDraftFixture({ sessionId: h.session.id });
+  const { models, loras, runtime } = common.request;
+  const configuration = {
+    request: { models, loras, runtime },
+    inferenceLocation: {
+      kind: 'naidan_rpc' as const,
+      registration: {
+        registrationId: toNaidanRpcRegistrationId({ raw: 'legacy-registration' }),
+        peerPublicKey: toNaidanRpcPeerPublicKey({ raw: 'old-key' }),
+      },
+    },
+    layout: common.layout,
+    modelSelection: common.modelSelection,
+    remoteModelEditor: common.remoteModelEditor,
+    loraStates: common.loraStates,
+  };
+  await saveImageGenerationComposition({
+    store: h.store,
+    draft: {
+      mode: 'multiple',
+      sessionId: h.session.id,
+      revision: 0,
+      updatedAt: 10,
+      jobs: [{ id: 'job-aa', input: { prompt: 'cat', uiModelConfigurationSlot: 'style' } }],
+      slots: [{ name: 'style', configuration }],
+    },
+    expectedRevision: undefined,
+  });
+  const raw = (await fs.file({ path: '/naidan-storage/experimental/image-generation/sessions/aa/session-aa/composition-draft.json' })).text;
+  expect(JSON.parse(raw)).toMatchObject({
+    slots: [{
+      configuration: {
+        inferenceLocation: { kind: 'naidan_rpc', registration: { registrationId: 'legacy-registration', peerPublicKey: 'old-key' } },
+      },
+    }],
+  });
+  const restored = await loadImageGenerationComposition({ store: h.store, sessionId: h.session.id });
+  expect(restored?.slots[0]?.configuration.inferenceLocation).toEqual({ kind: 'unavailable' });
 });

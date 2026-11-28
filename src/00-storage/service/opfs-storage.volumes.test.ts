@@ -143,7 +143,7 @@ async function listedVolumes({ target }: { target: OPFSStorageProvider }): Promi
 beforeEach(async () => {
   root = new TestDirectoryHandle({ name: 'root' });
   vi.stubGlobal('navigator', { storage: { getDirectory: async () => root } });
-  provider = new OPFSStorageProvider();
+  provider = await OPFSStorageProvider.create();
   await provider.init();
 });
 
@@ -157,7 +157,7 @@ describe('OPFS volume publication', () => {
   });
 
   it('rejects a captured root removed by a peer clear without recreating its metadata', async () => {
-    const peer = new OPFSStorageProvider();
+    const peer = await OPFSStorageProvider.create();
     await peer.init();
     const entry = volume({ raw: 'documents-a1', name: 'Documents' });
     const captured = await provider.ensureVolumeDirectory({ volumeId: entry.id });
@@ -170,7 +170,7 @@ describe('OPFS volume publication', () => {
   });
 
   it('rejects an old captured root when a peer recreates the same volume path', async () => {
-    const peer = new OPFSStorageProvider();
+    const peer = await OPFSStorageProvider.create();
     await peer.init();
     const entry = volume({ raw: 'documents-a1', name: 'Documents' });
     const captured = await provider.ensureVolumeDirectory({ volumeId: entry.id });
@@ -185,7 +185,7 @@ describe('OPFS volume publication', () => {
   });
 
   it('keeps a peer clear behind an admitted publication until its index closes', async () => {
-    const peer = new OPFSStorageProvider();
+    const peer = await OPFSStorageProvider.create();
     await peer.init();
     const entry = volume({ raw: 'documents-a1', name: 'Documents' });
     const captured = await provider.ensureVolumeDirectory({ volumeId: entry.id });
@@ -218,7 +218,7 @@ describe('OPFS volume publication', () => {
   });
 
   it('waits for a peer clear before checking a captured root for publication', async () => {
-    const peer = new OPFSStorageProvider();
+    const peer = await OPFSStorageProvider.create();
     await peer.init();
     const entry = volume({ raw: 'documents-a1', name: 'Documents' });
     const captured = await provider.ensureVolumeDirectory({ volumeId: entry.id });
@@ -272,7 +272,7 @@ describe('OPFS volume publication', () => {
     const directory = await shard.getDirectoryHandle('documents-a1');
     (await directory.getFileHandle('notes.txt', { create: true })).content = 'saved edit';
 
-    const reloaded = new OPFSStorageProvider();
+    const reloaded = await OPFSStorageProvider.create();
     await reloaded.init();
     expect((await reloaded.probeVolumeAccess({ volumeId: entry.id })).kind).toBe('incomplete');
     expect(await reloaded.getVolumeDirectoryHandle({ volumeId: entry.id })).toBeNull();
@@ -312,7 +312,7 @@ describe('OPFS volume publication', () => {
   });
 
   it('preserves simultaneous same-shard publications from different providers', async () => {
-    const second = new OPFSStorageProvider();
+    const second = await OPFSStorageProvider.create();
     await second.init();
     const entries = [volume({ raw: 'first-a1', name: 'First' }), volume({ raw: 'second-a1', name: 'Second' })];
     await Promise.all(entries.map(entry => provider.ensureVolumeDirectory({ volumeId: entry.id })));
@@ -336,6 +336,23 @@ describe('OPFS volume publication', () => {
     expect(volumes).toHaveLength(2);
     expect(volumes).toContainEqual({ ...entries[0]!, name: 'Renamed' });
     expect(volumes).toContainEqual(entries[2]);
+  });
+
+  it('renames the indexed volume while retaining the existing shard metadata', async () => {
+    const volumeId = toVolumeId({ raw: 'first-a1' });
+    await provider.ensureVolumeDirectory({ volumeId });
+    const shard = await shardDirectory({ shard: 'a1' });
+    const index = await shard.getFileHandle('index.json', { create: true });
+    const first = { type: 'opfs', id: 'first-a1', name: 'First', createdAt: 1, experimental: {} };
+    const second = { type: 'host', id: 'second-a1', name: 'Second', createdAt: 2, experimental: {} };
+    index.content = JSON.stringify({ volumes: { 'first-a1': first, 'second-a1': second }, experimental: {} });
+
+    await provider.renameVolume({ volumeId, name: 'Renamed' });
+
+    expect(JSON.parse(index.content)).toEqual({
+      volumes: { 'first-a1': { ...first, name: 'Renamed' }, 'second-a1': second },
+      experimental: {},
+    });
   });
 
   it('removes only explicitly selected unpublished data and refuses published folders', async () => {
