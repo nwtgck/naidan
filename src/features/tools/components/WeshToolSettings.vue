@@ -20,7 +20,7 @@ const {
   disableShellToolForCurrentChat,
 } = useToolDependencyActions();
 const { isFeatureEnabled } = useFeatureFlags();
-const isWeshToolFeatureEnabled = computed(() => isFeatureEnabled({ feature: 'wesh_tool' }));
+const isWeshToolFeatureEnabled = computed(() => isFeatureEnabled({ feature: 'weshTool' }));
 const naidanSysfsAccessScope = computed(() => getNaidanSysfsAccessScope({ chatId: currentChat.value?.id }));
 const isNaidanSysfsMounted = computed(() => naidanSysfsAccessScope.value !== 'none');
 const hasWritableTmp = computed(() => shouldIncludeWritableTmpMount({ storageType: settings.value.storageType }));

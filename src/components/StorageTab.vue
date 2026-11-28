@@ -152,7 +152,7 @@ async function handleStorageChange({ targetType }: { targetType: 'local' | 'opfs
       patch: { storageType: targetType },
       modelRefresh: 'await',
     });
-    emit('update:storageType', targetType);
+    emit('update:storageType', storageService.getCurrentType());
   } catch (err) {
     console.error('Failed to migrate storage:', err);
     await showConfirm({

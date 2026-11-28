@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import NaidanRpcFeatureRow from '@/features/naidan-rpc-integration/components/NaidanRpcFeatureRow.vue';
-import { computed } from 'vue';
+import { computed, reactive } from 'vue';
+import type { FeatureFlagName } from '@/01-models/feature-flags';
 import { AlertTriangleIcon, FlaskConicalIcon, FolderIcon, GaugeIcon, ListRestartIcon, TerminalIcon } from 'lucide-vue-next';
 import { useConfirm } from '@/composables/useConfirm';
 import { useFeatureFlags } from '@/composables/useFeatureFlags';
@@ -19,10 +20,11 @@ import { lazyStrings, ensureStrings } from '@/strings';
 
 const { isFeatureEnabled, setFeatureEnabled } = useFeatureFlags();
 const { showConfirm } = useConfirm();
-const { settings, save, setFakeLmDebugModeStatus } = useSettings();
+const { settings, setFakeLmDebugModeStatus, captureExperimentalStorage, updateExperimentalForStorage } = useSettings();
 const { status: generationSpeedStatus, inlineStats: generationSpeedInlineStats, saving: generationSpeedSaving, update: updateGenerationSpeedSettings } = useGenerationSpeedSettings();
 const { unimplementedLauncherEntries, saving: launcherSettingsSaving, update: updateLauncherSettings } = useLauncherSettings();
 const { fakeLmDebugModeAvailability } = useFakeLmDebugMode();
+const pendingFeatureToggles = reactive(new Set<FeatureFlagName>());
 
 const sidebarSendMessageReorder = computed(() => settings.value.experimental?.sidebarSendMessageReorder ?? 'disabled');
 const toolConfigPersistence = computed(() => settings.value.experimental?.toolConfigPersistence ?? 'enabled');
@@ -160,10 +162,10 @@ const volumeFeatureCopy = computed(() => resolveFeatureRowCopy({
 const weshToolFeatureCopy = computed(() => resolveFeatureRowCopy({
   title: lazyStrings.FeatureFlagsSettings__shell_in_browser(),
   summary: lazyStrings.FeatureFlagsSettings__shows_shell_in_chat_tools(),
-  details: isFeatureEnabled({ feature: 'wesh_tool' })
+  details: isFeatureEnabled({ feature: 'weshTool' })
     ? lazyStrings.FeatureFlagsSettings__shell_enabled_details()
     : lazyStrings.FeatureFlagsSettings__shell_disabled_details(),
-  toggleLabel: isFeatureEnabled({ feature: 'wesh_tool' })
+  toggleLabel: isFeatureEnabled({ feature: 'weshTool' })
     ? lazyStrings.FeatureFlagsSettings__disable_shell()
     : lazyStrings.FeatureFlagsSettings__enable_shell(),
 }));
@@ -203,30 +205,29 @@ const generationSpeedFeatureCopy = computed(() => resolveFeatureRowCopy({
 }));
 
 
-async function handleFeatureToggle({ feature }: { feature: 'volume' | 'wesh_tool' }) {
-  if (isFeatureEnabled({ feature })) {
-    setFeatureEnabled({
-      feature,
-      enabled: false,
-    });
+async function handleFeatureToggle({ feature }: { feature: FeatureFlagName }) {
+  if (pendingFeatureToggles.has(feature)) {
     return;
   }
-
-  const confirmed = await showConfirm({
-    title: await ensureStrings.FeatureFlagsSettings__enable_experimental_feature(),
-    message: await ensureStrings.FeatureFlagsSettings__experimental_feature_warning(),
-    confirmButtonText: await ensureStrings.FeatureFlagsSettings__enable(),
-    cancelButtonText: await ensureStrings.FeatureFlagsSettings__cancel(),
-  });
-
-  if (!confirmed) {
-    return;
+  const isCurrent = captureExperimentalStorage();
+  pendingFeatureToggles.add(feature);
+  try {
+    const enabled = !isFeatureEnabled({ feature });
+    if (enabled) {
+      const confirmed = await showConfirm({
+        title: await ensureStrings.FeatureFlagsSettings__enable_experimental_feature(),
+        message: await ensureStrings.FeatureFlagsSettings__experimental_feature_warning(),
+        confirmButtonText: await ensureStrings.FeatureFlagsSettings__enable(),
+        cancelButtonText: await ensureStrings.FeatureFlagsSettings__cancel(),
+      });
+      if (!confirmed) {
+        return;
+      }
+    }
+    await setFeatureEnabled({ feature, enabled, isCurrent });
+  } finally {
+    pendingFeatureToggles.delete(feature);
   }
-
-  setFeatureEnabled({
-    feature,
-    enabled: true,
-  });
 }
 
 async function handleToolConfigPersistenceToggle() {
@@ -242,14 +243,9 @@ async function handleToolConfigPersistenceToggle() {
     }
     }
   })();
-  await save({
-    patch: {
-      experimental: {
-        ...settings.value.experimental,
-        toolConfigPersistence: next,
-      },
-    },
-    modelRefresh: 'await',
+  await updateExperimentalForStorage({
+    isCurrent: captureExperimentalStorage(),
+    updater: ({ experimental }) => ({ ...experimental, toolConfigPersistence: next }),
   });
 }
 
@@ -266,14 +262,9 @@ async function handleSidebarSendMessageReorderToggle() {
     }
     }
   })();
-  await save({
-    patch: {
-      experimental: {
-        ...settings.value.experimental,
-        sidebarSendMessageReorder: next,
-      },
-    },
-    modelRefresh: 'await',
+  await updateExperimentalForStorage({
+    isCurrent: captureExperimentalStorage(),
+    updater: ({ experimental }) => ({ ...experimental, sidebarSendMessageReorder: next }),
   });
 }
 
@@ -330,7 +321,7 @@ defineExpose({
         :summary="volumeFeatureCopy.summary"
         :details="volumeFeatureCopy.details"
         :status="isFeatureEnabled({ feature: 'volume' }) ? 'enabled' : 'disabled'"
-        toggle-availability="available"
+        :toggle-availability="pendingFeatureToggles.has('volume') ? 'unavailable' : 'available'"
         :toggle-label="volumeFeatureCopy.toggleLabel"
         toggle-test-id="feature-flag-volume-toggle"
         @toggle="handleFeatureToggle({ feature: 'volume' })"
@@ -346,11 +337,11 @@ defineExpose({
         :title="weshToolFeatureCopy.title"
         :summary="weshToolFeatureCopy.summary"
         :details="weshToolFeatureCopy.details"
-        :status="isFeatureEnabled({ feature: 'wesh_tool' }) ? 'enabled' : 'disabled'"
-        toggle-availability="available"
+        :status="isFeatureEnabled({ feature: 'weshTool' }) ? 'enabled' : 'disabled'"
+        :toggle-availability="pendingFeatureToggles.has('weshTool') ? 'unavailable' : 'available'"
         :toggle-label="weshToolFeatureCopy.toggleLabel"
         toggle-test-id="feature-flag-wesh-tool-toggle"
-        @toggle="handleFeatureToggle({ feature: 'wesh_tool' })"
+        @toggle="handleFeatureToggle({ feature: 'weshTool' })"
       >
         <template #icon>
           <TerminalIcon tw-class="h-4 w-4" />

@@ -277,7 +277,19 @@ export const ExperimentalFileExplorerSettingsDtoSchema = resolveMissingAsUndefin
   editorLineNumbers: missingAsUndefined(dtozod.enum(['shown', 'hidden'])),
 }));
 
+export const ExperimentalFeatureFlagDtoV1Schema = resolveMissingAsUndefined(dtozod.object({
+  status: dtozod.enum(['enabled', 'disabled']),
+  compatibilityRiskAcknowledgedAt: missingAsUndefined(dtozod.number()),
+  params: dtozod.object({}),
+}));
+
+const FeatureFlagsDtoSchema = resolveMissingAsUndefined(dtozod.object({
+  volume: missingAsUndefined(ExperimentalFeatureFlagDtoV1Schema),
+  weshTool: missingAsUndefined(ExperimentalFeatureFlagDtoV1Schema),
+}));
+
 export const ExperimentalSettingsDtoSchema = resolveMissingAsUndefined(dtozod.object({
+  featureFlags: missingAsUndefined(optionalExperimentalFieldDtoSchema({ schema: FeatureFlagsDtoSchema })),
   locale: missingAsUndefined(ExperimentalSettingsLocaleDtoSchema),
   /**
    * Development convenience only. This does not improve security and MUST NOT

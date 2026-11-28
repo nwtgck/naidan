@@ -217,6 +217,7 @@ let scheduledFakeLmRuntimePrefetch: ScheduledIdleTask | undefined;
 // --- Synchronization ---
 
 storageService.subscribeToChanges({
+  includeLocalSettingsStorageChanges: true,
   listener: async ({ event }) => {
     if (event.type === 'settings' || event.type === 'migration') {
       try {
@@ -225,7 +226,8 @@ storageService.subscribeToChanges({
           if (!canRefreshModelsAutomatically() && !areEndpointsEqual({ left: _settings.value.endpoint, right: fresh.endpoint })) {
             pendingModelRefresh = true;
           }
-          _settings.value = fresh;
+          const storageType = storageService.getCurrentType();
+          _settings.value = fresh.storageType === storageType ? fresh : { ...fresh, storageType };
           scheduleFakeLmRuntimePrefetch({ status: fresh.experimental?.fakeLm ?? 'disabled' });
           await setStringLocale({
             locale: fresh.experimental?.locale ?? resolveBrowserLocale(),
@@ -234,12 +236,16 @@ storageService.subscribeToChanges({
           const type = event.type;
           switch (type) {
           case 'settings': break;
-          case 'migration':
-          // Clearing storage still retires editor write owners. Republish the
-          // current UI settings so mounted editors can capture the new provider
-          // boundary even when no saved Settings record exists yet.
-            _settings.value = { ..._settings.value };
+          case 'migration': {
+            // Republish the provider boundary for mounted editors and clear the
+            // flags from the removed Settings record.
+            const previous = _settings.value;
+            const experimental = previous.experimental;
+            _settings.value = experimental?.featureFlags === undefined
+              ? { ...previous }
+              : { ...previous, experimental: { ...experimental, featureFlags: undefined } };
             break;
+          }
           default: {
             const unreachable: never = type;
             throw new Error(String(unreachable));
@@ -475,22 +481,18 @@ export function useSettings(): UseSettingsApi {
           });
         }
 
-        if (savedTypeLabel === null && bootstrapType) {
-          writeStoredBootstrapStorageType({ type: bootstrapType });
-        }
-
         if (!bootstrapType) {
           // First run or cleared state: detect best available storage
           const isSupported = await checkOPFSSupport();
           bootstrapType = isSupported ? 'opfs' : 'local';
-
-          writeStoredBootstrapStorageType({ type: bootstrapType });
         }
 
-        // Sync local settings ref with determined storage type
-        _settings.value.storageType = bootstrapType;
-
         await storageService.init({ type: bootstrapType });
+        const actualType = storageService.getCurrentType();
+        if (savedTypeLabel !== actualType) {
+          writeStoredBootstrapStorageType({ type: actualType });
+        }
+        _settings.value.storageType = actualType;
 
         let s = await storageService.loadSettings();
         const initialSavedLocale = s?.experimental?.locale;
@@ -527,7 +529,7 @@ export function useSettings(): UseSettingsApi {
         }
 
         if (s) {
-          _settings.value = s;
+          _settings.value = { ...s, storageType: storageService.getCurrentType() };
           scheduleFakeLmRuntimePrefetch({ status: s.experimental?.fakeLm ?? 'disabled' });
         } else {
           // If no settings saved yet (new user), ensure defaults are clean but functional
@@ -624,9 +626,18 @@ export function useSettings(): UseSettingsApi {
     }
 
     const previousEndpoint = _settings.value.endpoint;
-    const normalizedPatch: Partial<Settings> = patch.endpoint === undefined
+    let normalizedPatch: Partial<Settings> = patch.endpoint === undefined
       ? patch
       : { ...patch, endpoint: cloneEndpoint({ endpoint: patch.endpoint }) };
+
+    const requestedStorageType = normalizedPatch.storageType;
+    if (requestedStorageType !== undefined) {
+      await updateStorageType({ type: requestedStorageType });
+      if (Object.keys(normalizedPatch).length === 1) {
+        return;
+      }
+      normalizedPatch = { ...normalizedPatch, storageType: storageService.getCurrentType() };
+    }
 
     // Update local reactive state
     _settings.value = { ..._settings.value, ...normalizedPatch };
@@ -636,16 +647,15 @@ export function useSettings(): UseSettingsApi {
       unsavedGlobalDefaultRevision = defaultRevision;
     }
 
-    // If storage type is changed, handle provider switching/migration
-    if (normalizedPatch.storageType && normalizedPatch.storageType !== storageService.getCurrentType()) {
-      await storageService.switchProvider({ type: normalizedPatch.storageType });
-    }
-
     // Persist as a patch to ensure we don't overwrite concurrent changes to other fields
     await storageService.updateSettings({
       updater: ({ current: curr }) => {
         const base = curr || _settings.value;
-        return { ...base, ...normalizedPatch } as Settings;
+        const updated = { ...base, ...normalizedPatch };
+        if (requestedStorageType !== undefined) {
+          updated.storageType = storageService.getCurrentType();
+        }
+        return updated;
       },
     });
     if (writesDefault && unsavedGlobalDefaultRevision === defaultRevision) {
@@ -1034,13 +1044,13 @@ export function useSettings(): UseSettingsApi {
   }
 
   async function updateStorageType({ type }: { type: StorageType }) {
-    if (_settings.value.storageType === type) {
-      return;
+    if (storageService.getCurrentType() !== type) {
+      await storageService.switchProvider({ type });
     }
-
-    _settings.value.storageType = type;
-    await storageService.switchProvider({ type });
-    await storageService.updateSettings({ updater: ({ current: curr }) => ({ ...(curr || _settings.value), storageType: type }) });
+    const actualType = storageService.getCurrentType();
+    if (_settings.value.storageType !== actualType) {
+      _settings.value = { ..._settings.value, storageType: actualType };
+    }
   }
 
   function setIsOnboardingDismissed({ dismissed }: { dismissed: boolean }) {

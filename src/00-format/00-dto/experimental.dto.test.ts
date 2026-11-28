@@ -12,6 +12,21 @@ const OptionalExperimentalSettingsDtoSchema = optionalExperimentalFieldDtoSchema
 });
 
 describe('optionalExperimentalFieldDtoSchema', () => {
+  it('preserves a valid flag when another flag and unrelated setting are unreadable', () => {
+    const volume = { status: 'disabled', params: {} };
+    const weshTool = { status: 'unrecognized', params: {} };
+    const parsed = OptionalExperimentalSettingsDtoSchema.parse({
+      featureFlags: { volume, weshTool },
+      locale: 'ja',
+      markdownRendering: 1,
+    });
+    expect(parsed?.locale).toBe('ja');
+    expect(parsed?.unreadable).toEqual({ markdownRendering: 1 });
+    expect(parsed?.featureFlags?.volume).toEqual(volume);
+    expect(parsed?.featureFlags?.weshTool).toBeUndefined();
+    expect(parsed?.featureFlags?.unreadable).toEqual({ weshTool });
+  });
+
   it('keeps the experimental field optional', () => {
     expect(OptionalExperimentalSettingsDtoSchema.parse(undefined)).toBeUndefined();
   });

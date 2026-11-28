@@ -11,6 +11,7 @@ beforeEach(async () => {
 const { mockLocalProvider, mockOpfsProvider } = vi.hoisted(() => ({
   mockLocalProvider: {
     init: vi.fn().mockResolvedValue(undefined),
+    loadSettingsOrThrowOnError: vi.fn().mockResolvedValue(null),
     readNaidanRpcRegistryForTransfer: vi.fn().mockResolvedValue(undefined),
     readModelGraphRegistryForTransfer: vi.fn().mockResolvedValue(undefined),
     writeModelGraphRegistryForTransfer: vi.fn().mockResolvedValue(undefined),
@@ -26,6 +27,7 @@ const { mockLocalProvider, mockOpfsProvider } = vi.hoisted(() => ({
   },
   mockOpfsProvider: {
     init: vi.fn().mockResolvedValue(undefined),
+    loadSettingsOrThrowOnError: vi.fn().mockResolvedValue(null),
     readNaidanRpcRegistryForTransfer: vi.fn().mockResolvedValue(undefined),
     readModelGraphRegistryForTransfer: vi.fn().mockResolvedValue(undefined),
     writeModelGraphRegistryForTransfer: vi.fn().mockResolvedValue(undefined),
@@ -148,6 +150,7 @@ describe('StorageService Migration', () => {
     // Assert
     expect(mockLocalProvider.dump).toHaveBeenCalled();
     expect(mockOpfsProvider.restore).toHaveBeenCalled();
+    expect(mockOpfsProvider.restore.mock.calls[0]?.[0].snapshot.structure.settings.storageType).toBe('opfs');
     expect(storageService.getCurrentType()).toBe('opfs');
   });
 

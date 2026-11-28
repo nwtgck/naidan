@@ -21,6 +21,7 @@ import {
   chatToDto,
 } from '@/00-format/mapper/mappers';
 import { IStorageProvider } from './interface';
+import type { FeatureFlags } from '@/01-models/feature-flags';
 
 import { toBinaryObjectId } from '@/01-models/ids';
 import { promiseAllKeyed } from '@/utils/promise';
@@ -109,15 +110,21 @@ export class OPFSStorageProvider extends IStorageProvider {
     if (directory === undefined) {
       throw new Error('Experimental storage directory is unavailable.');
     }
+    await this.writeDirectoryText({ directory, name: file.name, text });
+  };
+
+  private async writeDirectoryText({ directory, name, text }: {
+    directory: FileSystemDirectoryHandle, name: string, text: string,
+  }): Promise<void> {
     let handle: FileSystemFileHandle;
     let created = false;
     try {
-      handle = await directory.getFileHandle(file.name);
+      handle = await directory.getFileHandle(name);
     } catch (error) {
       if (!isEntryNotFound({ error })) {
         throw error;
       }
-      handle = await directory.getFileHandle(file.name, { create: true });
+      handle = await directory.getFileHandle(name, { create: true });
       created = true;
     }
     let writable: FileSystemWritableFileStream | undefined;
@@ -131,12 +138,12 @@ export class OPFSStorageProvider extends IStorageProvider {
       } catch { /* Preserve the original save failure. */ }
       if (created) {
         try {
-          await directory.removeEntry(file.name);
+          await directory.removeEntry(name);
         } catch { /* Cleanup failure does not turn a failed save into success. */ }
       }
       throw error;
     }
-  };
+  }
 
   private async getRegistryDirectory({ file, create }: { file: FileLocation, create: boolean }): Promise<FileSystemDirectoryHandle | undefined> {
     await this.ensureRoot();
@@ -750,12 +757,27 @@ export class OPFSStorageProvider extends IStorageProvider {
     await this.records.settings.write({ settings, writeText: this.writeStorageText });
   }
 
+  override async loadSettingsOrThrowOnError(): Promise<Settings | null> {
+    return await (await opfsFormat.storage.load()).settings.read({ readText: this.readStorageText }) ?? null;
+  }
+
+  override async migrateLegacyFeatureFlags({ featureFlags }: { featureFlags: FeatureFlags }): Promise<void> {
+    await (await opfsFormat.storage.load()).settings.migrateLegacyFeatureFlags({
+      featureFlags,
+      readText: this.readStorageText,
+      writeText: async ({ file, text }) => {
+        const directory = await this.getEntryParent({ file, create: undefined });
+        await this.writeDirectoryText({ directory, name: file.name, text });
+      },
+    });
+  }
+
   async loadSettings(): Promise<Settings | null> {
     await this.ensureRoot();
     try {
-      return await (await opfsFormat.storage.load()).settings.read({ readText: this.readStorageText }) ?? null;
+      return await this.loadSettingsOrThrowOnError();
     } catch (error) {
-      // Unavailable RPC bytes must not masquerade as absent settings.
+      // Ordinary settings reads keep the legacy fallback for unreadable records.
       return null;
     }
   }

@@ -1,116 +1,61 @@
-import * as dtozod from '@/utils/dtozod';
-import { missingAsUndefined, resolveMissingAsUndefined } from '@/utils/dtozod/missingAsUndefined';
+import { createDefaultFeatureFlags, type FeatureFlags } from '@/01-models/feature-flags';
+import { ExperimentalFeatureFlagDtoV1Schema } from './00-dto/experimental.dto';
 
-const FeatureFlagStatusSchema = dtozod.enum(['enabled', 'disabled']);
-
-const FeatureFlagSchemas = {
-  volume: resolveMissingAsUndefined(dtozod.object({
-    status: FeatureFlagStatusSchema,
-    compatibilityRiskAcknowledgedAt: missingAsUndefined(dtozod.number()),
-    params: dtozod.object({}),
-  })),
-  wesh_tool: resolveMissingAsUndefined(dtozod.object({
-    status: FeatureFlagStatusSchema,
-    compatibilityRiskAcknowledgedAt: missingAsUndefined(dtozod.number()),
-    params: dtozod.object({}),
-  })),
-} as const;
-
-const FeatureFlagsSchema = dtozod.object(FeatureFlagSchemas);
-
-export type FeatureFlags = dtozod.infer<typeof FeatureFlagsSchema>;
-export type FeatureFlagName = keyof FeatureFlags;
-
-function createDefaultFeatureFlag<TFeature extends FeatureFlagName>({ feature }: {
-  feature: TFeature,
-}): FeatureFlags[TFeature] {
-  // Keep each feature explicit so this file remains the template for future flags,
-  // even when current experimental features ship enabled by default.
-  switch (feature) {
-  case 'volume':
-    return {
-      status: 'enabled',
-      compatibilityRiskAcknowledgedAt: 0,
-      params: {},
-    } as FeatureFlags[TFeature];
-  case 'wesh_tool':
-    return {
-      status: 'enabled',
-      compatibilityRiskAcknowledgedAt: 0,
-      params: {},
-    } as FeatureFlags[TFeature];
-  default: {
-    const _exhaustive: never = feature;
-    return _exhaustive;
+function readLegacyFeatureFlags({ text }: { text: string }): { featureFlags: FeatureFlags, hasUnreadableFlags: boolean } | undefined {
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return undefined;
   }
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return undefined;
   }
-}
 
-export function createDefaultFeatureFlags(): FeatureFlags {
+  const record = value as { volume?: unknown, wesh_tool?: unknown };
+  const volume = Object.hasOwn(record, 'volume') ? ExperimentalFeatureFlagDtoV1Schema.safeParse(record.volume) : undefined;
+  const weshTool = Object.hasOwn(record, 'wesh_tool') ? ExperimentalFeatureFlagDtoV1Schema.safeParse(record.wesh_tool) : undefined;
+  const hasUnreadableFlags = volume?.success === false || weshTool?.success === false;
+  if (hasUnreadableFlags && !volume?.success && !weshTool?.success) {
+    return undefined;
+  }
+
+  const defaults = createDefaultFeatureFlags();
   return {
-    volume: createDefaultFeatureFlag({ feature: 'volume' }),
-    wesh_tool: createDefaultFeatureFlag({ feature: 'wesh_tool' }),
+    featureFlags: {
+      volume: volume?.success ? volume.data : defaults.volume,
+      weshTool: weshTool?.success ? weshTool.data : defaults.weshTool,
+    },
+    hasUnreadableFlags,
   };
 }
 
-function parseFeatureFlag<TFeature extends FeatureFlagName>({ feature, value }: {
-  feature: TFeature,
-  value: unknown,
-}): FeatureFlags[TFeature] {
-  switch (feature) {
-  case 'volume': {
-    const parsed = FeatureFlagSchemas.volume.safeParse(value);
-    return parsed.success ? parsed.data as FeatureFlags[TFeature] : createDefaultFeatureFlag({ feature });
-  }
-  case 'wesh_tool': {
-    const parsed = FeatureFlagSchemas.wesh_tool.safeParse(value);
-    return parsed.success ? parsed.data as FeatureFlags[TFeature] : createDefaultFeatureFlag({ feature });
-  }
-  default: {
-    const _exhaustive: never = feature;
-    return _exhaustive;
-  }
-  }
-}
-
-export function featureFlagsRecord({ key }: { key: string }) {
+export function legacyFeatureFlagsRecord({ key }: { key: string }) {
   return {
     key,
-    mount<T>({ connect }: { connect({ key, defaults, read, write }: {
-      key: string,
-      defaults: FeatureFlags,
-      read({ text }: { text: string }): FeatureFlags,
-      write({ flags }: { flags: FeatureFlags }): string,
-    }): T }): T {
-      return connect({
-        key,
-        defaults: createDefaultFeatureFlags(),
-        read({ text }) {
-          if (text) {
-            try {
-              const value: unknown = JSON.parse(text);
-              if (value && typeof value === 'object') {
-                const record = value as Partial<Record<FeatureFlagName, unknown>>;
-                return FeatureFlagsSchema.parse({
-                  volume: parseFeatureFlag({ feature: 'volume', value: record.volume }),
-                  wesh_tool: parseFeatureFlag({ feature: 'wesh_tool', value: record.wesh_tool }),
-                });
-              }
-            } catch {
-              // Fall through to defaults for malformed localStorage state.
-            }
+    remove({ storage }: { storage: Pick<Storage, 'removeItem'> }) {
+      storage.removeItem(key);
+    },
+    capture({ storage }: { storage: Pick<Storage, 'getItem'> }) {
+      const text = storage.getItem(key);
+      if (text === null) {
+        return undefined;
+      }
+      const saved = readLegacyFeatureFlags({ text });
+      if (saved === undefined) {
+        return undefined;
+      }
+      return {
+        featureFlags: saved.featureFlags,
+        retire({ storage }: { storage: Pick<Storage, 'getItem' | 'removeItem'> }) {
+          if (!saved.hasUnreadableFlags && storage.getItem(key) === text) {
+            storage.removeItem(key);
           }
-          return createDefaultFeatureFlags();
         },
-        write({ flags }) {
-          return JSON.stringify(FeatureFlagsSchema.parse(flags));
-        },
-      });
+      };
     },
   };
 }
 
-// Export internal state and logic used only for testing here. Do not reference these in production logic.
-// ESLint-required for TypeScript modules.
 export const TEST_ONLY = {
 };

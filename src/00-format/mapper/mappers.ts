@@ -4,6 +4,7 @@ import { toNaidanRpcRegistrationId } from '@/01-models/ids';
 import { browserImageModelSelectionToDomain, browserImageModelSelectionToDto } from './browser-image-model-selection';
 import { llamaCppBrowserSettingsToDomain, llamaCppBrowserSettingsToDto } from './llama-cpp-browser-settings';
 import { fileExplorerSettingsToDomain, fileExplorerSettingsToDto } from './file-explorer-settings';
+import { featureFlagsToDomain, featureFlagsToDto } from './feature-flags';
 /**
  * Mappers
  */
@@ -2174,6 +2175,7 @@ export const settingsToDomain = ({ dto }: { dto: SettingsDto }): Settings => {
 
   const experimentalDomain = (() => {
     const {
+      featureFlags,
       locale,
       metaCsp,
       chatBrowserModelPickerTab,
@@ -2225,6 +2227,7 @@ export const settingsToDomain = ({ dto }: { dto: SettingsDto }): Settings => {
     })();
 
     return exactObject<NonNullable<Settings['experimental']>>()({
+      featureFlags: featureFlagsToDomain({ dto: featureFlags }),
       locale,
       metaCspForDevelopmentNotForSecurity: metaCsp,
       chatBrowserModelPickerTab,
@@ -2342,6 +2345,7 @@ export const settingsToDto = ({ domain }: { domain: Settings }): SettingsDto => 
 
   const experimentalDto = (() => {
     const {
+      featureFlags,
       locale,
       metaCspForDevelopmentNotForSecurity,
       chatBrowserModelPickerTab,
@@ -2393,6 +2397,7 @@ export const settingsToDto = ({ domain }: { domain: Settings }): SettingsDto => 
     })();
 
     const value = exactObject<NonNullable<SettingsDto['experimental']>>()({
+      featureFlags: featureFlagsToDto({ domain: featureFlags }),
       locale,
       metaCsp: metaCspForDevelopmentNotForSecurity,
       chatBrowserModelPickerTab,

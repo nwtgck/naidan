@@ -1,4 +1,5 @@
 import { writeStoredBootstrapStorageType } from './bootstrap-storage-type';
+import { migrateLegacyFeatureFlags } from './feature-flags-migration';
 import type { ModelGraphRegistration } from '@/01-models/model-graph-registry';
 import { readModelGraphRegistry, writeModelGraphRegistry, sameModelGraphRegistry, type ModelGraphRegistryAccess, type ModelGraphRegistrySnapshot } from './model-graph-registry';
 export { areModelBindingSnapshotsEqual } from './model-binding';
@@ -183,6 +184,7 @@ export class StorageService {
   private chatGroupModelBindingRevisions = new Map<ChatGroupId, number>();
   private readonly contentWrites = new WeakSet<ChatContentWrite>();
   private readonly rpcRegistryListeners = new Set<() => void>();
+  private readonly currentSettingsStorageListeners = new Set<ChangeListener>();
 
   constructor() {
     this.synchronizer = new StorageSynchronizer();
@@ -420,9 +422,10 @@ export class StorageService {
           const isOPFSSupported = await checkOPFSSupport();
           const targetType = type === 'opfs' && !isOPFSSupported ? 'local' : type;
           const provider = await createStorageProvider({ type: targetType });
+          await provider.init();
+          await migrateLegacyFeatureFlags({ type: targetType, provider });
           this.currentType = targetType;
           this.provider = provider;
-          await provider.init();
         },
         lockKey: SYNC_LOCK_KEY,
         ...this.getLockOptions({ source: 'init' }),
@@ -445,8 +448,21 @@ export class StorageService {
 
   // --- Synchronization ---
 
-  subscribeToChanges({ listener }: { listener: ChangeListener }) {
-    return this.synchronizer.subscribe({ listener });
+  subscribeToChanges({ listener, includeLocalSettingsStorageChanges }: { listener: ChangeListener, includeLocalSettingsStorageChanges?: true }) {
+    const unsubscribe = this.synchronizer.subscribe({ listener });
+    if (includeLocalSettingsStorageChanges) {
+      this.currentSettingsStorageListeners.add(listener);
+    }
+    return () => {
+      unsubscribe();
+      this.currentSettingsStorageListeners.delete(listener);
+    };
+  }
+
+  /** Refresh mounted Settings after the current tab replaces or clears its storage. */
+  async notifyCurrentSettingsAfterStorageChange(): Promise<void> {
+    const event: StorageChangeEvent = { type: 'migration', timestamp: Date.now() };
+    await Promise.allSettled(Array.from(this.currentSettingsStorageListeners, async listener => listener({ event })));
   }
 
   notify({ event }: { event: StorageChangeEvent }): void {
@@ -597,7 +613,7 @@ export class StorageService {
             return 'changed' as const;
           }
           const provider = this.getProvider();
-          const current = await provider.loadSettings();
+          const current = await provider.loadSettingsOrThrowOnError();
           if (!isCurrent()) {
             return 'changed' as const;
           }
@@ -1227,10 +1243,12 @@ export class StorageService {
     try {
       await this.synchronizer.withLock({
         fn: async () => {
-          const current = await this.loadSettings();
+          const provider = this.getProvider();
+          const current = await provider.loadSettingsOrThrowOnError();
+          this.observeGlobalSettings({ provider, settings: current });
           const updated = await updater({ current: current });
-          await this.getProvider().saveSettings({ settings: updated });
-          this.observeLocalReferences({ provider: this.getProvider(), owner: { kind: 'global' }, modelIds: localModelReferenceIds({ modelId: updated.defaultModelId, titleGeneration: updated.titleGeneration }) });
+          await provider.saveSettings({ settings: updated });
+          this.observeGlobalSettings({ provider, settings: updated });
         },
         lockKey: SYNC_LOCK_KEY,
         ...this.getLockOptions({ source: 'updateSettings' }),
@@ -1254,10 +1272,14 @@ export class StorageService {
   async loadSettings(): Promise<Settings | null> {
     const provider = this.getProvider();
     const settings = await provider.loadSettings();
+    this.observeGlobalSettings({ provider, settings });
+    return settings;
+  }
+
+  private observeGlobalSettings({ provider, settings }: { provider: IStorageProvider, settings: Settings | null }): void {
     if (settings) {
       this.observeLocalReferences({ provider, owner: { kind: 'global' }, modelIds: localModelReferenceIds({ modelId: settings.defaultModelId, titleGeneration: settings.titleGeneration }) });
     }
-    return settings;
   }
 
   async clearAll(): Promise<void> {
@@ -1294,6 +1316,7 @@ export class StorageService {
     } finally {
       releaseVolumes?.();
     }
+    await this.notifyCurrentSettingsAfterStorageChange();
   }
 
   // --- File Storage Methods ---
@@ -1959,24 +1982,31 @@ export class StorageService {
 
   async switchProvider({ type }: { type: 'local' | 'opfs' | 'memory' }) {
     let releaseVolumes: (() => void) | undefined;
+    let switched = false;
     try {
       if (this.currentType !== type) {
         releaseVolumes = await this.beginLazyVolumeReset({ pending: 'reject' });
       }
-      await this.synchronizer.withLock({
+      switched = await this.synchronizer.withLock({
         fn: async () => {
           const activeProvider = this.getProvider();
           if (this.currentType === type) {
-            return;
+            return false;
+          }
+          const isOPFSSupported = await checkOPFSSupport();
+          const actualType = type === 'opfs' && !isOPFSSupported ? 'local' : type;
+          if (this.currentType === actualType) {
+            writeStoredBootstrapStorageType({ type: actualType });
+            return false;
           }
 
           const oldProvider = activeProvider;
+          const sourceSettings = await oldProvider.loadSettingsOrThrowOnError();
           const rpcRegistry = await oldProvider.readNaidanRpcRegistryForTransfer();
           const modelGraphRegistry = await oldProvider.readModelGraphRegistryForTransfer();
           const snapshot = await oldProvider.dump();
 
-          const isOPFSSupported = await checkOPFSSupport();
-          const newProvider = await createStorageProvider({ type: type === 'opfs' && !isOPFSSupported ? 'local' : type });
+          const newProvider = await createStorageProvider({ type: actualType });
 
           await newProvider.init();
 
@@ -2042,7 +2072,10 @@ export class StorageService {
 
           await newProvider.restore({
             snapshot: {
-              structure: snapshot.structure,
+              structure: {
+                ...snapshot.structure,
+                settings: { ...(sourceSettings ?? snapshot.structure.settings), storageType: actualType },
+              },
               contentStream: migrationStream(),
             },
           });
@@ -2050,8 +2083,8 @@ export class StorageService {
           // absent from general JSON backups, which cannot carry CryptoKey.
           await newProvider.writeNaidanRpcRegistryForTransfer({ registry: rpcRegistry });
           await newProvider.writeModelGraphRegistryForTransfer({ registry: modelGraphRegistry });
-          const actualType = type === 'opfs' && !isOPFSSupported ? 'local' : type;
 
+          await migrateLegacyFeatureFlags({ type: actualType, provider: newProvider });
           writeStoredBootstrapStorageType({ type: actualType });
           this.provider = newProvider;
           this.currentType = actualType;
@@ -2059,6 +2092,7 @@ export class StorageService {
           if (this.provider !== null) {
             forgetModelLaunches({ provider: this.provider });
           }
+          return true;
         },
         lockKey: SYNC_LOCK_KEY,
         ...this.getLockOptions({ source: 'switchProvider', custom: { notifyLockWaitAfterMs: 5000 } }),
@@ -2070,6 +2104,9 @@ export class StorageService {
       throw e;
     } finally {
       releaseVolumes?.();
+    }
+    if (switched) {
+      await this.notifyCurrentSettingsAfterStorageChange();
     }
   }
 

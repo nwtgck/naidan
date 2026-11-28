@@ -2,7 +2,7 @@ import { opfsRegistryFiles } from './registries';
 import { opfsFormat } from './layout';
 import {
   chatContentText, chatGroupText, chatMetaText, decodeChat, groupIdForChat, hierarchyText, readChatContent, readHierarchy, readSettings,
-  settingsText, storedChatGroup, storedChatMeta, type StoredChatGroup, type StoredChatMeta,
+  settingsText, settingsTextWithLegacyFeatureFlags, storedChatGroup, storedChatMeta, type StoredChatGroup, type StoredChatMeta,
 } from '@/00-format/core-records';
 import { ChatGroupDtoSchema, ChatMetaDtoSchema } from '@/00-format/00-dto/dto';
 import { chatMetaToDomain } from '@/00-format/mapper/mappers';
@@ -15,6 +15,7 @@ import { migrationStateFile } from '@/00-format/migrations/migration-state';
 import { createLegacyUploadedFileId } from '@/00-format/migrations/legacy-uploaded-file-id';
 import type { FileLocation, ReadFileText, WriteFileText } from '@/00-format/file-record';
 import type { ChatContent, ChatGroup, ChatMeta, Hierarchy, Settings } from '@/01-models/types';
+import type { FeatureFlags } from '@/01-models/feature-flags';
 import { idToRaw, type BinaryObjectId, type ChatGroupId, type ChatId, type VolumeId } from '@/01-models/ids';
 
 function fileRecords<I extends ChatId | ChatGroupId>({ directory }: { directory: FileLocation }) {
@@ -90,6 +91,14 @@ function bindOpfsStorageFormat({ storage }: {
       },
       write({ settings: value, writeText }: { settings: Settings, writeText: WriteFileText }) {
         return writeText({ file: storage.settings, text: settingsText({ settings: value }) });
+      },
+      async migrateLegacyFeatureFlags({ featureFlags, readText, writeText }: {
+        featureFlags: FeatureFlags, readText: ReadFileText, writeText: WriteFileText,
+      }) {
+        const text = settingsTextWithLegacyFeatureFlags({ text: await readText({ file: storage.settings }), featureFlags, storageType: 'opfs' });
+        if (text !== undefined) {
+          await writeText({ file: storage.settings, text });
+        }
       },
     },
     hierarchy: {

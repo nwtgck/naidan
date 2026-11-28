@@ -1006,7 +1006,7 @@ export class ImportExportService {
           try {
             const result = SettingsDtoSchema.safeParse(JSON.parse(await settingsFile.readText()));
             if (result.success) {
-              await this.applySettingsImport({ zipSettings: result.data, strategies: config.settings });
+              await this.applySettingsImport({ zipSettings: result.data, strategies: config.settings, mode });
             }
           } catch (error) {
             // Preserve the existing policy for unrelated legacy corruption.
@@ -1021,7 +1021,7 @@ export class ImportExportService {
           try {
             const result = SettingsDtoSchema.safeParse(JSON.parse(await settingsFile.readText()));
             if (result.success) {
-              await this.applySettingsImport({ zipSettings: result.data, strategies: config.settings });
+              await this.applySettingsImport({ zipSettings: result.data, strategies: config.settings, mode });
             }
           } catch (error) {
             // Preserve the existing policy for unrelated legacy corruption.
@@ -1064,11 +1064,17 @@ export class ImportExportService {
     return lastSlash !== -1 ? manifestPath.substring(0, lastSlash + 1) : '';
   }
 
-  private async applySettingsImport({ zipSettings, strategies }: { zipSettings: SettingsDto, strategies: ImportConfig['settings'] }) {
+  private async applySettingsImport({ zipSettings, strategies, mode }: {
+    zipSettings: SettingsDto, strategies: ImportConfig['settings'], mode: ImportConfig['data']['mode'],
+  }) {
     await this.storage.updateSettings({
       updater: ({ current: currentSettings }) => {
         const newSettingsDomain = settingsToDomain({ dto: zipSettings });
         const finalSettings: Settings = currentSettings ? { ...currentSettings } : { ...newSettingsDomain };
+        if (mode === 'append' && currentSettings === null && finalSettings.experimental !== undefined) {
+          const { featureFlags: _featureFlags, ...experimental } = finalSettings.experimental;
+          finalSettings.experimental = experimental;
+        }
 
         const applyField = <K extends keyof Settings>({ strategy, newValue, targetKey }: { strategy: ImportFieldStrategy, newValue: Settings[K], targetKey: K }) => {
           if (strategy === 'replace' && newValue !== undefined) {

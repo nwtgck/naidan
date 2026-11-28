@@ -10,6 +10,7 @@ import { IStorageProvider } from './interface';
 
 import { promiseAllKeyed } from '@/utils/promise';
 import { type ExperimentalNaidanRpcRegistryDto } from '@/00-format/00-dto/experimental-naidan-rpc.dto';
+import type { FeatureFlags } from '@/01-models/feature-flags';
 
 /**
  * LocalStorage Implementation
@@ -201,6 +202,14 @@ export class LocalStorageProvider extends IStorageProvider {
     localStorageFormat.provider.settings.write({ settings, storage: localStorage });
   }
 
+  override async loadSettingsOrThrowOnError(): Promise<Settings | null> {
+    return localStorageFormat.provider.settings.capture({ storage: localStorage })?.() ?? null;
+  }
+
+  override async migrateLegacyFeatureFlags({ featureFlags }: { featureFlags: FeatureFlags }): Promise<void> {
+    localStorageFormat.provider.settings.migrateLegacyFeatureFlags({ featureFlags, storage: localStorage });
+  }
+
   async loadSettings(): Promise<Settings | null> {
     const decode = localStorageFormat.provider.settings.capture({ storage: localStorage });
     if (decode === undefined) {
@@ -209,7 +218,7 @@ export class LocalStorageProvider extends IStorageProvider {
     try {
       return decode();
     } catch {
-      // Unavailable RPC bytes must not masquerade as absent settings.
+      // Ordinary settings reads keep the legacy fallback for unreadable records.
       return null;
     }
   }

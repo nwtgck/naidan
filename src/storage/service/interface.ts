@@ -7,6 +7,7 @@ import type { BinaryObjectId, ChatGroupId, ChatId, VolumeId } from '@/01-models/
 import { idToRaw } from '@/01-models/ids';
 import type { ExperimentalNaidanRpcRegistryDto } from '@/00-format/00-dto/experimental-naidan-rpc.dto';
 import type { StoredVolumeAccess } from '@/01-models/volume-access';
+import type { FeatureFlags } from '@/01-models/feature-flags';
 
 export type { ChatSummary };
 
@@ -215,6 +216,16 @@ export abstract class IStorageProvider {
 
   abstract saveSettings({ settings }: { settings: Settings }): Promise<void>;
   abstract loadSettings(): Promise<Settings | null>;
+
+  /** Returns null for absence and rejects on read or decode failure. */
+  async loadSettingsOrThrowOnError(): Promise<Settings | null> {
+    return this.loadSettings();
+  }
+
+  async migrateLegacyFeatureFlags({ featureFlags: _featureFlags }: { featureFlags: FeatureFlags }): Promise<void> {
+    throw new Error('This storage provider cannot migrate persisted feature flags');
+  }
+
   abstract clearAll(): Promise<void>;
 
   // --- File Storage ---

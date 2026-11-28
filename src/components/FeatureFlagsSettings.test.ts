@@ -16,7 +16,6 @@ const {
   mockSetFakeLmDebugModeStatus: vi.fn(),
 }));
 const mockShowConfirm = vi.fn();
-const mockSaveSettings = vi.fn();
 const mockUpdateExperimentalForStorage = vi.fn();
 const mockSettings = ref({
   endpoint: {
@@ -40,7 +39,6 @@ vi.mock('@/composables/useConfirm', () => ({
 vi.mock('@/composables/useSettings', () => ({
   useSettings: () => ({
     settings: mockSettings,
-    save: mockSaveSettings,
     setFakeLmDebugModeStatus: mockSetFakeLmDebugModeStatus,
     captureExperimentalStorage: () => () => true,
     updateExperimentalForStorage: mockUpdateExperimentalForStorage,
@@ -71,7 +69,6 @@ describe('FeatureFlagsSettings.vue', () => {
   beforeEach(async () => {
     localStorage.clear();
     mockShowConfirm.mockReset();
-    mockSaveSettings.mockReset();
     mockUpdateExperimentalForStorage.mockReset();
     mockUpdateExperimentalForStorage.mockImplementation(async ({ updater }: Parameters<ReturnType<typeof useSettings>['updateExperimentalForStorage']>[0]) => {
       mockSettings.value.experimental = updater({ experimental: mockSettings.value.experimental });
@@ -80,8 +77,6 @@ describe('FeatureFlagsSettings.vue', () => {
     mockSetFakeLmDebugModeStatus.mockReset();
     mockFakeLmDebugModeAvailability.value = 'available';
     mockSettings.value.experimental = undefined;
-    const { TEST_ONLY } = useFeatureFlags();
-    TEST_ONLY.reset();
     await ensureAllStringsForTest({ locale: 'en' });
   });
 
@@ -115,13 +110,12 @@ describe('FeatureFlagsSettings.vue', () => {
     await flushPromises();
     expect(mockSettings.value.experimental?.generationSpeed).toEqual({ status: 'disabled', inlineStats: 'on_demand' });
     expect(mockSettings.value.experimental?.fakeLm).toBe('enabled');
-    expect(mockSaveSettings).not.toHaveBeenCalled();
     void cleanup;
   });
 
   it('changes only Home and launcher entry visibility without enabling features or reloading models', async () => {
     mockSettings.value.experimental = { locale: 'ja', fakeLm: 'enabled' };
-    useFeatureFlags().setFeatureEnabled({ feature: 'wesh_tool', enabled: false });
+    await useFeatureFlags().setFeatureEnabled({ feature: 'weshTool', enabled: false, isCurrent: () => true });
     const wrapper = mount(FeatureFlagsSettings);
     using cleanup = {
       [Symbol.dispose]() {
@@ -132,10 +126,9 @@ describe('FeatureFlagsSettings.vue', () => {
     expect(toggle.element.checked).toBe(false);
     await toggle.setValue(true);
     await flushPromises();
-    expect(mockSettings.value.experimental).toEqual({ locale: 'ja', fakeLm: 'enabled', unimplementedLauncherEntries: 'show' });
+    expect(mockSettings.value.experimental).toMatchObject({ locale: 'ja', fakeLm: 'enabled', unimplementedLauncherEntries: 'show' });
     expect(mockShowConfirm).not.toHaveBeenCalled();
-    expect(mockSaveSettings).not.toHaveBeenCalled();
-    expect(useFeatureFlags().isFeatureEnabled({ feature: 'wesh_tool' })).toBe(false);
+    expect(useFeatureFlags().isFeatureEnabled({ feature: 'weshTool' })).toBe(false);
     await toggle.setValue(false);
     await flushPromises();
     expect(mockSettings.value.experimental?.unimplementedLauncherEntries).toBe('hide');
@@ -194,7 +187,7 @@ describe('FeatureFlagsSettings.vue', () => {
     expect(toggle.attributes('aria-checked')).toBe('false');
   });
 
-  it('disables a feature immediately when it is currently enabled', async () => {
+  it('disables an enabled feature without confirmation', async () => {
     const wrapper = mount(FeatureFlagsSettings);
     await wrapper.find('[data-testid="feature-flag-volume-toggle"]').trigger('click');
 
@@ -207,9 +200,11 @@ describe('FeatureFlagsSettings.vue', () => {
 
     const wrapper = mount(FeatureFlagsSettings);
     await wrapper.find('[data-testid="feature-flag-wesh-tool-toggle"]').trigger('click');
+    await flushPromises();
     await wrapper.find('[data-testid="feature-flag-wesh-tool-toggle"]').trigger('click');
+    await flushPromises();
 
-    expect(useFeatureFlags().isFeatureEnabled({ feature: 'wesh_tool' })).toBe(false);
+    expect(useFeatureFlags().isFeatureEnabled({ feature: 'weshTool' })).toBe(false);
   });
 
   it('asks for confirmation before re-enabling a feature', async () => {
@@ -217,6 +212,7 @@ describe('FeatureFlagsSettings.vue', () => {
 
     const wrapper = mount(FeatureFlagsSettings);
     await wrapper.find('[data-testid="feature-flag-volume-toggle"]').trigger('click');
+    await flushPromises();
     await wrapper.find('[data-testid="feature-flag-volume-toggle"]').trigger('click');
 
     await vi.waitFor(() => {
@@ -238,28 +234,14 @@ describe('FeatureFlagsSettings.vue', () => {
     expect(wrapper.get('[data-testid="feature-tool-config-persistence-toggle"]').attributes('aria-checked')).toBe('true');
     await wrapper.find('[data-testid="feature-tool-config-persistence-toggle"]').trigger('click');
 
-    expect(mockSaveSettings).toHaveBeenCalledWith({
-      patch: {
-        experimental: {
-          toolConfigPersistence: 'disabled',
-        },
-      },
-      modelRefresh: 'await',
-    });
+    expect(mockSettings.value.experimental?.toolConfigPersistence).toBe('disabled');
   });
 
   it('auto-saves the sidebar send reorder setting when toggled', async () => {
     const wrapper = mount(FeatureFlagsSettings);
     await wrapper.find('[data-testid="feature-sidebar-send-reorder-toggle"]').trigger('click');
 
-    expect(mockSaveSettings).toHaveBeenCalledWith({
-      patch: {
-        experimental: {
-          sidebarSendMessageReorder: 'move_sent_chat',
-        },
-      },
-      modelRefresh: 'await',
-    });
+    expect(mockSettings.value.experimental?.sidebarSendMessageReorder).toBe('move_sent_chat');
   });
 
   it('persists fake LM debug mode through settings', async () => {

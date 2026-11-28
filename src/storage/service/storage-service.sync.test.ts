@@ -71,6 +71,7 @@ const mockProvider = {
   deleteVolume: vi.fn().mockResolvedValue(undefined),
   getSidebarStructure: vi.fn().mockResolvedValue([]),
   loadSettings: vi.fn().mockResolvedValue(null),
+  loadSettingsOrThrowOnError: vi.fn().mockResolvedValue(null),
   getFile: vi.fn().mockResolvedValue(null),
   hasAttachments: vi.fn().mockResolvedValue(false),
   loadHierarchy: vi.fn().mockResolvedValue({ items: [] }),
@@ -157,6 +158,7 @@ describe('StorageService Synchronization Wrapper', () => {
     mockProvider.saveFile.mockResolvedValue(undefined);
     mockProvider.init.mockResolvedValue(undefined);
     mockProvider.loadSettings.mockResolvedValue(null);
+    mockProvider.loadSettingsOrThrowOnError.mockResolvedValue(null);
     mockProvider.listChatGroups.mockResolvedValue([]);
     mockProvider.hasVolumeMountReference.mockResolvedValue(false);
     mockProvider.getVolumeDirectoryHandle.mockResolvedValue(null);
@@ -615,10 +617,10 @@ describe('StorageService Synchronization Wrapper', () => {
   it('checks settings ownership again after a delayed provider read', async () => {
     const isCurrent = service.captureSettingsStorage();
     const reading = Promise.withResolvers<Settings | null>();
-    mockProvider.loadSettings.mockReturnValueOnce(reading.promise);
+    mockProvider.loadSettingsOrThrowOnError.mockReturnValueOnce(reading.promise);
     const updater = vi.fn((): Settings => ({ ...DEFAULT_SETTINGS, storageType: 'local', endpoint: { type: 'openai', url: '' } }));
     const saving = service.updateSettingsForStorage({ isCurrent, updater });
-    await vi.waitFor(() => expect(mockProvider.loadSettings).toHaveBeenCalledOnce());
+    await vi.waitFor(() => expect(mockProvider.loadSettingsOrThrowOnError).toHaveBeenCalledOnce());
     await service.init({ type: 'memory' });
     reading.resolve(null);
     await expect(saving).resolves.toBe('changed');
@@ -807,7 +809,7 @@ describe('StorageService Synchronization Wrapper', () => {
   });
 
   it('should notify migration after switchProvider with custom lock options', async () => {
-    mockProvider.dump.mockImplementation(async function* () {});
+    mockProvider.dump.mockResolvedValue(restoredOwner({ meta: operationMeta({ title: 'Migrated' }) }));
 
     await service.switchProvider({ type: 'opfs' });
 

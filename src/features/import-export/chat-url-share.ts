@@ -39,9 +39,12 @@ export async function generateChatShareURL({ chatId }: { chatId: ChatId }): Prom
   // 1. Settings (minimal)
   const currentSettings = await storageService.loadSettings();
   if (currentSettings) {
+    const { experimental, ...settings } = currentSettings;
+    const { featureFlags: _featureFlags, ...sharedExperimental } = experimental ?? {};
     await memoryProvider.saveSettings({
       settings: {
-        ...currentSettings,
+        ...settings,
+        experimental: experimental === undefined ? undefined : sharedExperimental,
       } satisfies Settings,
     });
   }

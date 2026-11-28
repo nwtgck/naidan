@@ -1,13 +1,12 @@
 import { localModelGraphRegistryKey, localRpcRegistryKey } from './registries';
 import { localProviderRecords } from '@/00-format/core-records';
 import { bootstrapStorageTypeRecord } from '@/00-format/bootstrap-storage-type';
-import { featureFlagsRecord } from '@/00-format/feature-flags';
+import { legacyFeatureFlagsRecord } from '@/00-format/feature-flags';
 import { themeModeFormat } from '@/00-format/theme-mode';
 import { idToRaw, toOPFSTmpOwnerScopeId, type OPFSTmpOwnerScopeId } from '@/01-models/ids';
 import * as dtozod from '@/utils/dtozod';
 
 export const STORAGE_KEY_PREFIX = 'naidan:';
-export const FEATURE_FLAGS_STORAGE_KEY = `${STORAGE_KEY_PREFIX}feature_flags`;
 export const STORAGE_BOOTSTRAP_KEY = `${STORAGE_KEY_PREFIX}storage_type`;
 export const OPFS_TMP_PENDING_OWNER_CLEANUPS_KEY = `${STORAGE_KEY_PREFIX}opfs_tmp:pending_owner_cleanups`;
 
@@ -29,7 +28,7 @@ export const localStorageFormat = {
     modelGraph: localModelGraphRegistryKey({ key: lspPrefix + 'experimental-model-graph-registry' }),
     rpcConnections: localRpcRegistryKey({ key: lspPrefix + 'experimental-naidan-rpc-connections' }),
   }),
-  featureFlags: featureFlagsRecord({ key: FEATURE_FLAGS_STORAGE_KEY }),
+  legacyFeatureFlags: legacyFeatureFlagsRecord({ key: STORAGE_KEY_PREFIX + 'feature_flags' }),
   themeMode: themeModeFormat,
   storageType: bootstrapStorageTypeRecord({ key: STORAGE_BOOTSTRAP_KEY }),
   pendingTmpCleanups: {

@@ -75,7 +75,7 @@ const CACHE_STORAGE_UNAVAILABLE_MESSAGE = 'Cache Storage is unavailable in this 
 
 const LOCAL_STORAGE_KNOWN_KEYS = [
   localStorageFormat.themeMode.key,
-  localStorageFormat.featureFlags.key,
+  localStorageFormat.legacyFeatureFlags.key,
   localStorageFormat.storageType.key,
   SYNC_SIGNAL_KEY,
   SYNC_LOCK_KEY,
@@ -118,8 +118,8 @@ export const DATA_DELETION_OPTIONS = [
     id: 'local-storage-feature-flags',
     group: 'localStorage',
     label: 'localStorage: naidan:feature_flags',
-    description: 'Feature flag state.',
-    selector: { kind: 'localStorageKey', key: localStorageFormat.featureFlags.key },
+    description: 'Legacy feature flag state from before it moved into Settings.',
+    selector: { kind: 'localStorageKey', key: localStorageFormat.legacyFeatureFlags.key },
     advanced: true,
   },
   {

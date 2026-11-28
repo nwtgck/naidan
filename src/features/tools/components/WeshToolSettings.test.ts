@@ -109,7 +109,7 @@ describe('WeshToolSettings.vue', () => {
   });
 
   it('hides the shell toggle when the feature flag is disabled', async () => {
-    mockIsFeatureEnabled.mockImplementation(({ feature }: { feature: string }) => feature !== 'wesh_tool');
+    mockIsFeatureEnabled.mockImplementation(({ feature }: { feature: string }) => feature !== 'weshTool');
 
     const wrapper = mount(WeshToolSettings);
     await flushPromises();

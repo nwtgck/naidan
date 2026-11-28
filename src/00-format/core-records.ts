@@ -1,5 +1,7 @@
 import { idToRaw, toChatId, toChatGroupId, type ChatGroupId, type ChatId, type VolumeId } from '@/01-models/ids';
 import type { Chat, ChatContent, ChatGroup, ChatMeta, Hierarchy, Settings } from '@/01-models/types';
+import { DEFAULT_SETTINGS, DEFAULT_SETTINGS_ENDPOINT } from '@/01-models/types';
+import type { FeatureFlags } from '@/01-models/feature-flags';
 import type { localModelGraphRegistryKey, localRpcRegistryKey } from './01-layout/registries';
 import {
   ChatContentDtoSchema, ChatGroupDtoSchema, ChatMetaDtoSchema, HierarchyDtoSchema, SettingsDtoSchema,
@@ -9,13 +11,71 @@ import {
   chatContentToDomain, chatContentToDto, chatGroupConfigurationToDomain, chatGroupToDto,
   chatMetaToDomain, chatMetaToDto, chatToDomain, hierarchyToDomain, hierarchyToDto, settingsToDomain, settingsToDto,
 } from './mapper/mappers';
+import { featureFlagsToDto } from './mapper/feature-flags';
 
 export function readSettings({ text }: { text: string }): Settings {
-  return settingsToDomain({ dto: SettingsDtoSchema.parse(JSON.parse(text)) });
+  let value: unknown;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    // Engine syntax errors can include fragments of stored connection secrets.
+    throw new SyntaxError('Could not parse saved Settings JSON');
+  }
+  return settingsToDomain({ dto: SettingsDtoSchema.parse(value) });
 }
 
 export function settingsText({ settings }: { settings: Settings }): string {
-  return JSON.stringify(SettingsDtoSchema.parse(settingsToDto({ domain: settings })));
+  const dto = SettingsDtoSchema.parse(settingsToDto({ domain: settings }));
+  const experimental = dto.experimental;
+  const flags = settings.experimental?.featureFlags;
+  if (experimental?.featureFlags !== undefined && flags !== undefined) {
+    const volume = flags.volume.unreadable;
+    const weshTool = flags.weshTool.unreadable;
+    const root = flags.unreadable;
+    // Carry unreadable values through storage while the domain uses defaults.
+    if (root !== undefined) {
+      Object.assign(experimental, { featureFlags: root.value });
+    } else if (volume !== undefined || weshTool !== undefined) {
+      Object.assign(experimental, {
+        featureFlags: {
+          volume: volume === undefined ? experimental.featureFlags.volume : volume.value,
+          weshTool: weshTool === undefined ? experimental.featureFlags.weshTool : weshTool.value,
+        },
+      });
+    }
+  }
+  return JSON.stringify(dto);
+}
+
+export function settingsTextWithLegacyFeatureFlags({ text, featureFlags, storageType }: {
+  text: string | undefined, featureFlags: FeatureFlags, storageType: 'local' | 'opfs',
+}): string | undefined {
+  if (text === undefined) {
+    return settingsText({ settings: { ...DEFAULT_SETTINGS, endpoint: DEFAULT_SETTINGS_ENDPOINT, storageType, experimental: { featureFlags } } });
+  }
+  const original: unknown = JSON.parse(text);
+  const parsed = SettingsDtoSchema.parse(original);
+
+  // Upgrade this field in place so older Settings versions and fields unknown
+  // to this Naidan build survive the startup migration.
+  const document = original as { experimental?: unknown };
+  const experimental = Object.hasOwn(document, 'experimental') ? document.experimental : {};
+  if (typeof experimental !== 'object' || experimental === null || Array.isArray(experimental)) {
+    throw new Error('Stored experimental Settings cannot be migrated');
+  }
+  if ('featureFlags' in experimental) {
+    const saved = experimental.featureFlags;
+    if (typeof saved !== 'object' || saved === null || Array.isArray(saved)) {
+      throw new Error('Stored feature flags cannot be migrated');
+    }
+    const unreadable = parsed.experimental?.featureFlags?.unreadable;
+    if (unreadable !== undefined && (Object.hasOwn(unreadable, 'volume') || Object.hasOwn(unreadable, 'weshTool'))) {
+      throw new Error('Stored feature flags cannot be migrated');
+    }
+    return undefined;
+  }
+  document.experimental = Object.assign(experimental, { featureFlags: featureFlagsToDto({ domain: featureFlags }) });
+  return JSON.stringify(document);
 }
 
 export function readHierarchy({ text }: { text: string }): Hierarchy {
@@ -135,6 +195,12 @@ export function localProviderRecords({ prefix, settings, hierarchy, chatMetas, c
       },
       write({ settings: value, storage }: { settings: Settings, storage: WriteStorage }) {
         storage.setItem(settings, settingsText({ settings: value }));
+      },
+      migrateLegacyFeatureFlags({ featureFlags, storage }: { featureFlags: FeatureFlags, storage: ReadStorage & WriteStorage }) {
+        const text = settingsTextWithLegacyFeatureFlags({ text: storage.getItem(settings) ?? undefined, featureFlags, storageType: 'local' });
+        if (text !== undefined) {
+          storage.setItem(settings, text);
+        }
       },
     },
     hierarchy: {

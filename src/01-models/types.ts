@@ -1,6 +1,7 @@
 import type { Secret } from '@/utils/secret';
 import type { ImageInferenceLocationPreference, RemoteImageModelEditorPreference } from './image-generation-preferences';
 import type { NaidanRpcRegistrationId } from '@/01-models/ids';
+import type { FeatureFlags } from './feature-flags';
 /**
  * Domain Definitions (Single Source of Truth)
  *
@@ -499,6 +500,7 @@ export interface Settings {
   systemPrompt?: string,
   lmParameters?: LmParameters,
   experimental?: {
+    featureFlags?: FeatureFlags,
     locale?: UiLocale,
     /**
      * Only makes development behavior checks easier; it does not improve

@@ -404,8 +404,11 @@ describe('StorageTab.vue Tests', () => {
       expect(memoryBtn.classes()).toContain('border-purple-500');
     });
 
-    it('emits update:storageType after migration confirmation', async () => {
+    it.each(['opfs', 'local'] as const)('emits the actual provider %s after migration confirmation', async (actualType) => {
       mockShowConfirm.mockResolvedValue(true);
+      mockSave.mockImplementationOnce(async () => {
+        vi.mocked(storageService.getCurrentType).mockReturnValue(actualType);
+      });
       const wrapper = mount(StorageTab, {
         props: { storageType: 'local' },
         mounts: [],
@@ -420,7 +423,7 @@ describe('StorageTab.vue Tests', () => {
       expect(mockShowConfirm).toHaveBeenCalledWith(expect.objectContaining({
         title: 'Confirm Storage Switch',
       }));
-      expect(wrapper.emitted('update:storageType')?.[0]).toEqual(['opfs']);
+      expect(wrapper.emitted('update:storageType')?.[0]).toEqual([actualType]);
     });
 
     it('passes chat history exclusion for Share via URL and disables it after excluding chats', async () => {

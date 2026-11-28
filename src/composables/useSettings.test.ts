@@ -2,7 +2,7 @@ import { installSecretEqualityTester } from '@/utils/secret.test-support';
 import { Secret } from '@/utils/secret';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSettings } from './useSettings';
-import { DEFAULT_SETTINGS, EMPTY_LM_PARAMETERS, type Settings } from '@/01-models/types';
+import { DEFAULT_SETTINGS, EMPTY_LM_PARAMETERS, type Settings, type StorageType } from '@/01-models/types';
 import { flushPromises } from '@vue/test-utils';
 import {
   currentLocale,
@@ -119,6 +119,10 @@ describe('useSettings Initialization and Bootstrap', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    mocks.getCurrentType.mockReturnValue('local');
+    mocks.init.mockImplementation(async ({ type }: { type: StorageType }) => {
+      mocks.getCurrentType.mockReturnValue(type);
+    });
     mockScheduledIdleTasks.length = 0;
     mockListModels.mockReset();
     mockListModels.mockResolvedValue(['model-1', 'model-2']);
@@ -369,8 +373,7 @@ describe('useSettings Initialization and Bootstrap', () => {
     const { init, save, settings } = useSettings();
     await init({ storageTypeOverride: undefined, dataZipBase64: undefined, modelRefresh: 'background' }); // This detects 'opfs' and sets settings.value.storageType = 'opfs'
 
-    // Simulate finishing onboarding: save new URL/Type but don't explicitly mention storageType
-    // (spread of settings.value should include the detected 'opfs')
+    // The simulated onboarding form includes the detected storage type along with the connection.
     await save({
       patch: {
         ...JSON.parse(JSON.stringify(settings.value)),
@@ -758,6 +761,7 @@ describe('useSettings Initialization and Bootstrap', () => {
 
     // Verify storageService.init was only called once despite multiple calls to init()
     expect(mocks.init).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem('naidan:storage_type')).toBeNull();
 
     // Resolve the first call
     resolveStorageInit!();
@@ -765,6 +769,16 @@ describe('useSettings Initialization and Bootstrap', () => {
     await Promise.all([p1, p2, p3]);
 
     expect(initialized.value).toBe(true);
+  });
+
+  it('does not persist a requested provider when startup fails', async () => {
+    mocks.init.mockRejectedValueOnce(new Error('Provider could not open'));
+    const { init, settings } = useSettings();
+
+    await expect(init({ storageTypeOverride: 'memory', dataZipBase64: undefined, modelRefresh: 'deferred' })).rejects.toThrow('Provider could not open');
+
+    expect(localStorage.getItem('naidan:storage_type')).toBeNull();
+    expect(settings.value.storageType).toBe('local');
   });
 
   describe('fetchModels', () => {

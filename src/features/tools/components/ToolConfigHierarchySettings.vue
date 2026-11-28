@@ -104,7 +104,7 @@ const visibleToolDefinitions = computed(() => toolDefinitions.value.filter((tool
   case 'builtin.wikipedia':
     return true;
   case 'builtin.wesh':
-    return isFeatureEnabled({ feature: 'wesh_tool' });
+    return isFeatureEnabled({ feature: 'weshTool' });
   default: {
     const _ex: never = tool.key;
     throw new Error(`Unhandled builtin tool key: ${_ex}`);
@@ -112,7 +112,7 @@ const visibleToolDefinitions = computed(() => toolDefinitions.value.filter((tool
   }
 }));
 
-const isWeshFeatureEnabled = computed(() => isFeatureEnabled({ feature: 'wesh_tool' }));
+const isWeshFeatureEnabled = computed(() => isFeatureEnabled({ feature: 'weshTool' }));
 const hasWritableTmp = computed(() => shouldIncludeWritableTmpMount({
   storageType: settings.value.storageType,
 }));

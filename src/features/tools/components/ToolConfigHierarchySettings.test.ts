@@ -18,7 +18,7 @@ vi.mock('@/composables/useCspMessageHintsOnly', () => ({
 
 vi.mock('@/composables/useFeatureFlags', () => ({
   useFeatureFlags: () => ({
-    isFeatureEnabled: ({ feature }: { feature: string }) => feature !== 'wesh_tool' || featureState.weshEnabled,
+    isFeatureEnabled: ({ feature }: { feature: string }) => feature !== 'weshTool' || featureState.weshEnabled,
   }),
 }));
 
