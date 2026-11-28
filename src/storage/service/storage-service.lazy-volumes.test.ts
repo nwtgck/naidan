@@ -1,3 +1,4 @@
+import type { StorageSnapshot } from './migration-chunk';
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // eslint-disable-next-line local-rules/enforce-dependency-directions -- Test-only preload keeps real strings available without changing storage runtime dependencies.
@@ -9,7 +10,7 @@ import type { IStorageProvider } from './interface';
 import type { StoredVolumeAccess } from '@/01-models/volume-access';
 import type { ChangeListener, StorageChangeEvent } from './synchronizer';
 import type { VolumeId } from '@/01-models/ids';
-import { DEFAULT_SETTINGS, type StorageSnapshot, type Volume } from '@/01-models/types';
+import { DEFAULT_SETTINGS, type Volume } from '@/01-models/types';
 
 const controls = vi.hoisted(() => ({
   provider: undefined as IStorageProvider | undefined,

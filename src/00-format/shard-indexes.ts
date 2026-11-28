@@ -1,4 +1,4 @@
-import { idToRaw, toBinaryObjectId, type BinaryObjectId, type VolumeId } from '@/01-models/ids';
+import { idToRaw, toBinaryObjectId, toVolumeId, type BinaryObjectId, type VolumeId } from '@/01-models/ids';
 import type { BinaryObject, Volume } from '@/01-models/types';
 import { BinaryShardIndexDtoSchema, VolumeIndexDtoSchema, type BinaryShardIndexDto, type VolumeIndexDto } from './00-dto/dto';
 import type { FileLocation, ReadFileText, WriteFileText } from './file-record';
@@ -20,18 +20,19 @@ export function binaryShardIndexFormat({ parent, name }: { parent: readonly stri
       return {
         async read({ readText }: { readText: ReadFileText }): Promise<BinaryObject | undefined> {
           const index = await read({ file, readText });
-          const dto = index.objects[key];
+          const dto = Object.hasOwn(index.objects, key) ? index.objects[key] : undefined;
           return dto === undefined ? undefined : binaryObjectToDomain({ dto });
         },
         async edit({ readText }: { readText: ReadFileText }) {
           const index = await read({ file, readText });
           return {
             async put({ object, writeText }: { object: Omit<BinaryObject, 'id'>, writeText: WriteFileText }): Promise<void> {
-              index.objects[key] = binaryObjectToDto({ domain: { ...object, id } });
+              const dto = binaryObjectToDto({ domain: { ...object, id } });
+              Object.defineProperty(index.objects, key, { value: dto, enumerable: true, configurable: true, writable: true });
               await writeText({ file, text: JSON.stringify(index) });
             },
             async remove({ writeText }: { writeText: WriteFileText }): Promise<void> {
-              if (index.objects[key]) {
+              if (Object.hasOwn(index.objects, key)) {
                 delete index.objects[key];
                 await writeText({ file, text: JSON.stringify(index) });
               }
@@ -45,7 +46,8 @@ export function binaryShardIndexFormat({ parent, name }: { parent: readonly stri
       const { objects } = await read({ file, readText });
       return {
         get({ id }: { id: BinaryObjectId }): BinaryObject | undefined {
-          const dto = objects[idToRaw({ id })];
+          const key = idToRaw({ id });
+          const dto = Object.hasOwn(objects, key) ? objects[key] : undefined;
           return dto === undefined ? undefined : binaryObjectToDomain({ dto });
         },
         *entries(): Iterable<{ lookupId: BinaryObjectId, object: BinaryObject }> {
@@ -63,6 +65,18 @@ export function volumeShardIndexFormat({ parent, name }: { parent: readonly stri
   async function read({ file, readText }: { file: FileLocation, readText: ReadFileText }): Promise<VolumeIndexDto> {
     const text = await readText({ file });
     return text === undefined ? { volumes: {} } : VolumeIndexDtoSchema.parse(JSON.parse(text));
+  }
+
+  async function readShard({ shard, readText }: { shard: string, readText: ReadFileText }) {
+    const file = layout.entry({ parent: [...parent, shard], name });
+    const { volumes } = await read({ file, readText });
+    return {
+      *entries(): Iterable<{ lookupId: VolumeId, volume: Volume }> {
+        for (const [key, dto] of Object.entries(volumes)) {
+          yield { lookupId: toVolumeId({ raw: key }), volume: volumeToDomain({ dto }) };
+        }
+      },
+    };
   }
 
   return {
@@ -107,11 +121,11 @@ export function volumeShardIndexFormat({ parent, name }: { parent: readonly stri
         },
       };
     },
+    readShard,
     async *listShard({ shard, readText }: { shard: string, readText: ReadFileText }): AsyncIterable<Volume> {
-      const file = layout.entry({ parent: [...parent, shard], name });
-      const { volumes } = await read({ file, readText });
-      for (const dto of Object.values(volumes)) {
-        yield volumeToDomain({ dto });
+      const index = await readShard({ shard, readText });
+      for (const { volume } of index.entries()) {
+        yield volume;
       }
     },
   };

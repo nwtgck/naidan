@@ -148,6 +148,19 @@ beforeEach(async () => {
 });
 
 describe('OPFS volume publication', () => {
+  it('clears core storage separately and leaves the volume tree to its backup replacement operation', async () => {
+    const entry = volume({ raw: 'documents-a1', name: 'Documents' });
+    await provider.ensureVolumeDirectory({ volumeId: entry.id });
+    const storageRoot = await root.getDirectoryHandle('naidan-storage');
+    await storageRoot.getFileHandle('settings.json', { create: true });
+
+    await provider.clearForReplaceBackup();
+    await expect(storageRoot.getDirectoryHandle('volumes')).resolves.toMatchObject({ kind: 'directory' });
+    await expect(storageRoot.getFileHandle('settings.json')).rejects.toMatchObject({ name: 'NotFoundError' });
+    await provider.clearAll();
+    await expect(storageRoot.getDirectoryHandle('volumes')).rejects.toMatchObject({ name: 'NotFoundError' });
+  });
+
   it('probes an absent volume without creating volume directories', async () => {
     const volumeId = toVolumeId({ raw: 'missing-a1' });
     await expect(provider.probeVolumeAccess({ volumeId })).resolves.toEqual({ kind: 'missing', volumeId });

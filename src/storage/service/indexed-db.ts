@@ -33,6 +33,43 @@ export function indexedDbHandleRequests({ run }: { run: RunHandleRequest }): Ind
   };
 }
 
+/** Reads an opaque handle without persisting a new IndexedDB database. */
+export async function readExistingIndexedDbHandle({ location, key }: { location: IndexedDbLocation, key: string }): Promise<unknown> {
+  if (typeof indexedDB === 'undefined') {
+    return undefined;
+  }
+  const database = await new Promise<IDBDatabase | undefined>((resolve, reject) => {
+    // Opening without a version leaves an existing database unchanged. Aborting
+    // the initial upgrade leaves an absent database unchanged as well.
+    const request = indexedDB.open(location.name);
+    let absent = false;
+    request.onupgradeneeded = () => {
+      absent = true;
+      request.transaction!.abort();
+    };
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => {
+      if (absent && request.error?.name === 'AbortError') {
+        resolve(undefined);
+      } else {
+        reject(request.error);
+      }
+    };
+  });
+  if (database === undefined) {
+    return undefined;
+  }
+  try {
+    return await new Promise((resolve, reject) => {
+      const request = database.transaction(location.store.name, 'readonly').objectStore(location.store.name).get(key);
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  } finally {
+    database.close();
+  }
+}
+
 /** The original host-volume driver settles on request success. */
 export const indexedDbRequestSuccessHandles = indexedDbHandleRequests({
   async run({ location, mode, start }) {

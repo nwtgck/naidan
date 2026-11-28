@@ -824,25 +824,6 @@ export const SettingsDtoSchema = dtozod.union([
 export type SettingsDto = dtozod.infer<typeof SettingsDtoSchema>;
 
 /**
- * Migration Data Chunk
- *
- * Represents a single unit of heavy data during storage migration.
- * Structural metadata (Settings, Hierarchy, Groups) are handled as
- * complete domain objects during the restoration process.
- */
-export type MigrationChunkDto =
-  | { type: 'chat', data: ChatDto }
-  | {
-      type: 'binary_object',
-      id: string, // The binaryObjectId
-      name: string,
-      mimeType: string,
-      size: number,
-      createdAt: number,
-      blob: Blob,
-    };
-
-/**
  * Migration State
  * Tracks completed data migrations to ensure they only run once.
  */

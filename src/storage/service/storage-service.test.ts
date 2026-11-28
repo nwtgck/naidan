@@ -1,8 +1,8 @@
+import type { ProviderMigrationChunkDto } from './migration-chunk';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 // eslint-disable-next-line local-rules/enforce-dependency-directions -- Test-only preload keeps real strings available without changing storage runtime dependencies.
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { storageService } from './index';
-import type { MigrationChunkDto } from '@/00-format/00-dto/dto';
 
 beforeEach(async () => {
   await ensureAllStringsForTest({ locale: 'en' });
@@ -238,7 +238,7 @@ describe('StorageService Migration', () => {
     // OPFS supports binary
     (mockOpfsProvider as any).canPersistBinary = true;
 
-    const receivedChunks: MigrationChunkDto[] = [];
+    const receivedChunks: ProviderMigrationChunkDto[] = [];
     mockOpfsProvider.restore.mockImplementation(async ({ snapshot }, _options) => {
       for await (const chunk of snapshot.contentStream) {
         receivedChunks.push(chunk);

@@ -1,7 +1,7 @@
+import type { ProviderMigrationChunkDto } from './migration-chunk';
 import { describe, it, expect, beforeEach } from 'vitest';
 import { MemoryStorageProvider } from './memory-storage';
 import type { Chat, ChatContent, ChatGroup } from '@/01-models/types';
-import type { MigrationChunkDto } from '@/00-format/00-dto/dto';
 import { idToRaw, toAttachmentId, toBinaryObjectId, toChatGroupId, toChatId, toMessageId, toVolumeId } from '@/01-models/ids';
 
 describe('MemoryStorageProvider', () => {
@@ -164,7 +164,7 @@ describe('MemoryStorageProvider', () => {
       size: blob.size,
       createdAt,
       blob,
-    } satisfies MigrationChunkDto;
+    } satisfies ProviderMigrationChunkDto;
 
     async function* contentStream() {
       yield chunk;
@@ -196,7 +196,7 @@ describe('MemoryStorageProvider', () => {
     }));
 
     const snapshot = await provider.dump();
-    const chunks: MigrationChunkDto[] = [];
+    const chunks: ProviderMigrationChunkDto[] = [];
     for await (const item of snapshot.contentStream) {
       chunks.push(item);
     }

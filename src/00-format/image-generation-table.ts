@@ -2,7 +2,7 @@ import { idToRaw, type NaidanId } from '@/01-models/ids';
 import type { ImageGenerationReadResult, ImageGenerationReadWarning } from '@/01-models/image-generation';
 import type { DtoSchema } from '@/utils/dtozod';
 import type { FileLocation } from './file-record';
-import { imageGenerationFile, imageGenerationMetadataLimit, imageGenerationRecordCodec, ImageGenerationSnapshot, parseImageGenerationRawId, UnavailableRpcRecordError, type ImageGenerationIo } from './image-generation-record';
+import { imageGenerationFile, imageGenerationMetadataLimit, imageGenerationRecordCodec, ImageGenerationSnapshot, parseImageGenerationRawId, UnavailableRpcRecordError, type ImageGenerationIo, type ImageGenerationSavedFile } from './image-generation-record';
 import { entry, storageShardName } from './01-layout/layout-entries';
 
 type ImageDto<T> = DtoSchema & { readonly _zod: DtoSchema['_zod'] & { readonly output: T } };
@@ -25,7 +25,7 @@ export function imageWorkspaceTable<D extends object, S, Record extends object, 
   summaryToDomain({ dto }: { dto: S }): Summary,
   applyChanges?({ dto, changes }: { dto: D, changes: Changes }): D,
   validate?: ({ record }: { record: D | S }) => void,
-  unavailableRecord?: ({ raw }: { raw: unknown }) => { id: string } | undefined,
+  unavailableRecord?: ({ raw }: { raw: unknown }) => { id: string, binaryIds: readonly string[] } | undefined,
 }) {
   const maxBytes = imageGenerationMetadataLimit;
   function shardLocation({ id }: { id: string }): FileLocation {
@@ -84,6 +84,20 @@ export function imageWorkspaceTable<D extends object, S, Record extends object, 
     return { ...entry({ parent: shard.path, name: names.dirty }), maxBytes };
   }
 
+  function readIndex({ text, shard }: { text: string, shard: string }): Map<string, S> {
+    const index = indexSchema.parse(JSON.parse(text));
+    const summaries = new Map<string, S>();
+    for (const summary of index.items) {
+      const id = parseImageGenerationRawId({ raw: summaryId({ summary }) });
+      if (summaries.has(id) || storageShardName({ rawId: id }) !== shard) {
+        throw new Error('Image Generation index identity mismatch.');
+      }
+      validate?.({ record: summary });
+      summaries.set(id, summary);
+    }
+    return summaries;
+  }
+
   function snapshot({ dto, canonicalText = () => JSON.stringify(dto) }: { dto: D, canonicalText?: () => string }) {
     const revision = 'revision' in dto && typeof dto.revision === 'number' ? dto.revision : undefined;
     return new ImageGenerationSnapshot({ project: () => toDomain({ dto }), canonicalText, revision });
@@ -112,18 +126,7 @@ export function imageWorkspaceTable<D extends object, S, Record extends object, 
     async function scanShard({ io, shard, purpose }: { io: ImageGenerationIo, shard: FileLocation, purpose: 'presentation' | 'mutation' }) {
       // Even dirty indexes must parse before mutation. Keep corrupt bytes available for raw export.
       const source = await io.readText({ file: indexLocation({ shard }) });
-      const indexed = new Map<string, S>();
-      if (source !== undefined) {
-        const index = indexSchema.parse(JSON.parse(source));
-        for (const summary of index.items) {
-          const id = parseImageGenerationRawId({ raw: summaryId({ summary }) });
-          if (indexed.has(id) || storageShardName({ rawId: id }) !== shard.name) {
-            throw new Error('Image Generation index identity mismatch.');
-          }
-          validate?.({ record: summary });
-          indexed.set(id, summary);
-        }
-      }
+      const indexed = source === undefined ? new Map<string, S>() : readIndex({ text: source, shard: shard.name });
       const dirty = await io.readText({ file: dirtyLocation({ shard }) }) !== undefined;
       const ids: string[] = [];
       for await (const item of io.entries()) {
@@ -315,7 +318,49 @@ export function imageWorkspaceTable<D extends object, S, Record extends object, 
   }
 
   return {
+    name: location.name,
     path: location.path,
+    savedFile({ path, references }: { path: readonly string[], references?: ({ dto }: { dto: D }) => readonly string[] }): ImageGenerationSavedFile | undefined {
+      const [shard, name, childName, extra] = path;
+      if (!shard || !/^[a-z0-9_-]{2}$/.test(shard) || !name || extra !== undefined) {
+        return undefined;
+      }
+      if (childName === undefined && name === names.index) {
+        return {
+          maxBytes,
+          inspect({ text }) {
+            readIndex({ text, shard });
+            return {};
+          },
+        };
+      }
+      if (childName === undefined && name === names.dirty) {
+        // Presence invalidates the cache, including an interrupted empty write.
+        return { maxBytes, inspect: () => ({}) };
+      }
+      if (sessionDirectories ? childName !== names.session : childName !== undefined) {
+        return undefined;
+      }
+      const id = listedId({ name, shard, kind: sessionDirectories ? 'directory' : 'file' });
+      if (id === undefined) {
+        return undefined;
+      }
+      const record = recordFile({ id });
+      return {
+        maxBytes,
+        inspect({ text }) {
+          try {
+            const dto = record.interpret({ text });
+            return { binaryIds: references?.({ dto }) };
+          } catch (error) {
+            if (error instanceof UnavailableRpcRecordError) {
+              return { binaryIds: error.binaryIds };
+            }
+            throw error;
+          }
+        },
+      };
+    },
     async open({ io, create }: { io: ImageGenerationIo, create: boolean }) {
       return (await openTable({ io, create })).table;
     },

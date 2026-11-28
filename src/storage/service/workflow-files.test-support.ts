@@ -1,3 +1,5 @@
+import { types } from 'node:util';
+
 /** Focused native-handle stand-in: writes publish on close and abort preserves
  * the previous file. It is not used to claim real-browser OPFS compatibility.
  */
@@ -22,7 +24,7 @@ export function createWorkflowTestFileSystem() {
     if (data instanceof Blob) {
       return new Uint8Array(await data.arrayBuffer());
     }
-    if (data instanceof ArrayBuffer) {
+    if (types.isArrayBuffer(data)) {
       return new Uint8Array(data).slice();
     }
     if (ArrayBuffer.isView(data)) {
@@ -92,6 +94,10 @@ export function createWorkflowTestFileSystem() {
   function directoryHandle({ path }: { path: string }): FileSystemDirectoryHandle {
     const handle = {
       kind: 'directory' as const,
+      // eslint-disable-next-line local-rules-named-args/require-named-args -- Implements FileSystemDirectoryHandle.isSameEntry.
+      async isSameEntry(other: FileSystemHandle): Promise<boolean> {
+        return directoryPaths.get(other) === path;
+      },
       // eslint-disable-next-line local-rules-named-args/require-named-args -- Implements FileSystemDirectoryHandle.resolve.
       async resolve(child: FileSystemHandle): Promise<string[] | null> {
         const target = directoryPaths.get(child);
@@ -164,6 +170,11 @@ export function createWorkflowTestFileSystem() {
       async *values(): AsyncGenerator<FileSystemHandle> {
         for await (const [, value] of handle.entries()) {
           yield value;
+        }
+      },
+      async *keys(): AsyncGenerator<string> {
+        for await (const [name] of handle.entries()) {
+          yield name;
         }
       },
     };

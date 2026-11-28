@@ -1,1 +1,1 @@
-export const ImportExportModal__replace_clears_current_data = (): string => '清除当前数据，并从 ZIP 文件恢复状态。 实验性的图片生成历史（图片与设置的关联信息）不包含在 ZIP 备份中，将在替换时删除。';
+export const ImportExportModal__replace_clears_current_data = (): string => "清除现有的聊天、设置、工作流、图像生成数据、浏览器文件夹、文件夹链接、模型图定义和 RPC 连接，然后从 ZIP 恢复数据。ZIP 中缺少的现有项目会被删除。";

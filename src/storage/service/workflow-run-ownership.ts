@@ -1,4 +1,5 @@
 import { idToRaw, type WorkflowRunId } from '@/01-models/ids';
+import { LOCK_WORKFLOW_RUN_OWNER_PREFIX } from '@/constants';
 
 export type WorkflowRunLease = { release: () => Promise<void> };
 
@@ -13,7 +14,7 @@ export async function acquireWorkflowRunLease({ locks, id }: { locks: Pick<LockM
   }
   const acquired = Promise.withResolvers<WorkflowRunLease | undefined>();
   const held = Promise.withResolvers<void>();
-  const completion: Promise<void> = locks.request(`naidan-workflow-run-owner:${raw}`, { mode: 'exclusive', ifAvailable: true }, lock => {
+  const completion: Promise<void> = locks.request(LOCK_WORKFLOW_RUN_OWNER_PREFIX + raw, { mode: 'exclusive', ifAvailable: true }, lock => {
     if (!lock) {
       acquired.resolve(undefined);
       return;

@@ -1,1 +1,1 @@
-export const ImportExportModal__download_full_backup = (): string => 'チャットと設定の完全なバックアップをダウンロードします。';
+export const ImportExportModal__download_full_backup = (): string => "NaidanのデータをZIPでダウンロードします。";

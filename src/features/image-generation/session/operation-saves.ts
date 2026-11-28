@@ -1,10 +1,11 @@
 import { idToRaw, type ImageGenerationOperationId } from '@/01-models/ids';
+import { LOCK_IMAGE_GENERATION_SAVE_PREFIX } from '@/constants';
 import type { ImageGenerationStoreAccess } from '@/storage/service/image-generation';
 import { imagePendingRuns } from './pending-runs';
 import { imagePendingOperations } from './pending-operations';
 
 export function imageOperationSaveLockName({ store, operationId }: { store: ImageGenerationStoreAccess, operationId: ImageGenerationOperationId }): string {
-  return `naidan-image-operation-save:${idToRaw({ id: store.storeId })}:${idToRaw({ id: operationId })}`;
+  return `${LOCK_IMAGE_GENERATION_SAVE_PREFIX}${idToRaw({ id: store.storeId })}:${idToRaw({ id: operationId })}`;
 }
 
 const owners = new Map<string, Promise<void>>();

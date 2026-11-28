@@ -1,0 +1,1 @@
+export const ImportExportModal__append_keeps_workflows_and_other_areas = (): string => "Append keeps your current workflows, image generation data, folders, model graph definitions, and RPC connections. Use Replace to restore these from the ZIP.";

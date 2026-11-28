@@ -6,6 +6,21 @@ export const imageGenerationMetadataLimit = 16 * 1024 * 1024;
 
 type ImageFileLocation = FileLocation & { maxBytes: number | undefined };
 
+export type ImageGenerationSavedFile = {
+  maxBytes: number | undefined,
+  inspect({ text }: { text: string }): { binaryIds?: readonly string[], legacyBinaryIds?: readonly string[], deletedBinaryId?: string },
+};
+
+export function imageGenerationInputBinaryIds({ imageInputs }: {
+  imageInputs: { initImage?: { binaryObjectId: string } | undefined, referenceImages: readonly { binaryObjectId: string }[] },
+}): string[] {
+  const ids = imageInputs.referenceImages.map(({ binaryObjectId }) => binaryObjectId);
+  if (imageInputs.initImage) {
+    ids.push(imageInputs.initImage.binaryObjectId);
+  }
+  return ids;
+}
+
 export type ImageGenerationIo = {
   open({ location, create, allowMissing }: { location: FileLocation, create: boolean, allowMissing?: boolean }): Promise<ImageGenerationIo | undefined>,
   entries(): AsyncIterable<{ name: string, kind: 'file' } | { name: string, kind: 'directory', directory(): ImageGenerationIo }>,
@@ -45,6 +60,7 @@ export function imageGenerationFile<T>({ location, maxBytes, decode, encode }: {
   const file = { ...location, maxBytes };
   return {
     file,
+    interpret: decode,
     async read({ io }: { io: ImageGenerationIo }): Promise<T | undefined> {
       const text = await io.readText({ file });
       return text === undefined ? undefined : decode({ text });
@@ -92,15 +108,16 @@ export function unavailableImageGenerationRunRecord({ raw, sessionId }: { raw: u
   const unavailable = unavailableRunRpcRecord({ raw });
   if (unavailable !== undefined) {
     assertImageGenerationSessionIdentity({ actual: unavailable.sessionId, expected: sessionId });
+    return { id: unavailable.id, binaryIds: imageGenerationInputBinaryIds({ imageInputs: unavailable.request.imageInputs }) };
   }
-  return unavailable;
+  return undefined;
 }
 
 export function imageGenerationRecordCodec<T>({ parse, rawId, recordId, unavailableRecord, identityError, validate }: {
   parse({ value }: { value: unknown }): T,
   rawId: string,
   recordId: ({ record }: { record: T }) => string,
-  unavailableRecord: (({ raw }: { raw: unknown }) => { id: string } | undefined) | undefined,
+  unavailableRecord: (({ raw }: { raw: unknown }) => { id: string, binaryIds: readonly string[] } | undefined) | undefined,
   identityError: string,
   validate?: ({ record }: { record: T }) => void,
 }) {
@@ -112,7 +129,7 @@ export function imageGenerationRecordCodec<T>({ parse, rawId, recordId, unavaila
         if (unavailable.id !== rawId) {
           throw new Error(identityError);
         }
-        throw new UnavailableRpcRecordError({ id: rawId });
+        throw new UnavailableRpcRecordError({ id: rawId, binaryIds: unavailable.binaryIds });
       }
       const record = parse({ value: raw });
       if (recordId({ record }) !== rawId) {
@@ -130,10 +147,12 @@ export function imageGenerationRecordCodec<T>({ parse, rawId, recordId, unavaila
 /** Only raised after validating the common record and its storage identity. */
 export class UnavailableRpcRecordError extends Error {
   readonly id: string;
+  readonly binaryIds: readonly string[];
 
-  constructor({ id }: { id: string }) {
+  constructor({ id, binaryIds }: { id: string, binaryIds?: readonly string[] }) {
     super('Stored image record has an unsupported RPC runtime');
     this.id = id;
+    this.binaryIds = binaryIds ?? [];
     this.name = 'UnavailableRpcRecordError';
   }
 }

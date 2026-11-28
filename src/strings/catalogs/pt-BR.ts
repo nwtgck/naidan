@@ -1187,7 +1187,6 @@ import { ImageGenerationEditor__sampling_settings } from '@/strings/messages/Ima
 import { ImageGenerationEditor__selected_remote_files_are_unavailable_or_changed } from '@/strings/messages/ImageGenerationEditor__selected_remote_files_are_unavailable_or_changed/pt-BR';
 import { ImageGenerationEditor__swap_width_and_height } from '@/strings/messages/ImageGenerationEditor__swap_width_and_height/pt-BR';
 import { ImageGenerationEditor__view_result } from '@/strings/messages/ImageGenerationEditor__view_result/pt-BR';
-import { ImageGenerationHistory__backup_does_not_include_history } from '@/strings/messages/ImageGenerationHistory__backup_does_not_include_history/pt-BR';
 import { ImageGenerationHistory__close_details } from '@/strings/messages/ImageGenerationHistory__close_details/pt-BR';
 import { ImageGenerationHistory__delete_image_file } from '@/strings/messages/ImageGenerationHistory__delete_image_file/pt-BR';
 import { ImageGenerationHistory__deleting_image_file_affects_other_records } from '@/strings/messages/ImageGenerationHistory__deleting_image_file_affects_other_records/pt-BR';
@@ -1216,6 +1215,7 @@ import { ImageGenerationHistory__search_history } from '@/strings/messages/Image
 import { ImageGenerationHistory__some_history_files_could_not_be_read } from '@/strings/messages/ImageGenerationHistory__some_history_files_could_not_be_read/pt-BR';
 import { ImageGenerationHistory__use_as_initial_image } from '@/strings/messages/ImageGenerationHistory__use_as_initial_image/pt-BR';
 import { ImageGenerationHistory__use_as_reference_image } from '@/strings/messages/ImageGenerationHistory__use_as_reference_image/pt-BR';
+import { ImageGenerationHistory__zip_backups_include_saved_history } from '@/strings/messages/ImageGenerationHistory__zip_backups_include_saved_history/pt-BR';
 import { ImageGenerationLab__back_to_generation } from '@/strings/messages/ImageGenerationLab__back_to_generation/pt-BR';
 import { ImageGenerationLab__continue_without_missing_files } from '@/strings/messages/ImageGenerationLab__continue_without_missing_files/pt-BR';
 import { ImageGenerationLab__debug } from '@/strings/messages/ImageGenerationLab__debug/pt-BR';
@@ -1400,8 +1400,10 @@ import { ImageSamplingReceipt__used_for_generation } from '@/strings/messages/Im
 import { ImageVaeTileSizeInput__automatic } from '@/strings/messages/ImageVaeTileSizeInput__automatic/pt-BR';
 import { ImageVaeTileSizeInput__fixed } from '@/strings/messages/ImageVaeTileSizeInput__fixed/pt-BR';
 import { ImportExportModal__add_new } from '@/strings/messages/ImportExportModal__add_new/pt-BR';
+import { ImportExportModal__also_in_this_zip } from '@/strings/messages/ImportExportModal__also_in_this_zip/pt-BR';
 import { ImportExportModal__analyzing_file } from '@/strings/messages/ImportExportModal__analyzing_file/pt-BR';
 import { ImportExportModal__append_keeps_current_data } from '@/strings/messages/ImportExportModal__append_keeps_current_data/pt-BR';
+import { ImportExportModal__append_keeps_workflows_and_other_areas } from '@/strings/messages/ImportExportModal__append_keeps_workflows_and_other_areas/pt-BR';
 import { ImportExportModal__append_merge } from '@/strings/messages/ImportExportModal__append_merge/pt-BR';
 import { ImportExportModal__append_preset } from '@/strings/messages/ImportExportModal__append_preset/pt-BR';
 import { ImportExportModal__back } from '@/strings/messages/ImportExportModal__back/pt-BR';
@@ -1426,7 +1428,7 @@ import { ImportExportModal__default_model } from '@/strings/messages/ImportExpor
 import { ImportExportModal__download_full_backup } from '@/strings/messages/ImportExportModal__download_full_backup/pt-BR';
 import { ImportExportModal__download_zip } from '@/strings/messages/ImportExportModal__download_zip/pt-BR';
 import { ImportExportModal__error } from '@/strings/messages/ImportExportModal__error/pt-BR';
-import { ImportExportModal__exclude_attachments } from '@/strings/messages/ImportExportModal__exclude_attachments/pt-BR';
+import { ImportExportModal__exclude_chat_files } from '@/strings/messages/ImportExportModal__exclude_chat_files/pt-BR';
 import { ImportExportModal__exclude_chat_history } from '@/strings/messages/ImportExportModal__exclude_chat_history/pt-BR';
 import { ImportExportModal__exclude_chats } from '@/strings/messages/ImportExportModal__exclude_chats/pt-BR';
 import { ImportExportModal__experimental } from '@/strings/messages/ImportExportModal__experimental/pt-BR';
@@ -1439,18 +1441,23 @@ import { ImportExportModal__failed_to_analyze_file } from '@/strings/messages/Im
 import { ImportExportModal__filename_tag_example } from '@/strings/messages/ImportExportModal__filename_tag_example/pt-BR';
 import { ImportExportModal__filename_tag_optional } from '@/strings/messages/ImportExportModal__filename_tag_optional/pt-BR';
 import { ImportExportModal__files } from '@/strings/messages/ImportExportModal__files/pt-BR';
+import { ImportExportModal__folders } from '@/strings/messages/ImportExportModal__folders/pt-BR';
 import { ImportExportModal__global_system_prompt } from '@/strings/messages/ImportExportModal__global_system_prompt/pt-BR';
 import { ImportExportModal__group_name_prefix } from '@/strings/messages/ImportExportModal__group_name_prefix/pt-BR';
 import { ImportExportModal__groups } from '@/strings/messages/ImportExportModal__groups/pt-BR';
 import { ImportExportModal__ignore } from '@/strings/messages/ImportExportModal__ignore/pt-BR';
+import { ImportExportModal__image_generation_data } from '@/strings/messages/ImportExportModal__image_generation_data/pt-BR';
+import { ImportExportModal__image_generation_files_are_still_included } from '@/strings/messages/ImportExportModal__image_generation_files_are_still_included/pt-BR';
 import { ImportExportModal__import } from '@/strings/messages/ImportExportModal__import/pt-BR';
 import { ImportExportModal__import_export } from '@/strings/messages/ImportExportModal__import_export/pt-BR';
 import { ImportExportModal__import_failed } from '@/strings/messages/ImportExportModal__import_failed/pt-BR';
 import { ImportExportModal__import_successful } from '@/strings/messages/ImportExportModal__import_successful/pt-BR';
 import { ImportExportModal__importing_data } from '@/strings/messages/ImportExportModal__importing_data/pt-BR';
 import { ImportExportModal__keep_current } from '@/strings/messages/ImportExportModal__keep_current/pt-BR';
+import { ImportExportModal__linked_folders_need_access_on_this_device } from '@/strings/messages/ImportExportModal__linked_folders_need_access_on_this_device/pt-BR';
 import { ImportExportModal__lm_parameters } from '@/strings/messages/ImportExportModal__lm_parameters/pt-BR';
 import { ImportExportModal__mode_and_data_strategy } from '@/strings/messages/ImportExportModal__mode_and_data_strategy/pt-BR';
+import { ImportExportModal__model_graph_definitions } from '@/strings/messages/ImportExportModal__model_graph_definitions/pt-BR';
 import { ImportExportModal__next } from '@/strings/messages/ImportExportModal__next/pt-BR';
 import { ImportExportModal__no_settings_or_profiles } from '@/strings/messages/ImportExportModal__no_settings_or_profiles/pt-BR';
 import { ImportExportModal__output_filename } from '@/strings/messages/ImportExportModal__output_filename/pt-BR';
@@ -1467,6 +1474,8 @@ import { ImportExportModal__ready_to_export } from '@/strings/messages/ImportExp
 import { ImportExportModal__replace_clears_current_data } from '@/strings/messages/ImportExportModal__replace_clears_current_data/pt-BR';
 import { ImportExportModal__replace_restore } from '@/strings/messages/ImportExportModal__replace_restore/pt-BR';
 import { ImportExportModal__restore_preset } from '@/strings/messages/ImportExportModal__restore_preset/pt-BR';
+import { ImportExportModal__rpc_connections } from '@/strings/messages/ImportExportModal__rpc_connections/pt-BR';
+import { ImportExportModal__rpc_private_keys_stay_in_the_original_browser } from '@/strings/messages/ImportExportModal__rpc_private_keys_stay_in_the_original_browser/pt-BR';
 import { ImportExportModal__settings_and_profiles } from '@/strings/messages/ImportExportModal__settings_and_profiles/pt-BR';
 import { ImportExportModal__title_generation_model } from '@/strings/messages/ImportExportModal__title_generation_model/pt-BR';
 import { ImportExportModal__untitled_chat } from '@/strings/messages/ImportExportModal__untitled_chat/pt-BR';
@@ -1474,7 +1483,9 @@ import { ImportExportModal__upload_backup_to_restore_or_merge } from '@/strings/
 import { ImportExportModal__url_and_http_headers } from '@/strings/messages/ImportExportModal__url_and_http_headers/pt-BR';
 import { ImportExportModal__verifying_integrity } from '@/strings/messages/ImportExportModal__verifying_integrity/pt-BR';
 import { ImportExportModal__view_in_file_explorer } from '@/strings/messages/ImportExportModal__view_in_file_explorer/pt-BR';
-import { ImportExportModal__zip_contains_all_data_by_default } from '@/strings/messages/ImportExportModal__zip_contains_all_data_by_default/pt-BR';
+import { ImportExportModal__workflow_run_history } from '@/strings/messages/ImportExportModal__workflow_run_history/pt-BR';
+import { ImportExportModal__workflows } from '@/strings/messages/ImportExportModal__workflows/pt-BR';
+import { ImportExportModal__zip_may_include_connection_credentials } from '@/strings/messages/ImportExportModal__zip_may_include_connection_credentials/pt-BR';
 import { ImportExportService__export_dump_failed } from '@/strings/messages/ImportExportService__export_dump_failed/pt-BR';
 import { ImportExportService__invalid_zip_file } from '@/strings/messages/ImportExportService__invalid_zip_file/pt-BR';
 import { LanguageSelector__language } from '@/strings/messages/LanguageSelector__language/pt-BR';
@@ -5690,7 +5701,6 @@ export const catalog = {
   ImageGenerationEditor__selected_remote_files_are_unavailable_or_changed,
   ImageGenerationEditor__swap_width_and_height,
   ImageGenerationEditor__view_result,
-  ImageGenerationHistory__backup_does_not_include_history,
   ImageGenerationHistory__close_details,
   ImageGenerationHistory__delete_image_file,
   ImageGenerationHistory__deleting_image_file_affects_other_records,
@@ -5719,6 +5729,7 @@ export const catalog = {
   ImageGenerationHistory__some_history_files_could_not_be_read,
   ImageGenerationHistory__use_as_initial_image,
   ImageGenerationHistory__use_as_reference_image,
+  ImageGenerationHistory__zip_backups_include_saved_history,
   ImageGenerationLab__back_to_generation,
   ImageGenerationLab__continue_without_missing_files,
   ImageGenerationLab__debug,
@@ -5903,8 +5914,10 @@ export const catalog = {
   ImageVaeTileSizeInput__automatic,
   ImageVaeTileSizeInput__fixed,
   ImportExportModal__add_new,
+  ImportExportModal__also_in_this_zip,
   ImportExportModal__analyzing_file,
   ImportExportModal__append_keeps_current_data,
+  ImportExportModal__append_keeps_workflows_and_other_areas,
   ImportExportModal__append_merge,
   ImportExportModal__append_preset,
   ImportExportModal__back,
@@ -5929,7 +5942,7 @@ export const catalog = {
   ImportExportModal__download_full_backup,
   ImportExportModal__download_zip,
   ImportExportModal__error,
-  ImportExportModal__exclude_attachments,
+  ImportExportModal__exclude_chat_files,
   ImportExportModal__exclude_chat_history,
   ImportExportModal__exclude_chats,
   ImportExportModal__experimental,
@@ -5942,18 +5955,23 @@ export const catalog = {
   ImportExportModal__filename_tag_example,
   ImportExportModal__filename_tag_optional,
   ImportExportModal__files,
+  ImportExportModal__folders,
   ImportExportModal__global_system_prompt,
   ImportExportModal__group_name_prefix,
   ImportExportModal__groups,
   ImportExportModal__ignore,
+  ImportExportModal__image_generation_data,
+  ImportExportModal__image_generation_files_are_still_included,
   ImportExportModal__import,
   ImportExportModal__import_export,
   ImportExportModal__import_failed,
   ImportExportModal__import_successful,
   ImportExportModal__importing_data,
   ImportExportModal__keep_current,
+  ImportExportModal__linked_folders_need_access_on_this_device,
   ImportExportModal__lm_parameters,
   ImportExportModal__mode_and_data_strategy,
+  ImportExportModal__model_graph_definitions,
   ImportExportModal__next,
   ImportExportModal__no_settings_or_profiles,
   ImportExportModal__output_filename,
@@ -5970,6 +5988,8 @@ export const catalog = {
   ImportExportModal__replace_clears_current_data,
   ImportExportModal__replace_restore,
   ImportExportModal__restore_preset,
+  ImportExportModal__rpc_connections,
+  ImportExportModal__rpc_private_keys_stay_in_the_original_browser,
   ImportExportModal__settings_and_profiles,
   ImportExportModal__title_generation_model,
   ImportExportModal__untitled_chat,
@@ -5977,7 +5997,9 @@ export const catalog = {
   ImportExportModal__url_and_http_headers,
   ImportExportModal__verifying_integrity,
   ImportExportModal__view_in_file_explorer,
-  ImportExportModal__zip_contains_all_data_by_default,
+  ImportExportModal__workflow_run_history,
+  ImportExportModal__workflows,
+  ImportExportModal__zip_may_include_connection_credentials,
   ImportExportService__export_dump_failed,
   ImportExportService__invalid_zip_file,
   LanguageSelector__language,

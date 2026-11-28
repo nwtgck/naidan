@@ -4,12 +4,16 @@ import * as dtozod from '@/utils/dtozod';
 import { ExperimentalImageGenerationDtoSchema, ExperimentalImageGenerationIndexDtoSchema, unavailableDirectRpcRecord, type ExperimentalImageGenerationDto, type ExperimentalImageGenerationSummaryDto } from './00-dto/experimental-image-generation.dto';
 import type { FileLocation } from './file-record';
 import { imageGenerationToIndexSummary } from './image-generation-index';
-import { imageGenerationFile, imageGenerationRecordCodec, parseImageGenerationRawId, UnavailableRpcRecordError, type ImageGenerationIo } from './image-generation-record';
+import { imageGenerationFile, imageGenerationInputBinaryIds, imageGenerationRecordCodec, parseImageGenerationRawId, UnavailableRpcRecordError, type ImageGenerationIo, type ImageGenerationSavedFile } from './image-generation-record';
 import { entry, storageShardName } from './01-layout/layout-entries';
 import { imageGenerationSummaryToDomain, imageGenerationToDomain, imageGenerationToDto } from './mapper/image-generation-history';
 
 // The legacy intent is a single-field identity object.
 const deletionSchema = dtozod.object({ id: dtozod.string() });
+
+function recordBinaryIds({ record }: { record: Pick<ExperimentalImageGenerationDto, 'result' | 'previews'> & { request: Pick<ExperimentalImageGenerationDto['request'], 'imageInputs'> } }): string[] {
+  return [record.result.binaryObjectId, ...record.previews.map(image => image.binaryObjectId), ...imageGenerationInputBinaryIds({ imageInputs: record.request.imageInputs })];
+}
 
 export function imageGenerationHistory({ parent, recordSuffix, indexName, deletionSuffix }: {
   parent: readonly string[], recordSuffix: string, indexName: string, deletionSuffix: string,
@@ -24,7 +28,10 @@ export function imageGenerationHistory({ parent, recordSuffix, indexName, deleti
       parse: ({ value }) => ExperimentalImageGenerationDtoSchema.parse(value),
       rawId,
       recordId: ({ record }) => record.id,
-      unavailableRecord: unavailableDirectRpcRecord,
+      unavailableRecord({ raw }) {
+        const dto = unavailableDirectRpcRecord({ raw });
+        return dto && { id: dto.id, binaryIds: recordBinaryIds({ record: dto }) };
+      },
       identityError: 'Image generation record identity does not match its filename',
     });
     return imageGenerationFile({ location, maxBytes: undefined, decode: codec.toDto, encode: codec.toJsonText });
@@ -62,13 +69,25 @@ export function imageGenerationHistory({ parent, recordSuffix, indexName, deleti
     Object.defineProperty(index, summary.id, { value: summary, configurable: true, enumerable: true, writable: true });
   }
 
-  async function readAndRepairIndex({ io, shard }: { io: ImageGenerationIo, shard: FileLocation }) {
-    const indexFile = imageGenerationFile({
+  function savedIndex({ shard }: { shard: FileLocation }) {
+    return imageGenerationFile({
       location: entry({ parent: shard.path, name: indexName }),
       maxBytes: undefined,
-      decode: ({ text }) => ExperimentalImageGenerationIndexDtoSchema.parse(JSON.parse(text)),
+      decode({ text }) {
+        const index = ExperimentalImageGenerationIndexDtoSchema.parse(JSON.parse(text));
+        for (const [rawId, summary] of Object.entries(index.generations)) {
+          if (summary.id !== rawId || storageShardName({ rawId }) !== shard.name) {
+            throw new Error('Image generation index identity mismatch');
+          }
+        }
+        return index;
+      },
       encode: ({ dto }) => JSON.stringify(dto),
     });
+  }
+
+  async function readAndRepairIndex({ io, shard }: { io: ImageGenerationIo, shard: FileLocation }) {
+    const indexFile = savedIndex({ shard });
     const index = await indexFile.read({ io }) ?? { generations: {} };
     const files = new Set<string>();
     for await (const item of io.entries()) {
@@ -78,10 +97,7 @@ export function imageGenerationHistory({ parent, recordSuffix, indexName, deleti
       }
     }
     let changed = false;
-    for (const [rawId, summary] of Object.entries(index.generations)) {
-      if (summary.id !== rawId || storageShardName({ rawId }) !== shard.name) {
-        throw new Error('Image generation index identity mismatch');
-      }
+    for (const rawId of Object.keys(index.generations)) {
       if (!files.has(rawId)) {
         delete index.generations[rawId];
         changed = true;
@@ -118,6 +134,54 @@ export function imageGenerationHistory({ parent, recordSuffix, indexName, deleti
   }
 
   return {
+    savedFile({ path }: { path: readonly string[] }): ImageGenerationSavedFile | undefined {
+      const [shard, name] = path;
+      if (path.length !== 2 || !shard || !/^[a-z0-9_-]{2}$/.test(shard) || !name) {
+        return undefined;
+      }
+      if (name === indexName) {
+        const index = savedIndex({ shard: entry({ parent, name: shard }) });
+        return {
+          maxBytes: index.file.maxBytes,
+          inspect({ text }) {
+            index.interpret({ text });
+            return {};
+          },
+        };
+      }
+      if (name.endsWith(deletionSuffix)) {
+        const rawId = parseImageGenerationRawId({ raw: name.slice(0, -deletionSuffix.length) });
+        if (storageShardName({ rawId }) !== shard) {
+          throw new Error('Image generation deletion intent is in the wrong shard');
+        }
+        const marker = deletionMarker({ rawId });
+        return {
+          maxBytes: marker.file.maxBytes,
+          inspect({ text }) {
+            marker.interpret({ text });
+            return {};
+          },
+        };
+      }
+      const rawId = listedRecordId({ name, kind: 'file', shard });
+      if (rawId === undefined) {
+        return undefined;
+      }
+      const record = recordFile({ rawId });
+      return {
+        maxBytes: record.file.maxBytes,
+        inspect({ text }) {
+          try {
+            return { legacyBinaryIds: recordBinaryIds({ record: record.interpret({ text }) }) };
+          } catch (error) {
+            if (error instanceof UnavailableRpcRecordError) {
+              return { legacyBinaryIds: error.binaryIds };
+            }
+            throw error;
+          }
+        },
+      };
+    },
     async load({ io, id }: { io: ImageGenerationIo, id: ImageGenerationId }) {
       const rawId = parseImageGenerationRawId({ raw: idToRaw({ id }) });
       const shard = await io.open({ location: shardLocation({ rawId }), create: false });
@@ -144,10 +208,7 @@ export function imageGenerationHistory({ parent, recordSuffix, indexName, deleti
             throw new Error('Image generation records are immutable');
           }
           await beforeCommit({
-            binaryIds: [dto.result.binaryObjectId,
-              ...dto.previews.map(image => image.binaryObjectId),
-              ...(dto.request.imageInputs.initImage ? [dto.request.imageInputs.initImage.binaryObjectId] : []),
-              ...dto.request.imageInputs.referenceImages.map(image => image.binaryObjectId)].map(raw => toBinaryObjectId({ raw })),
+            binaryIds: recordBinaryIds({ record: dto }).map(raw => toBinaryObjectId({ raw })),
           });
           if (!existing) {
             await file.prepare({ dto }).write({ io });

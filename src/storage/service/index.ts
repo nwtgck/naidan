@@ -1,3 +1,4 @@
+import type { StorageSnapshot, ProviderMigrationChunkDto } from './migration-chunk';
 import { writeStoredBootstrapStorageType } from './bootstrap-storage-type';
 import { migrateLegacyFeatureFlags } from './feature-flags-migration';
 import type { ModelGraphRegistration } from '@/01-models/model-graph-registry';
@@ -12,6 +13,7 @@ import type { ImageGenerationExportSnapshot } from './image-generation-export';
 import type { ImageGenerationAsset, ImageGenerationSessionDraft, ImageGenerationRun } from '@/01-models/image-generation';
 import type { ImageGenerationStoreAccess } from './image-generation';
 import type { ImageGenerationBinaryFile } from './image-generation-binaries';
+import type { BackupRestoreData, BackupSource } from './backup-types';
 import { prepareModelLaunchChat, detachRemovedModelLaunchOwners, detachModelLaunchOwner, detachModelLaunchChatGroupOwners, readModelLaunch, observeModelLaunch, forgetModelLaunches, type ModelLaunchChatRequest } from './model-launch';
 import { ChatContentBindingChangedError, createChatContentWrite, readChatContentWrite, withChatContentWrite, chatContentFingerprint, snapshotChatContent, type ChatContentWrite, type ChatContentModelBinding } from './chat-content-binding';
 import { resolveChatModelBinding } from '@/01-models/chat-model-binding';
@@ -25,7 +27,7 @@ export { sameLocalModelBinding } from './local-model-references';
 export type { LocalModelPromotion } from './local-model-references';
 export type { LocalModelChatRequest } from './local-model-chat';
 import { iterateAttachmentParts } from './message-attachments';
-import type { Chat, Settings, ChatGroup, SidebarItem, ChatSummary, ChatMeta, ChatContent, Hierarchy, StorageSnapshot, BinaryObject, Volume, VolumeType, Mount } from '@/01-models/types';
+import type { Chat, Settings, ChatGroup, SidebarItem, ChatSummary, ChatMeta, ChatContent, Hierarchy, BinaryObject, Volume, VolumeType, Mount } from '@/01-models/types';
 // eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Move storage notification text translation to the application layer.
 import { ensureStrings } from '@/strings';
 import type { IStorageProvider } from './interface';
@@ -36,7 +38,6 @@ import { checkOPFSSupport } from '@/utils/opfs-detection';
 import { useGlobalEvents } from '@/composables/useGlobalEvents';
 import { SYNC_LOCK_KEY, LOCK_METADATA, LOCK_CHAT_CONTENT_PREFIX } from '@/constants';
 import { chatToDto } from '@/00-format/mapper/mappers';
-import type { MigrationChunkDto } from '@/00-format/00-dto/dto';
 import type { BinaryObjectId, ChatGroupId, ChatId, VolumeId } from '@/01-models/ids';
 import { StorageSynchronizer, type ChangeListener, type StorageChangeEvent } from './synchronizer';
 import { idToRaw, toChatId, toBinaryObjectId } from '@/01-models/ids';
@@ -2011,7 +2012,7 @@ export class StorageService {
           await newProvider.init();
 
           // Wrap content stream to rescue memory blobs
-          const migrationStream = async function* (): AsyncGenerator<MigrationChunkDto> {
+          const migrationStream = async function* (): AsyncGenerator<ProviderMigrationChunkDto> {
             for await (const chunk of snapshot.contentStream) {
               const chunkType = chunk.type;
               switch (chunkType) {
@@ -2023,7 +2024,7 @@ export class StorageService {
                     continue;
                   }
 
-                  const rescued: MigrationChunkDto[] = [];
+                  const rescued: ProviderMigrationChunkDto[] = [];
                   for (const part of iterateAttachmentParts({ nodes: chat.root.items })) {
                     const att = part.attachment;
                     switch (att.status) {
@@ -2111,6 +2112,68 @@ export class StorageService {
   }
 
   // --- Bulk Operations (Migration / Backup) ---
+
+  async withBackupSource({ consume }: { consume({ source }: { source: BackupSource }): Promise<void> }): Promise<void> {
+    const { captureStorageBackup } = await import('./storage-backup');
+    await this.synchronizer.withLock({
+      lockKey: LOCK_METADATA,
+      ...this.getLockOptions({ source: 'exportBackup' }),
+      fn: () => this.synchronizer.withLock({
+        lockKey: SYNC_LOCK_KEY,
+        fn: async () => {
+          const provider = this.getProvider();
+          const manager = this.lazyVolumeManagers.get(provider) ?? await this.loadingLazyVolumeManagers.get(provider);
+          if (manager?.hasUnpublished()) {
+            throw new Error('Finish saving attached folders before exporting a backup');
+          }
+          const source = await captureStorageBackup({ provider, storageType: this.getCurrentType() });
+          await consume({ source });
+        },
+      }),
+    });
+  }
+
+  async verifyBackupRestore({ data }: { data: BackupRestoreData }): Promise<void> {
+    const { prepareStorageBackupRestore } = await import('./storage-backup');
+    const prepared = await prepareStorageBackupRestore({ data, storageType: this.getCurrentType() });
+    await prepared.verifyTarget();
+  }
+
+  async replaceBackup({ snapshot, data }: { snapshot: StorageSnapshot, data: BackupRestoreData }): Promise<void> {
+    const provider = this.getProvider();
+    const generation = this.providerGeneration;
+    const { prepareStorageBackupRestore } = await import('./storage-backup');
+    const prepared = await prepareStorageBackupRestore({ data, storageType: this.getCurrentType() });
+    const releaseVolumes = await this.beginLazyVolumeReset({ pending: 'reject' });
+    let volumeFilesRemoved: true | undefined;
+    try {
+      await this.synchronizer.withLock({
+        lockKey: LOCK_METADATA,
+        ...this.getLockOptions({ source: 'replaceBackup' }),
+        fn: () => this.synchronizer.withLock({
+          lockKey: SYNC_LOCK_KEY,
+          fn: async () => {
+            if (this.getProvider() !== provider || this.providerGeneration !== generation) {
+              throw new Error('Storage changed during backup verification');
+            }
+            await prepared.verifyTarget();
+            this.providerGeneration++;
+            forgetModelLaunches({ provider });
+            ({ volumeFilesRemoved } = await prepared.apply({ provider, snapshot }));
+          },
+        }),
+      });
+    } catch (error) {
+      await this.handleStorageError({ error, source: 'replaceBackup' });
+      throw error;
+    } finally {
+      releaseVolumes();
+    }
+    this.notify({ event: { type: 'naidan_rpc_registry', timestamp: Date.now() } });
+    this.notify({ event: { type: 'model_graph_registry', timestamp: Date.now() } });
+    this.notify({ event: { type: 'migration', timestamp: Date.now(), ...(volumeFilesRemoved === undefined ? {} : { volumeFilesRemoved }) } });
+    await this.notifyCurrentSettingsAfterStorageChange();
+  }
 
   /**
    * Dumps the entire storage content as a structured snapshot.

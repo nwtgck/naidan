@@ -31,13 +31,17 @@ export function hostVolumeHandleRecords({ name, version, store }: {
   name: string, version: number, store: IndexedDbLocation['store'],
 }) {
   const location = { name, version, store };
+  function get({ id, read }: { id: VolumeId, read: IndexedDbHandleRequests['read'] }): Promise<FileSystemDirectoryHandle | undefined> {
+    // The original format reads browser-cloned handles without an additional guard.
+    return read({ location, key: idToRaw({ id }) }) as Promise<FileSystemDirectoryHandle | undefined>;
+  }
   return {
     name,
+    get,
     bind({ requests }: { requests: IndexedDbHandleRequests }) {
       return {
         get({ id }: { id: VolumeId }): Promise<FileSystemDirectoryHandle | undefined> {
-          // The original format reads browser-cloned handles without an additional guard.
-          return requests.read({ location, key: idToRaw({ id }) }) as Promise<FileSystemDirectoryHandle | undefined>;
+          return get({ id, read: requests.read });
         },
         async put({ id, handle }: { id: VolumeId, handle: FileSystemDirectoryHandle }): Promise<void> {
           await requests.write({ location, key: idToRaw({ id }), handle: () => handle });

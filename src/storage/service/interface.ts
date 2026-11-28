@@ -1,7 +1,8 @@
+import type { StorageSnapshot } from './migration-chunk';
 import { modelGraphRegistryFormat } from '@/00-format/model-graph-registry';
 import { naidanRpcRegistryFormat } from '@/00-format/naidan-rpc-registry';
 import type { ExperimentalModelGraphRegistryDto } from '@/00-format/00-dto/experimental-model-graph.dto';
-import type { Chat, Settings, ChatGroup, SidebarItem, ChatSummary, ChatMeta, ChatContent, Hierarchy, StorageSnapshot, BinaryObject, Volume, VolumeType } from '@/01-models/types';
+import type { Chat, Settings, ChatGroup, SidebarItem, ChatSummary, ChatMeta, ChatContent, Hierarchy, BinaryObject, Volume, VolumeType } from '@/01-models/types';
 import type { StoredChatMeta, StoredChatGroup } from '@/00-format/core-records';
 import type { BinaryObjectId, ChatGroupId, ChatId, VolumeId } from '@/01-models/ids';
 import { idToRaw } from '@/01-models/ids';
@@ -119,6 +120,16 @@ export abstract class IStorageProvider {
 
   // --- Bulk Operations (Migration) ---
   abstract dump(): Promise<StorageSnapshot>;
+
+  async dumpForBackup(): Promise<StorageSnapshot> {
+    const settings = await this.loadSettingsOrThrowOnError();
+    const snapshot = await this.dump();
+    if (settings !== null) {
+      snapshot.structure.settings = settings;
+    }
+    return snapshot;
+  }
+
   abstract restore({ snapshot }: { snapshot: StorageSnapshot }): Promise<void>;
 
   // --- Public Domain API (Default Implementations) ---
@@ -227,6 +238,10 @@ export abstract class IStorageProvider {
   }
 
   abstract clearAll(): Promise<void>;
+
+  async clearForReplaceBackup(): Promise<void> {
+    await this.clearAll();
+  }
 
   // --- File Storage ---
   abstract saveFile({ blob, binaryObjectId, name, mimeType }: {

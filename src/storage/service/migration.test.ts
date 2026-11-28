@@ -1,8 +1,8 @@
+import type { ProviderMigrationChunkDto } from './migration-chunk';
 import { describe, it, expect, vi } from 'vitest';
 import { LocalStorageProvider } from './local-storage';
 import { OPFSStorageProvider } from './opfs-storage';
 import type { Chat, ChatGroup, Settings } from '@/01-models/types';
-import type { MigrationChunkDto } from '@/00-format/00-dto/dto';
 import { toChatGroupId, toChatId } from '@/01-models/ids';
 
 // --- Mocks for OPFS ---
@@ -168,7 +168,7 @@ describe('Storage Migration (Round-Trip)', () => {
 
     // 2. Dump
     const snapshot = await provider.dump();
-    const chunks: MigrationChunkDto[] = [];
+    const chunks: ProviderMigrationChunkDto[] = [];
     for await (const chunk of snapshot.contentStream) {
       chunks.push(chunk);
     }
@@ -185,7 +185,7 @@ describe('Storage Migration (Round-Trip)', () => {
     expect(emptyChats).toHaveLength(0);
 
     // 4. Restore
-    async function* arrayToGenerator(array: MigrationChunkDto[]) {
+    async function* arrayToGenerator(array: ProviderMigrationChunkDto[]) {
       for (const item of array) {
         yield item;
       }

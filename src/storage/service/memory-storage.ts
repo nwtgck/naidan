@@ -1,8 +1,9 @@
+import type { StorageSnapshot } from './migration-chunk';
 import { storedChatGroup, storedChatMeta, type StoredChatGroup, type StoredChatMeta } from '@/00-format/core-records';
 import { buildChatGroup, buildSidebarItemsFromHierarchy } from './sidebar-items';
 import { ExperimentalModelGraphRegistryDtoSchema, type ExperimentalModelGraphRegistryDto } from '@/00-format/00-dto/experimental-model-graph.dto';
 import { iterateAttachmentParts } from './message-attachments';
-import { DEFAULT_SETTINGS_ENDPOINT, type Chat, type Settings, type ChatGroup, type MessageNode, type ChatMeta, type ChatContent, type SidebarItem, type StorageSnapshot, type BinaryObject, type Hierarchy } from '@/01-models/types';
+import { DEFAULT_SETTINGS_ENDPOINT, type Chat, type Settings, type ChatGroup, type MessageNode, type ChatMeta, type ChatContent, type SidebarItem, type BinaryObject, type Hierarchy } from '@/01-models/types';
 import type { AttachmentId, BinaryObjectId, ChatGroupId, ChatId, VolumeId } from '@/01-models/ids';
 import {
   type ChatMetaDto,

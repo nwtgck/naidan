@@ -1,6 +1,6 @@
 import * as layout from './layout-entries';
 import { opfsFormat } from './layout';
-import { assertImageGenerationSessionIdentity, parseImageGenerationRawId, unavailableImageGenerationRunRecord, type ImageGenerationIo } from '@/00-format/image-generation-record';
+import { assertImageGenerationSessionIdentity, imageGenerationInputBinaryIds, parseImageGenerationRawId, unavailableImageGenerationRunRecord, type ImageGenerationIo, type ImageGenerationSavedFile } from '@/00-format/image-generation-record';
 import { imageGenerationOperationToDomain, imageGenerationOperationToDto, validateImageGenerationOperation } from '@/00-format/image-generation-operation';
 import { imageGenerationAssetToIndexSummary, imageGenerationRunToIndexSummary } from '@/00-format/image-generation-index';
 import { imageGenerationAnnotationsToDomain, imageGenerationAnnotationsToDto, imageGenerationAssetSummaryToDomain, imageGenerationAssetToDomain, imageGenerationAssetToDto, imageGenerationRunSummaryToDomain, imageGenerationRunToDomain, imageGenerationRunToDto, imageGenerationSessionToDomain, imageGenerationSessionToDto } from '@/00-format/mapper/image-generation';
@@ -104,7 +104,7 @@ function imageGenerationEntries({ directory }: { directory: ImageGenerationDirec
     return layout.entry({ parent: [...sessions.path, layout.storageShardName({ rawId: sessionId })], name: sessionId });
   }
 
-  return {
+  const records = {
     name,
     path,
     catalog: imageGenerationCatalog({ location: layout.entry({ parent: path, name: 'catalog.json' }) }),
@@ -208,7 +208,63 @@ function imageGenerationEntries({ directory }: { directory: ImageGenerationDirec
         };
       },
     },
+    savedFile({ path }: { path: readonly string[] }): ImageGenerationSavedFile | undefined {
+      const [first, ...rest] = path;
+      if (first === undefined) {
+        return undefined;
+      }
+      if (rest.length === 0) {
+        if (first === records.catalog.name) {
+          return records.catalog.savedFile;
+        }
+        if (first === records.activity.name) {
+          return records.activity.savedFile;
+        }
+        return undefined;
+      }
+      if (first === directory.generations.name) {
+        return records.generations.savedFile({ path: rest });
+      }
+      if (first === records.deletedBinaries.name) {
+        return records.deletedBinaries.savedFile({ path: rest });
+      }
+      if (first !== sessions.name) {
+        return undefined;
+      }
+
+      const [shard, rawId, childName, ...childPath] = rest;
+      if (rawId === undefined || childName === undefined) {
+        return sessions.savedFile({ path: rest });
+      }
+      const session = records.sessions.root({ rawId });
+      if (session.path.at(-2) !== shard) {
+        throw new Error('Image Generation session is in the wrong shard.');
+      }
+      if (childPath.length === 0) {
+        if (childName === session.draft.name) {
+          return session.draft.savedFile;
+        }
+        if (childName === session.compositionDraft.name) {
+          return session.compositionDraft.savedFile;
+        }
+        return sessions.savedFile({ path: rest });
+      }
+      if (childName === session.operations.name) {
+        return session.operations.savedFile({ path: childPath });
+      }
+      if (childName === session.runs.name) {
+        return session.runs.savedFile({ path: childPath, references: ({ dto }) => imageGenerationInputBinaryIds({ imageInputs: dto.request.imageInputs }) });
+      }
+      if (childName === session.assets.name) {
+        return session.assets.savedFile({ path: childPath, references: ({ dto }) => [dto.result.binaryObjectId, ...dto.previews.map(image => image.binaryObjectId)] });
+      }
+      if (childName === session.annotations.name) {
+        return session.annotations.savedFile({ path: childPath });
+      }
+      return undefined;
+    },
   };
+  return records;
 }
 
 export type ExperimentalOpfsFormat = ReturnType<typeof bindExperimentalOpfsFormat>;

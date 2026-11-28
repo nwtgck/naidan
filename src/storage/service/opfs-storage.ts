@@ -1,3 +1,4 @@
+import type { StorageSnapshot, ProviderMigrationChunkDto } from './migration-chunk';
 import { indexedDbRequestSuccessHandles } from './indexed-db';
 import { buildChatGroup, buildSidebarItemsFromHierarchy } from './sidebar-items';
 import type { FileLocation } from '@/00-format/file-record';
@@ -12,10 +13,7 @@ import { iterateAttachmentParts } from './message-attachments';
 import { generateId } from '@/01-models/id';
 import { idToRaw } from '@/01-models/ids';
 import type { BinaryObjectId, ChatGroupId, ChatId, VolumeId } from '@/01-models/ids';
-import { DEFAULT_SETTINGS_ENDPOINT, type Chat, type Settings, type ChatGroup, type SidebarItem, type MessageNode, type ChatMeta, type ChatContent, type StorageSnapshot, type BinaryObject, type Hierarchy, type Volume, type VolumeType } from '@/01-models/types';
-import {
-  type MigrationChunkDto,
-} from '@/00-format/00-dto/dto';
+import { DEFAULT_SETTINGS_ENDPOINT, type Chat, type Settings, type ChatGroup, type SidebarItem, type MessageNode, type ChatMeta, type ChatContent, type BinaryObject, type Hierarchy, type Volume, type VolumeType } from '@/01-models/types';
 import {
   chatToDomain,
   chatToDto,
@@ -27,18 +25,10 @@ import { toBinaryObjectId } from '@/01-models/ids';
 import { promiseAllKeyed } from '@/utils/promise';
 import { type ExperimentalNaidanRpcRegistryDto } from '@/00-format/00-dto/experimental-naidan-rpc.dto';
 import type { StoredVolumeAccess } from '@/01-models/volume-access';
-import type { StorageSynchronizer } from './synchronizer';
+import { getVolumeSynchronizer, withVolumeFilesLock } from './volume-files-lock';
 
 interface FileSystemFileHandleWithWritable extends FileSystemFileHandle {
   createWritable(): Promise<FileSystemWritableFileStream>,
-}
-
-let volumeSynchronizer: StorageSynchronizer | undefined;
-
-async function getVolumeSynchronizer(): Promise<StorageSynchronizer> {
-  const { StorageSynchronizer } = await import('./synchronizer');
-  volumeSynchronizer ??= new StorageSynchronizer();
-  return volumeSynchronizer;
 }
 
 function isEntryNotFound({ error }: { error: unknown }): boolean {
@@ -229,7 +219,7 @@ export class OPFSStorageProvider extends IStorageProvider {
     } catch (error) {
       // Only failure to locate the source directory means migration is unnecessary.
       // A missing file later in the copy/write sequence must not mark success.
-      const isNotFound = error instanceof Error && (error.name === 'NotFoundError' || ('code' in error && error.code === 8));
+      const isNotFound = isEntryNotFound({ error }) || (error instanceof Error && 'code' in error && error.code === 8);
       if (isNotFound) {
         return 'completed';
       }
@@ -452,16 +442,18 @@ export class OPFSStorageProvider extends IStorageProvider {
   // --- Internal Data Access ---
 
   protected async listStoredChatMetas(): Promise<StoredChatMeta[]> {
-    return (await opfsFormat.storage.load()).chatMetas.list({ listFiles: ({ path }) => this.listStorageFiles({ path }) });
+    return (await opfsFormat.storage.load()).chatMetas.list({ listFiles: ({ path }) => this.listStorageFiles({ path, create: true }) });
   }
 
   protected async listStoredChatGroups(): Promise<StoredChatGroup[]> {
-    return (await opfsFormat.storage.load()).chatGroups.list({ listFiles: ({ path }) => this.listStorageFiles({ path }) });
+    return (await opfsFormat.storage.load()).chatGroups.list({ listFiles: ({ path }) => this.listStorageFiles({ path, create: true }) });
   }
 
-  private async *listStorageFiles({ path }: { path: readonly string[] }): AsyncIterable<{ name: string, readText(): Promise<string> }> {
-    await this.ensureRoot();
-    const dir = await this.getStorageDirectory({ path, create: true });
+  private async *listStorageFiles({ path, create }: { path: readonly string[], create: boolean }): AsyncIterable<{ name: string, readText(): Promise<string> }> {
+    const dir = await this.findStorageDirectory({ path, create });
+    if (dir === undefined) {
+      return;
+    }
     for await (const entry of dir.values()) {
       const kind = entry.kind;
       switch (kind) {
@@ -783,11 +775,22 @@ export class OPFSStorageProvider extends IStorageProvider {
   }
 
   async clearAll(): Promise<void> {
-    await this.withVolumeFilesLock({
+    await this.clearStorageRoot({ except: undefined });
+  }
+
+  override async clearForReplaceBackup(): Promise<void> {
+    // Backup replaces the volume tree under its own continuous lock.
+    await this.clearStorageRoot({ except: opfsFormat.storage.volumes.name });
+  }
+
+  private async clearStorageRoot({ except }: { except: string | undefined }): Promise<void> {
+    await withVolumeFilesLock({
       operation: async () => {
         await this.ensureRoot();
         for await (const key of this.root!.keys()) {
-          await this.root!.removeEntry(key, { recursive: true });
+          if (key !== except) {
+            await this.root!.removeEntry(key, { recursive: true });
+          }
         }
       },
     });
@@ -796,21 +799,55 @@ export class OPFSStorageProvider extends IStorageProvider {
   // --- Migration Implementation ---
 
   async dump(): Promise<StorageSnapshot> {
+    return this.dumpSnapshot({ mode: 'migration' });
+  }
+
+  override async dumpForBackup(): Promise<StorageSnapshot> {
+    return this.dumpSnapshot({ mode: 'backup' });
+  }
+
+  private async findStorageDirectory({ path, create }: {
+    path: readonly string[], create: boolean,
+  }): Promise<FileSystemDirectoryHandle | undefined> {
+    try {
+      return await this.getStorageDirectory({ path, create: create ? true : undefined });
+    } catch (error) {
+      if (!create && isEntryNotFound({ error })) {
+        return undefined;
+      }
+      throw error;
+    }
+  }
+
+  private async dumpSnapshot({ mode }: { mode: 'migration' | 'backup' }): Promise<StorageSnapshot> {
     await this.ensureRoot();
+    const strict = mode === 'backup';
+    if (strict) {
+      const legacy = await this.findStorageDirectory({ path: this.records.migrations.uploadedFilesToBinaryObjects.from.path, create: false });
+      if (legacy !== undefined && !(await legacy.keys().next()).done) {
+        throw new Error('Finish the legacy attachment migration before exporting a backup');
+      }
+    }
+    const readExistingText = async ({ file }: { file: FileLocation }): Promise<string | undefined> => {
+      const directory = await this.findStorageDirectory({ path: file.path.slice(0, -1), create: false });
+      return directory === undefined ? undefined : this.readDirectoryFileText({ directory, name: file.name });
+    };
     const { settings, hierarchy, metas, groups } = await promiseAllKeyed({
-      settings: this.loadSettings(),
+      settings: strict ? this.loadSettingsOrThrowOnError() : this.loadSettings(),
       hierarchy: this.loadHierarchy(),
-      metas: this.listStoredChatMetas(),
-      groups: this.listStoredChatGroups(),
+      metas: strict ? this.records.chatMetas.list({ listFiles: ({ path }) => this.listStorageFiles({ path, create: false }) }) : this.listStoredChatMetas(),
+      groups: strict ? this.records.chatGroups.list({ listFiles: ({ path }) => this.listStorageFiles({ path, create: false }) }) : this.listStoredChatGroups(),
     });
 
     const chatGroups = groups.map(record => buildChatGroup({ configuration: record.configuration(), hierarchy, chatMetas: [] }));
     const chatMetas = metas.map(record => record.toDomain());
 
-    const contentStream = async function* (this: OPFSStorageProvider): AsyncGenerator<MigrationChunkDto> {
+    const contentStream = async function* (this: OPFSStorageProvider): AsyncGenerator<ProviderMigrationChunkDto> {
       // 1. Stream all chats
       for (const meta of metas) {
-        const chat = await this.loadChat({ id: meta.id });
+        const chat = strict
+          ? await this.records.chats.read({ id: meta.id, readText: readExistingText })
+          : await this.loadChat({ id: meta.id });
         if (chat) {
           yield { type: 'chat' as const, data: chatToDto({ domain: chat }) };
         }
@@ -819,14 +856,19 @@ export class OPFSStorageProvider extends IStorageProvider {
       // 2. Stream all binary objects directly from storage (independent of chat references)
       // Existing index read failures must abort export instead of finalizing a
       // partial backup. An absent index is treated as empty.
-      const baseDir = await this.getBinaryObjectsDir();
+      const baseDir = await this.findStorageDirectory({ path: opfsFormat.storage.binaryObjects.path, create: !strict });
+      if (baseDir === undefined) {
+        return;
+      }
       for await (const shardEntry of baseDir.values()) {
         const kind = shardEntry.kind;
         switch (kind) {
         case 'directory': {
-          const index = await this.records.binaryObjects.index.readShard({ shard: shardEntry.name, readText: this.readBinaryIndexText });
+          const index = await this.records.binaryObjects.index.readShard({ shard: shardEntry.name, readText: strict ? readExistingText : this.readBinaryIndexText });
           for (const { lookupId, object } of index.entries()) {
-            const blob = await this.getFile({ binaryObjectId: lookupId });
+            const blob = strict
+              ? await this.loadBackupBinary({ id: lookupId, size: object.size })
+              : await this.getFile({ binaryObjectId: lookupId });
             if (blob) {
               yield {
                 type: 'binary_object' as const,
@@ -866,6 +908,17 @@ export class OPFSStorageProvider extends IStorageProvider {
       },
       contentStream: contentStream.call(this),
     };
+  }
+
+  private async loadBackupBinary({ id, size }: { id: BinaryObjectId, size: number }): Promise<Blob> {
+    const files = this.records.binaryObjects.files({ id });
+    const directory = await this.getStorageDirectory({ path: files.parentPath, create: undefined });
+    const handle = await files.open({ openFile: ({ name }) => directory.getFileHandle(name) });
+    const blob = await handle.getFile();
+    if (blob.size !== size) {
+      throw new Error(`Saved binary size does not match its index: ${idToRaw({ id })}`);
+    }
+    return blob;
   }
 
   async restore({ snapshot }: { snapshot: StorageSnapshot }): Promise<void> {
@@ -933,13 +986,6 @@ export class OPFSStorageProvider extends IStorageProvider {
     }
   }
 
-  private async withVolumeFilesLock<T>({ operation }: { operation(): Promise<T> }): Promise<T> {
-    const synchronizer = await getVolumeSynchronizer();
-    // Serialize root creation/removal and metadata publication, never file-byte
-    // copying. Publication can then validate its captured root before indexing it.
-    return await synchronizer.withLock({ lockKey: 'naidan-volume-files', fn: operation });
-  }
-
   private readVolumeIndexText = async ({ file }: { file: FileLocation }): Promise<string | undefined> => {
     const directory = await this.findEntryParent({ file });
     return directory === undefined ? undefined : this.readDirectoryFileText({ directory, name: file.name });
@@ -961,7 +1007,7 @@ export class OPFSStorageProvider extends IStorageProvider {
     shard: string,
     operation(): Promise<void>,
   }): Promise<void> {
-    await this.withVolumeFilesLock({
+    await withVolumeFilesLock({
       operation: async () => {
         const synchronizer = await getVolumeSynchronizer();
         await synchronizer.withLock({
@@ -982,10 +1028,16 @@ export class OPFSStorageProvider extends IStorageProvider {
   }
 
   override async ensureVolumeDirectory({ volumeId }: { volumeId: VolumeId }): Promise<FileSystemDirectoryHandle> {
-    return await this.withVolumeFilesLock({ operation: async () => (await this.createVolumeDirectory({ volumeId })).root });
+    return await withVolumeFilesLock({ operation: async () => (await this.createVolumeDirectory({ volumeId })).root });
   }
 
   override async publishVolume({ volume, root }: { volume: Volume, root: FileSystemDirectoryHandle | undefined }): Promise<void> {
+    await this.publishVolumeMetadata({ volume, root, hostHandle: undefined });
+  }
+
+  private async publishVolumeMetadata({ volume, root, hostHandle }: {
+    volume: Volume, root: FileSystemDirectoryHandle | undefined, hostHandle: FileSystemDirectoryHandle | undefined,
+  }): Promise<void> {
     const { id, ...metadata } = volume;
     const record = (await opfsFormat.storage.load()).volumes.index.forId({ id });
     await this.withVolumeIndexLock({
@@ -1007,6 +1059,10 @@ export class OPFSStorageProvider extends IStorageProvider {
         }
         case 'host':
           await this.getStorageDirectory({ path: record.shardPath, create: true });
+          if (hostHandle !== undefined) {
+            // The handle and registration must appear in the same volume lock lane.
+            await this.hostVolumeDB.put({ id, handle: hostHandle });
+          }
           break;
         default: {
           const exhaustive: never = metadata.type;
@@ -1152,6 +1208,7 @@ export class OPFSStorageProvider extends IStorageProvider {
     const createdAt = Date.now();
 
     let volumeRoot: FileSystemDirectoryHandle | undefined;
+    let hostHandle: FileSystemDirectoryHandle | undefined;
 
     switch (type) {
     case 'opfs': {
@@ -1161,7 +1218,7 @@ export class OPFSStorageProvider extends IStorageProvider {
       break;
     }
     case 'host': {
-      await this.hostVolumeDB.put({ id, handle: sourceHandle });
+      hostHandle = sourceHandle;
       break;
     }
     default: {
@@ -1171,7 +1228,7 @@ export class OPFSStorageProvider extends IStorageProvider {
     }
 
     const volume: Volume = { id, name, type, createdAt };
-    await this.publishVolume({ volume, root: volumeRoot });
+    await this.publishVolumeMetadata({ volume, root: volumeRoot, hostHandle });
     return volume;
   }
 
@@ -1184,7 +1241,7 @@ export class OPFSStorageProvider extends IStorageProvider {
     const id = generateId<VolumeId>();
     const createdAt = Date.now();
 
-    const { root: volumeDir, parent, name: directoryName } = await this.withVolumeFilesLock({ operation: () => this.createVolumeDirectory({ volumeId: id }) });
+    const { root: volumeDir, parent, name: directoryName } = await withVolumeFilesLock({ operation: () => this.createVolumeDirectory({ volumeId: id }) });
 
     for (let i = 0; i < entries.length; i++) {
       if (signal?.aborted) {

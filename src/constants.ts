@@ -21,6 +21,9 @@ export const SYNC_LOCK_KEY = syncLockPrefix; // Legacy/Global lock
 export const LOCK_METADATA = `${syncLockPrefix}:metadata`;
 
 export const LOCK_CHAT_CONTENT_PREFIX = `${syncLockPrefix}:chat_content:`;
+export const LOCK_WORKFLOW_RUN_OWNER_PREFIX = 'naidan-workflow-run-owner:';
+export const LOCK_IMAGE_GENERATION_OPERATION_PREFIX = 'naidan-image-operation:';
+export const LOCK_IMAGE_GENERATION_SAVE_PREFIX = 'naidan-image-operation-save:';
 
 // TODO(strings-localize): Separate the persisted title fallback and search-worker title from locale-specific display copy before localizing this shared domain value.
 export const UNTITLED_CHAT_TITLE = 'New Chat';

@@ -7,7 +7,7 @@ import type { DtoSchema, output } from '@/utils/dtozod';
 import { ExperimentalImageGenerationActivityJournalDtoSchema, ExperimentalImageGenerationBinaryDeletionDtoSchema, ExperimentalImageGenerationCatalogDtoSchema, ExperimentalImageGenerationCompositionDtoSchema, ExperimentalImageGenerationDraftDtoSchema, ExperimentalImageGenerationRunExecutionDtoSchema, ExperimentalImageGenerationTagReferenceDtoSchema } from './00-dto/experimental-image-generation.dto';
 import { assertActivityJournal, initializeLegacyActivityJournal } from './image-generation-activity';
 import { validateImageGenerationComposition } from './image-generation-composition';
-import { imageGenerationFile, imageGenerationMetadataLimit, ImageGenerationSnapshot, parseImageGenerationRawId, type ImageGenerationIo } from './image-generation-record';
+import { imageGenerationFile, imageGenerationInputBinaryIds, imageGenerationMetadataLimit, ImageGenerationSnapshot, parseImageGenerationRawId, type ImageGenerationIo, type ImageGenerationSavedFile } from './image-generation-record';
 import { imageCompositionToDomain, imageCompositionToDto } from './mapper/image-generation-composition';
 import { imageGenerationCatalogToDomain, imageGenerationCatalogToDto, imageGenerationDraftToDomain, imageGenerationDraftToDto, imageGenerationTagReferenceToDomain, imageGenerationTagReferenceToDto } from './mapper/image-generation';
 import { entry, storageShardName } from './01-layout/layout-entries';
@@ -52,6 +52,7 @@ function workspaceRecord<S extends DtoSchema & { _zod: DtoSchema['_zod'] & { out
     readDto: file.read,
     toSnapshot,
     captureForExport: file.capture,
+    interpret: file.interpret,
   };
 }
 
@@ -63,6 +64,14 @@ export function imageGenerationCatalog({ location }: { location: FileLocation })
     toDto: ({ value }: { value: ImageGenerationCatalog }) => imageGenerationCatalogToDto({ catalog: value }),
   });
   return {
+    name: location.name,
+    savedFile: {
+      maxBytes: imageGenerationMetadataLimit,
+      inspect({ text }) {
+        file.interpret({ text });
+        return {};
+      },
+    } satisfies ImageGenerationSavedFile,
     async read({ io }: { io: ImageGenerationIo }) {
       const catalog = await file.readDto({ io });
       return catalog && { id: toImageGenerationStoreId({ raw: catalog.id }), catalog: file.toSnapshot({ dto: catalog }) };
@@ -91,6 +100,14 @@ export function imageGenerationDraft({ location, sessionId }: { location: FileLo
     },
   });
   return {
+    name: location.name,
+    savedFile: {
+      maxBytes: imageGenerationMetadataLimit,
+      inspect({ text }) {
+        const dto = file.interpret({ text });
+        return { binaryIds: imageGenerationInputBinaryIds({ imageInputs: dto.request.imageInputs }) };
+      },
+    } satisfies ImageGenerationSavedFile,
     read: file.read,
     prepareWrite: file.prepareWrite,
     captureForExport({ io }: { io: ImageGenerationIo }) {
@@ -118,6 +135,14 @@ export function captureImageGenerationCompositionWrite({ draft }: { draft: Image
 }
 
 export function imageGenerationCompositionDraft({ location, sessionId }: { location: FileLocation, sessionId: string }) {
+  function decodeForRecovery({ text }: { text: string }) {
+    const dto = ExperimentalImageGenerationCompositionDtoSchema.parse(JSON.parse(text));
+    // A same-session checkpoint remains recoverable when no longer editable.
+    if (dto.sessionId !== sessionId) {
+      throw new Error('The composition belongs to another session.');
+    }
+    return dto;
+  }
   const file = workspaceRecord({
     location,
     schema: ExperimentalImageGenerationCompositionDtoSchema,
@@ -126,22 +151,20 @@ export function imageGenerationCompositionDraft({ location, sessionId }: { locat
     validate: ({ dto }) => validateImageGenerationComposition({ dto, sessionId }),
   });
   return {
+    name: location.name,
+    savedFile: {
+      maxBytes: imageGenerationMetadataLimit,
+      inspect({ text }) {
+        decodeForRecovery({ text });
+        return {};
+      },
+    } satisfies ImageGenerationSavedFile,
     read: file.read,
     prepareWrite({ captured }: { captured: ReturnType<typeof captureImageGenerationCompositionWrite> }) {
       return file.prepareDto({ dto: captured[compositionDto] });
     },
     captureForExport({ io }: { io: ImageGenerationIo }) {
-      return file.captureForExport({
-        io,
-        decodeForRecovery({ text }) {
-          const dto = ExperimentalImageGenerationCompositionDtoSchema.parse(JSON.parse(text));
-          // A same-session checkpoint remains recoverable when no longer editable.
-          if (dto.sessionId !== sessionId) {
-            throw new Error('The composition belongs to another session.');
-          }
-          return dto;
-        },
-      });
+      return file.captureForExport({ io, decodeForRecovery });
     },
   };
 }
@@ -167,17 +190,27 @@ export function imageGenerationActivity({ location }: { location: FileLocation }
   const file = imageGenerationFile({
     location,
     maxBytes: imageGenerationMetadataLimit,
-    decode: ({ text }) => ExperimentalImageGenerationActivityJournalDtoSchema.parse(JSON.parse(text)),
+    decode({ text }) {
+      const dto = ExperimentalImageGenerationActivityJournalDtoSchema.parse(JSON.parse(text));
+      assertActivityJournal({ journal: dto });
+      return dto;
+    },
     encode: ({ dto }) => JSON.stringify(ExperimentalImageGenerationActivityJournalDtoSchema.parse(dto)),
   });
   return {
     name: location.name,
+    savedFile: {
+      maxBytes: imageGenerationMetadataLimit,
+      inspect({ text }) {
+        file.interpret({ text });
+        return {};
+      },
+    } satisfies ImageGenerationSavedFile,
     async read({ io }: { io: ImageGenerationIo }): Promise<ImageGenerationActivityJournal | undefined> {
       const dto = await file.read({ io });
       if (dto === undefined) {
         return undefined;
       }
-      assertActivityJournal({ journal: dto });
       return journalToDomain({ dto });
     },
     write({ io, journal }: { io: ImageGenerationIo, journal: ImageGenerationActivityJournal }) {
@@ -192,22 +225,36 @@ export function imageGenerationActivity({ location }: { location: FileLocation }
 }
 
 export function imageGenerationBinaryDeletion({ parent, suffix }: { parent: readonly string[], suffix: string }) {
+  function markerFile({ id }: { id: string }) {
+    return imageGenerationFile({
+      location: entry({ parent: [...parent, storageShardName({ rawId: id })], name: id + suffix }),
+      maxBytes: imageGenerationMetadataLimit,
+      decode({ text }) {
+        const marker = ExperimentalImageGenerationBinaryDeletionDtoSchema.parse(JSON.parse(text));
+        if (marker.binaryObjectId !== id) {
+          throw new Error('Image Generation binary deletion identity mismatch.');
+        }
+        return marker;
+      },
+      encode: ({ dto }) => JSON.stringify(ExperimentalImageGenerationBinaryDeletionDtoSchema.parse(dto)),
+    });
+  }
   return {
+    savedFile({ path }: { path: readonly string[] }): ImageGenerationSavedFile | undefined {
+      const [shard, name] = path;
+      if (path.length !== 2 || !shard || !name?.endsWith(suffix)) {
+        return undefined;
+      }
+      const id = parseImageGenerationRawId({ raw: name.slice(0, -suffix.length) });
+      if (storageShardName({ rawId: id }) !== shard) {
+        throw new Error('Image Generation binary deletion is in the wrong shard.');
+      }
+      const file = markerFile({ id });
+      return { maxBytes: file.file.maxBytes, inspect: ({ text }) => ({ deletedBinaryId: file.interpret({ text }).binaryObjectId }) };
+    },
     forId({ id: raw }: { id: string }) {
       const id = parseImageGenerationRawId({ raw });
-      const location = entry({ parent: [...parent, storageShardName({ rawId: id })], name: id + suffix });
-      const file = imageGenerationFile({
-        location,
-        maxBytes: imageGenerationMetadataLimit,
-        decode({ text }) {
-          const marker = ExperimentalImageGenerationBinaryDeletionDtoSchema.parse(JSON.parse(text));
-          if (marker.binaryObjectId !== id) {
-            throw new Error('Image Generation binary deletion identity mismatch.');
-          }
-          return marker;
-        },
-        encode: ({ dto }) => JSON.stringify(ExperimentalImageGenerationBinaryDeletionDtoSchema.parse(dto)),
-      });
+      const file = markerFile({ id });
       return {
         async isMarked({ io }: { io: ImageGenerationIo }) {
           return await file.read({ io }) !== undefined;

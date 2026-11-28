@@ -382,20 +382,20 @@ const UnavailableRunRecordDtoSchema = resolveMissingAsUndefined(ImageGenerationR
   request: ExperimentalImageGenerationRequestDtoSchema.extend({ runtime: UnavailableRpcRuntimeCommonDtoSchema }),
 }));
 
-export function unavailableDirectRpcRecord({ raw }: { raw: unknown }): { id: string } | undefined {
+export function unavailableDirectRpcRecord({ raw }: { raw: unknown }) {
   const result = UnavailableDirectRecordDtoSchema.safeParse(raw);
   if (!result.success || ExperimentalImageGenerationDtoSchema.safeParse(raw).success) {
     return undefined;
   }
-  return { id: result.data.id };
+  return result.data;
 }
 
-export function unavailableRunRpcRecord({ raw }: { raw: unknown }): { id: string, sessionId: string } | undefined {
+export function unavailableRunRpcRecord({ raw }: { raw: unknown }) {
   const result = UnavailableRunRecordDtoSchema.safeParse(raw);
   if (!result.success || ExperimentalImageGenerationRunDtoSchema.safeParse(raw).success) {
     return undefined;
   }
-  return { id: result.data.id, sessionId: result.data.sessionId };
+  return result.data;
 }
 
 export const ExperimentalImageGenerationAssetDtoSchema = dtozod.object({

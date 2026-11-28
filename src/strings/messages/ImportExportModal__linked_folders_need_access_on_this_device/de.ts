@@ -1,0 +1,1 @@
+export const ImportExportModal__linked_folders_need_access_on_this_device = (): string => "Dateien in verknüpften Ordnern bleiben dort. Wiederhergestellte Verknüpfungen benötigen auf diesem Gerät Zugriff auf die Ordner.";

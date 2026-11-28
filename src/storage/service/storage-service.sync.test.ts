@@ -1,3 +1,4 @@
+import type { StorageSnapshot } from './migration-chunk';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 // eslint-disable-next-line local-rules/enforce-dependency-directions -- Test-only preload keeps real strings available without changing storage runtime dependencies.
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
@@ -5,7 +6,7 @@ import { ChatContentBindingChangedError, StorageService, type ChatContentWrite }
 import { MemoryStorageProvider } from './memory-storage';
 import { SYNC_LOCK_KEY, LOCK_METADATA, LOCK_CHAT_CONTENT_PREFIX } from '@/constants';
 import { toBinaryObjectId, toChatGroupId, toChatId, toVolumeId } from '@/01-models/ids';
-import { DEFAULT_SETTINGS, type ChatMeta, type Hierarchy, type Settings, type StorageSnapshot } from '@/01-models/types';
+import { DEFAULT_SETTINGS, type ChatMeta, type Hierarchy, type Settings } from '@/01-models/types';
 import { formatHuggingFaceModelId } from '@/01-models/llama-cpp-browser-model-id';
 import type { ChangeListener, StorageChangeEvent } from './synchronizer';
 

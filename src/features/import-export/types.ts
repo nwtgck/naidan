@@ -1,4 +1,5 @@
 import type { Settings } from '@/01-models/types';
+import type { BackupSection } from '@/storage/service/backup-types';
 
 // --- Export Options ---
 export type ExportExclusions = readonly [
@@ -66,6 +67,7 @@ export interface ImportPreview {
   },
   items: ImportPreviewItem[],
   previewSettings?: Settings,
+  backupSections?: readonly BackupSection[],
 }
 
 // Export internal state and logic used only for testing here. Do not reference these in production logic.
