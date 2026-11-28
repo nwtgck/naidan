@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { ensureStrings, lazyStrings } from '@/strings';
-import { watch, nextTick, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { TerminalIcon, XIcon } from 'lucide-vue-next';
 import WeshTerminalPane from '@/features/wesh-terminal/components/WeshTerminalPane.vue';
 import { useChatWeshTerminalSessions } from '@/composables/useChatWeshTerminalSessions';
 import { useConfirm } from '@/composables/useConfirm';
+import { useSettings } from '@/composables/useSettings';
 import type { ChatGroupId, ChatId } from '@/01-models/ids';
 import type { Mount } from '@/01-models/types';
 import type { NaidanSysfsAccessScope } from '@/features/wesh/types';
@@ -26,6 +27,7 @@ const {
   completeInput,
   cancelRunningCommand,
   closeSession,
+  closeAllSessions,
   createChatWorkerSession,
   reopenSessionIfNeeded,
 } = useChatWeshTerminalSessions();
@@ -33,20 +35,45 @@ const { showConfirm } = useConfirm();
 
 const paneRef = ref<InstanceType<typeof WeshTerminalPane> | null>(null);
 
-watch(() => props.isOpen, async (open) => {
-  if (!open) {
+const { settings } = useSettings();
+const context = computed(() => ({
+  chatMounts: props.chatMounts,
+  chatGroupMounts: props.chatGroupMounts,
+  chatId: props.chatId,
+  chatGroupId: props.chatGroupId,
+  naidanSysfsAccessScope: props.naidanSysfsAccessScope,
+}));
+const environmentKey = computed(() => JSON.stringify([
+  props.chatId,
+  props.chatGroupId,
+  props.naidanSysfsAccessScope,
+  settings.value.storageType,
+  settings.value.mounts,
+  props.chatGroupMounts ?? [],
+  props.chatMounts ?? [],
+]));
+
+watch([() => props.isOpen, environmentKey], async ([open, key], [, previousKey], onCleanup) => {
+  let current = true;
+  onCleanup(() => {
+    current = false;
+  });
+  if (previousKey !== undefined && key !== previousKey) {
+    await closeAllSessions();
+  }
+  if (!open || !current) {
     return;
   }
-  await reopenSessionIfNeeded({
-    chatMounts: props.chatMounts ?? [],
-    chatGroupMounts: props.chatGroupMounts,
-    chatId: props.chatId,
-    chatGroupId: props.chatGroupId,
-    naidanSysfsAccessScope: props.naidanSysfsAccessScope,
-  });
+  await reopenSessionIfNeeded({ context: context.value });
   await nextTick();
-  paneRef.value?.focusInput();
+  if (current) {
+    paneRef.value?.focusInput();
+  }
 }, { immediate: true });
+
+onBeforeUnmount(() => {
+  void closeAllSessions();
+});
 
 async function handleCloseSession({ sessionId }: { sessionId: string }) {
   const confirmed = await showConfirm({
@@ -105,7 +132,7 @@ defineExpose({
           :complete-input="completeInput"
           @update:active-session-id="(id) => (activeSessionId = id)"
           @run="({ script }) => runCommand({ script })"
-          @create-session="createChatWorkerSession({ chatMounts: chatMounts ?? [], chatGroupMounts, chatId, chatGroupId, naidanSysfsAccessScope })"
+          @create-session="createChatWorkerSession({ context })"
           @close-session="handleCloseSession"
           @cancel="({ sessionId }) => cancelRunningCommand({ sessionId })"
         />

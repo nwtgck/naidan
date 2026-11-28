@@ -9,6 +9,7 @@ export type ChatTmpDirectoryEntry = {
 };
 
 export const chatTmpDirectories = reactive(new Map<ChatId, ChatTmpDirectoryEntry>());
+const pendingDirectories = new Map<ChatId, Promise<ChatTmpDirectoryEntry>>();
 
 export async function ensureChatTmpDirectory({
   chatId,
@@ -20,13 +21,28 @@ export async function ensureChatTmpDirectory({
     return existing;
   }
 
-  const handle = await getOPFSTmpManager().createTmpDirectory({ prefix: idToRaw({ id: chatId }) });
-  const created: ChatTmpDirectoryEntry = {
-    handle,
-    mountPath: '/tmp',
-  };
-  chatTmpDirectories.set(chatId, created);
-  return created;
+  const pending = pendingDirectories.get(chatId);
+  if (pending !== undefined) {
+    return pending;
+  }
+
+  const creation: Promise<ChatTmpDirectoryEntry> = getOPFSTmpManager()
+    .createTmpDirectory({ prefix: idToRaw({ id: chatId }) })
+    .then(handle => {
+      if (pendingDirectories.get(chatId) !== creation) {
+        throw new DOMException('The chat temporary directory was invalidated.', 'AbortError');
+      }
+      const entry: ChatTmpDirectoryEntry = { handle, mountPath: '/tmp' };
+      chatTmpDirectories.set(chatId, entry);
+      return entry;
+    })
+    .finally(() => {
+      if (pendingDirectories.get(chatId) === creation) {
+        pendingDirectories.delete(chatId);
+      }
+    });
+  pendingDirectories.set(chatId, creation);
+  return creation;
 }
 
 export function getChatTmpDirectory({
@@ -42,6 +58,7 @@ export function getChatTmpDirectory({
 }
 
 export function clearChatTmpDirectories(): void {
+  pendingDirectories.clear();
   chatTmpDirectories.clear();
 }
 
@@ -50,6 +67,7 @@ export function deleteChatTmpDirectory({
 }: {
   chatId: ChatId,
 }): void {
+  pendingDirectories.delete(chatId);
   chatTmpDirectories.delete(chatId);
 }
 

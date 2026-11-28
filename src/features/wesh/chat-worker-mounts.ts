@@ -2,14 +2,29 @@ import { useChatTmpDirectory } from '@/composables/chat/ui/useChatTmpDirectory';
 import { useSettings } from '@/composables/useSettings';
 import type { ChatGroupId, ChatId } from '@/01-models/ids';
 import type { Mount } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
-import { volumeAccessToWeshMount } from './volume-mount';
-import { shouldIncludeWritableTmpMount } from '@/features/wesh/mount-policy';
-import { createNaidanSysfsMount } from '@/features/wesh/naidan-sysfs/mount';
-import type { NaidanSysfsAccessScope, WeshMount } from '@/features/wesh/types';
+import { resolveChatWeshEnvironment, type ChatWeshContext } from './chat-worker-environment';
+import { shouldIncludeWritableTmpMount } from './mount-policy';
+import type { NaidanSysfsAccessScope, WeshMount } from './types';
 
-async function resolveWeshVolumeMount({ mount }: { mount: Mount }) {
-  return volumeAccessToWeshMount({ mount, access: await storageService.resolveVolumeAccess({ volumeId: mount.volumeId }) });
+export async function prepareChatWeshWorker({ context, signal }: { context: ChatWeshContext, signal: AbortSignal | undefined }) {
+  const { settings } = useSettings();
+  const { storageType, mounts } = settings.value;
+  const { chatId } = context;
+  const { ensureChatTmpDirectory } = useChatTmpDirectory();
+  signal?.throwIfAborted();
+  const tmp = chatId !== undefined && shouldIncludeWritableTmpMount({ storageType })
+    ? await ensureChatTmpDirectory({ chatId })
+    : undefined;
+  const environment = await resolveChatWeshEnvironment({
+    settings: { storageType, mounts },
+    context,
+    tmpHandle: tmp?.handle,
+    signal,
+  });
+  if (environment === undefined) {
+    throw new Error('The chat temporary directory is unavailable.');
+  }
+  return environment.worker;
 }
 
 export async function buildWorkerMountsForChat({
@@ -25,90 +40,13 @@ export async function buildWorkerMountsForChat({
   chatGroupId: ChatGroupId | undefined,
   naidanSysfsAccessScope: NaidanSysfsAccessScope,
 }): Promise<WeshMount[]> {
-  const { settings } = useSettings();
-  const { ensureChatTmpDirectory } = useChatTmpDirectory();
-  const result: WeshMount[] = [];
-
-  // /tmp first (same order as shell_execute tool), only for OPFS-backed chats.
-  if (chatId && shouldIncludeWritableTmpMount({ storageType: settings.value.storageType })) {
-    const tmp = await ensureChatTmpDirectory({ chatId });
-    result.push({ type: 'directory', path: '/tmp', handle: tmp.handle, readOnly: false });
-  }
-
-  switch (naidanSysfsAccessScope) {
-  case 'none':
-    break;
-  case 'current_chat_only':
-  case 'current_chat_with_chat_group':
-  case 'main_chats': {
-    const naidanSysfsMount = createNaidanSysfsMount({
-      storageType: settings.value.storageType,
-      visibility: naidanSysfsAccessScope,
-      binaryObjectAccess: 'data',
-      currentChatId: chatId,
-      currentChatGroupId: chatGroupId,
-    });
-    if (naidanSysfsMount !== undefined) {
-      result.push(naidanSysfsMount);
-    }
-    break;
-  }
-  default: {
-    const _ex: never = naidanSysfsAccessScope;
-    throw new Error(`Unhandled naidan sysfs access scope: ${String(_ex)}`);
-  }
-  }
-
-  // Global settings mounts.
-  for (const mount of settings.value.mounts) {
-    if (mount.type !== 'volume') {
-      continue;
-    }
-    const entry = await resolveWeshVolumeMount({ mount });
-    if (entry === undefined) {
-      continue;
-    }
-    result.push(entry);
-  }
-
-  // Chat group mounts override any global mount sharing the same path.
-  for (const mount of chatGroupMounts ?? []) {
-    if (mount.type !== 'volume') {
-      continue;
-    }
-    const entry = await resolveWeshVolumeMount({ mount });
-    if (entry === undefined) {
-      continue;
-    }
-    const existing = result.findIndex(m => m.path === mount.mountPath);
-    if (existing >= 0) {
-      result[existing] = entry;
-    } else {
-      result.push(entry);
-    }
-  }
-
-  // Chat mounts override any global or chat group mount sharing the same path.
-  for (const mount of chatMounts) {
-    if (mount.type !== 'volume') {
-      continue;
-    }
-    const entry = await resolveWeshVolumeMount({ mount });
-    if (entry === undefined) {
-      continue;
-    }
-    const existing = result.findIndex(m => m.path === mount.mountPath);
-    if (existing >= 0) {
-      result[existing] = entry;
-    } else {
-      result.push(entry);
-    }
-  }
-
-  return result;
+  const worker = await prepareChatWeshWorker({
+    context: { chatMounts, chatGroupMounts, chatId, chatGroupId, naidanSysfsAccessScope },
+    signal: undefined,
+  });
+  return worker.mounts;
 }
 
 // Export internal state and logic used only for testing here. Do not reference these in production logic.
-// ESLint-required for TypeScript modules.
 export const TEST_ONLY = {
 };

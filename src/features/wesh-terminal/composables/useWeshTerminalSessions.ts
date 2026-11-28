@@ -1,6 +1,5 @@
-import { openDirectoryPath } from '@/utils/file-system-directory-path';
 import { ensureStrings } from '@/strings';
-import { computed, ref } from 'vue';
+import { computed, reactive, ref } from 'vue';
 import { createFileProtocolCompatibleWeshWorkerClient } from '@/features/wesh/worker/client';
 import {
   completeCommandToken,
@@ -10,7 +9,6 @@ import {
   type WeshTerminalCompletionResult,
 } from '@/features/wesh-terminal/utils/terminalCompletion';
 import type { WeshWorkerShellState } from '@/features/wesh/worker/types';
-import type { WeshMount } from '@/features/wesh/types';
 
 export type WeshTerminalLineKind = 'system' | 'command' | 'stdout' | 'stderr' | 'error';
 
@@ -41,61 +39,14 @@ interface InternalSession extends WeshTerminalSession {
   _lifetime: AbortController,
 }
 
-async function ensureDirectoryPath({
-  rootHandle,
-  path,
-  signal,
-}: {
-  rootHandle: FileSystemDirectoryHandle,
-  path: string,
-  signal: AbortSignal,
-}): Promise<void> {
-  const segments = path.split('/').filter(segment => segment.length > 0);
-  let current = rootHandle;
-  for (const segment of segments) {
-    current = await current.getDirectoryHandle(segment, { create: true });
-    signal.throwIfAborted();
-  }
-}
-
-async function ensureTerminalBaseDirectories({
-  rootHandle,
-  homeDirectory,
-  tmpDirectory,
-  signal,
-}: {
-  rootHandle: FileSystemDirectoryHandle,
-  signal: AbortSignal,
-  homeDirectory: string | undefined,
-  tmpDirectory: string | undefined,
-}) {
-  if (homeDirectory !== undefined) {
-    await ensureDirectoryPath({ rootHandle, path: homeDirectory, signal });
-  }
-  if (tmpDirectory !== undefined) {
-    await ensureDirectoryPath({ rootHandle, path: tmpDirectory, signal });
-  }
-}
+type WeshWorkerOptions = Omit<Parameters<typeof createFileProtocolCompatibleWeshWorkerClient>[0], 'onRuntimeFailure'>;
+type PrepareWorker = ({ signal }: { signal: AbortSignal }) => Promise<WeshWorkerOptions>;
 
 function shouldClearTerminalOutput({ text }: { text: string }): boolean {
   return text === '\u001b[2J\u001b[H' || text === '\u001bc';
 }
 
-export function createWeshTerminalSessions({
-  opfsPath,
-  user,
-  initialEnv,
-  initialCwd,
-  homeDirectory,
-  tmpDirectory,
-}: {
-  opfsPath: readonly string[],
-  user: string,
-  initialEnv: Record<string, string>,
-  initialCwd: string | undefined,
-  homeDirectory: string | undefined,
-  tmpDirectory: string | undefined,
-}) {
+export function createWeshTerminalSessions() {
   const sessionsInternal = ref<InternalSession[]>([]);
   const activeSessionId = ref<string | undefined>(undefined);
   let nextSessionNumber = 1;
@@ -126,13 +77,14 @@ export function createWeshTerminalSessions({
     }
   }
 
-  async function createSession({ buildMounts }: { buildMounts: () => Promise<WeshMount[]> }) {
-    const id = `session-${nextSessionNumber++}`;
+  async function createSession({ prepareWorker }: { prepareWorker: PrepareWorker }) {
+    const sessionNumber = nextSessionNumber++;
+    const id = `session-${sessionNumber}`;
     const lifetime = new AbortController();
     const { signal } = lifetime;
-    const session: InternalSession = {
+    const session = reactive<InternalSession>({
       id,
-      title: await ensureStrings.weshTerminal__session({ sessionNumber: nextSessionNumber - 1 }),
+      title: '',
       lines: [],
       state: 'initializing',
       errorMessage: undefined,
@@ -140,33 +92,22 @@ export function createWeshTerminalSessions({
       lastExitCode: undefined,
       _client: undefined,
       _lifetime: lifetime,
-    };
+    });
     sessionsInternal.value = [...sessionsInternal.value, session];
     activeSessionId.value = id;
 
     try {
-      if (!navigator.storage || typeof navigator.storage.getDirectory !== 'function') {
-        throw new Error('OPFS is not available in this environment.');
-      }
-      const root = await navigator.storage.getDirectory();
+      session.title = await ensureStrings.weshTerminal__session({ sessionNumber });
       signal.throwIfAborted();
-      const globalRoot = await openDirectoryPath({ root, path: opfsPath, create: true, signal });
-      await ensureTerminalBaseDirectories({
-        rootHandle: globalRoot as unknown as FileSystemDirectoryHandle,
-        homeDirectory,
-        tmpDirectory,
-        signal,
-      });
-      signal.throwIfAborted();
-      const mounts = await buildMounts();
+      const options = await prepareWorker({ signal });
       signal.throwIfAborted();
 
       const client = await createFileProtocolCompatibleWeshWorkerClient({
-        rootHandle: globalRoot as unknown as FileSystemDirectoryHandle,
-        mounts,
-        user,
-        initialEnv,
-        initialCwd,
+        rootHandle: options.rootHandle,
+        mounts: options.mounts,
+        user: options.user,
+        initialEnv: options.initialEnv,
+        initialCwd: options.initialCwd,
         onRuntimeFailure() {
           const current = sessionsInternal.value.find(s => s.id === id);
           if (current) {
@@ -199,7 +140,7 @@ export function createWeshTerminalSessions({
     }
   }
 
-  async function ensureSession({ buildMounts }: { buildMounts: () => Promise<WeshMount[]> }) {
+  async function ensureSession({ prepareWorker }: { prepareWorker: PrepareWorker }) {
     if (activeSessionId.value && sessionsInternal.value.some(s => s.id === activeSessionId.value)) {
       return;
     }
@@ -207,7 +148,7 @@ export function createWeshTerminalSessions({
       activeSessionId.value = sessionsInternal.value[0]?.id;
       return;
     }
-    await createSession({ buildMounts });
+    await createSession({ prepareWorker });
   }
 
   async function completeInput({
@@ -363,6 +304,10 @@ export function createWeshTerminalSessions({
     await session._client?.dispose();
   }
 
+  async function closeAllSessions(): Promise<void> {
+    await Promise.allSettled(sessionsInternal.value.map(({ id }) => closeSession({ sessionId: id })));
+  }
+
   return {
     sessions,
     activeSessionId,
@@ -373,11 +318,11 @@ export function createWeshTerminalSessions({
     completeInput,
     cancelRunningCommand,
     closeSession,
+    closeAllSessions,
   };
 }
 
 export type WeshTerminalStore = ReturnType<typeof createWeshTerminalSessions>;
 export const TEST_ONLY = {
-  ensureDirectoryPath,
   shouldClearTerminalOutput,
 };

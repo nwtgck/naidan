@@ -98,7 +98,7 @@ export const opfsFormat = {
       },
     }),
   }),
-  chatWesh: weshTerminalDirectory({ name: 'naidan-chat-wesh', homeUser: 'user' }),
+  chatWesh: { retiredRootName: 'naidan-chat-wesh' },
   debugWesh: weshTerminalDirectory({ name: 'naidan-debug-wesh', homeUser: 'debug' }),
   tmp: layout.directory({
     parent: [],
