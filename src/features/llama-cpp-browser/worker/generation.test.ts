@@ -1520,9 +1520,27 @@ user:Q ;assistant: R
       },
     };
     const req = request({ messages: [{ role: 'user', content: 'capacity' }] });
+    const contextAttempts: Diagnostic[] = [];
+    const unsubscribe = subscribeDiagnostics({
+      debug: 'on',
+      listener: ({ diagnostic }) => {
+        if (diagnostic.event === 'context-start' || diagnostic.event === 'context-retry') {
+          contextAttempts.push(diagnostic);
+        }
+      },
+    });
+    using _contextSubscription = {
+      [Symbol.dispose]() {
+        unsubscribe();
+      },
+    };
     await generate({ request: req, signal: undefined, onEvent: () => {}, onProgress: () => {} });
     expect(initialize).toHaveBeenCalledOnce();
     expect(reload).toHaveBeenCalledOnce();
+    expect(contextAttempts).toMatchObject([
+      { event: 'context-start' },
+      { event: 'context-retry', reason: 'optional-expert-storage-allocation' },
+    ]);
     expect(freeModel).toHaveBeenCalledWith(initialize.mock.calls[0]![0].model);
     expect(freeModel.mock.invocationCallOrder[0]).toBeLessThan(reload.mock.invocationCallOrder[0]!);
     for (const field of ['n_ctx', 'n_batch', 'n_ubatch']) {

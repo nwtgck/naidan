@@ -717,7 +717,18 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     const started = performance.now();
     onProgress({ progress: { phase: "initializing", completed: 0, total: 0 } });
     checkCancelled();
-    logDiagnostic({ diagnostic: { event: "context-start", profile } });
+    switch (storage) {
+    case 'automatic':
+      logDiagnostic({ diagnostic: { event: "context-start", profile } });
+      break;
+    case 'fallback':
+      logDiagnostic({ diagnostic: { event: 'context-retry', profile, reason: 'optional-expert-storage-allocation' } });
+      break;
+    default: {
+      const exhaustive: never = storage;
+      throw new Error(`Unexpected expert storage policy: ${exhaustive}`);
+    }
+    }
     const cp = core.allocRecord({ name: "llama_context_params" });
     let failure: { releaseRuntime: boolean } | undefined;
     try {

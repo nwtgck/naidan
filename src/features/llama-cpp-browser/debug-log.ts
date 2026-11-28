@@ -248,7 +248,7 @@ export const diagnosticSchema = z.object({
   failureKind: failureKindSchema.optional(),
   details: z.string().max(maximumErrorDetailsLength).optional(),
   code: errorCodeSchema.optional(),
-  reason: z.enum(['model-directory-layout', 'non-monotonic-content', 'non-monotonic-reasoning', 'decode-status', 'invalid-token-piece', 'missing-native-binding', 'context-allocation', 'prefix-match', 'prefix-partial-match', 'prefix-mismatch', 'cache-invalid', 'cache-position', 'cache-window', 'cache-rollback-failed', 'checkpoint-match', 'checkpoint-invalid', 'checkpoint-size', 'checkpoint-allocation']).optional(),
+  reason: z.enum(['model-directory-layout', 'non-monotonic-content', 'non-monotonic-reasoning', 'decode-status', 'invalid-token-piece', 'missing-native-binding', 'context-allocation', 'optional-expert-storage-allocation', 'prefix-match', 'prefix-partial-match', 'prefix-mismatch', 'cache-invalid', 'cache-position', 'cache-window', 'cache-rollback-failed', 'checkpoint-match', 'checkpoint-invalid', 'checkpoint-size', 'checkpoint-allocation']).optional(),
   grammar: z.boolean().optional(),
   grammarLazy: z.boolean().optional(),
   reasoning: z.boolean().optional(),
@@ -391,6 +391,7 @@ const failureDescriptions = {
 const reasonDescriptions = {
   'model-directory-layout': 'Expected one model or a complete split set, with at most one projector candidate.',
   'context-allocation': 'Context allocation returned no context; retrying a smaller capacity.',
+  'optional-expert-storage-allocation': 'Retrying context allocation after reloading the model with ordinary expert placement.',
   'prefix-match': 'Reusing the complete decoded token prefix.',
   'prefix-partial-match': 'Reusing the common token prefix after removing the changed suffix.',
   'prefix-mismatch': 'The prompt changed before the end of the decoded prefix; evaluating it again.',

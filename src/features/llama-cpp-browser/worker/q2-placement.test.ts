@@ -137,6 +137,8 @@ describe('Q2 placement device admission', () => {
     expect(api.ggml_backend_dev_buffer_type).toHaveBeenCalledTimes(1);
     api.ggml_backend_dev_buffer_type.mockResolvedValueOnce(0n);
     await expect(resolveQ2BaselineBuffer({ core })).rejects.toThrow('no CPU buffer type for the baseline');
+    api.ggml_backend_buft_get_device.mockResolvedValueOnce(73n);
+    await expect(resolveQ2BaselineBuffer({ core })).rejects.toThrow('no CPU buffer type for the baseline');
   });
 
   it('looks up the existing device registry and fails before lookup for a CPU or missing ABI', async () => {

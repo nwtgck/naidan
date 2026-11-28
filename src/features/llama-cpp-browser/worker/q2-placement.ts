@@ -131,7 +131,7 @@ export async function resolveQ2BaselineBuffer({ core }: { core: Core }): Promise
   const { api } = core;
   const device = await api.ggml_backend_dev_by_type(core.constant({ name: 'GGML_BACKEND_DEVICE_TYPE_CPU' }));
   const buft = device === 0n ? 0n : await api.ggml_backend_dev_buffer_type(device);
-  if (buft === 0n) {
+  if (buft === 0n || await api.ggml_backend_buft_get_device(buft) !== device) {
     unavailable({ reason: 'runtime has no CPU buffer type for the baseline' });
   }
   return buft;
