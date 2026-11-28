@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
 import { associateGpuRequests } from '@/features/llama-cpp-browser/runtime/webgpu-request-diagnostics';
-import { inspectQ2Placement, resolveQ2PlacementDevice, setQ2PlacementOverrides, TEST_ONLY } from './q2-placement';
+import { inspectQ2Placement, resolveQ2BaselineBuffer, resolveQ2PlacementDevice, setQ2PlacementOverrides, TEST_ONLY } from './q2-placement';
 
 const limits = {
   maxBufferSize: 268435456,
@@ -109,7 +109,7 @@ function fixture({ entries, pointerBytes }: { entries: Tensor[][], pointerBytes:
     allocRecord: () => alloc({ bytes: 2 * pointerBytes }),
     recordSize: () => 2 * pointerBytes,
     bytes: ({ pointer, length }: { pointer: bigint, length: number }) => new Uint8Array(buffer, Number(pointer), length),
-    constant: ({ name }: { name: string }) => name === 'GGML_MAX_NAME' ? 64 : name === 'GGML_TYPE_Q2_0' ? 34 : 1,
+    constant: ({ name }: { name: string }) => name === 'GGML_MAX_NAME' ? 64 : name === 'GGML_TYPE_Q2_0' ? 34 : name === 'GGML_BACKEND_DEVICE_TYPE_CPU' ? 0 : 1,
   } as unknown as Core;
   associateGpuRequests({
     core,
@@ -127,6 +127,18 @@ function fixture({ entries, pointerBytes }: { entries: Tensor[][], pointerBytes:
 }
 
 describe('Q2 placement device admission', () => {
+  it('requires an explicit CPU buffer for the baseline', async () => {
+    const { core, api } = fixture({ entries: [], pointerBytes: 8 });
+    await expect(resolveQ2BaselineBuffer({ core })).resolves.toBe(72n);
+    expect(api.ggml_backend_dev_by_type).toHaveBeenCalledExactlyOnceWith(0);
+    expect(api.ggml_backend_dev_buffer_type).toHaveBeenCalledExactlyOnceWith(70n);
+    api.ggml_backend_dev_by_type.mockResolvedValueOnce(0n);
+    await expect(resolveQ2BaselineBuffer({ core })).rejects.toThrow('no CPU buffer type for the baseline');
+    expect(api.ggml_backend_dev_buffer_type).toHaveBeenCalledTimes(1);
+    api.ggml_backend_dev_buffer_type.mockResolvedValueOnce(0n);
+    await expect(resolveQ2BaselineBuffer({ core })).rejects.toThrow('no CPU buffer type for the baseline');
+  });
+
   it('looks up the existing device registry and fails before lookup for a CPU or missing ABI', async () => {
     const { core, api, strings, free } = fixture({ entries: [], pointerBytes: 8 });
     await expect(resolveQ2PlacementDevice({ core, profile: 'cpu-wasm32' })).rejects.toThrow('requires a WebGPU runtime');

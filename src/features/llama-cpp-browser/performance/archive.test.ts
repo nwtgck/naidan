@@ -66,6 +66,7 @@ describe('portable performance results', () => {
     expect((await zip.file('gpu-profile.jsonl')!.async('string')).trim()).toBe('');
     expect(JSON.parse(await zip.file('manifest.json')!.async('string'))).toMatchObject({ q2Placement: 'ab' });
     const readme = await zip.file('README.md')!.async('string');
+    expect(readme).toContain('Q2_0 expert weights on CPU, and q2-gpu places the same weights on WebGPU.');
     expect(readme).not.toContain('## Text measurement schedule');
     expect(readme).not.toContain('## Tool result continuation');
   });

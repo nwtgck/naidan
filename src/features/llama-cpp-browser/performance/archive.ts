@@ -134,7 +134,9 @@ profiling runtime. Hosted includes development serving as well as production.
 
 ${q2Placement === undefined ? '' : `Q2 A/B is selected by q2Placement=ab. Both lanes use webgpu-wasm64-jspi.
 Each model runs q2-baseline and then q2-gpu in separate Worker scopes with the
-same initial, short and long prompts and limits. Each lane ends with a separate
+same initial, short and long prompts and limits. The baseline places the eligible
+Q2_0 expert weights on CPU, and q2-gpu places the same weights on WebGPU.
+Each lane ends with a separate
 two-token placement observation. Find the arm in the lane column of summary.csv
 and in backend-placement.json. summary.json and findings.json record q2Placement
 for that arm. The initial call starts a fresh Worker. Browser and driver caches

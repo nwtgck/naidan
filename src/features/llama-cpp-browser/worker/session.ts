@@ -20,7 +20,7 @@ import { loadProjector, loadProjectorForBackend, type ResidentProjector } from "
 import { probeNewContextSequenceRemoval, type SequenceRemoval } from './cache-capabilities';
 import { disposePromptCheckpoint, type PromptCheckpoint } from './prompt-checkpoint';
 import { prefillBatchTokens, prefillMicroBatchTokens } from './prefill-config';
-import { inspectQ2Placement, resolveQ2PlacementDevice, setQ2PlacementOverrides } from './q2-placement';
+import { inspectQ2Placement, resolveQ2BaselineBuffer, resolveQ2PlacementDevice, setQ2PlacementOverrides } from './q2-placement';
 
 export type PromptCache = { tokens: number[], validity: 'valid' | 'invalid', checkpoint: PromptCheckpoint | undefined,
   // A one-use proof, published only after the new-context probe has cleared
@@ -450,8 +450,20 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
       })) {
         core.setField({ name: "llama_model_params", pointer: params, field: field, value: value });
       }
-      if (q2Placement === 'gpu' && placementDevice && targetWeights) {
-        setQ2PlacementOverrides({ core, params, names: targetWeights, buft: placementDevice.buft, allocations });
+      if (q2Placement !== undefined && placementDevice && targetWeights) {
+        let buft: bigint;
+        switch (q2Placement) {
+        case 'baseline': buft = await resolveQ2BaselineBuffer({ core });
+          break;
+        case 'gpu': buft = placementDevice.buft;
+          break;
+        default: {
+          const exhaustive: never = q2Placement;
+          throw new Error(`Unexpected Q2 placement policy: ${exhaustive}`);
+        }
+        }
+        checkCancelled();
+        setQ2PlacementOverrides({ core, params, names: targetWeights, buft, allocations });
       }
       let lastProgress = 0;
       callback = core.module.addFunction((amount: number) => {

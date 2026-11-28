@@ -127,6 +127,16 @@ export async function resolveQ2PlacementDevice({ core, profile }: { core: Core, 
   return { buft, maxAllocation, limits };
 }
 
+export async function resolveQ2BaselineBuffer({ core }: { core: Core }): Promise<bigint> {
+  const { api } = core;
+  const device = await api.ggml_backend_dev_by_type(core.constant({ name: 'GGML_BACKEND_DEVICE_TYPE_CPU' }));
+  const buft = device === 0n ? 0n : await api.ggml_backend_dev_buffer_type(device);
+  if (buft === 0n) {
+    unavailable({ reason: 'runtime has no CPU buffer type for the baseline' });
+  }
+  return buft;
+}
+
 export async function inspectQ2Placement({ core, device, paths, allocations, signal }: {
   core: Core, device: Awaited<ReturnType<typeof resolveQ2PlacementDevice>>, paths: readonly string[],
   allocations: bigint[], signal: AbortSignal | undefined,
