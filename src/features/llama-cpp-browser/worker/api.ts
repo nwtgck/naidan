@@ -434,7 +434,7 @@ export function createWorkerApi(): WorkerServerApi<LlamaCppWorkerApi> {
     async generate(request, onEvent, onProgress, onDiagnostic, onSummary) {
       const { generationId, ...accepted } = workerGenerateCallSchema.parse(request);
       let summary: Diagnostic | undefined;
-      let modelReads: Diagnostic['fileReads'];
+      let modelReadAttempts: NonNullable<Diagnostic['fileReads']>[] | undefined;
       const measuredAt = accepted.measurement ? performance.now() : undefined;
       const preparationEvents: NonNullable<NonNullable<Diagnostic['performance']>['preparationEvents']> = [];
       let vision: ReturnType<typeof import('./vision-measurement')['createVisionMeasurement']> | undefined;
@@ -450,7 +450,7 @@ export function createWorkerApi(): WorkerServerApi<LlamaCppWorkerApi> {
         debug: accepted.debug ?? 'off',
         listener: ({ diagnostic }) => {
           if (measuredAt !== undefined && diagnostic.event === 'file-read-performance' && diagnostic.fileReads?.target === 'model') {
-            modelReads = diagnostic.fileReads;
+            (modelReadAttempts ??= []).push(diagnostic.fileReads);
           }
           if (measuredAt !== undefined && preparationEvents.length < 64) {
             switch (diagnostic.event) {
@@ -557,9 +557,17 @@ export function createWorkerApi(): WorkerServerApi<LlamaCppWorkerApi> {
           visionSummary = unavailableVisionDiagnostic({ outcome: summary?.performance?.outcome ?? (controller.signal.aborted ? 'aborted' : 'failed') });
         }
         if (summary && onSummary && accepted.measurement) {
+          const modelReads = modelReadAttempts?.at(-1);
+          const repeatedModelReads = modelReadAttempts && modelReadAttempts.length > 1 ? modelReadAttempts : undefined;
           const value: Diagnostic = {
             ...summary,
-            performance: summary.performance ? { ...summary.performance, preparationEvents, modelReads, ...(visionSummary ? { vision: visionSummary } : {}) } : undefined,
+            performance: summary.performance ? {
+              ...summary.performance,
+              preparationEvents,
+              modelReads,
+              ...(repeatedModelReads ? { modelReadAttempts: repeatedModelReads } : {}),
+              ...(visionSummary ? { vision: visionSummary } : {}),
+            } : undefined,
           };
           events.send({ operation: () => onSummary({ diagnostic: diagnosticSchema.parse(value) }) });
         }

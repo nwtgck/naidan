@@ -1478,7 +1478,9 @@ user:Q ;assistant: R
     await releaseSession({ releaseRuntime: false });
     const core = host.core!;
     const training = vi.spyOn(core.api, 'llama_model_n_ctx_train').mockResolvedValue(65536);
-    const initialize = vi.spyOn(core.api, 'llama_init_from_model').mockResolvedValueOnce(0n);
+    const initialize = core.expertStorageRecovery
+      ? vi.spyOn(core.expertStorageRecovery, 'initialize').mockResolvedValueOnce({ context: 0n, retry: false })
+      : vi.spyOn(core.api, 'llama_init_from_model').mockResolvedValueOnce(0n);
     const setField = vi.spyOn(core, 'setField');
     const req = request({ messages: [{ role: 'user', content: 'capacity' }] });
     using _cleanupResource = {
@@ -1496,10 +1498,67 @@ user:Q ;assistant: R
     expect(initialize).toHaveBeenCalledTimes(2);
   }, 30000);
 
+  it('releases the model and retries context capacity unchanged after optional expert storage OOM', async () => {
+    await releaseSession({ releaseRuntime: false });
+    const core = host.core!;
+    const previous = core.expertStorageRecovery;
+    const initialize = vi.fn<NonNullable<Core['expertStorageRecovery']>['initialize']>().mockResolvedValue({ context: 0n, retry: true });
+    const reload = vi.fn<NonNullable<Core['expertStorageRecovery']>['reload']>(async ({ paths, count, params }) => {
+      expect(count).toBe(1);
+      expect(sessionTesting.residentModel()).toBeUndefined();
+      const span = core.bytes({ pointer: paths, length: core.pointerBytes });
+      const view = new DataView(span.buffer, span.byteOffset, span.byteLength);
+      const path = core.pointerBytes === 8 ? view.getBigUint64(0, true) : BigInt(view.getUint32(0, true));
+      return core.api.llama_model_load_from_file(path, params);
+    });
+    core.expertStorageRecovery = { initialize, reload };
+    const freeModel = vi.spyOn(core.api, 'llama_model_free');
+    const setField = vi.spyOn(core, 'setField');
+    using _cleanupResource = {
+      [Symbol.dispose]() {
+        core.expertStorageRecovery = previous;
+        freeModel.mockRestore();
+        setField.mockRestore();
+      },
+    };
+    const req = request({ messages: [{ role: 'user', content: 'capacity' }] });
+    const contextAttempts: Diagnostic[] = [];
+    const unsubscribe = subscribeDiagnostics({
+      debug: 'on',
+      listener: ({ diagnostic }) => {
+        if (diagnostic.event === 'context-start' || diagnostic.event === 'context-retry') {
+          contextAttempts.push(diagnostic);
+        }
+      },
+    });
+    using _contextSubscription = {
+      [Symbol.dispose]() {
+        unsubscribe();
+      },
+    };
+    await generate({ request: req, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+    expect(initialize).toHaveBeenCalledOnce();
+    expect(reload).toHaveBeenCalledOnce();
+    expect(contextAttempts).toMatchObject([
+      { event: 'context-start' },
+      { event: 'context-retry', reason: 'optional-expert-storage-allocation' },
+    ]);
+    expect(freeModel).toHaveBeenCalledWith(initialize.mock.calls[0]![0].model);
+    expect(freeModel.mock.invocationCallOrder[0]).toBeLessThan(reload.mock.invocationCallOrder[0]!);
+    for (const field of ['n_ctx', 'n_batch', 'n_ubatch']) {
+      const values = setField.mock.calls.filter(([args]) => args.field === field).map(([args]) => args.value);
+      expect(values).toHaveLength(2);
+      expect(values[0]).toBe(values[1]);
+    }
+  }, 30000);
+
   it('does not retry a trapped context initialization and discards the runtime', async () => {
     await releaseSession({ releaseRuntime: false });
     const core = host.core!;
-    const initialize = vi.spyOn(core.api, 'llama_init_from_model').mockRejectedValueOnce(new WebAssembly.RuntimeError('private trap'));
+    const initialize = core.expertStorageRecovery
+      ? vi.spyOn(core.expertStorageRecovery, 'initialize')
+      : vi.spyOn(core.api, 'llama_init_from_model');
+    initialize.mockRejectedValueOnce(new WebAssembly.RuntimeError('private trap'));
     const req = request({ messages: [{ role: 'user', content: 'capacity' }] });
     const loads = host.modelLoads;
     using _cleanupResource = {
@@ -1520,7 +1579,9 @@ user:Q ;assistant: R
     await releaseSession({ releaseRuntime: false });
     const core = host.core!;
     const training = vi.spyOn(core.api, 'llama_model_n_ctx_train').mockResolvedValue(trainingSize);
-    const initialize = vi.spyOn(core.api, 'llama_init_from_model').mockResolvedValue(0n);
+    const initialize = core.expertStorageRecovery
+      ? vi.spyOn(core.expertStorageRecovery, 'initialize').mockResolvedValue({ context: 0n, retry: false })
+      : vi.spyOn(core.api, 'llama_init_from_model').mockResolvedValue(0n);
     const setField = vi.spyOn(core, 'setField');
     using _cleanupResource = {
       [Symbol.dispose]() {
@@ -2033,7 +2094,9 @@ describe('native inference across batching and cache lifecycle transitions', () 
     using loadModel = vi.spyOn(core.api, 'llama_model_load_from_file');
     using freeModel = vi.spyOn(core.api, 'llama_model_free');
     using freeContext = vi.spyOn(core.api, 'llama_free');
-    using initContext = vi.spyOn(core.api, 'llama_init_from_model');
+    using initContext = core.expertStorageRecovery
+      ? vi.spyOn(core.expertStorageRecovery, 'initialize')
+      : vi.spyOn(core.api, 'llama_init_from_model');
     using restore = vi.spyOn(core.api, 'llama_state_seq_set_data_ext');
     const requests = [input];
     const warmRuns = [first];

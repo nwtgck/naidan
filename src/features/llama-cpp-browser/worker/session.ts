@@ -20,7 +20,7 @@ import { loadProjector, loadProjectorForBackend, type ResidentProjector } from "
 import { probeNewContextSequenceRemoval, type SequenceRemoval } from './cache-capabilities';
 import { disposePromptCheckpoint, type PromptCheckpoint } from './prompt-checkpoint';
 import { prefillBatchTokens, prefillMicroBatchTokens } from './prefill-config';
-import { inspectQ2Placement, resolveQ2PlacementDevice, setQ2PlacementOverrides } from './q2-placement';
+import { inspectQ2Placement, resolveQ2BaselineBuffer, resolveQ2PlacementDevice, setQ2PlacementOverrides } from './q2-placement';
 
 export type PromptCache = { tokens: number[], validity: 'valid' | 'invalid', checkpoint: PromptCheckpoint | undefined,
   // A one-use proof, published only after the new-context probe has cleared
@@ -264,9 +264,26 @@ export async function prepareRuntime({ request, onProgress, signal }: {
   return { core: runtime.core, profile };
 }
 
+class RetryWithoutOptionalExpertStorage extends Error {}
+
 async function prepareResidentSession({ request, purpose, onProgress, signal }: {
   request: SessionRequest, purpose: SessionPurpose,
   onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined,
+}) {
+  try {
+    return await prepareResidentSessionAttempt({ request, purpose, onProgress, signal, storage: 'automatic' });
+  } catch (error) {
+    if (!(error instanceof RetryWithoutOptionalExpertStorage)) {
+      throw error;
+    }
+    return prepareResidentSessionAttempt({ request, purpose, onProgress, signal, storage: 'fallback' });
+  }
+}
+
+async function prepareResidentSessionAttempt({ request, purpose, onProgress, signal, storage }: {
+  request: SessionRequest, purpose: SessionPurpose,
+  onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined,
+  storage: 'automatic' | 'fallback',
 }) {
   const checkCancelled = (): void => {
     if (signal?.aborted) {
@@ -306,6 +323,10 @@ async function prepareResidentSession({ request, purpose, onProgress, signal }: 
   const { core, profile } = await prepareRuntime({ request, onProgress, signal });
   checkCancelled();
   const api = core.api;
+  const expertStorageRecovery = core.expertStorageRecovery;
+  if (storage === 'fallback' && !expertStorageRecovery) {
+    throw new LlamaCppBrowserError({ code: 'runtime-error' });
+  }
   const directory = request.resolvedModel.directory;
   const q2Placement = request.measurement?.q2Placement;
   if (purpose.kind !== 'chat' && !directory.projectorFile) {
@@ -429,8 +450,20 @@ async function prepareResidentSession({ request, purpose, onProgress, signal }: 
       })) {
         core.setField({ name: "llama_model_params", pointer: params, field: field, value: value });
       }
-      if (q2Placement === 'gpu' && placementDevice && targetWeights) {
-        setQ2PlacementOverrides({ core, params, names: targetWeights, buft: placementDevice.buft, allocations });
+      if (q2Placement !== undefined && placementDevice && targetWeights) {
+        let buft: bigint;
+        switch (q2Placement) {
+        case 'baseline': buft = await resolveQ2BaselineBuffer({ core });
+          break;
+        case 'gpu': buft = placementDevice.buft;
+          break;
+        default: {
+          const exhaustive: never = q2Placement;
+          throw new Error(`Unexpected Q2 placement policy: ${exhaustive}`);
+        }
+        }
+        checkCancelled();
+        setQ2PlacementOverrides({ core, params, names: targetWeights, buft, allocations });
       }
       let lastProgress = 0;
       callback = core.module.addFunction((amount: number) => {
@@ -446,10 +479,10 @@ async function prepareResidentSession({ request, purpose, onProgress, signal }: 
       onProgress({ progress: { phase: "loading", completed: 0, total: 1 } });
       checkCancelled();
       logDiagnostic({ diagnostic: { event: 'operation-start', stage: 'model-load', profile, modelFileCount: weights.length, fileBackedRowsAvailable: Boolean(fileRows) } });
-      if (weights.length > 1) {
+      if (weights.length > 1 || storage === 'fallback') {
         const pointers = core.alloc({ bytes: weights.length * core.pointerBytes });
         allocations.push(pointers);
-        const paths = weights.map(entry => {
+        const paths = weights.length === 1 ? [path] : weights.map(entry => {
           const value = core.utf8({ text: `/models/${entry.relativePath}` });
           allocations.push(value);
           return value;
@@ -464,7 +497,18 @@ async function prepareResidentSession({ request, purpose, onProgress, signal }: 
           }
         });
         // Explicit paths preserve original casing and nested placement for every shard.
-        model = await api.llama_model_load_from_splits(pointers, BigInt(weights.length), params);
+        switch (storage) {
+        case 'automatic':
+          model = await api.llama_model_load_from_splits(pointers, BigInt(weights.length), params);
+          break;
+        case 'fallback':
+          model = await expertStorageRecovery!.reload({ paths: pointers, count: weights.length, params });
+          break;
+        default: {
+          const exhaustive: never = storage;
+          throw new Error(`Unexpected expert storage policy: ${exhaustive}`);
+        }
+        }
       } else {
         model = await api.llama_model_load_from_file(path, params);
       }
@@ -673,9 +717,20 @@ async function prepareResidentSession({ request, purpose, onProgress, signal }: 
     const started = performance.now();
     onProgress({ progress: { phase: "initializing", completed: 0, total: 0 } });
     checkCancelled();
-    logDiagnostic({ diagnostic: { event: "context-start", profile } });
+    switch (storage) {
+    case 'automatic':
+      logDiagnostic({ diagnostic: { event: "context-start", profile } });
+      break;
+    case 'fallback':
+      logDiagnostic({ diagnostic: { event: 'context-retry', profile, reason: 'optional-expert-storage-allocation' } });
+      break;
+    default: {
+      const exhaustive: never = storage;
+      throw new Error(`Unexpected expert storage policy: ${exhaustive}`);
+    }
+    }
     const cp = core.allocRecord({ name: "llama_context_params" });
-    let failed = false;
+    let failure: { releaseRuntime: boolean } | undefined;
     try {
       await api.llama_context_default_params(cp);
       if (wantsCensus) {
@@ -739,8 +794,18 @@ async function prepareResidentSession({ request, purpose, onProgress, signal }: 
       while (true) {
         core.setField({ name: "llama_context_params", pointer: cp, field: "n_batch", value: configuredPrefillBatchTokens });
         core.setField({ name: "llama_context_params", pointer: cp, field: "n_ctx", value: requested });
-        current.context = await api.llama_init_from_model(current.model, cp);
+        let retry = false;
+        if (storage === 'automatic' && expertStorageRecovery) {
+          const result = await expertStorageRecovery.initialize({ model: current.model, params: cp });
+          current.context = result.context;
+          retry = result.retry;
+        } else {
+          current.context = await api.llama_init_from_model(current.model, cp);
+        }
         checkCancelled();
+        if (retry) {
+          throw new RetryWithoutOptionalExpertStorage();
+        }
         if (current.context !== 0n) {
           sampleMemoryDiagnostics({ core, checkpoint: 'context-ready' });
           current.contextProjector = current.projector ? 'present' : 'absent';
@@ -807,14 +872,14 @@ async function prepareResidentSession({ request, purpose, onProgress, signal }: 
       }
       logDiagnostic({ diagnostic: { event: "context-ready", requestedContextTokens: requestedChatContext, cacheRemoval: current.sequenceRemoval, slidingWindowTokens: current.slidingWindow, contextTokens, batchTokens: current.chatMetadata?.prefillBatchTokens, elapsedMs: performance.now() - started, profile } });
     } catch (error) {
-      failed = true;
+      failure = { releaseRuntime: !(error instanceof RetryWithoutOptionalExpertStorage) };
       throw error;
     } finally {
       try {
         core.free({ pointer: cp });
       } finally {
-        if (failed) {
-          await releaseSession({ releaseRuntime: true });
+        if (failure) {
+          await releaseSession(failure);
         }
       }
     }

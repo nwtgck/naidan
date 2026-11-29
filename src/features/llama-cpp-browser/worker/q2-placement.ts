@@ -4,10 +4,12 @@ import { LlamaCppBrowserError, usesWebGpu, type LlamaCppProfile } from '@/featur
 import { prefillMicroBatchTokens } from './prefill-config';
 
 const placementCapability = 'ggml_backend_webgpu_indexed_q2_placement_v1';
-const weightShape = [640n, 2560n, 512n, 1n] as const;
-const bytesPerExpert = 460800n;
-const weightBytes = bytesPerExpert * weightShape[2];
-const maximumWeightBytes = 9n * weightBytes;
+type ExpertDownShape = { width: bigint, rows: bigint, experts: bigint, selected: bigint };
+const expertDownShapes: readonly ExpertDownShape[] = [
+  { width: 640n, rows: 2560n, experts: 512n, selected: 10n },
+  { width: 1152n, rows: 2304n, experts: 128n, selected: 8n },
+];
+const maximumWeightBytes = 2123366400n;
 const expertDownName = /^blk\.\d+\.ffn_down_exps\.weight$/u;
 
 const requiredFunctions = [
@@ -30,7 +32,12 @@ function roundUp({ value, alignment }: { value: bigint, alignment: bigint }): bi
   return (value + alignment - 1n) & ~(alignment - 1n);
 }
 
-function checkDeviceLimits({ limits }: { limits: Readonly<Record<string, number>> | undefined }): bigint {
+function packedExpertBytes({ shape }: { shape: ExpertDownShape }): bigint {
+  // Q2_0 packs 64 weights into an 18-byte block.
+  return shape.width / 64n * 18n * shape.rows;
+}
+
+function checkDeviceLimits({ limits, shape }: { limits: Readonly<Record<string, number>> | undefined, shape: ExpertDownShape }): bigint {
   const limit = ({ name }: { name: string }): bigint => {
     const value = limits?.[name];
     if (value === undefined || !Number.isSafeInteger(value) || value <= 0) {
@@ -47,6 +54,8 @@ function checkDeviceLimits({ limits }: { limits: Readonly<Record<string, number>
   if (alignment < 4n || (alignment & (alignment - 1n)) !== 0n) {
     unavailable({ reason: 'selected WebGPU device storage offset alignment is unsupported' });
   }
+  const bytesPerExpert = packedExpertBytes({ shape });
+  const weightBytes = bytesPerExpert * shape.experts;
   const padded = roundUp({ value: weightBytes, alignment });
   const maxBuffer = limit({ name: 'maxBufferSize' });
   requireLimit({ name: 'maxBufferSize', minimum: padded });
@@ -74,13 +83,13 @@ function checkDeviceLimits({ limits }: { limits: Readonly<Record<string, number>
   requireLimit({ name: 'maxComputeWorkgroupStorageSize', minimum: 4352n });
   requireLimit({ name: 'maxComputeInvocationsPerWorkgroup', minimum: 256n });
   requireLimit({ name: 'maxComputeWorkgroupSizeX', minimum: 256n });
-  const slots = 10n * BigInt(prefillMicroBatchTokens);
-  const experts = slots < weightShape[2] ? slots : weightShape[2];
+  const slots = shape.selected * BigInt(prefillMicroBatchTokens);
+  const experts = slots < shape.experts ? slots : shape.experts;
   const tiles = experts + (slots - experts) / 32n;
   const dimension = limit({ name: 'maxComputeWorkgroupsPerDimension' });
-  const outputBytes = slots * weightShape[1] * 4n;
+  const outputBytes = slots * shape.rows * 4n;
   const scratchBytes = 4n * (slots + 1n + 3n * tiles) + 2n * alignment;
-  if (dimension * dimension < tiles * (weightShape[1] / 32n) ||
+  if (dimension * dimension < tiles * (shape.rows / 32n) ||
     maxBinding < outputBytes || maxBuffer < roundUp({ value: outputBytes + scratchBytes, alignment })) {
     unavailable({ reason: 'selected WebGPU device cannot fit the Q2_0 prefill grid or output and scratch' });
   }
@@ -109,14 +118,23 @@ export async function resolveQ2PlacementDevice({ core, profile }: { core: Core, 
   } finally {
     core.free({ pointer: name });
   }
-  const metadata = readGpuRequests({ core })?.metadata;
-  const maxBuffer = checkDeviceLimits({ limits: metadata?.deviceLimits });
+  const limits = readGpuRequests({ core })?.metadata?.deviceLimits;
   const buft = await api.ggml_backend_dev_buffer_type(device);
   if (buft === 0n || await api.ggml_backend_buft_get_device(buft) !== device) {
     unavailable({ reason: 'runtime has no buffer type for the selected WebGPU device' });
   }
   const maxAllocation = await api.ggml_backend_buft_get_max_size(buft);
-  return { buft, maxAllocation: maxAllocation < maxBuffer ? maxAllocation : maxBuffer };
+  return { buft, maxAllocation, limits };
+}
+
+export async function resolveQ2BaselineBuffer({ core }: { core: Core }): Promise<bigint> {
+  const { api } = core;
+  const device = await api.ggml_backend_dev_by_type(core.constant({ name: 'GGML_BACKEND_DEVICE_TYPE_CPU' }));
+  const buft = device === 0n ? 0n : await api.ggml_backend_dev_buffer_type(device);
+  if (buft === 0n || await api.ggml_backend_buft_get_device(buft) !== device) {
+    unavailable({ reason: 'runtime has no CPU buffer type for the baseline' });
+  }
+  return buft;
 }
 
 export async function inspectQ2Placement({ core, device, paths, allocations, signal }: {
@@ -137,6 +155,7 @@ export async function inspectQ2Placement({ core, device, paths, allocations, sig
   const decoder = new TextDecoder();
   const found: string[] = [];
   const seen = new Set<string>();
+  let packedBytes = 0n;
   for (const path of paths) {
     signal?.throwIfAborted();
     core.bytes({ pointer: out, length: pointerBytes }).fill(0);
@@ -181,23 +200,30 @@ export async function inspectQ2Placement({ core, device, paths, allocations, sig
         }
         const span = core.bytes({ pointer: shapePointer, length: 32 });
         const dims = new DataView(span.buffer, span.byteOffset, span.byteLength);
-        if (!weightShape.every((size, dimension) => size === dims.getBigInt64(8 * dimension, true))) {
+        const width = dims.getBigInt64(0, true);
+        const rows = dims.getBigInt64(8, true);
+        const experts = dims.getBigInt64(16, true);
+        const shape = expertDownShapes.find(shape => shape.width === width && shape.rows === rows && shape.experts === experts);
+        if (shape === undefined || dims.getBigInt64(24, true) !== 1n) {
           continue;
         }
+        const weightBytes = packedExpertBytes({ shape }) * shape.experts;
         if (await api.gguf_get_tensor_size(gguf, index) !== weightBytes) {
           invalidMetadata();
         }
-        if (BigInt(found.length + 1) * weightBytes > maximumWeightBytes) {
+        if (packedBytes + weightBytes > maximumWeightBytes) {
           unavailable({ reason: `eligible Q2_0 packed weights exceed ${maximumWeightBytes} bytes for this comparison` });
         }
+        const maxBuffer = checkDeviceLimits({ limits: device.limits, shape });
         const tensor = await api.ggml_get_tensor(context, namePointer);
         if (tensor === 0n) {
           invalidMetadata();
         }
         const allocation = await api.ggml_backend_buft_get_alloc_size(device.buft, tensor);
-        if (allocation < weightBytes || allocation > device.maxAllocation) {
+        if (allocation < weightBytes || allocation > device.maxAllocation || allocation > maxBuffer) {
           unavailable({ reason: 'selected WebGPU buffer type cannot allocate an eligible Q2_0 tensor' });
         }
+        packedBytes += weightBytes;
         found.push(name);
       }
     } finally {
@@ -215,7 +241,7 @@ export async function inspectQ2Placement({ core, device, paths, allocations, sig
   }
   signal?.throwIfAborted();
   if (!found.length) {
-    unavailable({ reason: 'model has no eligible Q2_0 expert-down weights (640 × 2560 × 512)' });
+    unavailable({ reason: 'model has no eligible Q2_0 expert-down weights (640 × 2560 × 512 or 1152 × 2304 × 128)' });
   }
   if (BigInt(found.length + 1) > await api.llama_max_tensor_buft_overrides()) {
     unavailable({ reason: 'model exceeds the native tensor override limit' });

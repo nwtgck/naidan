@@ -97,8 +97,9 @@ afterEach(async () => {
 
 describe('Q2 placement measurement sessions', () => {
   it('leaves ordinary requests alone, inspects both arms, and reloads on a policy change', async () => {
-    const device = { buft: 30n, maxAllocation: 268435456n };
+    const device = { buft: 30n, maxAllocation: 268435456n, limits: undefined };
     using lookup = vi.spyOn(q2PlacementModule, 'resolveQ2PlacementDevice').mockResolvedValue(device);
+    using baseline = vi.spyOn(q2PlacementModule, 'resolveQ2BaselineBuffer').mockResolvedValue(31n);
     using inspect = vi.spyOn(q2PlacementModule, 'inspectQ2Placement').mockResolvedValue(['blk.1.ffn_down_exps.weight']);
     using overrides = vi.spyOn(q2PlacementModule, 'setQ2PlacementOverrides').mockImplementation(() => {});
     using mount = vi.spyOn(readOnlyModule, 'mountReadOnlyFile').mockImplementation(({ path }) => ({ path, remove: () => {} }));
@@ -109,21 +110,25 @@ describe('Q2 placement measurement sessions', () => {
     });
     await load({ measurement: undefined });
     expect(lookup).not.toHaveBeenCalled();
+    expect(baseline).not.toHaveBeenCalled();
     expect(inspect).not.toHaveBeenCalled();
     expect(overrides).not.toHaveBeenCalled();
     await load({ measurement: { sequence: 'fresh', q2Placement: 'baseline' } });
     await load({ measurement: { sequence: 'fresh', q2Placement: 'baseline' } });
     expect(inspect).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ device, paths: ['/models/model.gguf'] }));
-    expect(overrides).not.toHaveBeenCalled();
+    expect(overrides).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ names: ['blk.1.ffn_down_exps.weight'], buft: 31n }));
     await load({ measurement: { sequence: 'fresh', q2Placement: 'gpu' } });
     expect(lookup).toHaveBeenCalledTimes(2);
     expect(inspect).toHaveBeenCalledTimes(2);
-    expect(overrides).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ names: ['blk.1.ffn_down_exps.weight'], buft: 30n }));
+    expect(overrides).toHaveBeenCalledTimes(2);
+    expect(overrides).toHaveBeenLastCalledWith(expect.objectContaining({ names: ['blk.1.ffn_down_exps.weight'], buft: 30n }));
     await load({ measurement: undefined });
     expect(host.core!.api.llama_model_load_from_file).toHaveBeenCalledTimes(4);
     expect(host.core!.api.llama_model_free).toHaveBeenCalledTimes(3);
     expect(mount).toHaveBeenCalledTimes(4);
     expect(inspect).toHaveBeenCalledTimes(2);
+    expect(baseline).toHaveBeenCalledTimes(1);
+    expect(overrides).toHaveBeenCalledTimes(2);
   });
 
   it('preserves the admission failure before opening weights or starting a model load', async () => {
