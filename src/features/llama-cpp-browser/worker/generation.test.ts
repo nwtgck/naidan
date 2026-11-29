@@ -1478,7 +1478,9 @@ user:Q ;assistant: R
     await releaseSession({ releaseRuntime: false });
     const core = host.core!;
     const training = vi.spyOn(core.api, 'llama_model_n_ctx_train').mockResolvedValue(65536);
-    const initialize = vi.spyOn(core.api, 'llama_init_from_model').mockResolvedValueOnce(0n);
+    const initialize = core.expertStorageRecovery
+      ? vi.spyOn(core.expertStorageRecovery, 'initialize').mockResolvedValueOnce({ context: 0n, retry: false })
+      : vi.spyOn(core.api, 'llama_init_from_model').mockResolvedValueOnce(0n);
     const setField = vi.spyOn(core, 'setField');
     const req = request({ messages: [{ role: 'user', content: 'capacity' }] });
     using _cleanupResource = {
@@ -1553,7 +1555,10 @@ user:Q ;assistant: R
   it('does not retry a trapped context initialization and discards the runtime', async () => {
     await releaseSession({ releaseRuntime: false });
     const core = host.core!;
-    const initialize = vi.spyOn(core.api, 'llama_init_from_model').mockRejectedValueOnce(new WebAssembly.RuntimeError('private trap'));
+    const initialize = core.expertStorageRecovery
+      ? vi.spyOn(core.expertStorageRecovery, 'initialize')
+      : vi.spyOn(core.api, 'llama_init_from_model');
+    initialize.mockRejectedValueOnce(new WebAssembly.RuntimeError('private trap'));
     const req = request({ messages: [{ role: 'user', content: 'capacity' }] });
     const loads = host.modelLoads;
     using _cleanupResource = {
@@ -1574,7 +1579,9 @@ user:Q ;assistant: R
     await releaseSession({ releaseRuntime: false });
     const core = host.core!;
     const training = vi.spyOn(core.api, 'llama_model_n_ctx_train').mockResolvedValue(trainingSize);
-    const initialize = vi.spyOn(core.api, 'llama_init_from_model').mockResolvedValue(0n);
+    const initialize = core.expertStorageRecovery
+      ? vi.spyOn(core.expertStorageRecovery, 'initialize').mockResolvedValue({ context: 0n, retry: false })
+      : vi.spyOn(core.api, 'llama_init_from_model').mockResolvedValue(0n);
     const setField = vi.spyOn(core, 'setField');
     using _cleanupResource = {
       [Symbol.dispose]() {
@@ -2087,7 +2094,9 @@ describe('native inference across batching and cache lifecycle transitions', () 
     using loadModel = vi.spyOn(core.api, 'llama_model_load_from_file');
     using freeModel = vi.spyOn(core.api, 'llama_model_free');
     using freeContext = vi.spyOn(core.api, 'llama_free');
-    using initContext = vi.spyOn(core.api, 'llama_init_from_model');
+    using initContext = core.expertStorageRecovery
+      ? vi.spyOn(core.expertStorageRecovery, 'initialize')
+      : vi.spyOn(core.api, 'llama_init_from_model');
     using restore = vi.spyOn(core.api, 'llama_state_seq_set_data_ext');
     const requests = [input];
     const warmRuns = [first];
