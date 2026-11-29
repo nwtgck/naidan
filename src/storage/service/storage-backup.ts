@@ -190,10 +190,18 @@ function imageBinariesInArchive({ image, binaries }: {
   return ids;
 }
 
-async function requireInactiveBackupWriters(): Promise<void> {
+async function requireInactiveBackupWriters({ workflowRuns, imageGeneration }: {
+  workflowRuns: boolean, imageGeneration: boolean,
+}): Promise<void> {
+  if (!workflowRuns && !imageGeneration) {
+    return;
+  }
   const locks = await navigator.locks?.query?.();
-  if (locks?.held?.some(({ name }) => name?.startsWith(LOCK_WORKFLOW_RUN_OWNER_PREFIX)
-    || name?.startsWith(LOCK_IMAGE_GENERATION_OPERATION_PREFIX) || name?.startsWith(LOCK_IMAGE_GENERATION_SAVE_PREFIX))) {
+  const active = locks?.held?.some(({ name }) => (
+    (workflowRuns && name?.startsWith(LOCK_WORKFLOW_RUN_OWNER_PREFIX))
+    || (imageGeneration && (name?.startsWith(LOCK_IMAGE_GENERATION_OPERATION_PREFIX) || name?.startsWith(LOCK_IMAGE_GENERATION_SAVE_PREFIX)))
+  ));
+  if (active) {
     throw new Error('Finish or cancel active Workflows and image generation before importing this backup.');
   }
 }
@@ -232,7 +240,7 @@ export async function prepareStorageBackupRestore({ data, storageType }: {
     async verifyTarget() {
       if (opfsRoot !== undefined) {
         // The caller checks again under SYNC_LOCK_KEY before replacing these stores.
-        await requireInactiveBackupWriters();
+        await requireInactiveBackupWriters({ workflowRuns: true, imageGeneration: true });
         await preparedVolumes?.verifyTarget({ opfsRoot });
       }
       if (opfsRoot !== undefined && !selectedOpfs) {
@@ -331,9 +339,7 @@ export async function prepareStorageBackupAppend({ data, storageType, provider }
     if (opfsRoot === undefined) {
       return { applyRegistries };
     }
-    if (imageGeneration !== undefined || workflowDocuments !== undefined || workflowRuns !== undefined) {
-      await requireInactiveBackupWriters();
-    }
+    await requireInactiveBackupWriters({ workflowRuns: runs !== undefined, imageGeneration: image !== undefined });
     for (const id of image?.deletedBinaryIds ?? []) {
       if (await captureOptionalOpfsBackupBinary({ opfsRoot, id }) !== undefined) {
         throw new Error(`A backed-up image deletion conflicts with a saved binary: ${idToRaw({ id })}`);

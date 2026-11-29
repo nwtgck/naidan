@@ -1,7 +1,7 @@
 import { opfsFormat } from '@/00-format/01-layout/layout';
 import { openDirectoryPath } from '@/utils/file-system-directory-path';
-import { workflowFileNotFound } from './workflow-files';
-import { needsBackupFileAppend, writeBackupFileStream } from './backup-opfs-files';
+import { WORKFLOW_LIST_RECORD_LIMIT, workflowFileNotFound } from './workflow-files';
+import { needsBackupFileAppend, openExistingBackupDirectory, writeBackupFileStream } from './backup-opfs-files';
 import type { BackupEntry, BackupSourceEntry } from './backup-types';
 
 export type WorkflowBackupArea = 'workflowDocuments' | 'workflowRuns';
@@ -90,6 +90,23 @@ export async function prepareWorkflowBackup({ area, entries }: {
       for (const { name, file } of validated) {
         if (await needsBackupFileAppend({ root: opfsRoot, path: [...format.path, name], file })) {
           additions.push({ name, file });
+        }
+      }
+      if (additions.length > 0) {
+        const directory = await openExistingBackupDirectory({ root: opfsRoot, path: format.path });
+        let total = additions.length;
+        if (directory !== undefined) {
+          for await (const [name, entry] of directory.entries()) {
+            if (entry.kind === 'file' && format.listedFile({ name }) !== undefined) {
+              total++;
+            }
+            if (total > WORKFLOW_LIST_RECORD_LIMIT) {
+              break;
+            }
+          }
+        }
+        if (total > WORKFLOW_LIST_RECORD_LIMIT) {
+          throw new Error(`Appending would exceed the limit of ${WORKFLOW_LIST_RECORD_LIMIT} records in the Workflow ${format.name} list.`);
         }
       }
       return () => write({ opfsRoot, records: additions });

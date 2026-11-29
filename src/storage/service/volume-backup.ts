@@ -5,9 +5,9 @@ import type { Volume } from '@/01-models/types';
 import { openDirectoryPath } from '@/utils/file-system-directory-path';
 import { iterateZipStreamChunks } from '@/utils/zip-stream';
 import type { BackupEntry, BackupSourceEntry } from './backup-types';
-import { readExistingIndexedDbHandle } from './indexed-db';
+import { deleteIndexedDbHandle, readExistingIndexedDbHandle } from './indexed-db';
 import { withVolumeFilesLock } from './volume-files-lock';
-import { openExistingBackupDirectory, writeBackupFileStream } from './backup-opfs-files';
+import { needsBackupFileAppend, openExistingBackupDirectory, writeBackupFileStream } from './backup-opfs-files';
 import { optionalFile } from '@/utils/file-system-publication';
 
 const MAX_VOLUME_INDEX_BYTES = 16 * 1024 * 1024;
@@ -163,8 +163,9 @@ export async function clearVolumeBackup({ opfsRoot }: { opfsRoot: FileSystemDire
 
 async function verifyHostRegistrations({ opfsRoot, hostVolumes }: {
   opfsRoot: FileSystemDirectoryHandle, hostVolumes: readonly Volume[],
-}): Promise<void> {
+}): Promise<VolumeId[]> {
   const index = (await opfsFormat.storage.load()).volumes.index;
+  const orphanedHandles: VolumeId[] = [];
   for (const { id, createdAt } of hostVolumes) {
     const retainedHandle = await indexedDbFormat.hostVolumes.get({ id, read: readExistingIndexedDbHandle });
     if (retainedHandle === undefined) {
@@ -183,10 +184,23 @@ async function verifyHostRegistrations({ opfsRoot, hostVolumes }: {
         }
       },
     });
+    if (existing === undefined) {
+      // Old Replace operations could remove the registration and leave the
+      // handle. Restore this registration disconnected in that case.
+      orphanedHandles.push(id);
+      continue;
+    }
     // A registration can be renamed without changing which local folder it refers to.
-    if (existing?.type !== 'host' || existing.id !== id || existing.createdAt !== createdAt) {
+    if (existing.type !== 'host' || existing.id !== id || existing.createdAt !== createdAt) {
       throw new Error(`Host volume in the backup conflicts with a folder linked in this browser: ${idToRaw({ id })}`);
     }
+  }
+  return orphanedHandles;
+}
+
+async function detachOrphanedHostHandles({ ids }: { ids: readonly VolumeId[] }): Promise<void> {
+  for (const id of ids) {
+    await indexedDbFormat.hostVolumes.remove({ id, deleteHandle: deleteIndexedDbHandle });
   }
 }
 
@@ -313,7 +327,7 @@ export async function prepareVolumeBackup({ entries }: { entries: readonly Backu
   const format = (await opfsFormat.storage.load()).volumes.index;
   const volumes: Volume[] = [];
   const hostVolumes: Volume[] = [];
-  const expected = new Set<string>();
+  const expected = new Map<string, Volume>();
   for (const [shard, entry] of indexes) {
     const records = await format.readShard({ shard, readText: () => entry.readText({ maxBytes: MAX_VOLUME_INDEX_BYTES }) });
     for (const volume of registeredVolumes({ shard, entries: records.entries() })) {
@@ -321,7 +335,7 @@ export async function prepareVolumeBackup({ entries }: { entries: readonly Backu
       switch (volume.type) {
       case 'host': hostVolumes.push(volume);
         break;
-      case 'opfs': expected.add(`${shard}/${idToRaw({ id: volume.id })}`);
+      case 'opfs': expected.set(`${shard}/${idToRaw({ id: volume.id })}`, volume);
         break;
       default: {
         const exhaustive: never = volume.type;
@@ -348,39 +362,19 @@ export async function prepareVolumeBackup({ entries }: { entries: readonly Backu
     }
     }
   }
-  for (const path of expected) {
+  for (const path of expected.keys()) {
     if (!seen.has(path)) {
       throw new Error(`Volume backup is missing its local directory: ${path}`);
     }
   }
 
   async function planAppend({ opfsRoot }: { opfsRoot: FileSystemDirectoryHandle }) {
-    await verifyHostRegistrations({ opfsRoot, hostVolumes });
-    const rootsByShard = new Map<string, string[]>();
-    for (const volume of volumes) {
-      const { name, path } = opfsFormat.storage.volumes.root({ id: volume.id });
-      switch (volume.type) {
-      case 'host': break;
-      case 'opfs': {
-        // An unindexed directory can contain recoverable user files.
-        if (await openExistingBackupDirectory({ root: opfsRoot, path }) !== undefined) {
-          throw new Error(`A saved folder already uses the backup volume path: ${name}`);
-        }
-        const shard = path.at(-2)!;
-        const roots = rootsByShard.get(shard) ?? [];
-        roots.push(name);
-        rootsByShard.set(shard, roots);
-        break;
-      }
-      default: {
-        const exhaustive: never = volume.type;
-        throw new Error(`Unhandled volume type: ${exhaustive}`);
-      }
-      }
-    }
-    const byShard: { shard: string, index: VolumeBackupFile, contents: BackupEntry[], roots: readonly string[] }[] = [];
+    const orphanedHandles = await verifyHostRegistrations({ opfsRoot, hostVolumes });
+    const byShard = new Map<string, {
+      index: VolumeBackupFile | undefined, contents: BackupEntry[], roots: string[], retainedIds: ReadonlySet<string>,
+    }>();
     for (const [shard, incoming] of indexes) {
-      const { file, text } = await format.prepareShardAppend({
+      const { file, text, conflicts } = await format.prepareShardAppend({
         shard,
         readText: async ({ file }) => {
           const directory = await openExistingBackupDirectory({ root: opfsRoot, path: file.path.slice(0, -1) });
@@ -393,22 +387,62 @@ export async function prepareVolumeBackup({ entries }: { entries: readonly Backu
         },
         readIncomingText: () => incoming.readText({ maxBytes: MAX_VOLUME_INDEX_BYTES }),
       });
-      const blob = new Blob([text]);
-      if (blob.size > MAX_VOLUME_INDEX_BYTES) {
-        throw new Error(`Merged folder index exceeds the backup size limit: ${shard}`);
+      for (const [id, { saved, incoming }] of conflicts) {
+        if (saved.id !== incoming.id || saved.type !== incoming.type || saved.createdAt !== incoming.createdAt || saved.name !== incoming.name) {
+          throw new Error(`A saved folder already uses the backup volume ID: ${id}`);
+        }
       }
-      byShard.push({
-        shard,
-        index: { kind: 'file', path: [shard, file.name], size: blob.size, openStream: async () => blob.stream(), readText: () => blob.text() },
-        contents: [],
-        roots: rootsByShard.get(shard) ?? [],
-      });
+      let index: VolumeBackupFile | undefined;
+      if (text !== undefined) {
+        const blob = new Blob([text]);
+        if (blob.size > MAX_VOLUME_INDEX_BYTES) {
+          throw new Error(`Merged folder index exceeds the backup size limit: ${shard}`);
+        }
+        index = { kind: 'file', path: [shard, file.name], size: blob.size, openStream: async () => blob.stream(), readText: () => blob.text() };
+      }
+      byShard.set(shard, { index, contents: [], roots: [], retainedIds: new Set(conflicts.keys()) });
     }
-    const shards = new Map(byShard.map(entry => [entry.shard, entry]));
+    for (const volume of expected.values()) {
+      const { name, path } = opfsFormat.storage.volumes.root({ id: volume.id });
+      const shard = byShard.get(path.at(-2)!)!;
+      const existing = await openExistingBackupDirectory({ root: opfsRoot, path });
+      if (shard.retainedIds.has(name)) {
+        if (existing === undefined) {
+          throw new Error(`A saved volume is missing its directory: ${name}`);
+        }
+      } else {
+        // An unindexed directory can contain recoverable user files.
+        if (existing !== undefined) {
+          throw new Error(`A saved folder already uses the backup volume path: ${name}`);
+        }
+        shard.roots.push(name);
+      }
+    }
     for (const entry of contents) {
-      shards.get(entry.path[0]!)!.contents.push(entry);
+      const shard = byShard.get(entry.path[0]!)!;
+      if (shard.retainedIds.has(entry.path[1]!)) {
+        // A retry may keep a published volume only if every backed-up entry
+        // is already there. Leave additions and edits in that volume alone.
+        const path = [...opfsFormat.storage.volumes.path, ...entry.path];
+        let missing: boolean;
+        switch (entry.kind) {
+        case 'file': missing = await needsBackupFileAppend({ root: opfsRoot, path, file: entry });
+          break;
+        case 'directory': missing = await openExistingBackupDirectory({ root: opfsRoot, path }) === undefined;
+          break;
+        default: {
+          const exhaustive: never = entry;
+          throw new Error(`Unhandled volume backup entry: ${exhaustive}`);
+        }
+        }
+        if (missing) {
+          throw new Error(`A saved volume differs from the backup at: ${path.join('/')}`);
+        }
+      } else {
+        shard.contents.push(entry);
+      }
     }
-    return byShard;
+    return { byShard, orphanedHandles };
   }
 
   return {
@@ -422,7 +456,8 @@ export async function prepareVolumeBackup({ entries }: { entries: readonly Backu
       await withVolumeFilesLock({
         operation: async () => {
           if (hostVolumes.length > 0) {
-            await verifyHostRegistrations({ opfsRoot, hostVolumes });
+            const ids = await verifyHostRegistrations({ opfsRoot, hostVolumes });
+            await detachOrphanedHostHandles({ ids });
           }
           await clearVolumeTree({ opfsRoot });
           if (indexes.size > 0) {
@@ -442,7 +477,12 @@ export async function prepareVolumeBackup({ entries }: { entries: readonly Backu
     async append({ opfsRoot }) {
       await withVolumeFilesLock({
         operation: async () => {
-          for (const { shard, index, contents, roots } of await planAppend({ opfsRoot })) {
+          const { byShard, orphanedHandles } = await planAppend({ opfsRoot });
+          await detachOrphanedHostHandles({ ids: orphanedHandles });
+          for (const [shard, { index, contents, roots }] of byShard) {
+            if (index === undefined) {
+              continue;
+            }
             await restoreVolumeEntries({
               opfsRoot,
               contents,

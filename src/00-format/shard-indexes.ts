@@ -128,14 +128,24 @@ export function volumeShardIndexFormat({ parent, name }: { parent: readonly stri
       const file = layoutEntry({ parent: [...parent, shard], name });
       const current = await read({ file, readText });
       const incoming = await read({ file, readText: readIncomingText });
+      const conflicts = new Map<string, { saved: Volume, incoming: Volume }>();
+      let changed = false;
       for (const [id, volume] of Object.entries(incoming.volumes)) {
         if (Object.hasOwn(current.volumes, id)) {
-          throw new Error(`A saved folder already uses the backup volume ID: ${id}`);
+          conflicts.set(id, {
+            saved: volumeToDomain({ dto: current.volumes[id]! }),
+            incoming: volumeToDomain({ dto: volume }),
+          });
+        } else {
+          Object.defineProperty(current.volumes, id, { value: volume, enumerable: true });
+          changed = true;
         }
-        Object.defineProperty(current.volumes, id, { value: volume, enumerable: true });
       }
-      current.experimental ??= incoming.experimental;
-      return { file, text: JSON.stringify(current) };
+      if (current.experimental === undefined && incoming.experimental !== undefined) {
+        current.experimental = incoming.experimental;
+        changed = true;
+      }
+      return { file, text: changed ? JSON.stringify(current) : undefined, conflicts };
     },
     async *listShard({ shard, readText }: { shard: string, readText: ReadFileText }): AsyncIterable<Volume> {
       const index = await readShard({ shard, readText });

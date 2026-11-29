@@ -45,20 +45,30 @@ function successfulRequest<T>({ result }: { result: T }) {
 }
 
 function mockRetainedHostHandles({ ids }: { ids: readonly string[] }) {
+  const handles = new Set(ids);
   const reads: string[] = [];
   const close = vi.fn();
-  const transaction = vi.fn(() => ({
-    objectStore: vi.fn(() => ({
-      // Native IndexedDB request signature used by the driver.
-      get(raw: string) {
-        reads.push(raw);
-        return successfulRequest({ result: ids.includes(raw) ? { kind: 'directory' } : undefined });
-      },
-    })),
-  }));
+  const transaction = vi.fn((_store: string, _mode: IDBTransactionMode) => {
+    const operation = {
+      oncomplete: undefined as (() => void) | undefined,
+      objectStore: () => ({
+        get(raw: string) {
+          reads.push(raw);
+          return successfulRequest({ result: handles.has(raw) ? { kind: 'directory' } : undefined });
+        },
+        delete(raw: string) {
+          handles.delete(raw);
+          queueMicrotask(() => operation.oncomplete?.());
+          return successfulRequest({ result: undefined });
+        },
+      }),
+    };
+    return operation;
+  });
   vi.stubGlobal('indexedDB', { open: vi.fn(() => successfulRequest({ result: { transaction, close } })) });
   return {
     reads,
+    handles,
     transaction,
     close,
     [Symbol.dispose]() {
@@ -245,7 +255,42 @@ describe('Volume backup', () => {
     expect(files.text({ path: [...volumesPath, 'a1', local.id, 'data.txt'].join('/') })).toBe('add');
   });
 
-  it('rejects a mismatched or orphan retained host handle before removing the destination volume tree', async () => {
+  it('can retry after an earlier shard was published without overwriting its folder', async () => {
+    using files = createWorkflowTestFileSystem();
+    const later = { id: 'later-b2', name: 'Later volume', type: 'opfs', createdAt: 3 } as const;
+    const laterIndex = 'naidan-storage/volumes/b2/index.json';
+    const firstPath = 'naidan-storage/volumes/a1/documents-a1/data.txt';
+    const prepared = await prepareVolumeBackup({
+      entries: [
+        archivedVolumeIndex({ shard: 'a1', text: JSON.stringify({ volumes: { [local.id]: local } }) }),
+        archivedVolumeIndex({ shard: 'b2', text: JSON.stringify({ volumes: { [later.id]: later } }) }),
+        { path: ['a1', local.id], kind: 'directory' },
+        { path: ['b2', later.id], kind: 'directory' },
+        archiveEntry({ entry: { path: ['a1', local.id, 'data.txt'], kind: 'file', blob: new Blob(['keep']) } }),
+      ],
+    });
+    const failLaterShard = async () => {
+      if (files.calls.at(-1) === 'close:' + laterIndex) {
+        throw new Error('Interrupted');
+      }
+      files.beforeClose({ hook: failLaterShard });
+    };
+    files.beforeClose({ hook: failLaterShard });
+    await expect(prepared.append({ opfsRoot: files.root })).rejects.toThrow('Interrupted');
+    expect(files.text({ path: firstPath })).toBe('keep');
+    expect(files.files.has(laterIndex)).toBe(false);
+
+    files.setText({ path: firstPath, text: 'edit' });
+    await expect(prepared.append({ opfsRoot: files.root })).rejects.toThrow('A different saved file');
+    expect(files.text({ path: firstPath })).toBe('edit');
+    files.setText({ path: firstPath, text: 'keep' });
+
+    await prepared.append({ opfsRoot: files.root });
+    expect(files.text({ path: laterIndex })).toContain(later.id);
+    expect(files.calls.filter(call => call === 'close:' + firstPath)).toHaveLength(1);
+  });
+
+  it('rejects a mismatched retained host handle before removing the destination volume tree', async () => {
     using files = createWorkflowTestFileSystem();
     using retained = mockRetainedHostHandles({ ids: [host.id, 'other-folder'] });
     const indexPath = 'naidan-storage/volumes/a1/index.json';
@@ -255,14 +300,31 @@ describe('Volume backup', () => {
       ],
     });
     await openDirectoryPath({ root: files.root, path: [...volumesPath, 'a1'], create: true });
-    await expect(prepared.verifyTarget({ opfsRoot: files.root })).rejects.toThrow('conflicts with a folder linked in this browser');
     const otherIndex = JSON.stringify({ volumes: { [host.id]: { ...host, createdAt: 10 } } });
     files.setText({ path: indexPath, text: otherIndex });
+    await expect(prepared.verifyTarget({ opfsRoot: files.root })).rejects.toThrow('conflicts with a folder linked in this browser');
     await expect(prepared.replace({ opfsRoot: files.root })).rejects.toThrow('conflicts with a folder linked in this browser');
     expect(files.text({ path: indexPath })).toBe(otherIndex);
     expect(retained.reads).toEqual([host.id, host.id]);
     expect(retained.transaction.mock.calls).toEqual([['handles', 'readonly'], ['handles', 'readonly']]);
     expect(retained.close).toHaveBeenCalledTimes(2);
+  });
+
+  it('restores an unlinked registration after a previous clear left an orphan handle', async () => {
+    using files = createWorkflowTestFileSystem();
+    using retained = mockRetainedHostHandles({ ids: [host.id, 'other-folder'] });
+    const indexPath = 'naidan-storage/volumes/a1/index.json';
+    const archived = JSON.stringify({ volumes: { [host.id]: host } });
+    await openDirectoryPath({ root: files.root, path: [...volumesPath, 'a1'], create: true });
+    files.setText({ path: indexPath, text: archived });
+    await clearVolumeBackup({ opfsRoot: files.root });
+
+    const prepared = await prepareVolumeBackup({ entries: [archivedVolumeIndex({ shard: 'a1', text: archived })] });
+    await prepared.verifyTarget({ opfsRoot: files.root });
+    expect(retained.handles.has(host.id)).toBe(true);
+    await prepared.replace({ opfsRoot: files.root });
+    expect(files.text({ path: indexPath })).toBe(archived);
+    expect([...retained.handles]).toEqual(['other-folder']);
   });
 
   it('retains a matched host connection even if the backed-up display name differs', async () => {

@@ -1,5 +1,7 @@
 import type { ReadWorkflowFile } from '@/00-format/workflow-records';
 
+export const WORKFLOW_LIST_RECORD_LIMIT = 2000;
+
 export function workflowFileNotFound({ error }: { error: unknown }): boolean {
   return (error instanceof Error || error instanceof DOMException) && error.name === 'NotFoundError';
 }

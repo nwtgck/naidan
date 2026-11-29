@@ -5,6 +5,7 @@ import ChatWeshTerminalModal from './ChatWeshTerminalModal.vue';
 import { toChatGroupId, toChatId, toVolumeId } from '@/01-models/ids';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { DEFAULT_SETTINGS, type Mount } from '@/01-models/types';
+import { chatTmpDirectories, clearChatTmpDirectories } from '@/composables/chat/global/chat-tmp-directory-store';
 
 enableAutoUnmount(afterEach);
 
@@ -164,6 +165,33 @@ describe('ChatWeshTerminalModal', () => {
     expect(terminalOptions.mounts.filter((entry: { path: string }) => entry.path.startsWith('/home/user/global'))).toEqual([
       expect.objectContaining({ path: '/home/user/global/.', readOnly: false }),
     ]);
+  });
+
+  it('opens a fresh worker when a storage change invalidates the shared chat tmp', async () => {
+    const chatId = toChatId({ raw: 'chat-1' });
+    chatTmpDirectories.set(chatId, { handle: tmpHandle, mountPath: '/tmp' });
+    mount(ChatWeshTerminalModal, {
+      props: {
+        isOpen: true,
+        chatId,
+        chatGroupId: undefined,
+        chatMounts: undefined,
+        chatGroupMounts: undefined,
+        naidanSysfsAccessScope: 'main_chats',
+      },
+    });
+    await flushPromises();
+    expect(mocks.createClient).toHaveBeenCalledOnce();
+
+    const nextHandle = { name: 'next-tmp' } as unknown as FileSystemDirectoryHandle;
+    mocks.ensureChatTmpDirectory.mockResolvedValue({ handle: nextHandle, mountPath: '/tmp' });
+    clearChatTmpDirectories();
+    await flushPromises();
+    expect(mocks.dispose).toHaveBeenCalledOnce();
+    expect(mocks.createClient).toHaveBeenCalledTimes(2);
+    expect(mocks.createClient).toHaveBeenLastCalledWith(expect.objectContaining({
+      mounts: expect.arrayContaining([expect.objectContaining({ path: '/tmp', handle: nextHandle })]),
+    }));
   });
 
   it('replaces the open worker when a mount loses write access or is detached', async () => {

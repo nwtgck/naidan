@@ -14,6 +14,16 @@ function legacyFeatureFlagsStorage({ type }: { type: StorageType }): Storage | u
   }
 }
 
+export function readLegacyFeaturePreferences({ type }: { type: StorageType }) {
+  try {
+    const storage = legacyFeatureFlagsStorage({ type });
+    const legacy = storage === undefined ? undefined : localStorageFormat.legacyFeatureFlags.capture({ storage });
+    return legacy && { volume: legacy.volume, weshTool: legacy.weshTool };
+  } catch {
+    return undefined;
+  }
+}
+
 export async function migrateLegacyFeatureFlags({ type, provider }: { type: StorageType, provider: IStorageProvider }): Promise<void> {
   try {
     const storage = legacyFeatureFlagsStorage({ type });

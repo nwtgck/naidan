@@ -35,9 +35,13 @@ export function hostVolumeHandleRecords({ name, version, store }: {
     // The original format reads browser-cloned handles without an additional guard.
     return read({ location, key: idToRaw({ id }) }) as Promise<FileSystemDirectoryHandle | undefined>;
   }
+  async function remove({ id, deleteHandle }: { id: VolumeId, deleteHandle: IndexedDbHandleRequests['delete'] }): Promise<void> {
+    await deleteHandle({ location, key: idToRaw({ id }) });
+  }
   return {
     name,
     get,
+    remove,
     bind({ requests }: { requests: IndexedDbHandleRequests }) {
       return {
         get({ id }: { id: VolumeId }): Promise<FileSystemDirectoryHandle | undefined> {
@@ -47,7 +51,7 @@ export function hostVolumeHandleRecords({ name, version, store }: {
           await requests.write({ location, key: idToRaw({ id }), handle: () => handle });
         },
         async delete({ id }: { id: VolumeId }): Promise<void> {
-          await requests.delete({ location, key: idToRaw({ id }) });
+          await remove({ id, deleteHandle: requests.delete });
         },
       };
     },

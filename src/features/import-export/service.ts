@@ -1334,23 +1334,45 @@ export class ImportExportService {
     zipSettings: SettingsDto, strategies: ImportConfig['settings'], mode: ImportConfig['data']['mode'],
   }) {
     await this.storage.updateSettings({
-      updater: ({ current }) => this.applySettingsStrategies({ zipSettings, strategies, mode, currentSettings: current }),
+      updater: ({ current }) => this.applySettingsStrategies({ zipSettings, strategies, mode, currentSettings: current, initial: current === null }),
     });
   }
 
-  private applySettingsStrategies({ zipSettings, strategies, mode, currentSettings }: {
+  private applySettingsStrategies({ zipSettings, strategies, mode, currentSettings, initial }: {
     zipSettings: SettingsDto, strategies: ImportConfig['settings'], mode: ImportConfig['data']['mode'],
-    currentSettings: Settings | null,
+    currentSettings: Settings | null, initial: boolean,
   }): Settings {
     const newSettingsDomain = settingsToDomain({ dto: zipSettings });
-    const finalSettings: Settings = currentSettings ? { ...currentSettings } : { ...newSettingsDomain };
+    const current: Settings = currentSettings ?? { ...DEFAULT_SETTINGS, endpoint: DEFAULT_SETTINGS_ENDPOINT, storageType: newSettingsDomain.storageType };
+    const finalSettings: Settings = initial ? {
+      ...newSettingsDomain,
+      endpoint: current.endpoint,
+      defaultModelId: current.defaultModelId,
+      titleGeneration: current.titleGeneration,
+      systemPrompt: current.systemPrompt,
+      lmParameters: current.lmParameters,
+      providerProfiles: current.providerProfiles,
+    } : { ...current };
     if (mode === 'append' && currentSettings === null && finalSettings.experimental !== undefined) {
       const { volume: _volume, weshTool: _weshTool, ...experimental } = finalSettings.experimental;
       finalSettings.experimental = experimental;
     }
 
     const applyField = <K extends keyof Settings>({ strategy, newValue, targetKey }: { strategy: ImportFieldStrategy, newValue: Settings[K], targetKey: K }) => {
-      if (strategy === 'replace' && newValue !== undefined) {
+      switch (strategy) {
+      case 'none': return;
+      case 'initial':
+        if (!initial) {
+          return;
+        }
+        break;
+      case 'replace': break;
+      default: {
+        const exhaustive: never = strategy;
+        throw new Error(String(exhaustive));
+      }
+      }
+      if (newValue !== undefined) {
         finalSettings[targetKey] = newValue;
       }
     };
@@ -1375,6 +1397,10 @@ export class ImportExportService {
       finalSettings.providerProfiles = newSettingsDomain.providerProfiles;
       break;
     case 'append': {
+      if (initial) {
+        finalSettings.providerProfiles = newSettingsDomain.providerProfiles;
+        break;
+      }
       const appended = newSettingsDomain.providerProfiles.map(profile => ({
         ...profile,
         id: generateId<ProviderProfileId>(),
@@ -1405,17 +1431,16 @@ export class ImportExportService {
     // Treat that as an unused settings record so Append can restore it as fully
     // as Replace, while keeping the actual provider of this browser.
     const { settingsText } = await import('@/00-format/core-records');
-    if (current === null || (current.experimental?.unreadable === undefined
-      && settingsText({ settings: current }) === settingsText({ settings: defaults }))) {
-      return { ...settingsToDomain({ dto: incoming }), storageType };
-    }
+    const initial = current === null || (current.experimental?.unreadable === undefined
+      && settingsText({ settings: current }) === settingsText({ settings: defaults }));
     const updated = this.applySettingsStrategies({
       zipSettings: incoming,
       strategies: config.settings,
       mode: 'append',
-      currentSettings: current,
+      currentSettings: current ?? defaults,
+      initial,
     });
-    return { ...updated, storageType, heavyContentAlertDismissed: current.heavyContentAlertDismissed };
+    return { ...updated, storageType, heavyContentAlertDismissed: initial ? updated.heavyContentAlertDismissed : current?.heavyContentAlertDismissed };
   }
 
   private async createRestoreSnapshot({ zip, rootPath }: { zip: IndexedZipArchive, rootPath: string }): Promise<StorageSnapshot> {

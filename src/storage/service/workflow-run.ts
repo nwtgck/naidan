@@ -4,7 +4,7 @@ import { idToRaw, type WorkflowRunId, type WorkflowId } from '@/01-models/ids';
 import type { StorageType } from '@/01-models/types';
 import type { WorkflowDefinition, WorkflowRunRecord, WorkflowRunEntry } from '@/01-models/workflow';
 import { SYNC_LOCK_KEY } from '@/constants';
-import { workflowFileNotFound, workflowFileReader } from './workflow-files';
+import { WORKFLOW_LIST_RECORD_LIMIT, workflowFileNotFound, workflowFileReader } from './workflow-files';
 import { acquireWorkflowRunLease, type WorkflowRunLease } from './workflow-run-ownership';
 
 export type WorkflowRunSnapshot = { record: WorkflowRunRecord, source: string };
@@ -182,7 +182,7 @@ async function createStore({ access }: { access: Access }): Promise<WorkflowRunS
         if (entry.kind !== 'file' || !target) {
           continue;
         }
-        if (++count > 2000) {
+        if (++count > WORKFLOW_LIST_RECORD_LIMIT) {
           throw new Error('Too many Workflow history records. Remove unused history.');
         }
         try {

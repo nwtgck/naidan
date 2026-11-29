@@ -5,11 +5,11 @@ import { decodeZipBase64, encodeZipStreamAsBase64 } from './zip-base64';
 
 export const APPEND_ONLY_CONFIG: ImportConfig = {
   settings: {
-    endpoint: 'none',
-    model: 'none',
-    titleModel: 'none',
-    systemPrompt: 'none',
-    lmParameters: 'none',
+    endpoint: 'initial',
+    model: 'initial',
+    titleModel: 'initial',
+    systemPrompt: 'initial',
+    lmParameters: 'initial',
     providerProfiles: 'append',
   },
   data: {

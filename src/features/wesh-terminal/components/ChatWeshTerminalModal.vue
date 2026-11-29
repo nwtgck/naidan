@@ -4,6 +4,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { TerminalIcon, XIcon } from 'lucide-vue-next';
 import WeshTerminalPane from '@/features/wesh-terminal/components/WeshTerminalPane.vue';
 import { useChatWeshTerminalSessions } from '@/composables/useChatWeshTerminalSessions';
+import { chatTmpDirectoryEpoch } from '@/composables/chat/global/chat-tmp-directory-store';
 import { useConfirm } from '@/composables/useConfirm';
 import { useSettings } from '@/composables/useSettings';
 import type { ChatGroupId, ChatId } from '@/01-models/ids';
@@ -48,6 +49,7 @@ const environmentKey = computed(() => JSON.stringify([
   props.chatGroupId,
   props.naidanSysfsAccessScope,
   settings.value.storageType,
+  chatTmpDirectoryEpoch.value,
   settings.value.mounts,
   props.chatGroupMounts ?? [],
   props.chatMounts ?? [],

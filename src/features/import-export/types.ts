@@ -13,7 +13,7 @@ export interface ExportOptions {
 }
 
 // --- Import Strategies ---
-export type ImportFieldStrategy = 'replace' | 'none';
+export type ImportFieldStrategy = 'initial' | 'replace' | 'none';
 export type ImportListStrategy = 'replace' | 'append' | 'none';
 export type ImportDataMode = 'replace' | 'append';
 

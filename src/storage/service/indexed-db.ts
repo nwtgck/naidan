@@ -33,15 +33,14 @@ export function indexedDbHandleRequests({ run }: { run: RunHandleRequest }): Ind
   };
 }
 
-/** Reads an opaque handle without persisting a new IndexedDB database. */
-export async function readExistingIndexedDbHandle({ location, key }: { location: IndexedDbLocation, key: string }): Promise<unknown> {
+async function openExistingIndexedDb({ name }: { name: string }): Promise<IDBDatabase | undefined> {
   if (typeof indexedDB === 'undefined') {
     return undefined;
   }
-  const database = await new Promise<IDBDatabase | undefined>((resolve, reject) => {
+  return new Promise<IDBDatabase | undefined>((resolve, reject) => {
     // Opening without a version leaves an existing database unchanged. Aborting
     // the initial upgrade leaves an absent database unchanged as well.
-    const request = indexedDB.open(location.name);
+    const request = indexedDB.open(name);
     let absent = false;
     request.onupgradeneeded = () => {
       absent = true;
@@ -56,6 +55,11 @@ export async function readExistingIndexedDbHandle({ location, key }: { location:
       }
     };
   });
+}
+
+/** Reads an opaque handle without persisting a new IndexedDB database. */
+export async function readExistingIndexedDbHandle({ location, key }: { location: IndexedDbLocation, key: string }): Promise<unknown> {
+  const database = await openExistingIndexedDb({ name: location.name });
   if (database === undefined) {
     return undefined;
   }
@@ -64,6 +68,23 @@ export async function readExistingIndexedDbHandle({ location, key }: { location:
       const request = database.transaction(location.store.name, 'readonly').objectStore(location.store.name).get(key);
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
+    });
+  } finally {
+    database.close();
+  }
+}
+
+export async function deleteIndexedDbHandle({ location, key }: { location: IndexedDbLocation, key: string }): Promise<void> {
+  const database = await openExistingIndexedDb({ name: location.name });
+  if (database === undefined) {
+    return;
+  }
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const transaction = database.transaction(location.store.name, 'readwrite');
+      transaction.oncomplete = () => resolve();
+      transaction.onabort = () => reject(transaction.error ?? new Error('Could not detach the linked folder'));
+      transaction.objectStore(location.store.name).delete(key);
     });
   } finally {
     database.close();

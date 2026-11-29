@@ -129,6 +129,7 @@ describe('Legacy feature flags migration through StorageService', () => {
     expect(warn).toHaveBeenCalledWith('Could not migrate legacy feature flags');
     expect(localStorage.getItem('naidan:feature_flags')).toBe(legacyValue);
     expect(file.text).toBe(source);
+    expect((await service.loadSettings())?.experimental).toMatchObject(migratedFlags);
 
     await service.init({ type: 'opfs' });
     expect((await service.loadSettings())?.experimental).toMatchObject(migratedFlags);

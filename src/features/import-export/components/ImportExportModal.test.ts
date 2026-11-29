@@ -694,7 +694,7 @@ describe('ImportExportModal.vue', () => {
     await replace.setValue(true);
     expect(wrapper.find('[data-testid="import-export-append-settings"]').exists()).toBe(false);
     await append.setValue(true);
-    expect(wrapper.get('[data-testid="import-export-append-settings"]').get('select').element).toHaveProperty('value', 'none');
+    expect(wrapper.get('[data-testid="import-export-append-settings"]').get('select').element).toHaveProperty('value', 'initial');
   });
 
   it('rejects invalid Base64 before analysis and keeps malformed ZIP analysis failures local', async () => {

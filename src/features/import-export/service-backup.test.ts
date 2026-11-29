@@ -9,6 +9,7 @@ import { loadImageGenerationRecord, saveImageGenerationRecord } from '@/storage/
 import { loadImageGenerationSession, openImageGenerationStore, saveImageGenerationSession } from '@/storage/service/image-generation';
 import { generationAssetFixture, generationRunFixture, generationSessionFixture } from '@/storage/service/image-generation/index.test-support';
 import { OPFSStorageProvider } from '@/storage/service/opfs-storage';
+import { WORKFLOW_LIST_RECORD_LIMIT } from '@/storage/service/workflow-files';
 import { createWorkflowTestFileSystem } from '@/storage/service/workflow-files.test-support';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { openDirectoryPath } from '@/utils/file-system-directory-path';
@@ -21,7 +22,7 @@ const replace: ImportConfig = {
 };
 const append: ImportConfig = {
   data: { mode: 'append' },
-  settings: { endpoint: 'none', model: 'none', titleModel: 'none', systemPrompt: 'none', lmParameters: 'none', providerProfiles: 'append' },
+  settings: { endpoint: 'initial', model: 'initial', titleModel: 'initial', systemPrompt: 'initial', lmParameters: 'initial', providerProfiles: 'append' },
 };
 const workflowPath = ['naidan-storage', 'experimental', 'workflows', 'documents'];
 const workflow = '{ "id": "example", "kind": "workflow", "createdAt": 1, "updatedAt": 2, "definition": { "name": "Example", "steps": [] } }';
@@ -168,12 +169,13 @@ describe('Naidan ZIP backup', () => {
 
   it('appends an unreferenced binary and leaves existing workflow files and edited Settings in place', async () => {
     using destination = createWorkflowTestFileSystem();
-    using _browser = installStorage({ root: destination.root });
+    using browser = installStorage({ root: destination.root });
     const storage = new StorageService();
     await storage.init({ type: 'opfs' });
     await storage.updateSettings({ updater: () => ({ ...DEFAULT_SETTINGS, endpoint: DEFAULT_SETTINGS_ENDPOINT, storageType: 'opfs', systemPrompt: 'Keep my edit' }) });
     await openDirectoryPath({ root: destination.root, path: workflowPath, create: true });
     destination.setText({ path: [...workflowPath, 'example.json'].join('/'), text: workflow });
+    browser.query.mockResolvedValue({ held: [{ name: 'naidan-image-operation:store:operation', mode: 'exclusive' }], pending: [] });
 
     const zip = new JSZip();
     const id = 'standalone-ab';
@@ -203,6 +205,42 @@ describe('Naidan ZIP backup', () => {
     expect(await (await storage.getFile({ binaryObjectId: binaries[0]!.id }))?.text()).toBe('bytes');
   });
 
+  it.each([true, false])('honors Keep current settings when defaults are already stored: %s', async saved => {
+    using destination = createWorkflowTestFileSystem();
+    using _browser = installStorage({ root: destination.root });
+    const storage = new StorageService();
+    await storage.init({ type: 'local' });
+    if (saved) {
+      await storage.updateSettings({ updater: () => ({ ...DEFAULT_SETTINGS, endpoint: DEFAULT_SETTINGS_ENDPOINT, storageType: 'local' }) });
+    }
+    const zip = new JSZip();
+    zip.file('export-manifest.json', '{}');
+    zip.file('settings.json', JSON.stringify({ endpoint: { type: 'openai', url: 'https://example.invalid' }, storageType: 'local', systemPrompt: 'From backup' }));
+    const service = new ImportExportService({ storage, backup: storage });
+    await service.executeImport({
+      zipFile: new Blob([await zip.generateAsync({ type: 'arraybuffer' })]),
+      config: { ...append, settings: { ...append.settings, endpoint: 'none' } },
+    });
+    expect(await storage.loadSettings()).toMatchObject({ endpoint: DEFAULT_SETTINGS_ENDPOINT, systemPrompt: 'From backup' });
+  });
+
+  it('rejects an invalid registry before clearing existing settings for Replace', async () => {
+    using destination = createWorkflowTestFileSystem();
+    using _browser = installStorage({ root: destination.root });
+    const storage = new StorageService();
+    await storage.init({ type: 'local' });
+    await storage.updateSettings({ updater: () => ({ ...DEFAULT_SETTINGS, endpoint: DEFAULT_SETTINGS_ENDPOINT, storageType: 'local', systemPrompt: 'Keep this' }) });
+
+    const zip = new JSZip();
+    zip.file('export-manifest.json', '{}');
+    zip.file('experimental/naidan-rpc-connections.json', JSON.stringify({ version: 1, id: 'x', registrations: [] }));
+    const service = new ImportExportService({ storage, backup: storage });
+    const zipFile = new Blob([await zip.generateAsync({ type: 'arraybuffer' })]);
+    await expect(service.verify({ zipFile, config: replace })).rejects.toThrow('Invalid RPC registry identity');
+    await expect(service.executeImport({ zipFile, config: replace })).rejects.toThrow('Invalid RPC registry identity');
+    expect(await storage.loadSettings()).toMatchObject({ systemPrompt: 'Keep this' });
+  });
+
   it('reports an Append collision before changing the destination', async () => {
     using destination = createWorkflowTestFileSystem();
     using _browser = installStorage({ root: destination.root });
@@ -222,6 +260,26 @@ describe('Naidan ZIP backup', () => {
     await expect(service.executeImport({ zipFile, config: append })).rejects.toThrow('A different saved file');
     expect(await storage.loadSettings()).toBeNull();
     expect(destination.text({ path })).toBe(workflow);
+  });
+
+  it('checks the Workflow list limit before adding another document', async () => {
+    using destination = createWorkflowTestFileSystem();
+    using _browser = installStorage({ root: destination.root });
+    const storage = new StorageService();
+    await storage.init({ type: 'local' });
+    await openDirectoryPath({ root: destination.root, path: workflowPath, create: true });
+    for (let index = 0; index < WORKFLOW_LIST_RECORD_LIMIT; index++) {
+      destination.setText({ path: [...workflowPath, `existing-${index}.json`].join('/'), text: workflow });
+    }
+    const zip = new JSZip();
+    zip.file('export-manifest.json', '{}');
+    zip.file('experimental/workflows/documents/example.json', workflow);
+    const service = new ImportExportService({ storage, backup: storage });
+    await expect(service.executeImport({
+      zipFile: new Blob([await zip.generateAsync({ type: 'arraybuffer' })]),
+      config: append,
+    })).rejects.toThrow('Appending would exceed the limit');
+    expect(destination.files.has([...workflowPath, 'example.json'].join('/'))).toBe(false);
   });
 
   it('uses the same fixed replacement scope for a ZIP made before OPFS sections were added', async () => {

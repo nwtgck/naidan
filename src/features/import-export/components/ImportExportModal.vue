@@ -126,11 +126,11 @@ function backupSectionName({ section }: { section: NonNullable<ImportPreview['ba
 // Default configurations
 const APPEND_DEFAULT_CONFIG: ImportConfig = {
   settings: {
-    endpoint: 'none',
-    model: 'none',
-    titleModel: 'none',
-    systemPrompt: 'none',
-    lmParameters: 'none',
+    endpoint: 'initial',
+    model: 'initial',
+    titleModel: 'initial',
+    systemPrompt: 'initial',
+    lmParameters: 'initial',
     providerProfiles: 'append',
   },
   data: {
@@ -162,11 +162,11 @@ const activePreset = computed(() => {
 
   const isAppendPreset =
       c.data.mode === 'append' &&
-      c.settings.endpoint === 'none' &&
-      c.settings.model === 'none' &&
-      c.settings.titleModel === 'none' &&
-      c.settings.systemPrompt === 'none' &&
-      c.settings.lmParameters === 'none' &&
+      c.settings.endpoint === 'initial' &&
+      c.settings.model === 'initial' &&
+      c.settings.titleModel === 'initial' &&
+      c.settings.systemPrompt === 'initial' &&
+      c.settings.lmParameters === 'initial' &&
       c.settings.providerProfiles === 'append';
 
   const isReplacePreset =
@@ -1074,7 +1074,8 @@ defineExpose({
                   <span tw-class="text-xs font-bold text-gray-600 dark:text-gray-300">{{ lazyStrings.ImportExportModal__url_and_http_headers() }}</span>
                   <select v-model="importConfig.settings.endpoint" tw-class="text-xs bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-2 py-1 outline-none focus:ring-2 focus:ring-blue-500/20 min-w-[160px]">
                     <option value="replace">{{ lazyStrings.ImportExportModal__overwrite() }}</option>
-                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="initial">{{ lazyStrings.ImportExportModal__restore_if_initial() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }}</option>
                   </select>
                 </div>
 
@@ -1083,7 +1084,8 @@ defineExpose({
                   <span tw-class="text-xs font-bold text-gray-600 dark:text-gray-300">{{ lazyStrings.ImportExportModal__default_model() }}</span>
                   <select v-model="importConfig.settings.model" tw-class="text-xs bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-2 py-1 outline-none focus:ring-2 focus:ring-blue-500/20 min-w-[160px]">
                     <option value="replace">{{ lazyStrings.ImportExportModal__overwrite() }}</option>
-                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="initial">{{ lazyStrings.ImportExportModal__restore_if_initial() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }}</option>
                   </select>
                 </div>
 
@@ -1092,7 +1094,8 @@ defineExpose({
                   <span tw-class="text-xs font-bold text-gray-600 dark:text-gray-300">{{ lazyStrings.ImportExportModal__title_generation_model() }}</span>
                   <select v-model="importConfig.settings.titleModel" tw-class="text-xs bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-2 py-1 outline-none focus:ring-2 focus:ring-blue-500/20 min-w-[160px]">
                     <option value="replace">{{ lazyStrings.ImportExportModal__overwrite() }}</option>
-                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="initial">{{ lazyStrings.ImportExportModal__restore_if_initial() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }}</option>
                   </select>
                 </div>
 
@@ -1111,7 +1114,8 @@ defineExpose({
                   <span tw-class="text-xs font-bold text-gray-600 dark:text-gray-300">{{ lazyStrings.ImportExportModal__global_system_prompt() }}</span>
                   <select v-model="importConfig.settings.systemPrompt" tw-class="text-xs bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-2 py-1 outline-none focus:ring-2 focus:ring-blue-500/20 min-w-[160px]">
                     <option value="replace">{{ lazyStrings.ImportExportModal__overwrite() }}</option>
-                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="initial">{{ lazyStrings.ImportExportModal__restore_if_initial() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }}</option>
                   </select>
                 </div>
 
@@ -1120,7 +1124,8 @@ defineExpose({
                   <span tw-class="text-xs font-bold text-gray-600 dark:text-gray-300">{{ lazyStrings.ImportExportModal__lm_parameters() }}</span>
                   <select v-model="importConfig.settings.lmParameters" tw-class="text-xs bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-2 py-1 outline-none focus:ring-2 focus:ring-blue-500/20 min-w-[160px]">
                     <option value="replace">{{ lazyStrings.ImportExportModal__overwrite() }}</option>
-                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="initial">{{ lazyStrings.ImportExportModal__restore_if_initial() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }}</option>
                   </select>
                 </div>
               </div>

@@ -69,6 +69,11 @@ export async function prepareBackupRegistries({ files }: { files: BackupContents
     value: readRegistryJson({ text: await rpcConnections.readText({ maxBytes: maxRegistryBytes }) }),
   });
 
+  // Verify the same invariants as the application reader before either mode
+  // changes the destination. Keep the original transfer DTOs for writing.
+  await modelGraphRegistryFormat.read({ readForTransfer: async () => graph });
+  await naidanRpcRegistryFormat.read({ readForTransfer: async () => rpc });
+
   return {
     async restore({ provider }) {
       if (graph !== undefined) {
@@ -88,8 +93,6 @@ export async function prepareBackupRegistries({ files }: { files: BackupContents
           mergedGraph = registrations.length === current.registrations.length
             ? undefined
             : { version: current.version, id: current.id, revision: current.revision + 1, registrations };
-        }
-        if (mergedGraph !== undefined) {
           await modelGraphRegistryFormat.read({ readForTransfer: async () => mergedGraph });
         }
       }
@@ -100,8 +103,6 @@ export async function prepareBackupRegistries({ files }: { files: BackupContents
           mergedRpc = registrations.length === current.registrations.length
             ? undefined
             : { version: current.version, id: current.id, registrations };
-        }
-        if (mergedRpc !== undefined) {
           await naidanRpcRegistryFormat.read({ readForTransfer: async () => mergedRpc });
         }
       }

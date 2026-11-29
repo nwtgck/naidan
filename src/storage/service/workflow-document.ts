@@ -4,7 +4,7 @@ import { idToRaw, type WorkflowId } from '@/01-models/ids';
 import type { StorageType } from '@/01-models/types';
 import type { WorkflowDefinition, WorkflowDocument } from '@/01-models/workflow';
 import { SYNC_LOCK_KEY } from '@/constants';
-import { workflowFileNotFound, workflowFileReader } from './workflow-files';
+import { WORKFLOW_LIST_RECORD_LIMIT, workflowFileNotFound, workflowFileReader } from './workflow-files';
 
 export type WorkflowSnapshot = { document: WorkflowDocument, source: string };
 export type WorkflowDocumentSummary = Pick<WorkflowDocument, 'id' | 'kind' | 'createdAt' | 'updatedAt'> & { name: string };
@@ -37,7 +37,7 @@ async function createStore({ access }: { access: Access }): Promise<WorkflowDocu
         if (entry.kind !== 'file' || !target) {
           continue;
         }
-        if (++count > 2000) {
+        if (++count > WORKFLOW_LIST_RECORD_LIMIT) {
           throw new Error('Too many Workflow documents. Export or remove unused documents.');
         }
         try {

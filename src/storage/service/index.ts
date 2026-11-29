@@ -1,6 +1,6 @@
 import type { StorageSnapshot, ProviderMigrationChunkDto } from './migration-chunk';
 import { writeStoredBootstrapStorageType } from './bootstrap-storage-type';
-import { migrateLegacyFeatureFlags } from './legacy-feature-flags-migration';
+import { migrateLegacyFeatureFlags, readLegacyFeaturePreferences } from './legacy-feature-flags-migration';
 import type { ModelGraphRegistration } from '@/01-models/model-graph-registry';
 import { readModelGraphRegistry, writeModelGraphRegistry, sameModelGraphRegistry, type ModelGraphRegistryAccess, type ModelGraphRegistrySnapshot } from './model-graph-registry';
 export { areModelBindingSnapshotsEqual } from './model-binding';
@@ -28,6 +28,7 @@ export type { LocalModelPromotion } from './local-model-references';
 export type { LocalModelChatRequest } from './local-model-chat';
 import { iterateAttachmentParts } from './message-attachments';
 import type { Chat, Settings, ChatGroup, SidebarItem, ChatSummary, ChatMeta, ChatContent, Hierarchy, BinaryObject, Volume, VolumeType, Mount } from '@/01-models/types';
+import { DEFAULT_SETTINGS, DEFAULT_SETTINGS_ENDPOINT } from '@/01-models/types';
 // eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Move storage notification text translation to the application layer.
 import { ensureStrings } from '@/strings';
 import type { IStorageProvider } from './interface';
@@ -1274,6 +1275,22 @@ export class StorageService {
     const provider = this.getProvider();
     const settings = await provider.loadSettings();
     this.observeGlobalSettings({ provider, settings });
+    const experimental = settings?.experimental;
+    if (experimental?.volume === undefined || experimental.weshTool === undefined) {
+      const storageType = this.getCurrentType();
+      const legacy = readLegacyFeaturePreferences({ type: storageType });
+      if (legacy !== undefined) {
+        // A failed startup migration must not activate features the user disabled.
+        return {
+          ...(settings ?? { ...DEFAULT_SETTINGS, endpoint: DEFAULT_SETTINGS_ENDPOINT, storageType }),
+          experimental: {
+            ...experimental,
+            volume: experimental?.volume ?? legacy.volume,
+            weshTool: experimental?.weshTool ?? legacy.weshTool,
+          },
+        };
+      }
+    }
     return settings;
   }
 

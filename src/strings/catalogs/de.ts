@@ -1474,6 +1474,7 @@ import { ImportExportModal__read_base64 } from '@/strings/messages/ImportExportM
 import { ImportExportModal__ready_to_export } from '@/strings/messages/ImportExportModal__ready_to_export/de';
 import { ImportExportModal__replace_clears_current_data } from '@/strings/messages/ImportExportModal__replace_clears_current_data/de';
 import { ImportExportModal__replace_restore } from '@/strings/messages/ImportExportModal__replace_restore/de';
+import { ImportExportModal__restore_if_initial } from '@/strings/messages/ImportExportModal__restore_if_initial/de';
 import { ImportExportModal__restore_preset } from '@/strings/messages/ImportExportModal__restore_preset/de';
 import { ImportExportModal__rpc_connections } from '@/strings/messages/ImportExportModal__rpc_connections/de';
 import { ImportExportModal__rpc_private_keys_stay_in_the_original_browser } from '@/strings/messages/ImportExportModal__rpc_private_keys_stay_in_the_original_browser/de';
@@ -5989,6 +5990,7 @@ export const catalog = {
   ImportExportModal__ready_to_export,
   ImportExportModal__replace_clears_current_data,
   ImportExportModal__replace_restore,
+  ImportExportModal__restore_if_initial,
   ImportExportModal__restore_preset,
   ImportExportModal__rpc_connections,
   ImportExportModal__rpc_private_keys_stay_in_the_original_browser,

@@ -1,4 +1,4 @@
-import { reactive } from 'vue';
+import { reactive, ref } from 'vue';
 import { idToRaw } from '@/01-models/ids';
 import type { ChatId } from '@/01-models/ids';
 import { getOPFSTmpManager } from '@/logic/opfs-tmp-manager';
@@ -9,6 +9,7 @@ export type ChatTmpDirectoryEntry = {
 };
 
 export const chatTmpDirectories = reactive(new Map<ChatId, ChatTmpDirectoryEntry>());
+export const chatTmpDirectoryEpoch = ref(0);
 const pendingDirectories = new Map<ChatId, Promise<ChatTmpDirectoryEntry>>();
 
 export async function ensureChatTmpDirectory({
@@ -58,8 +59,12 @@ export function getChatTmpDirectory({
 }
 
 export function clearChatTmpDirectories(): void {
+  if (pendingDirectories.size === 0 && chatTmpDirectories.size === 0) {
+    return;
+  }
   pendingDirectories.clear();
   chatTmpDirectories.clear();
+  chatTmpDirectoryEpoch.value++;
 }
 
 export function deleteChatTmpDirectory({
