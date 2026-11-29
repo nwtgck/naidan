@@ -1029,7 +1029,7 @@ defineExpose({
                     <input type="radio" :name="importModeName" :checked="importConfig.data.mode === 'append'" data-testid="import-export-mode-append" @change="applyPreset({ preset: 'append' })" tw-class="w-4 h-4 accent-blue-600" />
                   </div>
                   <p tw-class="text-xs text-gray-500 dark:text-gray-400">{{ lazyStrings.ImportExportModal__append_keeps_current_data() }}</p>
-                  <p v-if="backupSections.length > 0" data-testid="import-export-append-additional-contents-note" tw-class="text-xs text-gray-500 dark:text-gray-400">{{ lazyStrings.ImportExportModal__append_keeps_workflows_and_other_areas() }}</p>
+                  <p v-if="importPreview?.stats.hasSettings" data-testid="import-export-append-initial-settings-note" tw-class="text-xs text-gray-500 dark:text-gray-400">{{ lazyStrings.ImportExportModal__append_restores_initial_settings() }}</p>
                 </label>
 
                 <label

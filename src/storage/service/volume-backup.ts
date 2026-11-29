@@ -3,11 +3,12 @@ import { indexedDbFormat } from '@/00-format/01-layout/indexed-db.layout';
 import { idToRaw, type VolumeId } from '@/01-models/ids';
 import type { Volume } from '@/01-models/types';
 import { openDirectoryPath } from '@/utils/file-system-directory-path';
-import { writeReadableStreamToFileHandle } from '@/utils/file-system-stream';
 import { iterateZipStreamChunks } from '@/utils/zip-stream';
 import type { BackupEntry, BackupSourceEntry } from './backup-types';
 import { readExistingIndexedDbHandle } from './indexed-db';
 import { withVolumeFilesLock } from './volume-files-lock';
+import { openExistingBackupDirectory, writeBackupFileStream } from './backup-opfs-files';
+import { optionalFile } from '@/utils/file-system-publication';
 
 const MAX_VOLUME_INDEX_BYTES = 16 * 1024 * 1024;
 
@@ -15,6 +16,8 @@ export interface PreparedVolumeBackup {
   readonly volumes: readonly Volume[],
   verifyTarget({ opfsRoot }: { opfsRoot: FileSystemDirectoryHandle }): Promise<void>,
   replace({ opfsRoot }: { opfsRoot: FileSystemDirectoryHandle }): Promise<void>,
+  verifyAppend({ opfsRoot }: { opfsRoot: FileSystemDirectoryHandle }): Promise<void>,
+  append({ opfsRoot }: { opfsRoot: FileSystemDirectoryHandle }): Promise<void>,
 }
 
 function isNotFound({ error }: { error: unknown }): boolean {
@@ -202,8 +205,9 @@ async function verifyFileSize({ entry }: { entry: VolumeBackupFile }): Promise<v
   }
 }
 
-async function restoreVolumeEntries({ opfsRoot, contents, indexes }: {
+async function restoreVolumeEntries({ opfsRoot, contents, indexes, onFailure }: {
   opfsRoot: FileSystemDirectoryHandle, contents: readonly BackupEntry[], indexes: Iterable<VolumeBackupFile>,
+  onFailure({ parent, root }: { parent: FileSystemDirectoryHandle, root: FileSystemDirectoryHandle }): Promise<void>,
 }): Promise<void> {
   const parent = await openDirectoryPath({ root: opfsRoot, path: opfsFormat.storage.volumes.path.slice(0, -1), create: true });
   const root = await parent.getDirectoryHandle(opfsFormat.storage.volumes.name, { create: true });
@@ -227,8 +231,7 @@ async function restoreVolumeEntries({ opfsRoot, contents, indexes }: {
 
   async function writeFile({ entry }: { entry: VolumeBackupFile }): Promise<void> {
     const directory = await ensureDirectory({ path: entry.path.slice(0, -1) });
-    const targetHandle = await directory.getFileHandle(entry.path.at(-1)!, { create: true });
-    await writeReadableStreamToFileHandle({ source: await entry.openStream(), targetHandle, signal: undefined });
+    await writeBackupFileStream({ parent: directory, name: entry.path.at(-1)!, openStream: entry.openStream, size: entry.size });
   }
 
   try {
@@ -249,7 +252,7 @@ async function restoreVolumeEntries({ opfsRoot, contents, indexes }: {
       await writeFile({ entry: index });
     }
   } catch (error) {
-    await parent.removeEntry(opfsFormat.storage.volumes.name, { recursive: true }).catch(() => undefined);
+    await onFailure({ parent, root });
     throw error;
   }
 }
@@ -351,6 +354,63 @@ export async function prepareVolumeBackup({ entries }: { entries: readonly Backu
     }
   }
 
+  async function planAppend({ opfsRoot }: { opfsRoot: FileSystemDirectoryHandle }) {
+    await verifyHostRegistrations({ opfsRoot, hostVolumes });
+    const rootsByShard = new Map<string, string[]>();
+    for (const volume of volumes) {
+      const { name, path } = opfsFormat.storage.volumes.root({ id: volume.id });
+      switch (volume.type) {
+      case 'host': break;
+      case 'opfs': {
+        // An unindexed directory can contain recoverable user files.
+        if (await openExistingBackupDirectory({ root: opfsRoot, path }) !== undefined) {
+          throw new Error(`A saved folder already uses the backup volume path: ${name}`);
+        }
+        const shard = path.at(-2)!;
+        const roots = rootsByShard.get(shard) ?? [];
+        roots.push(name);
+        rootsByShard.set(shard, roots);
+        break;
+      }
+      default: {
+        const exhaustive: never = volume.type;
+        throw new Error(`Unhandled volume type: ${exhaustive}`);
+      }
+      }
+    }
+    const byShard: { shard: string, index: VolumeBackupFile, contents: BackupEntry[], roots: readonly string[] }[] = [];
+    for (const [shard, incoming] of indexes) {
+      const { file, text } = await format.prepareShardAppend({
+        shard,
+        readText: async ({ file }) => {
+          const directory = await openExistingBackupDirectory({ root: opfsRoot, path: file.path.slice(0, -1) });
+          const handle = directory && await optionalFile({ directory, name: file.name });
+          const saved = await handle?.getFile();
+          if (saved !== undefined && saved.size > MAX_VOLUME_INDEX_BYTES) {
+            throw new Error(`Saved folder index exceeds the backup size limit: ${shard}`);
+          }
+          return saved?.text();
+        },
+        readIncomingText: () => incoming.readText({ maxBytes: MAX_VOLUME_INDEX_BYTES }),
+      });
+      const blob = new Blob([text]);
+      if (blob.size > MAX_VOLUME_INDEX_BYTES) {
+        throw new Error(`Merged folder index exceeds the backup size limit: ${shard}`);
+      }
+      byShard.push({
+        shard,
+        index: { kind: 'file', path: [shard, file.name], size: blob.size, openStream: async () => blob.stream(), readText: () => blob.text() },
+        contents: [],
+        roots: rootsByShard.get(shard) ?? [],
+      });
+    }
+    const shards = new Map(byShard.map(entry => [entry.shard, entry]));
+    for (const entry of contents) {
+      shards.get(entry.path[0]!)!.contents.push(entry);
+    }
+    return byShard;
+  }
+
   return {
     volumes,
     async verifyTarget({ opfsRoot }) {
@@ -366,7 +426,34 @@ export async function prepareVolumeBackup({ entries }: { entries: readonly Backu
           }
           await clearVolumeTree({ opfsRoot });
           if (indexes.size > 0) {
-            await restoreVolumeEntries({ opfsRoot, contents, indexes: indexes.values() });
+            await restoreVolumeEntries({
+              opfsRoot,
+              contents,
+              indexes: indexes.values(),
+              onFailure: ({ parent }) => parent.removeEntry(opfsFormat.storage.volumes.name, { recursive: true }).catch(() => undefined),
+            });
+          }
+        },
+      });
+    },
+    async verifyAppend({ opfsRoot }) {
+      await withVolumeFilesLock({ operation: () => planAppend({ opfsRoot }) });
+    },
+    async append({ opfsRoot }) {
+      await withVolumeFilesLock({
+        operation: async () => {
+          for (const { shard, index, contents, roots } of await planAppend({ opfsRoot })) {
+            await restoreVolumeEntries({
+              opfsRoot,
+              contents,
+              indexes: [index],
+              async onFailure({ root }) {
+                const directory = await openExistingBackupDirectory({ root, path: [shard] }).catch(() => undefined);
+                for (const name of roots) {
+                  await directory?.removeEntry(name, { recursive: true }).catch(() => undefined);
+                }
+              },
+            });
           }
         },
       });

@@ -8,7 +8,11 @@ type ImageFileLocation = FileLocation & { maxBytes: number | undefined };
 
 export type ImageGenerationSavedFile = {
   maxBytes: number | undefined,
+  conflictsWith?: FileLocation,
   inspect({ text }: { text: string }): { binaryIds?: readonly string[], legacyBinaryIds?: readonly string[], deletedBinaryId?: string },
+  appendText?({ current, incoming, remapChat }: {
+    current: string | undefined, incoming: string, remapChat({ id }: { id: string }): string | undefined,
+  }): string,
 };
 
 export function imageGenerationInputBinaryIds({ imageInputs }: {

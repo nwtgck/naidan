@@ -23,6 +23,19 @@ function readRegistryJson({ text }: { text: string }): unknown {
   }
 }
 
+function appendRegistrations<T extends { id: string }>({ current, incoming }: { current: readonly T[], incoming: readonly T[] }): T[] {
+  const registrations = new Map(current.map(record => [record.id, record]));
+  for (const record of incoming) {
+    const existing = registrations.get(record.id);
+    if (existing === undefined) {
+      registrations.set(record.id, record);
+    } else if (JSON.stringify(existing) !== JSON.stringify(record)) {
+      throw new Error(`A different saved registration uses the backup ID: ${record.id}`);
+    }
+  }
+  return [...registrations.values()];
+}
+
 export async function* captureBackupRegistries({ provider }: { provider: IStorageProvider }): AsyncGenerator<Extract<MigrationChunkDto, { type: 'backup_registry' }>> {
   try {
     const modelGraph = await provider.readModelGraphRegistryForTransfer();
@@ -44,6 +57,7 @@ export async function* captureBackupRegistries({ provider }: { provider: IStorag
 
 export async function prepareBackupRegistries({ files }: { files: BackupContents['files'] }): Promise<{
   restore({ provider }: { provider: IStorageProvider }): Promise<void>,
+  planAppend({ provider }: { provider: IStorageProvider }): Promise<() => Promise<void>>,
 }> {
   const { modelGraph, rpcConnections, ...unhandled } = files;
   unhandled satisfies Record<PropertyKey, never>;
@@ -63,6 +77,42 @@ export async function prepareBackupRegistries({ files }: { files: BackupContents
       if (rpc !== undefined) {
         await provider.writeNaidanRpcRegistryForTransfer({ registry: rpc });
       }
+    },
+    async planAppend({ provider }) {
+      let mergedGraph = graph;
+      let mergedRpc = rpc;
+      if (graph !== undefined) {
+        const current = await provider.readModelGraphRegistryForTransfer();
+        if (current !== undefined) {
+          const registrations = appendRegistrations({ current: current.registrations, incoming: graph.registrations });
+          mergedGraph = registrations.length === current.registrations.length
+            ? undefined
+            : { version: current.version, id: current.id, revision: current.revision + 1, registrations };
+        }
+        if (mergedGraph !== undefined) {
+          await modelGraphRegistryFormat.read({ readForTransfer: async () => mergedGraph });
+        }
+      }
+      if (rpc !== undefined) {
+        const current = await provider.readNaidanRpcRegistryForTransfer();
+        if (current !== undefined) {
+          const registrations = appendRegistrations({ current: current.registrations, incoming: rpc.registrations });
+          mergedRpc = registrations.length === current.registrations.length
+            ? undefined
+            : { version: current.version, id: current.id, registrations };
+        }
+        if (mergedRpc !== undefined) {
+          await naidanRpcRegistryFormat.read({ readForTransfer: async () => mergedRpc });
+        }
+      }
+      return async () => {
+        if (mergedGraph !== undefined) {
+          await provider.writeModelGraphRegistryForTransfer({ registry: mergedGraph });
+        }
+        if (mergedRpc !== undefined) {
+          await provider.writeNaidanRpcRegistryForTransfer({ registry: mergedRpc });
+        }
+      };
     },
   };
 }

@@ -1,4 +1,5 @@
 import type { BinaryMigrationChunkDto, MigrationChunkDto, StorageSnapshot } from './migration-chunk';
+import type { Hierarchy, Settings } from '@/01-models/types';
 
 export type BackupDirectorySection = 'workflowDocuments' | 'workflowRuns' | 'imageGeneration' | 'volumes';
 export type BackupFileSection = 'modelGraph' | 'rpcConnections';
@@ -37,10 +38,23 @@ export interface BackupRestoreData {
   chatBinaryIds: ReadonlySet<string>,
 }
 
+export type BuildBackupAppendSnapshot = ({ settings, hierarchy, imageBinaryIds, storageType }: {
+  settings: Settings | null,
+  hierarchy: Hierarchy,
+  imageBinaryIds: ReadonlySet<string>,
+  storageType: Settings['storageType'],
+}) => Promise<{
+  snapshot: StorageSnapshot,
+  remapBinary({ id }: { id: string }): string,
+  remapChat({ id }: { id: string }): string | undefined,
+}>;
+
 export interface StorageBackupAccess {
   withBackupSource({ consume }: { consume({ source }: { source: BackupSource }): Promise<void> }): Promise<void>,
   verifyBackupRestore({ data }: { data: BackupRestoreData }): Promise<void>,
   replaceBackup({ snapshot, data }: { snapshot: StorageSnapshot, data: BackupRestoreData }): Promise<void>,
+  verifyBackupAppend({ data }: { data: BackupRestoreData }): Promise<void>,
+  appendBackup({ data, buildSnapshot }: { data: BackupRestoreData, buildSnapshot: BuildBackupAppendSnapshot }): Promise<void>,
 }
 
 export const TEST_ONLY = {

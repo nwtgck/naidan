@@ -1,1 +1,0 @@
-export const ImportExportModal__append_keeps_workflows_and_other_areas = (): string => "Al añadir datos, se conservan los flujos de trabajo, los datos de generación de imágenes, las carpetas, las definiciones de grafos de modelos y las conexiones RPC actuales. Elige «Reemplazar» para restaurar estos datos desde el ZIP.";

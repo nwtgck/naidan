@@ -222,6 +222,29 @@ describe('Volume backup', () => {
     expect(files.files.size).toBe(0);
   });
 
+  it('keeps other folders sharing the same shard after appending a folder', async () => {
+    using files = createWorkflowTestFileSystem();
+    const retained = { id: 'retained-a1', name: 'Retained', type: 'opfs', createdAt: 1 } as const;
+    const indexPath = [...volumesPath, 'a1', 'index.json'].join('/');
+    const retainedFile = [...volumesPath, 'a1', retained.id, 'keep.txt'].join('/');
+    await openDirectoryPath({ root: files.root, path: [...volumesPath, 'a1', retained.id], create: true });
+    files.setText({ path: indexPath, text: JSON.stringify({ volumes: { [retained.id]: retained } }) });
+    files.setText({ path: retainedFile, text: 'keep' });
+    const prepared = await prepareVolumeBackup({
+      entries: [
+        archivedVolumeIndex({ shard: 'a1', text: JSON.stringify({ volumes: { [local.id]: local } }) }),
+        { path: ['a1', local.id], kind: 'directory' },
+        archiveEntry({ entry: { path: ['a1', local.id, 'data.txt'], kind: 'file', blob: new Blob(['add']) } }),
+      ],
+    });
+
+    await prepared.verifyAppend({ opfsRoot: files.root });
+    await prepared.append({ opfsRoot: files.root });
+    expect(JSON.parse(files.text({ path: indexPath })!)).toEqual({ volumes: { [retained.id]: retained, [local.id]: local } });
+    expect(files.text({ path: retainedFile })).toBe('keep');
+    expect(files.text({ path: [...volumesPath, 'a1', local.id, 'data.txt'].join('/') })).toBe('add');
+  });
+
   it('rejects a mismatched or orphan retained host handle before removing the destination volume tree', async () => {
     using files = createWorkflowTestFileSystem();
     using retained = mockRetainedHostHandles({ ids: [host.id, 'other-folder'] });

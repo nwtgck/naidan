@@ -1,6 +1,8 @@
 import { openDirectoryPath } from '@/utils/file-system-directory-path';
 import { optionalFile } from '@/utils/file-system-publication';
 import { writeReadableStreamToFileHandle } from '@/utils/file-system-stream';
+import { iterateZipStreamChunks } from '@/utils/zip-stream';
+import type { BackupEntry } from './backup-types';
 
 export function isBackupEntryNotFound({ error }: { error: unknown }): boolean {
   return (error instanceof DOMException || error instanceof Error) && error.name === 'NotFoundError';
@@ -15,6 +17,40 @@ export async function openExistingBackupDirectory({ root, path }: { root: FileSy
     }
     throw error;
   }
+}
+
+export async function openExistingBackupFile({ root, path }: {
+  root: FileSystemDirectoryHandle, path: readonly string[],
+}): Promise<File | undefined> {
+  const parent = await openExistingBackupDirectory({ root, path: path.slice(0, -1) });
+  const handle = parent === undefined ? undefined : await optionalFile({ directory: parent, name: path.at(-1)! });
+  return handle?.getFile();
+}
+
+/** Allows a byte-identical record to be reused when appending existing IDs. */
+export async function needsBackupFileAppend({ root, path, file }: {
+  root: FileSystemDirectoryHandle, path: readonly string[], file: Extract<BackupEntry, { kind: 'file' }>,
+}): Promise<boolean> {
+  const existing = await openExistingBackupFile({ root, path });
+  if (existing === undefined) {
+    return true;
+  }
+  const conflict = () => new Error(`A different saved file uses the backup path: ${path.join('/')}`);
+  if (existing.size !== file.size) {
+    throw conflict();
+  }
+  let offset = 0;
+  for await (const bytes of iterateZipStreamChunks({ stream: await file.openStream() })) {
+    const retained = new Uint8Array(await existing.slice(offset, offset + bytes.byteLength).arrayBuffer());
+    if (retained.length !== bytes.length || retained.some((byte, index) => byte !== bytes[index])) {
+      throw conflict();
+    }
+    offset += bytes.byteLength;
+  }
+  if (offset !== existing.size) {
+    throw conflict();
+  }
+  return false;
 }
 
 export async function writeBackupFileStream({ parent, name, openStream, size }: {

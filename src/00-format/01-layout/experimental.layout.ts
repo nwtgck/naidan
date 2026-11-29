@@ -55,6 +55,12 @@ function bindExperimentalOpfsFormat({ directories, matchesResultsPath }: {
 
 function imageGenerationEntries({ directory }: { directory: ImageGenerationDirectory }) {
   const { name, path } = directory;
+  function appendSession({ dto, remapChat }: {
+    dto: ExperimentalImageGenerationSessionDto, remapChat({ id }: { id: string }): string | undefined,
+  }): ExperimentalImageGenerationSessionDto {
+    const id = dto.assistantChatId;
+    return id === undefined ? dto : { ...dto, assistantChatId: remapChat({ id }) ?? id };
+  }
   const sessions = imageWorkspaceTable({
     location: layoutEntry({ parent: path, name: 'sessions' }),
     names: imageWorkspaceFileNames,
@@ -68,6 +74,8 @@ function imageGenerationEntries({ directory }: { directory: ImageGenerationDirec
     toDomain: imageGenerationSessionToDomain,
     toDto: ({ value }) => imageGenerationSessionToDto({ session: value }),
     summaryToDomain: imageGenerationSessionToDomain,
+    appendRecord: appendSession,
+    appendSummary: appendSession,
     applyChanges({ dto, changes }: {
       dto: ExperimentalImageGenerationSessionDto,
       changes: Pick<ImageGenerationSession, 'revision' | 'updatedAt'> & (

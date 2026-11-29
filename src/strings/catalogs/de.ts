@@ -1403,9 +1403,9 @@ import { ImportExportModal__add_new } from '@/strings/messages/ImportExportModal
 import { ImportExportModal__also_in_this_zip } from '@/strings/messages/ImportExportModal__also_in_this_zip/de';
 import { ImportExportModal__analyzing_file } from '@/strings/messages/ImportExportModal__analyzing_file/de';
 import { ImportExportModal__append_keeps_current_data } from '@/strings/messages/ImportExportModal__append_keeps_current_data/de';
-import { ImportExportModal__append_keeps_workflows_and_other_areas } from '@/strings/messages/ImportExportModal__append_keeps_workflows_and_other_areas/de';
 import { ImportExportModal__append_merge } from '@/strings/messages/ImportExportModal__append_merge/de';
 import { ImportExportModal__append_preset } from '@/strings/messages/ImportExportModal__append_preset/de';
+import { ImportExportModal__append_restores_initial_settings } from '@/strings/messages/ImportExportModal__append_restores_initial_settings/de';
 import { ImportExportModal__back } from '@/strings/messages/ImportExportModal__back/de';
 import { ImportExportModal__back_to_menu } from '@/strings/messages/ImportExportModal__back_to_menu/de';
 import { ImportExportModal__base64_contains_the_same_zip_data_without_a_url } from '@/strings/messages/ImportExportModal__base64_contains_the_same_zip_data_without_a_url/de';
@@ -5918,9 +5918,9 @@ export const catalog = {
   ImportExportModal__also_in_this_zip,
   ImportExportModal__analyzing_file,
   ImportExportModal__append_keeps_current_data,
-  ImportExportModal__append_keeps_workflows_and_other_areas,
   ImportExportModal__append_merge,
   ImportExportModal__append_preset,
+  ImportExportModal__append_restores_initial_settings,
   ImportExportModal__back,
   ImportExportModal__back_to_menu,
   ImportExportModal__base64_contains_the_same_zip_data_without_a_url,

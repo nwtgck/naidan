@@ -122,6 +122,21 @@ export function volumeShardIndexFormat({ parent, name }: { parent: readonly stri
       };
     },
     readShard,
+    async prepareShardAppend({ shard, readText, readIncomingText }: {
+      shard: string, readText: ReadFileText, readIncomingText: ReadFileText,
+    }) {
+      const file = layoutEntry({ parent: [...parent, shard], name });
+      const current = await read({ file, readText });
+      const incoming = await read({ file, readText: readIncomingText });
+      for (const [id, volume] of Object.entries(incoming.volumes)) {
+        if (Object.hasOwn(current.volumes, id)) {
+          throw new Error(`A saved folder already uses the backup volume ID: ${id}`);
+        }
+        Object.defineProperty(current.volumes, id, { value: volume, enumerable: true });
+      }
+      current.experimental ??= incoming.experimental;
+      return { file, text: JSON.stringify(current) };
+    },
     async *listShard({ shard, readText }: { shard: string, readText: ReadFileText }): AsyncIterable<Volume> {
       const index = await readShard({ shard, readText });
       for (const { volume } of index.entries()) {

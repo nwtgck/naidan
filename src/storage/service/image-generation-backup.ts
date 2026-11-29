@@ -3,7 +3,7 @@ import { parseImageGenerationRawId } from '@/00-format/image-generation-record';
 import { toBinaryObjectId, type BinaryObjectId } from '@/01-models/ids';
 import { openDirectoryPath } from '@/utils/file-system-directory-path';
 import type { BackupEntry, BackupSourceEntry } from './backup-types';
-import { isBackupEntryNotFound, openExistingBackupDirectory, writeBackupFileStream } from './backup-opfs-files';
+import { isBackupEntryNotFound, needsBackupFileAppend, openExistingBackupDirectory, openExistingBackupFile, writeBackupFileStream } from './backup-opfs-files';
 
 type ImageBackupFile = Extract<BackupSourceEntry, { kind: 'file' }>;
 type ImageRestoreFile = Extract<BackupEntry, { kind: 'file' }>;
@@ -27,7 +27,9 @@ async function* listFiles({ directory, path }: { directory: FileSystemDirectoryH
   }
 }
 
-export async function validateImageGenerationBackup({ files }: { files: readonly BackupEntry[] }): Promise<ImageBinaryReferences> {
+export async function validateImageGenerationBackup({ files }: { files: readonly BackupEntry[] }): Promise<ImageBinaryReferences & {
+  deletedBinaryIds: ReadonlySet<BinaryObjectId>,
+}> {
   const imageGeneration = (await opfsFormat.storage.experimental.load()).imageGeneration;
   const required = new Set<BinaryObjectId>();
   const legacy = new Set<BinaryObjectId>();
@@ -70,7 +72,7 @@ export async function validateImageGenerationBackup({ files }: { files: readonly
   for (const id of required) {
     legacy.delete(id);
   }
-  return { binaryObjectIds: required, legacyBinaryObjectIds: legacy };
+  return { binaryObjectIds: required, legacyBinaryObjectIds: legacy, deletedBinaryIds: deleted };
 }
 
 /** Called under the shared storage lock, which serializes the workspace and history writers. */
@@ -152,6 +154,61 @@ export async function restoreImageGenerationBackup({ opfsRoot, files }: { opfsRo
     const parent = await openDirectoryPath({ root: opfsRoot, path: [...imageGeneration.path, ...path.slice(0, -1)], create: true });
     await writeBackupFileStream({ parent, name, openStream, size });
   }
+}
+
+export async function planImageGenerationAppend({ opfsRoot, files, remapChat }: {
+  opfsRoot: FileSystemDirectoryHandle, files: readonly BackupEntry[], remapChat({ id }: { id: string }): string | undefined,
+}): Promise<() => Promise<void>> {
+  const imageGeneration = (await opfsFormat.storage.experimental.load()).imageGeneration;
+  const additions: ImageRestoreFile[] = [];
+  for (const file of files) {
+    switch (file.kind) {
+    case 'directory': continue;
+    case 'file': break;
+    default: {
+      const exhaustive: never = file;
+      throw new Error(String(exhaustive));
+    }
+    }
+    const { path } = file;
+    const saved = imageGeneration.savedFile({ path });
+    if (saved === undefined) {
+      throw new Error(`Invalid Image Generation backup entry: ${path.join('/')}`);
+    }
+    const targetPath = [...imageGeneration.path, ...path];
+    if (saved.conflictsWith !== undefined && await openExistingBackupFile({ root: opfsRoot, path: saved.conflictsWith.path })) {
+      throw new Error(`A saved Image Generation record conflicts with the backup file: ${path.join('/')}`);
+    }
+    if (saved.appendText === undefined) {
+      if (await needsBackupFileAppend({ root: opfsRoot, path: targetPath, file })) {
+        additions.push(file);
+      }
+      continue;
+    }
+    const existing = await openExistingBackupFile({ root: opfsRoot, path: targetPath });
+    const maxBytes = saved.maxBytes ?? Number.MAX_SAFE_INTEGER;
+    if (existing !== undefined && existing.size > maxBytes) {
+      throw new Error(`Saved Image Generation metadata exceeds the read limit: ${path.join('/')}`);
+    }
+    const current = await existing?.text();
+    const incoming = await file.readText({ maxBytes });
+    const merged = saved.appendText({ current, incoming, remapChat });
+    if (merged === current) {
+      continue;
+    }
+    const blob = new Blob([merged]);
+    if (blob.size > maxBytes) {
+      throw new Error(`Merged Image Generation metadata exceeds the backup size limit: ${path.join('/')}`);
+    }
+    additions.push({
+      path,
+      kind: 'file',
+      size: blob.size,
+      openStream: async () => blob.stream(),
+      readText: () => blob.text(),
+    });
+  }
+  return () => restoreImageGenerationBackup({ opfsRoot, files: additions });
 }
 
 // Export internal state and logic used only for testing here. Do not reference these in production logic.

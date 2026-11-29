@@ -13,7 +13,7 @@ import type { ImageGenerationExportSnapshot } from './image-generation-export';
 import type { ImageGenerationAsset, ImageGenerationSessionDraft, ImageGenerationRun } from '@/01-models/image-generation';
 import type { ImageGenerationStoreAccess } from './image-generation';
 import type { ImageGenerationBinaryFile } from './image-generation-binaries';
-import type { BackupRestoreData, BackupSource } from './backup-types';
+import type { BackupRestoreData, BackupSource, BuildBackupAppendSnapshot } from './backup-types';
 import { prepareModelLaunchChat, detachRemovedModelLaunchOwners, detachModelLaunchOwner, detachModelLaunchChatGroupOwners, readModelLaunch, observeModelLaunch, forgetModelLaunches, type ModelLaunchChatRequest } from './model-launch';
 import { ChatContentBindingChangedError, createChatContentWrite, readChatContentWrite, withChatContentWrite, chatContentFingerprint, snapshotChatContent, type ChatContentWrite, type ChatContentModelBinding } from './chat-content-binding';
 import { resolveChatModelBinding } from '@/01-models/chat-model-binding';
@@ -2137,6 +2137,52 @@ export class StorageService {
     const { prepareStorageBackupRestore } = await import('./storage-backup');
     const prepared = await prepareStorageBackupRestore({ data, storageType: this.getCurrentType() });
     await prepared.verifyTarget();
+  }
+
+  async verifyBackupAppend({ data }: { data: BackupRestoreData }): Promise<void> {
+    const { prepareStorageBackupAppend } = await import('./storage-backup');
+    const prepared = await prepareStorageBackupAppend({ data, storageType: this.getCurrentType(), provider: this.getProvider() });
+    await prepared.verifyTarget();
+  }
+
+  async appendBackup({ data, buildSnapshot }: { data: BackupRestoreData, buildSnapshot: BuildBackupAppendSnapshot }): Promise<void> {
+    const provider = this.getProvider();
+    const generation = this.providerGeneration;
+    const storageType = this.getCurrentType();
+    const { prepareStorageBackupAppend } = await import('./storage-backup');
+    const prepared = await prepareStorageBackupAppend({ data, storageType, provider });
+    try {
+      await this.synchronizer.withLock({
+        lockKey: LOCK_METADATA,
+        ...this.getLockOptions({ source: 'appendBackup' }),
+        fn: () => this.synchronizer.withLock({
+          lockKey: SYNC_LOCK_KEY,
+          fn: async () => {
+            if (this.getProvider() !== provider || this.providerGeneration !== generation) {
+              throw new Error('Storage changed during backup verification');
+            }
+            const settings = await provider.loadSettingsOrThrowOnError();
+            const hierarchy = await provider.loadHierarchy();
+            const append = await buildSnapshot({
+              settings,
+              hierarchy: hierarchy ?? { items: [] },
+              storageType,
+              imageBinaryIds: prepared.imageBinaryIds,
+            });
+            await prepared.apply({ append });
+            this.providerGeneration++;
+            forgetModelLaunches({ provider });
+          },
+        }),
+      });
+    } catch (error) {
+      await this.handleStorageError({ error, source: 'appendBackup' });
+      throw error;
+    }
+    this.notify({ event: { type: 'naidan_rpc_registry', timestamp: Date.now() } });
+    this.notify({ event: { type: 'model_graph_registry', timestamp: Date.now() } });
+    this.notify({ event: { type: 'migration', timestamp: Date.now() } });
+    await this.notifyCurrentSettingsAfterStorageChange();
   }
 
   async replaceBackup({ snapshot, data }: { snapshot: StorageSnapshot, data: BackupRestoreData }): Promise<void> {

@@ -685,7 +685,7 @@ describe('ImportExportModal.vue', () => {
 
     const append = wrapper.get('[data-testid="import-export-mode-append"]');
     const replace = wrapper.get('[data-testid="import-export-mode-replace"]');
-    expect(wrapper.get('[data-testid="import-export-append-additional-contents-note"]').text()).toContain('Append keeps your current workflows');
+    expect(wrapper.get('[data-testid="import-export-append-initial-settings-note"]').text()).toContain('Append also restores settings from the ZIP');
     expect(wrapper.get('[data-testid="import-export-replace-data-scope"]').text()).toContain('Current items absent from the ZIP are removed.');
     const settings = wrapper.get('[data-testid="import-export-append-settings"]');
     await settings.get('select').setValue('replace');

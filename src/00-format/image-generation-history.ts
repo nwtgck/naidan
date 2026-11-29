@@ -147,6 +147,21 @@ export function imageGenerationHistory({ parent, recordSuffix, indexName, deleti
             index.interpret({ text });
             return {};
           },
+          appendText({ current, incoming }) {
+            if (current === undefined) {
+              return incoming;
+            }
+            const saved = index.interpret({ text: current });
+            const imported = index.interpret({ text: incoming });
+            for (const [id, entry] of Object.entries(imported.generations)) {
+              const existing = Object.hasOwn(saved.generations, id) ? saved.generations[id] : undefined;
+              if (existing !== undefined && JSON.stringify(existing) !== JSON.stringify(entry)) {
+                throw new Error(`A saved image history entry already uses the backup ID: ${id}`);
+              }
+              Object.defineProperty(saved.generations, id, { value: entry, enumerable: true, configurable: true });
+            }
+            return index.prepare({ dto: saved }).text;
+          },
         };
       }
       if (name.endsWith(deletionSuffix)) {
@@ -157,6 +172,7 @@ export function imageGenerationHistory({ parent, recordSuffix, indexName, deleti
         const marker = deletionMarker({ rawId });
         return {
           maxBytes: marker.file.maxBytes,
+          conflictsWith: recordFile({ rawId }).file,
           inspect({ text }) {
             marker.interpret({ text });
             return {};
@@ -170,6 +186,7 @@ export function imageGenerationHistory({ parent, recordSuffix, indexName, deleti
       const record = recordFile({ rawId });
       return {
         maxBytes: record.file.maxBytes,
+        conflictsWith: deletionMarker({ rawId }).file,
         inspect({ text }) {
           try {
             return { legacyBinaryIds: recordBinaryIds({ record: record.interpret({ text }) }) };

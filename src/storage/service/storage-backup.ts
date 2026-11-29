@@ -8,10 +8,11 @@ import { checkOPFSSupport } from '@/utils/opfs-detection';
 import { iterateZipStreamChunks } from '@/utils/zip-stream';
 import { captureBackupRegistries, prepareBackupRegistries } from './backup-registries';
 import { openExistingBackupDirectory } from './backup-opfs-files';
-import type { BackupBinary, BackupDirectorySection, BackupRestoreData, BackupSource, BackupSourceEntry } from './backup-types';
+import type { BackupBinary, BackupDirectorySection, BackupRestoreData, BackupSource, BackupSourceEntry, BuildBackupAppendSnapshot } from './backup-types';
 import type { IStorageProvider } from './interface';
 import { retireLegacyFeatureFlagsAfterReplace } from './legacy-feature-flags-migration';
-import { captureImageGenerationBackup, clearImageGenerationBackup, restoreImageGenerationBackup, validateImageGenerationBackup } from './image-generation-backup';
+import { captureImageGenerationBackup, clearImageGenerationBackup, planImageGenerationAppend, restoreImageGenerationBackup, validateImageGenerationBackup } from './image-generation-backup';
+import { imageGenerationIo } from './image-generation/files';
 import { captureOpfsBackupBinary, captureOptionalOpfsBackupBinary, preflightOpfsBackupBinaryRestore, restoreOpfsBackupBinary } from './opfs-backup-binary';
 import { captureVolumeBackup, clearVolumeBackup, prepareVolumeBackup } from './volume-backup';
 import { captureWorkflowBackup, clearWorkflowBackup, prepareWorkflowBackup } from './workflow-backup';
@@ -158,6 +159,45 @@ function objectForRestore({ binary }: { binary: BackupBinary }): BinaryObject {
   };
 }
 
+async function verifyArchiveBinary({ binary }: { binary: BackupBinary }): Promise<void> {
+  let size = 0;
+  for await (const bytes of iterateZipStreamChunks({ stream: await binary.openStream() })) {
+    size += bytes.byteLength;
+  }
+  if (size !== binary.size) {
+    throw new Error(`Backup binary size changed: ${binary.id}`);
+  }
+}
+
+function imageBinariesInArchive({ image, binaries }: {
+  image: Awaited<ReturnType<typeof validateImageGenerationBackup>> | undefined,
+  binaries: BackupRestoreData['binaries'],
+}): ReadonlySet<string> {
+  const ids = new Set<string>();
+  for (const id of image?.binaryObjectIds ?? []) {
+    const rawId = idToRaw({ id });
+    if (!binaries.has(rawId)) {
+      throw new Error(`Image generation data references a missing backup binary: ${rawId}`);
+    }
+    ids.add(rawId);
+  }
+  for (const id of image?.legacyBinaryObjectIds ?? []) {
+    const rawId = idToRaw({ id });
+    if (binaries.has(rawId)) {
+      ids.add(rawId);
+    }
+  }
+  return ids;
+}
+
+async function requireInactiveBackupWriters(): Promise<void> {
+  const locks = await navigator.locks?.query?.();
+  if (locks?.held?.some(({ name }) => name?.startsWith(LOCK_WORKFLOW_RUN_OWNER_PREFIX)
+    || name?.startsWith(LOCK_IMAGE_GENERATION_OPERATION_PREFIX) || name?.startsWith(LOCK_IMAGE_GENERATION_SAVE_PREFIX))) {
+    throw new Error('Finish or cancel active Workflows and image generation before importing this backup.');
+  }
+}
+
 export async function prepareStorageBackupRestore({ data, storageType }: {
   data: BackupRestoreData, storageType: Settings['storageType'],
 }): Promise<{
@@ -175,29 +215,12 @@ export async function prepareStorageBackupRestore({ data, storageType }: {
   }
 
   const preparedImage = imageGeneration === undefined ? undefined : await validateImageGenerationBackup({ files: imageGeneration });
-  const imageBinaryIds = new Set(Array.from(preparedImage?.binaryObjectIds ?? [], id => idToRaw({ id })));
-  for (const id of imageBinaryIds) {
-    if (!data.binaries.has(id)) {
-      throw new Error(`Image generation data references a missing backup binary: ${id}`);
-    }
-  }
-  for (const id of preparedImage?.legacyBinaryObjectIds ?? []) {
-    const rawId = idToRaw({ id });
-    if (data.binaries.has(rawId)) {
-      imageBinaryIds.add(rawId);
-    }
-  }
+  const imageBinaryIds = imageBinariesInArchive({ image: preparedImage, binaries: data.binaries });
   for (const binary of data.binaries.values()) {
     if (storageType === 'local' && (!imageBinaryIds.has(binary.id) || data.chatBinaryIds.has(binary.id))) {
       throw new Error('This backup contains chat files. Choose storage that supports binary files before replacing your data.');
     }
-    let size = 0;
-    for await (const bytes of iterateZipStreamChunks({ stream: await binary.openStream() })) {
-      size += bytes.byteLength;
-    }
-    if (size !== binary.size) {
-      throw new Error(`Backup binary size changed: ${binary.id}`);
-    }
+    await verifyArchiveBinary({ binary });
   }
 
   const documents = workflowDocuments === undefined ? undefined : await prepareWorkflowBackup({ area: 'workflowDocuments', entries: workflowDocuments });
@@ -209,11 +232,7 @@ export async function prepareStorageBackupRestore({ data, storageType }: {
     async verifyTarget() {
       if (opfsRoot !== undefined) {
         // The caller checks again under SYNC_LOCK_KEY before replacing these stores.
-        const locks = await navigator.locks?.query?.();
-        if (locks?.held?.some(({ name }) => name?.startsWith(LOCK_WORKFLOW_RUN_OWNER_PREFIX)
-          || name?.startsWith(LOCK_IMAGE_GENERATION_OPERATION_PREFIX) || name?.startsWith(LOCK_IMAGE_GENERATION_SAVE_PREFIX))) {
-          throw new Error('Finish or cancel active Workflows and image generation before replacing your data.');
-        }
+        await requireInactiveBackupWriters();
         await preparedVolumes?.verifyTarget({ opfsRoot });
       }
       if (opfsRoot !== undefined && !selectedOpfs) {
@@ -278,6 +297,115 @@ export async function prepareStorageBackupRestore({ data, storageType }: {
       await registries.restore({ provider });
       retireLegacyFeatureFlagsAfterReplace({ type: storageType });
       return { volumeFilesRemoved: opfsRoot === undefined ? undefined : true };
+    },
+  };
+}
+
+export async function prepareStorageBackupAppend({ data, storageType, provider }: {
+  data: BackupRestoreData, storageType: Settings['storageType'], provider: IStorageProvider,
+}) {
+  const selectedOpfs = usesOpfsProvider({ storageType });
+  const { workflowDocuments, workflowRuns, imageGeneration, volumes, ...unhandled } = data.contents.directories;
+  unhandled satisfies Record<PropertyKey, never>;
+  const needsOpfs = selectedOpfs || Object.values(data.contents.directories).some(entries => entries.length > 0);
+  const opfsRoot = needsOpfs ? await openBackupOpfs({ storageType }) : undefined;
+  if (needsOpfs && (opfsRoot === undefined || !await checkOPFSSupport())) {
+    throw new Error('Appending this backup requires writable OPFS storage.');
+  }
+  const image = imageGeneration === undefined ? undefined : await validateImageGenerationBackup({ files: imageGeneration });
+  const imageBinaryIds = imageBinariesInArchive({ image, binaries: data.binaries });
+  for (const binary of data.binaries.values()) {
+    if (!provider.canPersistBinary && (!imageBinaryIds.has(binary.id) || data.chatBinaryIds.has(binary.id))) {
+      throw new Error('This backup contains binary objects. Choose storage that supports binary files before appending.');
+    }
+    await verifyArchiveBinary({ binary });
+  }
+  const documents = workflowDocuments === undefined ? undefined : await prepareWorkflowBackup({ area: 'workflowDocuments', entries: workflowDocuments });
+  const runs = workflowRuns === undefined ? undefined : await prepareWorkflowBackup({ area: 'workflowRuns', entries: workflowRuns });
+  const folders = volumes === undefined ? undefined : await prepareVolumeBackup({ entries: volumes });
+  const registries = await prepareBackupRegistries({ files: data.contents.files });
+
+  type AppendSnapshot = Awaited<ReturnType<BuildBackupAppendSnapshot>>;
+  async function planTarget({ remapChat }: { remapChat: AppendSnapshot['remapChat'] }) {
+    const applyRegistries = await registries.planAppend({ provider });
+    if (opfsRoot === undefined) {
+      return { applyRegistries };
+    }
+    if (imageGeneration !== undefined || workflowDocuments !== undefined || workflowRuns !== undefined) {
+      await requireInactiveBackupWriters();
+    }
+    for (const id of image?.deletedBinaryIds ?? []) {
+      if (await captureOptionalOpfsBackupBinary({ opfsRoot, id }) !== undefined) {
+        throw new Error(`A backed-up image deletion conflicts with a saved binary: ${idToRaw({ id })}`);
+      }
+    }
+    const imagePath = opfsFormat.storage.experimental.imageGeneration.path;
+    const imageRoot = imageBinaryIds.size === 0 ? undefined : await openExistingBackupDirectory({ root: opfsRoot, path: imagePath });
+    const imageIo = imageRoot === undefined ? undefined : imageGenerationIo({ directory: imageRoot, path: imagePath });
+    for (const id of imageBinaryIds) {
+      if (imageIo !== undefined && await (await opfsFormat.storage.experimental.load()).imageGeneration.deletedBinaries.forId({ id }).isMarked({ io: imageIo })) {
+        throw new Error(`A saved image deletion conflicts with a backup binary: ${id}`);
+      }
+      const binary = data.binaries.get(id)!;
+      await preflightOpfsBackupBinaryRestore({ opfsRoot, object: objectForRestore({ binary }), openStream: binary.openStream });
+    }
+    await folders?.verifyAppend({ opfsRoot });
+    return {
+      applyRegistries,
+      applyDocuments: await documents?.planAppend({ opfsRoot }),
+      applyRuns: await runs?.planAppend({ opfsRoot }),
+      applyImages: imageGeneration === undefined ? undefined : await planImageGenerationAppend({ opfsRoot, files: imageGeneration, remapChat }),
+    };
+  }
+
+  return {
+    imageBinaryIds: selectedOpfs ? imageBinaryIds : new Set<string>(),
+    async verifyTarget() {
+      await planTarget({ remapChat: ({ id }) => id });
+    },
+    async apply({ append }: { append: AppendSnapshot }) {
+      const { snapshot, remapBinary, remapChat } = append;
+      const plan = await planTarget({ remapChat });
+      switch (storageType) {
+      case 'opfs': case 'local': break;
+      case 'memory': {
+        const contentStream = snapshot.contentStream;
+        snapshot.contentStream = (async function* (): StorageSnapshot['contentStream'] {
+          yield* contentStream;
+          for (const binary of data.binaries.values()) {
+            if (!imageBinaryIds.has(binary.id) || data.chatBinaryIds.has(binary.id)) {
+              const { id, name, mimeType, size, createdAt } = binary;
+              const blob = await new Response(await binary.openStream()).blob();
+              yield { type: 'binary_object', id: remapBinary({ id }), name, mimeType, size, createdAt, blob };
+            }
+          }
+        })();
+        break;
+      }
+      default: {
+        const exhaustive: never = storageType;
+        throw new Error(String(exhaustive));
+      }
+      }
+      if (opfsRoot !== undefined) {
+        // Every archived binary is a saved object. References only determine
+        // which IDs must be shared with the imported image workspace.
+        for (const binary of data.binaries.values()) {
+          if (selectedOpfs || imageBinaryIds.has(binary.id)) {
+            const object = objectForRestore({ binary });
+            if (!imageBinaryIds.has(binary.id)) {
+              object.id = toBinaryObjectId({ raw: remapBinary({ id: binary.id }) });
+            }
+            await restoreOpfsBackupBinary({ opfsRoot, object, openStream: binary.openStream });
+          }
+        }
+        await folders?.append({ opfsRoot });
+        await plan.applyDocuments?.();
+        await plan.applyRuns?.();
+        await plan.applyImages?.();
+      }
+      await plan.applyRegistries();
+      await provider.restore({ snapshot });
     },
   };
 }

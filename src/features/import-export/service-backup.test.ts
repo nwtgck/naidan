@@ -1,11 +1,12 @@
 import { Blob as NodeBlob, File as NodeFile } from 'node:buffer';
 import JSZip from 'jszip';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { toBinaryObjectId, toImageGenerationId } from '@/01-models/ids';
+import { idToRaw, toBinaryObjectId, toChatId, toImageGenerationId } from '@/01-models/ids';
 import { defaultWeshToolSettings } from '@/01-models/experimental-settings';
 import { DEFAULT_SETTINGS, DEFAULT_SETTINGS_ENDPOINT } from '@/01-models/types';
 import { StorageService } from '@/storage/service';
 import { loadImageGenerationRecord, saveImageGenerationRecord } from '@/storage/service/image-generation-history';
+import { loadImageGenerationSession, openImageGenerationStore, saveImageGenerationSession } from '@/storage/service/image-generation';
 import { generationAssetFixture, generationRunFixture, generationSessionFixture } from '@/storage/service/image-generation/index.test-support';
 import { OPFSStorageProvider } from '@/storage/service/opfs-storage';
 import { createWorkflowTestFileSystem } from '@/storage/service/workflow-files.test-support';
@@ -17,6 +18,10 @@ import type { ImportConfig } from './types';
 const replace: ImportConfig = {
   data: { mode: 'replace' },
   settings: { endpoint: 'replace', model: 'replace', titleModel: 'replace', systemPrompt: 'replace', lmParameters: 'replace', providerProfiles: 'replace' },
+};
+const append: ImportConfig = {
+  data: { mode: 'append' },
+  settings: { endpoint: 'none', model: 'none', titleModel: 'none', systemPrompt: 'none', lmParameters: 'none', providerProfiles: 'append' },
 };
 const workflowPath = ['naidan-storage', 'experimental', 'workflows', 'documents'];
 const workflow = '{ "id": "example", "kind": "workflow", "createdAt": 1, "updatedAt": 2, "definition": { "name": "Example", "steps": [] } }';
@@ -54,12 +59,13 @@ beforeEach(async () => {
 });
 
 describe('Naidan ZIP backup', () => {
-  it('round-trips LocalStorage settings and independent OPFS data in a single ZIP', async () => {
+  it.each([replace, append])('round-trips LocalStorage settings and independent OPFS data with $data.mode', async config => {
     using original = createWorkflowTestFileSystem();
     using restored = createWorkflowTestFileSystem();
     using browser = installStorage({ root: original.root });
     const sourceStorage = new StorageService();
     await sourceStorage.init({ type: 'opfs' });
+    const sourceCatalog = await openImageGenerationStore({ storageType: 'opfs', creation: 'allow' });
     await sourceStorage.updateSettings({
       updater: () => ({
         ...DEFAULT_SETTINGS,
@@ -86,6 +92,15 @@ describe('Naidan ZIP backup', () => {
     await saveImageGenerationRecord({ storageType: 'opfs', record: history, writeImages: async () => {} });
 
     const sourceProvider = await OPFSStorageProvider.create();
+    const chatId = toChatId({ raw: 'source-chat' });
+    await sourceProvider.saveChatMeta({ meta: { id: chatId, title: 'Image assistant', createdAt: 1, updatedAt: 1, debugEnabled: false } });
+    await sourceProvider.saveChatContent({ id: chatId, content: { root: { items: [] } } });
+    await sourceProvider.saveHierarchy({ hierarchy: { items: [{ type: 'chat', id: chatId }] } });
+    await saveImageGenerationSession({
+      store: { storageType: 'opfs', storeId: sourceCatalog!.id },
+      session: { ...session, assistantChatId: chatId },
+      expectedRevision: undefined,
+    });
     const graph = { version: 1, id: 'graph-registry', revision: 1, registrations: [] } as const;
     const rpc = { version: 1, id: 'rpc-registry', registrations: [] } as const;
     await sourceProvider.writeModelGraphRegistryForTransfer({ registry: { ...graph, registrations: [] } });
@@ -106,16 +121,41 @@ describe('Naidan ZIP backup', () => {
     restored.setText({ path: 'models/keep.txt', text: 'keep' });
     const destinationStorage = new StorageService();
     await destinationStorage.init({ type: 'opfs' });
+    // Startup may have saved a settings record that still contains only defaults.
+    await destinationStorage.updateSettings({ updater: () => ({ ...DEFAULT_SETTINGS, endpoint: DEFAULT_SETTINGS_ENDPOINT, storageType: 'opfs' }) });
+    const existingSession = generationSessionFixture({ id: 'existing-session-01' });
+    let savedSession: typeof existingSession | undefined;
+    if (config.data.mode === 'append') {
+      const existingCatalog = await openImageGenerationStore({ storageType: 'opfs', creation: 'allow' });
+      const store = { storageType: 'opfs' as const, storeId: existingCatalog!.id };
+      await saveImageGenerationSession({
+        store,
+        session: existingSession,
+        expectedRevision: undefined,
+      });
+      savedSession = await loadImageGenerationSession({ store, sessionId: existingSession.id });
+    }
     const destination = new ImportExportService({ storage: destinationStorage, backup: destinationStorage });
     const zipFile = new Blob([bytes]);
     await expect(destination.analyze({ zipFile })).resolves.toMatchObject({
       backupSections: expect.arrayContaining(['workflowDocuments', 'imageGeneration', 'volumes', 'modelGraph', 'rpcConnections']),
     });
-    await destination.executeImport({ zipFile, config: replace });
+    await destination.verify({ zipFile, config });
+    await destination.executeImport({ zipFile, config });
 
     expect(await destinationStorage.loadSettings()).toMatchObject({ storageType: 'opfs', systemPrompt: 'From backup', experimental: { volume: { status: 'disabled' } } });
     expect(restored.text({ path: [...workflowPath, 'example.json'].join('/') })).toBe(workflow);
     expect(await loadImageGenerationRecord({ storageType: 'opfs', id: history.id })).toEqual(history);
+    const restoredCatalog = await openImageGenerationStore({ storageType: 'opfs', creation: 'forbid' });
+    const imageStore = { storageType: 'opfs' as const, storeId: restoredCatalog!.id };
+    const importedSession = await loadImageGenerationSession({ store: imageStore, sessionId: session.id });
+    const [importedChat] = await destinationStorage.listChats();
+    expect(importedSession?.assistantChatId).toBe(importedChat?.id);
+    if (config.data.mode === 'append') {
+      expect(importedChat?.id).not.toBe(chatId);
+      expect(savedSession).toBeDefined();
+      expect(await loadImageGenerationSession({ store: imageStore, sessionId: existingSession.id })).toEqual(savedSession);
+    }
     expect(await (await destinationStorage.getFile({ binaryObjectId }))?.text()).toBe('image bytes');
     const volume = await destinationStorage.getVolumeDirectoryHandle({ volumeId: folder.id });
     const inside = await volume?.getDirectoryHandle('inside');
@@ -124,6 +164,64 @@ describe('Naidan ZIP backup', () => {
     expect(await destinationProvider.readModelGraphRegistryForTransfer()).toEqual(graph);
     expect(await destinationProvider.readNaidanRpcRegistryForTransfer()).toEqual(rpc);
     expect(restored.text({ path: 'models/keep.txt' })).toBe('keep');
+  });
+
+  it('appends an unreferenced binary and leaves existing workflow files and edited Settings in place', async () => {
+    using destination = createWorkflowTestFileSystem();
+    using _browser = installStorage({ root: destination.root });
+    const storage = new StorageService();
+    await storage.init({ type: 'opfs' });
+    await storage.updateSettings({ updater: () => ({ ...DEFAULT_SETTINGS, endpoint: DEFAULT_SETTINGS_ENDPOINT, storageType: 'opfs', systemPrompt: 'Keep my edit' }) });
+    await openDirectoryPath({ root: destination.root, path: workflowPath, create: true });
+    destination.setText({ path: [...workflowPath, 'example.json'].join('/'), text: workflow });
+
+    const zip = new JSZip();
+    const id = 'standalone-ab';
+    zip.file('export-manifest.json', '{}');
+    zip.file('settings.json', JSON.stringify({ endpoint: { type: 'openai', url: 'https://example.invalid' }, storageType: 'local', systemPrompt: 'From the backup' }));
+    zip.file('experimental/workflows/documents/imported.json', workflow.replace('"example"', '"imported"'));
+    zip.file(`binary-objects/ab/${id}.bin`, 'bytes');
+    zip.file('binary-objects/ab/index.json', JSON.stringify({
+      objects: { [id]: { id, name: 'standalone.txt', mimeType: 'text/plain', size: 5, createdAt: 12 } },
+    }));
+
+    const service = new ImportExportService({ storage, backup: storage });
+    const zipFile = new Blob([await zip.generateAsync({ type: 'arraybuffer' })]);
+    await service.verify({ zipFile, config: append });
+    await service.executeImport({ zipFile, config: append });
+
+    expect(await storage.loadSettings()).toMatchObject({ storageType: 'opfs', systemPrompt: 'Keep my edit' });
+    expect(destination.text({ path: [...workflowPath, 'example.json'].join('/') })).toBe(workflow);
+    expect(destination.text({ path: [...workflowPath, 'imported.json'].join('/') })).toContain('"imported"');
+    const binaries = [];
+    for await (const object of storage.listBinaryObjects()) {
+      binaries.push(object);
+    }
+    expect(binaries).toHaveLength(1);
+    expect(binaries[0]).toMatchObject({ name: 'standalone.txt', size: 5, createdAt: 12 });
+    expect(idToRaw({ id: binaries[0]!.id })).not.toBe(id);
+    expect(await (await storage.getFile({ binaryObjectId: binaries[0]!.id }))?.text()).toBe('bytes');
+  });
+
+  it('reports an Append collision before changing the destination', async () => {
+    using destination = createWorkflowTestFileSystem();
+    using _browser = installStorage({ root: destination.root });
+    const storage = new StorageService();
+    await storage.init({ type: 'opfs' });
+    await openDirectoryPath({ root: destination.root, path: workflowPath, create: true });
+    const path = [...workflowPath, 'example.json'].join('/');
+    destination.setText({ path, text: workflow });
+
+    const zip = new JSZip();
+    zip.file('export-manifest.json', '{}');
+    zip.file('settings.json', JSON.stringify({ endpoint: { type: 'openai', url: 'https://example.invalid' }, storageType: 'local', systemPrompt: 'From backup' }));
+    zip.file('experimental/workflows/documents/example.json', workflow.replace('"Example"', '"Conflict"'));
+    const service = new ImportExportService({ storage, backup: storage });
+    const zipFile = new Blob([await zip.generateAsync({ type: 'arraybuffer' })]);
+    await expect(service.verify({ zipFile, config: append })).rejects.toThrow('A different saved file');
+    await expect(service.executeImport({ zipFile, config: append })).rejects.toThrow('A different saved file');
+    expect(await storage.loadSettings()).toBeNull();
+    expect(destination.text({ path })).toBe(workflow);
   });
 
   it('uses the same fixed replacement scope for a ZIP made before OPFS sections were added', async () => {

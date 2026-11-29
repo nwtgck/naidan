@@ -1,1 +1,0 @@
-export const ImportExportModal__append_keeps_workflows_and_other_areas = (): string => "Beim Hinzufügen bleiben deine aktuellen Workflows, Bildgenerierungsdaten, Ordner, Modellgraph-Definitionen und RPC-Verbindungen erhalten. Wähle „Ersetzen“, um diese Daten aus der ZIP-Datei wiederherzustellen.";

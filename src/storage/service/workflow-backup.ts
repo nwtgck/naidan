@@ -1,7 +1,7 @@
 import { opfsFormat } from '@/00-format/01-layout/layout';
 import { openDirectoryPath } from '@/utils/file-system-directory-path';
 import { workflowFileNotFound } from './workflow-files';
-import { writeBackupFileStream } from './backup-opfs-files';
+import { needsBackupFileAppend, writeBackupFileStream } from './backup-opfs-files';
 import type { BackupEntry, BackupSourceEntry } from './backup-types';
 
 export type WorkflowBackupArea = 'workflowDocuments' | 'workflowRuns';
@@ -53,7 +53,10 @@ export async function* captureWorkflowBackup({ area, opfsRoot }: {
 
 export async function prepareWorkflowBackup({ area, entries }: {
   area: WorkflowBackupArea, entries: readonly BackupEntry[],
-}): Promise<{ restore({ opfsRoot }: { opfsRoot: FileSystemDirectoryHandle }): Promise<void> }> {
+}): Promise<{
+  restore({ opfsRoot }: { opfsRoot: FileSystemDirectoryHandle }): Promise<void>,
+  planAppend({ opfsRoot }: { opfsRoot: FileSystemDirectoryHandle }): Promise<() => Promise<void>>,
+}> {
   const format = await workflowBackupFormat({ area });
   const validated: { name: string, file: Extract<BackupEntry, { kind: 'file' }> }[] = [];
   for (const entry of entries) {
@@ -72,13 +75,24 @@ export async function prepareWorkflowBackup({ area, entries }: {
     });
     validated.push({ name: file.file.name, file: entry });
   }
+  async function write({ opfsRoot, records }: { opfsRoot: FileSystemDirectoryHandle, records: typeof validated }) {
+    let parent: FileSystemDirectoryHandle | undefined;
+    for (const { name, file } of records) {
+      parent ??= await openDirectoryPath({ root: opfsRoot, path: format.path, create: true });
+      await writeBackupFileStream({ parent, name, openStream: file.openStream, size: file.size });
+    }
+  }
+
   return {
-    async restore({ opfsRoot }) {
-      let parent: FileSystemDirectoryHandle | undefined;
+    restore: ({ opfsRoot }) => write({ opfsRoot, records: validated }),
+    async planAppend({ opfsRoot }) {
+      const additions: typeof validated = [];
       for (const { name, file } of validated) {
-        parent ??= await openDirectoryPath({ root: opfsRoot, path: format.path, create: true });
-        await writeBackupFileStream({ parent, name, openStream: file.openStream, size: file.size });
+        if (await needsBackupFileAppend({ root: opfsRoot, path: [...format.path, name], file })) {
+          additions.push({ name, file });
+        }
       }
+      return () => write({ opfsRoot, records: additions });
     },
   };
 }

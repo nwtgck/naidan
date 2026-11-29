@@ -43,6 +43,7 @@ import {
 } from '@/00-format/mapper/mappers';
 import { useGlobalEvents } from '@/composables/useGlobalEvents';
 import type { ChatSummary, Settings, ChatGroup, Hierarchy, HierarchyNode, Chat } from '@/01-models/types';
+import { DEFAULT_SETTINGS, DEFAULT_SETTINGS_ENDPOINT } from '@/01-models/types';
 import { idToRaw, toChatGroupId, toChatId } from '@/01-models/ids';
 import type { AttachmentId, BinaryObjectId, ChatGroupId, ChatId, MessageId, ProviderProfileId } from '@/01-models/ids';
 import { GeneratedImageBlockSchema, IMAGE_BLOCK_LANG } from '@/utils/image-generation';
@@ -52,7 +53,7 @@ import { createTextExportStream } from '@/utils/text-export-stream';
 import { createMemoryZipCentralDirectoryStore, createReadableZipOutput } from '@/utils/zip-stream/memory';
 import { openIndexedZipArchive, type IndexedZipArchive, type IndexedZipFile } from './zip-archive';
 import { cloneEndpoint } from '@/01-models/endpoint';
-import type { BackupBinary, BackupRestoreData, BackupSource, StorageBackupAccess } from '@/storage/service/backup-types';
+import type { BackupBinary, BackupRestoreData, BackupSource, BuildBackupAppendSnapshot, StorageBackupAccess } from '@/storage/service/backup-types';
 import { backupDirectoryPath, backupFilePath, listBackupSections, readBackupArchiveFile, readBackupBinaryEntries, readBackupContents, readBackupEntries } from './backup-archive';
 
 // Helper to format date YYYY-MM-DD
@@ -1023,9 +1024,18 @@ export class ImportExportService {
       const rootPath = this.findRootPath({ zip });
 
       const backup = this.backup;
-      if (config.data.mode === 'replace' && backup !== undefined) {
-        const { data } = await this.prepareBackupRestore({ zip, rootPath });
-        await backup.verifyBackupRestore({ data });
+      if (backup !== undefined) {
+        const { data } = await this.readBackupArchive({ zip, rootPath });
+        switch (config.data.mode) {
+        case 'replace': await backup.verifyBackupRestore({ data });
+          break;
+        case 'append': await backup.verifyBackupAppend({ data });
+          break;
+        default: {
+          const exhaustive: never = config.data.mode;
+          throw new Error(String(exhaustive));
+        }
+        }
         return;
       }
 
@@ -1037,7 +1047,7 @@ export class ImportExportService {
         snapshot = await this.createRestoreSnapshot({ zip, rootPath });
         break;
       case 'append':
-        snapshot = await this.createAppendSnapshot({ zip, rootPath, config });
+        ({ snapshot } = await this.createAppendSnapshot({ zip, rootPath, config }));
         break;
       default: {
         const _ex: never = mode;
@@ -1059,9 +1069,32 @@ export class ImportExportService {
     try {
       const rootPath = this.findRootPath({ zip });
       const backup = this.backup;
-      if (config.data.mode === 'replace' && backup !== undefined) {
-        const { snapshot, data } = await this.prepareBackupRestore({ zip, rootPath });
-        await backup.replaceBackup({ snapshot, data });
+      if (backup !== undefined) {
+        const { snapshot, data, settingsDto } = await this.readBackupArchive({ zip, rootPath });
+        switch (config.data.mode) {
+        case 'replace': await backup.replaceBackup({ snapshot, data });
+          break;
+        case 'append':
+          await backup.appendBackup({
+            data,
+            buildSnapshot: async ({ settings, hierarchy, storageType, imageBinaryIds }) => this.createAppendSnapshot({
+              zip,
+              rootPath,
+              config,
+              destination: {
+                settings: await this.backupAppendSettings({ current: settings, incoming: settingsDto, config, storageType }),
+                hierarchy,
+                imageBinaryIds,
+                chatBinaryIds: data.chatBinaryIds,
+              },
+            }),
+          });
+          break;
+        default: {
+          const exhaustive: never = config.data.mode;
+          throw new Error(String(exhaustive));
+        }
+        }
         return;
       }
       const settingsFile = zip.file({ name: rootPath + 'settings.json' });
@@ -1073,7 +1106,7 @@ export class ImportExportService {
       const inspection = await (async () => {
         switch (mode) {
         case 'replace': return this.createRestoreSnapshot({ zip, rootPath });
-        case 'append': return this.createAppendSnapshot({ zip, rootPath, config });
+        case 'append': return (await this.createAppendSnapshot({ zip, rootPath, config })).snapshot;
         default: {
           const _ex: never = mode;
           throw new Error(`Unhandled import mode: ${_ex}`);
@@ -1110,7 +1143,7 @@ export class ImportExportService {
             // Preserve the existing policy for unrelated legacy corruption.
           }
         }
-        const appendSnapshot = await this.createAppendSnapshot({ zip, rootPath, config });
+        const { snapshot: appendSnapshot } = await this.createAppendSnapshot({ zip, rootPath, config });
         await this.storage.restore({ snapshot: appendSnapshot });
         break;
       }
@@ -1124,8 +1157,8 @@ export class ImportExportService {
     }
   }
 
-  private async prepareBackupRestore({ zip, rootPath }: { zip: IndexedZipArchive, rootPath: string }): Promise<{
-    snapshot: StorageSnapshot, data: BackupRestoreData,
+  private async readBackupArchive({ zip, rootPath }: { zip: IndexedZipArchive, rootPath: string }): Promise<{
+    snapshot: StorageSnapshot, data: BackupRestoreData, settingsDto: SettingsDto | undefined,
   }> {
     // Naidan archives are flat or wrapped in one directory. A deeper manifest
     // could be part of a saved Volume instead of a backup of the application.
@@ -1264,6 +1297,7 @@ export class ImportExportService {
     return {
       snapshot: { structure: assembleRestoreStructure({ metasDto, groupsDto, hierarchyDto, settingsDto }), contentStream: readChats() },
       data: { contents, binaries, chatBinaryIds },
+      settingsDto,
     };
   }
 
@@ -1300,58 +1334,88 @@ export class ImportExportService {
     zipSettings: SettingsDto, strategies: ImportConfig['settings'], mode: ImportConfig['data']['mode'],
   }) {
     await this.storage.updateSettings({
-      updater: ({ current: currentSettings }) => {
-        const newSettingsDomain = settingsToDomain({ dto: zipSettings });
-        const finalSettings: Settings = currentSettings ? { ...currentSettings } : { ...newSettingsDomain };
-        if (mode === 'append' && currentSettings === null && finalSettings.experimental !== undefined) {
-          const { volume: _volume, weshTool: _weshTool, ...experimental } = finalSettings.experimental;
-          finalSettings.experimental = experimental;
-        }
-
-        const applyField = <K extends keyof Settings>({ strategy, newValue, targetKey }: { strategy: ImportFieldStrategy, newValue: Settings[K], targetKey: K }) => {
-          if (strategy === 'replace' && newValue !== undefined) {
-            finalSettings[targetKey] = newValue;
-          }
-        };
-
-        applyField({
-          strategy: strategies.endpoint,
-          newValue: cloneEndpoint({ endpoint: newSettingsDomain.endpoint }),
-          targetKey: 'endpoint',
-        });
-        applyField({ strategy: strategies.model, newValue: newSettingsDomain.defaultModelId, targetKey: 'defaultModelId' });
-        applyField({ strategy: strategies.titleModel, newValue: newSettingsDomain.titleGeneration, targetKey: 'titleGeneration' });
-        applyField({ strategy: strategies.systemPrompt, newValue: newSettingsDomain.systemPrompt, targetKey: 'systemPrompt' });
-        applyField({ strategy: strategies.lmParameters, newValue: newSettingsDomain.lmParameters, targetKey: 'lmParameters' });
-
-        // Always merge UI flags if present in the import
-        if (newSettingsDomain.heavyContentAlertDismissed !== undefined) {
-          finalSettings.heavyContentAlertDismissed = newSettingsDomain.heavyContentAlertDismissed;
-        }
-
-        switch (strategies.providerProfiles) {
-        case 'replace':
-          finalSettings.providerProfiles = newSettingsDomain.providerProfiles;
-          break;
-        case 'append': {
-          const appended = newSettingsDomain.providerProfiles.map(profile => ({
-            ...profile,
-            id: generateId<ProviderProfileId>(),
-            endpoint: cloneEndpoint({ endpoint: profile.endpoint }),
-          }));
-          finalSettings.providerProfiles = [...finalSettings.providerProfiles, ...appended];
-          break;
-        }
-        case 'none':
-          break;
-        default: {
-          const _ex: never = strategies.providerProfiles;
-          throw new Error(`Unhandled providerProfiles strategy: ${_ex}`);
-        }
-        }
-        return finalSettings;
-      },
+      updater: ({ current }) => this.applySettingsStrategies({ zipSettings, strategies, mode, currentSettings: current }),
     });
+  }
+
+  private applySettingsStrategies({ zipSettings, strategies, mode, currentSettings }: {
+    zipSettings: SettingsDto, strategies: ImportConfig['settings'], mode: ImportConfig['data']['mode'],
+    currentSettings: Settings | null,
+  }): Settings {
+    const newSettingsDomain = settingsToDomain({ dto: zipSettings });
+    const finalSettings: Settings = currentSettings ? { ...currentSettings } : { ...newSettingsDomain };
+    if (mode === 'append' && currentSettings === null && finalSettings.experimental !== undefined) {
+      const { volume: _volume, weshTool: _weshTool, ...experimental } = finalSettings.experimental;
+      finalSettings.experimental = experimental;
+    }
+
+    const applyField = <K extends keyof Settings>({ strategy, newValue, targetKey }: { strategy: ImportFieldStrategy, newValue: Settings[K], targetKey: K }) => {
+      if (strategy === 'replace' && newValue !== undefined) {
+        finalSettings[targetKey] = newValue;
+      }
+    };
+
+    applyField({
+      strategy: strategies.endpoint,
+      newValue: cloneEndpoint({ endpoint: newSettingsDomain.endpoint }),
+      targetKey: 'endpoint',
+    });
+    applyField({ strategy: strategies.model, newValue: newSettingsDomain.defaultModelId, targetKey: 'defaultModelId' });
+    applyField({ strategy: strategies.titleModel, newValue: newSettingsDomain.titleGeneration, targetKey: 'titleGeneration' });
+    applyField({ strategy: strategies.systemPrompt, newValue: newSettingsDomain.systemPrompt, targetKey: 'systemPrompt' });
+    applyField({ strategy: strategies.lmParameters, newValue: newSettingsDomain.lmParameters, targetKey: 'lmParameters' });
+
+    // Always merge UI flags if present in the import
+    if (newSettingsDomain.heavyContentAlertDismissed !== undefined) {
+      finalSettings.heavyContentAlertDismissed = newSettingsDomain.heavyContentAlertDismissed;
+    }
+
+    switch (strategies.providerProfiles) {
+    case 'replace':
+      finalSettings.providerProfiles = newSettingsDomain.providerProfiles;
+      break;
+    case 'append': {
+      const appended = newSettingsDomain.providerProfiles.map(profile => ({
+        ...profile,
+        id: generateId<ProviderProfileId>(),
+        endpoint: cloneEndpoint({ endpoint: profile.endpoint }),
+      }));
+      finalSettings.providerProfiles = [...finalSettings.providerProfiles, ...appended];
+      break;
+    }
+    case 'none':
+      break;
+    default: {
+      const _ex: never = strategies.providerProfiles;
+      throw new Error(`Unhandled providerProfiles strategy: ${_ex}`);
+    }
+    }
+    return finalSettings;
+  }
+
+  private async backupAppendSettings({ current, incoming, config, storageType }: {
+    current: Settings | null, incoming: SettingsDto | undefined, config: ImportConfig, storageType: Settings['storageType'],
+  }): Promise<Settings> {
+    const defaults: Settings = { ...DEFAULT_SETTINGS, endpoint: DEFAULT_SETTINGS_ENDPOINT, storageType };
+    if (incoming === undefined) {
+      return current ?? defaults;
+    }
+
+    // First-run initialization can save the defaults before any user edit.
+    // Treat that as an unused settings record so Append can restore it as fully
+    // as Replace, while keeping the actual provider of this browser.
+    const { settingsText } = await import('@/00-format/core-records');
+    if (current === null || (current.experimental?.unreadable === undefined
+      && settingsText({ settings: current }) === settingsText({ settings: defaults }))) {
+      return { ...settingsToDomain({ dto: incoming }), storageType };
+    }
+    const updated = this.applySettingsStrategies({
+      zipSettings: incoming,
+      strategies: config.settings,
+      mode: 'append',
+      currentSettings: current,
+    });
+    return { ...updated, storageType, heavyContentAlertDismissed: current.heavyContentAlertDismissed };
   }
 
   private async createRestoreSnapshot({ zip, rootPath }: { zip: IndexedZipArchive, rootPath: string }): Promise<StorageSnapshot> {
@@ -1453,7 +1517,10 @@ export class ImportExportService {
     };
   }
 
-  private async createAppendSnapshot({ zip, rootPath, config }: { zip: IndexedZipArchive, rootPath: string, config: ImportConfig }): Promise<StorageSnapshot> {
+  private async createAppendSnapshot({ zip, rootPath, config, destination }: {
+    zip: IndexedZipArchive, rootPath: string, config: ImportConfig,
+    destination?: { settings: Settings, hierarchy: Hierarchy, imageBinaryIds: ReadonlySet<string>, chatBinaryIds: ReadonlySet<string> },
+  }): ReturnType<BuildBackupAppendSnapshot> {
     const groupIdMap = new Map<string, string>();
     const chatIdMap = new Map<string, string>();
 
@@ -1541,7 +1608,7 @@ export class ImportExportService {
     }
 
     // 3. Hierarchy
-    const currentHierarchy = await this.storage.loadHierarchy() || { items: [] };
+    const currentHierarchy = destination?.hierarchy ?? await this.storage.loadHierarchy() ?? { items: [] };
     const hierarchyFile = zip.file({ name: rootPath + 'hierarchy.json' });
     let importedHierarchyItems: HierarchyNode[] = [];
     if (hierarchyFile) {
@@ -1585,11 +1652,34 @@ export class ImportExportService {
     });
     const chatGroups = importedGroupsDto.map(dto => buildChatGroup({ configuration: chatGroupConfigurationToDomain({ dto }), hierarchy: mergedHierarchy, chatMetas }));
 
+    // Chat references and archived binary records share one mapping. Image
+    // workspace records retain their binary IDs across a backup append.
+    const binaryRemapMap = new Map<string, string>();
+    function remapBinary({ id }: { id: string }): string {
+      if (destination?.imageBinaryIds.has(id)) {
+        return id;
+      }
+      const existing = binaryRemapMap.get(id);
+      if (existing !== undefined) {
+        return existing;
+      }
+      const mapped = idToRaw({ id: generateId<BinaryObjectId>() });
+      binaryRemapMap.set(id, mapped);
+      return mapped;
+    }
+    function binaryIdForArchiveObject({ id }: { id: string }): string {
+      if (destination?.chatBinaryIds.has(id) || destination?.imageBinaryIds.has(id)) {
+        return remapBinary({ id });
+      }
+      // Unreferenced objects need a new ID only once, when they are added.
+      return binaryRemapMap.get(id) ?? idToRaw({ id: generateId<BinaryObjectId>() });
+    }
+
     const contentStream = async function* (): AsyncGenerator<ProviderMigrationChunkDto> {
       // 1. Unified metadata lookup for append remapping
       const binPrefix = rootPath + 'binary-objects/';
       const unifiedBinIndex = new Map<string, BinaryObjectDto>();
-      for (const filename of zip.fileNames) {
+      for (const filename of destination === undefined ? zip.fileNames : []) {
         if (filename.startsWith(binPrefix) && filename.endsWith('index.json')) {
           try {
             const shardIndex = BinaryShardIndexDtoSchema.parse(JSON.parse(await zip.file({ name: filename })!.readText()));
@@ -1599,9 +1689,6 @@ export class ImportExportService {
           } catch (e) { /* skip */ }
         }
       }
-
-      // Map to track which original binaryObjectId has been remapped to which new one
-      const binaryRemapMap = new Map<string, string>();
 
       for (const { dto: meta, originalId } of importedMetas) {
         const contentFile = zip.file({ name: `${rootPath}chat-contents/${originalId}.json` });
@@ -1630,14 +1717,6 @@ export class ImportExportService {
               if (node.parts === undefined) {
                 throw new Error('Expected normalized imported message.');
               }
-              const remapBinary = ({ id }: { id: string }): string => {
-                let mapped = binaryRemapMap.get(id);
-                if (mapped === undefined) {
-                  mapped = idToRaw({ id: generateId<BinaryObjectId>() });
-                  binaryRemapMap.set(id, mapped);
-                }
-                return mapped;
-              };
               for (const part of node.parts) {
                 switch (part.type) {
                 case 'attachment':
@@ -1708,19 +1787,20 @@ export class ImportExportService {
         }
       }
 
-      // Yield binary objects from shards using the remapped IDs
-      for (const filename of zip.fileNames) {
+      // A binary listed in the archive is an importable object in its own right.
+      // Reuse any ID assigned while rewriting references and assign fresh IDs
+      // to the remaining objects so they can be added without replacing files.
+      for (const filename of destination === undefined ? zip.fileNames : []) {
         if (filename.startsWith(binPrefix) && filename.endsWith('.bin') && !filename.includes('/.')) {
           const parts = filename.substring(binPrefix.length).split('/');
           if (parts.length === 2) {
-            const oldBinaryId = parts[1]!.replace('.bin', '');
-            const newBinaryId = binaryRemapMap.get(oldBinaryId);
+            const oldBinaryId = parts[1]!.slice(0, -4);
             const meta = unifiedBinIndex.get(oldBinaryId);
-            if (newBinaryId && meta) {
+            if (meta) {
               const blob = await zip.file({ name: filename })!.readBlob();
               yield {
                 type: 'binary_object' as const,
-                id: newBinaryId,
+                id: binaryIdForArchiveObject({ id: oldBinaryId }),
                 name: meta.name ?? 'file',
                 mimeType: meta.mimeType,
                 size: meta.size,
@@ -1733,21 +1813,25 @@ export class ImportExportService {
       }
     };
 
-    const settings = await this.storage.loadSettings();
+    const settings = destination?.settings ?? await this.storage.loadSettings();
     return {
-      structure: {
-        settings: settings || {
-          titleGeneration: { endpoint: 'same_scope', model: 'same_scope', lmParameters: { temperature: undefined, topP: undefined, maxCompletionTokens: undefined, presencePenalty: undefined, frequencyPenalty: undefined, stop: undefined, reasoning: { effort: undefined } } },
-          providerProfiles: [],
-          mounts: [],
-          storageType: 'local',
-          endpoint: { type: 'openai', url: '' },
-        } satisfies Settings,
-        hierarchy: mergedHierarchy,
-        chatMetas,
-        chatGroups,
+      snapshot: {
+        structure: {
+          settings: settings || {
+            titleGeneration: { endpoint: 'same_scope', model: 'same_scope', lmParameters: { temperature: undefined, topP: undefined, maxCompletionTokens: undefined, presencePenalty: undefined, frequencyPenalty: undefined, stop: undefined, reasoning: { effort: undefined } } },
+            providerProfiles: [],
+            mounts: [],
+            storageType: 'local',
+            endpoint: { type: 'openai', url: '' },
+          } satisfies Settings,
+          hierarchy: mergedHierarchy,
+          chatMetas,
+          chatGroups,
+        },
+        contentStream: contentStream(),
       },
-      contentStream: contentStream(),
+      remapBinary: binaryIdForArchiveObject,
+      remapChat: ({ id }) => chatIdMap.get(id),
     };
   }
 }

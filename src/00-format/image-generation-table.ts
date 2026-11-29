@@ -9,7 +9,7 @@ type ImageDto<T> = DtoSchema & { readonly _zod: DtoSchema['_zod'] & { readonly o
 type ImageId<T> = T extends { id: infer Id extends NaidanId } ? Id : T extends { assetId: infer Id extends NaidanId } ? Id : never;
 type RecordId<T> = ({ record }: { record: T }) => string;
 
-export function imageWorkspaceTable<D extends object, S, Record extends object, Summary, Changes = never>({ location, names, sessionDirectories, serializeBeforeOpening = false, schema, indexSchema, recordId, summaryId, summarize, toDto, toDomain, toDomainForEditing = toDomain, summaryToDomain, applyChanges, validate, unavailableRecord }: {
+export function imageWorkspaceTable<D extends object, S, Record extends object, Summary, Changes = never>({ location, names, sessionDirectories, serializeBeforeOpening = false, schema, indexSchema, recordId, summaryId, summarize, toDto, toDomain, toDomainForEditing = toDomain, summaryToDomain, applyChanges, validate, unavailableRecord, appendRecord, appendSummary }: {
   location: FileLocation,
   names: { recordSuffix: string, session: string, index: string, dirty: string },
   sessionDirectories?: boolean,
@@ -26,6 +26,8 @@ export function imageWorkspaceTable<D extends object, S, Record extends object, 
   applyChanges?({ dto, changes }: { dto: D, changes: Changes }): D,
   validate?: ({ record }: { record: D | S }) => void,
   unavailableRecord?: ({ raw }: { raw: unknown }) => { id: string, binaryIds: readonly string[] } | undefined,
+  appendRecord?: ({ dto, remapChat }: { dto: D, remapChat({ id }: { id: string }): string | undefined }) => D,
+  appendSummary?: ({ dto, remapChat }: { dto: S, remapChat({ id }: { id: string }): string | undefined }) => S,
 }) {
   const maxBytes = imageGenerationMetadataLimit;
   function shardLocation({ id }: { id: string }): FileLocation {
@@ -332,11 +334,23 @@ export function imageWorkspaceTable<D extends object, S, Record extends object, 
             readIndex({ text, shard });
             return {};
           },
+          appendText({ current, incoming, remapChat }) {
+            const merged = current === undefined ? new Map<string, S>() : readIndex({ text: current, shard });
+            for (const [id, summary] of readIndex({ text: incoming, shard })) {
+              const value = appendSummary?.({ dto: summary, remapChat }) ?? summary;
+              const existing = merged.get(id);
+              if (existing !== undefined && JSON.stringify(existing) !== JSON.stringify(value)) {
+                throw new Error(`A saved Image Generation index already uses the backup ID: ${id}`);
+              }
+              merged.set(id, value);
+            }
+            return JSON.stringify({ items: [...merged.values()] });
+          },
         };
       }
       if (childName === undefined && name === names.dirty) {
         // Presence invalidates the cache, including an interrupted empty write.
-        return { maxBytes, inspect: () => ({}) };
+        return { maxBytes, inspect: () => ({}), appendText: ({ current, incoming }) => current ?? incoming };
       }
       if (sessionDirectories ? childName !== names.session : childName !== undefined) {
         return undefined;
@@ -348,6 +362,18 @@ export function imageWorkspaceTable<D extends object, S, Record extends object, 
       const record = recordFile({ id });
       return {
         maxBytes,
+        appendText: appendRecord === undefined ? undefined : ({ current, incoming, remapChat }) => {
+          const dto = record.interpret({ text: incoming });
+          const text = record.prepare({ dto: appendRecord({ dto, remapChat }) }).text;
+          if (current !== undefined) {
+            const saved = record.prepare({ dto: record.interpret({ text: current }) }).text;
+            if (saved !== text) {
+              throw new Error(`A different saved Image Generation record uses the backup ID: ${id}`);
+            }
+            return current;
+          }
+          return text;
+        },
         inspect({ text }) {
           try {
             const dto = record.interpret({ text });

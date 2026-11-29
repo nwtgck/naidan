@@ -71,6 +71,28 @@ export function imageGenerationCatalog({ location }: { location: FileLocation })
         file.interpret({ text });
         return {};
       },
+      appendText({ current, incoming }) {
+        const imported = file.interpret({ text: incoming });
+        if (current === undefined) {
+          return incoming;
+        }
+        const saved = file.interpret({ text: current });
+        const tags = new Map(saved.tags.map(tag => [tag.id, tag]));
+        for (const tag of imported.tags) {
+          const existing = tags.get(tag.id);
+          if (existing !== undefined && JSON.stringify(existing) !== JSON.stringify(tag)) {
+            throw new Error(`A different Image Generation tag uses the backup ID: ${tag.id}`);
+          }
+          tags.set(tag.id, tag);
+        }
+        return JSON.stringify({
+          ...saved,
+          // Revision zero is the generated catalog with default preferences.
+          preferences: saved.revision === 0 ? imported.preferences : saved.preferences,
+          revision: Math.max(saved.revision, imported.revision) + 1,
+          tags: [...tags.values()],
+        });
+      },
     } satisfies ImageGenerationSavedFile,
     async read({ io }: { io: ImageGenerationIo }) {
       const catalog = await file.readDto({ io });
@@ -204,6 +226,29 @@ export function imageGenerationActivity({ location }: { location: FileLocation }
       inspect({ text }) {
         file.interpret({ text });
         return {};
+      },
+      appendText({ current, incoming }) {
+        if (current === undefined) {
+          return incoming;
+        }
+        const saved = file.interpret({ text: current });
+        const imported = file.interpret({ text: incoming });
+        const pending = new Map(saved.pending.map(entry => [JSON.stringify([entry.sessionId, entry.runId]), entry]));
+        for (const entry of imported.pending) {
+          const key = JSON.stringify([entry.sessionId, entry.runId]);
+          const existing = pending.get(key);
+          if (existing !== undefined && existing.order !== entry.order) {
+            throw new Error('An imported image run conflicts with the saved activity journal.');
+          }
+          pending.set(key, entry);
+        }
+        const merged = {
+          version: saved.version,
+          sequence: Math.max(saved.sequence, imported.sequence),
+          pending: [...pending.values()],
+        };
+        assertActivityJournal({ journal: merged });
+        return JSON.stringify(merged);
       },
     } satisfies ImageGenerationSavedFile,
     async read({ io }: { io: ImageGenerationIo }): Promise<ImageGenerationActivityJournal | undefined> {

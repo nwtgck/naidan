@@ -1010,6 +1010,8 @@ ${JSON.stringify({
         withBackupSource: vi.fn<StorageBackupAccess['withBackupSource']>(),
         verifyBackupRestore: vi.fn<StorageBackupAccess['verifyBackupRestore']>(),
         replaceBackup: vi.fn<StorageBackupAccess['replaceBackup']>(),
+        verifyBackupAppend: vi.fn<StorageBackupAccess['verifyBackupAppend']>(),
+        appendBackup: vi.fn<StorageBackupAccess['appendBackup']>(),
       };
       return { importer: new ImportExportService({ storage: mockStorage, backup }), backup };
     }
@@ -1221,6 +1223,40 @@ ${JSON.stringify({
   });
 
   describe('Import - Append Mode (ID Remapping)', () => {
+    it('adds binary objects that do not appear in any imported chat', async () => {
+      const zip = new JSZip();
+      const id = 'standalone-ab';
+      zip.file('export-manifest.json', '{}');
+      zip.file(`binary-objects/ab/${id}.bin`, 'bytes');
+      zip.file('binary-objects/ab/index.json', JSON.stringify({
+        objects: { [id]: { id, name: 'standalone.txt', mimeType: 'text/plain', size: 5, createdAt: 12 } },
+      }));
+      const zipFile = await zip.generateAsync({ type: 'blob' });
+
+      await service.executeImport({
+        zipFile,
+        config: {
+          data: { mode: 'append' },
+          settings: { endpoint: 'none', model: 'none', titleModel: 'none', systemPrompt: 'none', lmParameters: 'none', providerProfiles: 'none' },
+        },
+      });
+
+      const { contentStream } = mockStorage.restore.mock.calls[0]![0].snapshot;
+      const chunks = [];
+      for await (const chunk of contentStream) {
+        chunks.push(chunk);
+      }
+      expect(chunks).toEqual([{
+        type: 'binary_object',
+        id: NEW_UUID,
+        name: 'standalone.txt',
+        mimeType: 'text/plain',
+        size: 5,
+        createdAt: 12,
+        blob: expect.any(Blob),
+      }]);
+    });
+
     it('preserves timestamps but remaps IDs', async () => {
       const zip = new JSZip();
       zip.file('export-manifest.json', '{}');
