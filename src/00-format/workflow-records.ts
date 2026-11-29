@@ -4,7 +4,7 @@ import { ExperimentalWorkflowDtoSchema, ExperimentalWorkflowRunDtoSchema } from 
 import { workflowDocumentToDomain, workflowDocumentToDto, workflowRunToDomain, workflowRunToDto } from './mapper/workflow';
 import { workflowJsonFormat } from './workflow-json';
 import type { FileLocation, WriteFileText } from './file-record';
-import type { Entry } from './01-layout/layout-entries';
+import type { LayoutEntry } from './01-layout/layout-entries';
 
 const rawIdPattern = /^[A-Za-z0-9_-]{1,64}$/;
 const suffix = '.json';
@@ -53,7 +53,7 @@ function documentName({ rawId }: { rawId: string }): string {
   return recordName({ rawId, error: 'Invalid Workflow document ID.' });
 }
 
-export function createWorkflowDocumentFormat({ directory }: { directory: Entry<'documents'> }) {
+export function createWorkflowDocumentFormat({ directory }: { directory: LayoutEntry<'documents'> }) {
   function assertFileSize({ bytes }: { bytes: number }): void {
     if (bytes > workflowJsonFormat.maxBytes) {
       throw new Error('Workflow document is too large to load.');
@@ -107,7 +107,7 @@ function assertRunFileSize({ bytes }: { bytes: number }): void {
 }
 
 export function createWorkflowRunFormat({ directory, matchesResultsPath }: {
-  directory: Entry<'runs'>,
+  directory: LayoutEntry<'runs'>,
   matchesResultsPath: ({ path }: { path: readonly string[] }) => boolean,
 }) {
   function validate({ record }: { record: WorkflowRunRecord }): void {

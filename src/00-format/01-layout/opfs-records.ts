@@ -6,7 +6,7 @@ import {
 } from '@/00-format/core-records';
 import { ChatGroupDtoSchema, ChatMetaDtoSchema } from '@/00-format/00-dto/dto';
 import { chatMetaToDomain } from '@/00-format/mapper/mappers';
-import * as layout from './layout-entries';
+import { layoutEntry } from './layout-entries';
 import { binaryObjectRecord } from '@/00-format/binary-object-record';
 import { binaryShardIndexFormat, volumeShardIndexFormat } from '@/00-format/shard-indexes';
 import { mergeLegacyUploadedFileMetadata, readLegacyUploadedFileMetadata, remapLegacyUploadedFileReferences, selectMigratedUploadedFileMetadata } from '@/00-format/migrations/legacy-uploaded-file-content';
@@ -22,7 +22,7 @@ function fileRecords<I extends ChatId | ChatGroupId>({ directory }: { directory:
   return {
     path: directory.path,
     file({ id }: { id: I }) {
-      return layout.entry({ parent: directory.path, name: idToRaw({ id }) + '.json' });
+      return layoutEntry({ parent: directory.path, name: idToRaw({ id }) + '.json' });
     },
   };
 }

@@ -1,17 +1,17 @@
-export type Entry<N extends string> = { name: N, path: readonly [...string[], N] };
+export type LayoutEntry<N extends string> = { name: N, path: readonly [...string[], N] };
 
-export function entry<N extends string>({ parent, name }: { parent: readonly string[], name: N }): Entry<N> {
+export function layoutEntry<N extends string>({ parent, name }: { parent: readonly string[], name: N }): LayoutEntry<N> {
   return { name, path: [...parent, name] as const };
 }
 
-export function directory<N extends string, E>({ parent, name, entries }: {
+export function layoutDirectory<N extends string, E>({ parent, name, entries }: {
   parent: readonly string[], name: N, entries: ({ path }: { path: readonly string[] }) => E,
-}): Entry<N> & E {
+}): LayoutEntry<N> & E {
   const path = [...parent, name] as const;
   return { name, path, ...entries({ path }) };
 }
 
-export function storageShardName({ rawId }: { rawId: string }): string {
+export function layoutShardName({ rawId }: { rawId: string }): string {
   return rawId.slice(-2).toLowerCase();
 }
 

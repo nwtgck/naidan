@@ -3,7 +3,7 @@ import type { ImageGenerationReadResult, ImageGenerationReadWarning } from '@/01
 import type { DtoSchema } from '@/utils/dtozod';
 import type { FileLocation } from './file-record';
 import { imageGenerationFile, imageGenerationMetadataLimit, imageGenerationRecordCodec, ImageGenerationSnapshot, parseImageGenerationRawId, UnavailableRpcRecordError, type ImageGenerationIo, type ImageGenerationSavedFile } from './image-generation-record';
-import { entry, storageShardName } from './01-layout/layout-entries';
+import { layoutEntry, layoutShardName } from './01-layout/layout-entries';
 
 type ImageDto<T> = DtoSchema & { readonly _zod: DtoSchema['_zod'] & { readonly output: T } };
 type ImageId<T> = T extends { id: infer Id extends NaidanId } ? Id : T extends { assetId: infer Id extends NaidanId } ? Id : never;
@@ -29,15 +29,15 @@ export function imageWorkspaceTable<D extends object, S, Record extends object, 
 }) {
   const maxBytes = imageGenerationMetadataLimit;
   function shardLocation({ id }: { id: string }): FileLocation {
-    return entry({ parent: location.path, name: storageShardName({ rawId: id }) });
+    return layoutEntry({ parent: location.path, name: layoutShardName({ rawId: id }) });
   }
 
   function recordLocation({ id }: { id: string }) {
     const shard = shardLocation({ id });
-    const directory = sessionDirectories ? entry({ parent: shard.path, name: id }) : undefined;
+    const directory = sessionDirectories ? layoutEntry({ parent: shard.path, name: id }) : undefined;
     const file = directory
-      ? entry({ parent: directory.path, name: names.session })
-      : entry({ parent: shard.path, name: id + names.recordSuffix });
+      ? layoutEntry({ parent: directory.path, name: names.session })
+      : layoutEntry({ parent: shard.path, name: id + names.recordSuffix });
     return { directory, file };
   }
 
@@ -70,18 +70,18 @@ export function imageWorkspaceTable<D extends object, S, Record extends object, 
       return undefined;
     }
     const id = parseImageGenerationRawId({ raw: candidate });
-    if (storageShardName({ rawId: id }) !== shard) {
+    if (layoutShardName({ rawId: id }) !== shard) {
       throw new Error('Image Generation record is in the wrong shard.');
     }
     return id;
   }
 
   function indexLocation({ shard }: { shard: FileLocation }) {
-    return { ...entry({ parent: shard.path, name: names.index }), maxBytes };
+    return { ...layoutEntry({ parent: shard.path, name: names.index }), maxBytes };
   }
 
   function dirtyLocation({ shard }: { shard: FileLocation }) {
-    return { ...entry({ parent: shard.path, name: names.dirty }), maxBytes };
+    return { ...layoutEntry({ parent: shard.path, name: names.dirty }), maxBytes };
   }
 
   function readIndex({ text, shard }: { text: string, shard: string }): Map<string, S> {
@@ -89,7 +89,7 @@ export function imageWorkspaceTable<D extends object, S, Record extends object, 
     const summaries = new Map<string, S>();
     for (const summary of index.items) {
       const id = parseImageGenerationRawId({ raw: summaryId({ summary }) });
-      if (summaries.has(id) || storageShardName({ rawId: id }) !== shard) {
+      if (summaries.has(id) || layoutShardName({ rawId: id }) !== shard) {
         throw new Error('Image Generation index identity mismatch.');
       }
       validate?.({ record: summary });
@@ -196,7 +196,7 @@ export function imageWorkspaceTable<D extends object, S, Record extends object, 
         }
         const { name } = item;
         const io = item.directory();
-        const shard = entry({ parent: location.path, name });
+        const shard = layoutEntry({ parent: location.path, name });
         try {
           const result = await scanShard({ io, shard, purpose: 'presentation' });
           items.push(...result.items.map(dto => summaryToDomain({ dto })));

@@ -2,7 +2,7 @@ import { idToRaw, toBinaryObjectId, toVolumeId, type BinaryObjectId, type Volume
 import type { BinaryObject, Volume } from '@/01-models/types';
 import { BinaryShardIndexDtoSchema, VolumeIndexDtoSchema, type BinaryShardIndexDto, type VolumeIndexDto } from './00-dto/dto';
 import type { FileLocation, ReadFileText, WriteFileText } from './file-record';
-import * as layout from './01-layout/layout-entries';
+import { layoutEntry, layoutShardName } from './01-layout/layout-entries';
 import { binaryObjectToDomain, binaryObjectToDto, volumeToDomain, volumeToDto } from './mapper/mappers';
 
 export function binaryShardIndexFormat({ parent, name }: { parent: readonly string[], name: string }) {
@@ -15,8 +15,8 @@ export function binaryShardIndexFormat({ parent, name }: { parent: readonly stri
     name,
     forId({ id }: { id: BinaryObjectId }) {
       const key = idToRaw({ id });
-      const shard = layout.storageShardName({ rawId: key });
-      const file = layout.entry({ parent: [...parent, shard], name });
+      const shard = layoutShardName({ rawId: key });
+      const file = layoutEntry({ parent: [...parent, shard], name });
       return {
         async read({ readText }: { readText: ReadFileText }): Promise<BinaryObject | undefined> {
           const index = await read({ file, readText });
@@ -42,7 +42,7 @@ export function binaryShardIndexFormat({ parent, name }: { parent: readonly stri
       };
     },
     async readShard({ shard, readText }: { shard: string, readText: ReadFileText }) {
-      const file = layout.entry({ parent: [...parent, shard], name });
+      const file = layoutEntry({ parent: [...parent, shard], name });
       const { objects } = await read({ file, readText });
       return {
         get({ id }: { id: BinaryObjectId }): BinaryObject | undefined {
@@ -68,7 +68,7 @@ export function volumeShardIndexFormat({ parent, name }: { parent: readonly stri
   }
 
   async function readShard({ shard, readText }: { shard: string, readText: ReadFileText }) {
-    const file = layout.entry({ parent: [...parent, shard], name });
+    const file = layoutEntry({ parent: [...parent, shard], name });
     const { volumes } = await read({ file, readText });
     return {
       *entries(): Iterable<{ lookupId: VolumeId, volume: Volume }> {
@@ -82,8 +82,8 @@ export function volumeShardIndexFormat({ parent, name }: { parent: readonly stri
   return {
     forId({ id }: { id: VolumeId }) {
       const key = idToRaw({ id });
-      const shard = layout.storageShardName({ rawId: key });
-      const file = layout.entry({ parent: [...parent, shard], name });
+      const shard = layoutShardName({ rawId: key });
+      const file = layoutEntry({ parent: [...parent, shard], name });
       return {
         shard,
         shardPath: file.path.slice(0, -1),

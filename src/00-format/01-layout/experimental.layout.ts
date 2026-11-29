@@ -1,4 +1,4 @@
-import * as layout from './layout-entries';
+import { layoutDirectory, layoutEntry, type LayoutEntry, layoutShardName } from './layout-entries';
 import { opfsFormat } from './layout';
 import { assertImageGenerationSessionIdentity, imageGenerationInputBinaryIds, parseImageGenerationRawId, unavailableImageGenerationRunRecord, type ImageGenerationIo, type ImageGenerationSavedFile } from '@/00-format/image-generation-record';
 import { imageGenerationOperationToDomain, imageGenerationOperationToDto, validateImageGenerationOperation } from '@/00-format/image-generation-operation';
@@ -32,14 +32,14 @@ const imageWorkspaceFileNames = {
   dirty: 'index.dirty',
 };
 
-type ImageGenerationDirectory = layout.Entry<'image-generation'> & {
-  activity: layout.Entry<'session-activity.json'>,
-  generations: layout.Entry<'generations'>,
+type ImageGenerationDirectory = LayoutEntry<'image-generation'> & {
+  activity: LayoutEntry<'session-activity.json'>,
+  generations: LayoutEntry<'generations'>,
 };
 
 function bindExperimentalOpfsFormat({ directories, matchesResultsPath }: {
   directories: {
-    workflows: { documents: layout.Entry<'documents'>, runs: layout.Entry<'runs'> },
+    workflows: { documents: LayoutEntry<'documents'>, runs: LayoutEntry<'runs'> },
     imageGeneration: ImageGenerationDirectory,
   },
   matchesResultsPath({ path }: { path: readonly string[] }): boolean,
@@ -56,7 +56,7 @@ function bindExperimentalOpfsFormat({ directories, matchesResultsPath }: {
 function imageGenerationEntries({ directory }: { directory: ImageGenerationDirectory }) {
   const { name, path } = directory;
   const sessions = imageWorkspaceTable({
-    location: layout.entry({ parent: path, name: 'sessions' }),
+    location: layoutEntry({ parent: path, name: 'sessions' }),
     names: imageWorkspaceFileNames,
     sessionDirectories: true,
     serializeBeforeOpening: true,
@@ -101,16 +101,16 @@ function imageGenerationEntries({ directory }: { directory: ImageGenerationDirec
 
   function sessionLocation({ rawId }: { rawId: string }) {
     const sessionId = parseImageGenerationRawId({ raw: rawId });
-    return layout.entry({ parent: [...sessions.path, layout.storageShardName({ rawId: sessionId })], name: sessionId });
+    return layoutEntry({ parent: [...sessions.path, layoutShardName({ rawId: sessionId })], name: sessionId });
   }
 
   const records = {
     name,
     path,
-    catalog: imageGenerationCatalog({ location: layout.entry({ parent: path, name: 'catalog.json' }) }),
+    catalog: imageGenerationCatalog({ location: layoutEntry({ parent: path, name: 'catalog.json' }) }),
     activity: imageGenerationActivity({ location: directory.activity }),
     generations: imageGenerationHistory({ parent: directory.generations.path, recordSuffix: '.json', indexName: 'index.json', deletionSuffix: '.deleted' }),
-    deletedBinaries: layout.directory({
+    deletedBinaries: layoutDirectory({
       parent: path,
       name: 'deleted-binaries',
       entries: ({ path }) => imageGenerationBinaryDeletion({ parent: path, suffix: '.json' }),
@@ -134,10 +134,10 @@ function imageGenerationEntries({ directory }: { directory: ImageGenerationDirec
         return {
           name: sessionId,
           path,
-          draft: imageGenerationDraft({ location: layout.entry({ parent: path, name: 'draft.json' }), sessionId }),
-          compositionDraft: imageGenerationCompositionDraft({ location: layout.entry({ parent: path, name: 'composition-draft.json' }), sessionId }),
+          draft: imageGenerationDraft({ location: layoutEntry({ parent: path, name: 'draft.json' }), sessionId }),
+          compositionDraft: imageGenerationCompositionDraft({ location: layoutEntry({ parent: path, name: 'composition-draft.json' }), sessionId }),
           operations: imageWorkspaceTable({
-            location: layout.entry({ parent: path, name: 'operations' }),
+            location: layoutEntry({ parent: path, name: 'operations' }),
             names: imageWorkspaceFileNames,
             schema: ExperimentalImageGenerationOperationDtoSchema,
             indexSchema: ExperimentalImageGenerationOperationIndexDtoSchema,
@@ -150,7 +150,7 @@ function imageGenerationEntries({ directory }: { directory: ImageGenerationDirec
             validate: ({ record }) => validateImageGenerationOperation({ record, sessionId }),
           }),
           runs: imageWorkspaceTable({
-            location: layout.entry({ parent: path, name: 'runs' }),
+            location: layoutEntry({ parent: path, name: 'runs' }),
             names: imageWorkspaceFileNames,
             schema: ExperimentalImageGenerationRunDtoSchema,
             indexSchema: ExperimentalImageGenerationRunIndexDtoSchema,
@@ -171,7 +171,7 @@ function imageGenerationEntries({ directory }: { directory: ImageGenerationDirec
             unavailableRecord: ({ raw }) => unavailableImageGenerationRunRecord({ raw, sessionId }),
           }),
           assets: imageWorkspaceTable({
-            location: layout.entry({ parent: path, name: 'assets' }),
+            location: layoutEntry({ parent: path, name: 'assets' }),
             names: imageWorkspaceFileNames,
             schema: ExperimentalImageGenerationAssetDtoSchema,
             indexSchema: ExperimentalImageGenerationAssetIndexDtoSchema,
@@ -184,7 +184,7 @@ function imageGenerationEntries({ directory }: { directory: ImageGenerationDirec
             validate,
           }),
           annotations: imageWorkspaceTable({
-            location: layout.entry({ parent: path, name: 'annotations' }),
+            location: layoutEntry({ parent: path, name: 'annotations' }),
             names: imageWorkspaceFileNames,
             schema: ExperimentalImageGenerationAssetAnnotationsDtoSchema,
             indexSchema: ExperimentalImageGenerationAnnotationsIndexDtoSchema,
@@ -200,7 +200,7 @@ function imageGenerationEntries({ directory }: { directory: ImageGenerationDirec
             const removals = [];
             for await (const { name } of io.entries()) {
               if (name !== imageWorkspaceFileNames.session) {
-                removals.push(layout.entry({ parent: path, name }));
+                removals.push(layoutEntry({ parent: path, name }));
               }
             }
             return removals;

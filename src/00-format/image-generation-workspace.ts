@@ -10,7 +10,7 @@ import { validateImageGenerationComposition } from './image-generation-compositi
 import { imageGenerationFile, imageGenerationInputBinaryIds, imageGenerationMetadataLimit, ImageGenerationSnapshot, parseImageGenerationRawId, type ImageGenerationIo, type ImageGenerationSavedFile } from './image-generation-record';
 import { imageCompositionToDomain, imageCompositionToDto } from './mapper/image-generation-composition';
 import { imageGenerationCatalogToDomain, imageGenerationCatalogToDto, imageGenerationDraftToDomain, imageGenerationDraftToDto, imageGenerationTagReferenceToDomain, imageGenerationTagReferenceToDto } from './mapper/image-generation';
-import { entry, storageShardName } from './01-layout/layout-entries';
+import { layoutEntry, layoutShardName } from './01-layout/layout-entries';
 
 function workspaceRecord<S extends DtoSchema & { _zod: DtoSchema['_zod'] & { output: { revision: number } } }, T extends object>({ location, schema, toDomain, toDto, validate }: {
   location: FileLocation,
@@ -227,7 +227,7 @@ export function imageGenerationActivity({ location }: { location: FileLocation }
 export function imageGenerationBinaryDeletion({ parent, suffix }: { parent: readonly string[], suffix: string }) {
   function markerFile({ id }: { id: string }) {
     return imageGenerationFile({
-      location: entry({ parent: [...parent, storageShardName({ rawId: id })], name: id + suffix }),
+      location: layoutEntry({ parent: [...parent, layoutShardName({ rawId: id })], name: id + suffix }),
       maxBytes: imageGenerationMetadataLimit,
       decode({ text }) {
         const marker = ExperimentalImageGenerationBinaryDeletionDtoSchema.parse(JSON.parse(text));
@@ -246,7 +246,7 @@ export function imageGenerationBinaryDeletion({ parent, suffix }: { parent: read
         return undefined;
       }
       const id = parseImageGenerationRawId({ raw: name.slice(0, -suffix.length) });
-      if (storageShardName({ rawId: id }) !== shard) {
+      if (layoutShardName({ rawId: id }) !== shard) {
         throw new Error('Image Generation binary deletion is in the wrong shard.');
       }
       const file = markerFile({ id });
@@ -260,7 +260,7 @@ export function imageGenerationBinaryDeletion({ parent, suffix }: { parent: read
           return await file.read({ io }) !== undefined;
         },
         async mark({ io }: { io: ImageGenerationIo }) {
-          const parentLocation = entry({ parent, name: storageShardName({ rawId: id }) });
+          const parentLocation = layoutEntry({ parent, name: layoutShardName({ rawId: id }) });
           const shard = (await io.open({ location: parentLocation, create: true }))!;
           if (await file.read({ io: shard }) === undefined) {
             await file.prepare({ dto: { binaryObjectId: id } }).write({ io: shard });

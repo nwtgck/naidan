@@ -1,19 +1,19 @@
-import * as layout from './layout-entries';
+import { layoutDirectory, layoutEntry, layoutShardName } from './layout-entries';
 import { idToRaw, type BinaryObjectId, type OPFSTmpDirectoryId, type OPFSTmpOwnerScopeId, type VolumeId } from '@/01-models/ids';
 import type { ExperimentalOpfsFormat } from './experimental.layout';
 import type { OpfsStorageRecords } from './opfs-records';
 
 function weshTerminalDirectory({ name, homeUser }: { name: string, homeUser: string }) {
-  return layout.directory({
+  return layoutDirectory({
     parent: [],
     name,
     entries: ({ path }) => ({
-      global: layout.directory({
+      global: layoutDirectory({
         parent: path,
         name: 'global',
         entries: ({ path }) => ({
-          home: layout.entry({ parent: [...path, 'home'], name: homeUser }),
-          tmp: layout.entry({ parent: path, name: 'tmp' }),
+          home: layoutEntry({ parent: [...path, 'home'], name: homeUser }),
+          tmp: layoutEntry({ parent: path, name: 'tmp' }),
         }),
       }),
     }),
@@ -23,24 +23,24 @@ function weshTerminalDirectory({ name, homeUser }: { name: string, homeUser: str
 // Model workers import this tree to locate /models. Keep its static dependencies
 // limited to path construction and lazy loading. The load methods bring in schemas and record operations.
 export const opfsFormat = {
-  storage: layout.directory({
+  storage: layoutDirectory({
     parent: [],
     name: 'naidan-storage',
     entries: ({ path }) => ({
-      settings: layout.entry({ parent: path, name: 'settings.json' }),
-      hierarchy: layout.entry({ parent: path, name: 'hierarchy.json' }),
-      chatMetas: layout.entry({ parent: path, name: 'chat-metas' }),
-      chatContents: layout.entry({ parent: path, name: 'chat-contents' }),
-      chatGroups: layout.entry({ parent: path, name: 'chat-groups' }),
-      binaryObjects: layout.directory({
+      settings: layoutEntry({ parent: path, name: 'settings.json' }),
+      hierarchy: layoutEntry({ parent: path, name: 'hierarchy.json' }),
+      chatMetas: layoutEntry({ parent: path, name: 'chat-metas' }),
+      chatContents: layoutEntry({ parent: path, name: 'chat-contents' }),
+      chatGroups: layoutEntry({ parent: path, name: 'chat-groups' }),
+      binaryObjects: layoutDirectory({
         parent: path,
         name: 'binary-objects',
         entries: ({ path }) => ({
-          shardName: ({ id }: { id: BinaryObjectId }) => layout.storageShardName({ rawId: idToRaw({ id }) }),
+          shardName: ({ id }: { id: BinaryObjectId }) => layoutShardName({ rawId: idToRaw({ id }) }),
           indexName: 'index.json',
           files({ id }: { id: BinaryObjectId }) {
             const rawId = idToRaw({ id });
-            const parent = [...path, layout.storageShardName({ rawId })];
+            const parent = [...path, layoutShardName({ rawId })];
             return {
               parentPath: parent,
               body: rawId + '.bin',
@@ -50,49 +50,49 @@ export const opfsFormat = {
           },
         }),
       }),
-      volumes: layout.directory({
+      volumes: layoutDirectory({
         parent: path,
         name: 'volumes',
         entries: ({ path }) => ({
           indexName: 'index.json',
           root({ id }: { id: VolumeId }) {
             const rawId = idToRaw({ id });
-            return layout.entry({ parent: [...path, layout.storageShardName({ rawId })], name: rawId });
+            return layoutEntry({ parent: [...path, layoutShardName({ rawId })], name: rawId });
           },
         }),
       }),
-      experimental: layout.directory({
+      experimental: layoutDirectory({
         parent: path,
         name: 'experimental',
         entries: ({ path }) => ({
-          workflows: layout.directory({
+          workflows: layoutDirectory({
             parent: path,
             name: 'workflows',
             entries: ({ path }) => ({
-              documents: layout.entry({ parent: path, name: 'documents' }),
-              runs: layout.entry({ parent: path, name: 'runs' }),
+              documents: layoutEntry({ parent: path, name: 'documents' }),
+              runs: layoutEntry({ parent: path, name: 'runs' }),
             }),
           }),
-          imageGeneration: layout.directory({
+          imageGeneration: layoutDirectory({
             parent: path,
             name: 'image-generation',
             entries: ({ path }) => ({
-              activity: layout.entry({ parent: path, name: 'session-activity.json' }),
-              generations: layout.entry({ parent: path, name: 'generations' }),
+              activity: layoutEntry({ parent: path, name: 'session-activity.json' }),
+              generations: layoutEntry({ parent: path, name: 'generations' }),
             }),
           }),
-          modelGraph: layout.entry({ parent: path, name: 'experimental-model-graph-registry.json' }),
-          rpcConnections: layout.entry({ parent: path, name: 'naidan-rpc-connections.json' }),
+          modelGraph: layoutEntry({ parent: path, name: 'experimental-model-graph-registry.json' }),
+          rpcConnections: layoutEntry({ parent: path, name: 'naidan-rpc-connections.json' }),
           async load(): Promise<ExperimentalOpfsFormat> {
             return (await import('./experimental.layout')).experimentalOpfsFormat;
           },
         }),
       }),
       // V1 stores each attachment at uploaded-files/<attachmentId>/<originalName>.
-      uploadedFiles: layout.entry({ parent: path, name: 'uploaded-files' }),
+      uploadedFiles: layoutEntry({ parent: path, name: 'uploaded-files' }),
       // Retained for explicit deletion of the historical directory.
-      volumeShards: layout.entry({ parent: path, name: 'volume-shards' }),
-      migrationState: layout.entry({ parent: path, name: 'migration-state.json' }),
+      volumeShards: layoutEntry({ parent: path, name: 'volume-shards' }),
+      migrationState: layoutEntry({ parent: path, name: 'migration-state.json' }),
       async load(): Promise<OpfsStorageRecords> {
         return (await import('./opfs-records')).opfsStorageRecords;
       },
@@ -100,14 +100,14 @@ export const opfsFormat = {
   }),
   chatWesh: { retiredRootName: 'naidan-chat-wesh' },
   debugWesh: weshTerminalDirectory({ name: 'naidan-debug-wesh', homeUser: 'debug' }),
-  tmp: layout.directory({
+  tmp: layoutDirectory({
     parent: [],
     name: 'naidan-tmp',
     entries: ({ path: tmpPath }) => {
       const workflowResultsDirectoryPrefix = 'workflow-results';
       return {
         owner({ id }: { id: OPFSTmpOwnerScopeId }) {
-          return layout.entry({ parent: tmpPath, name: idToRaw({ id }) });
+          return layoutEntry({ parent: tmpPath, name: idToRaw({ id }) });
         },
         directoryName: ({ prefix, id }: { prefix: string, id: OPFSTmpDirectoryId }) => prefix + '-' + idToRaw({ id }),
         workflowResults: {
@@ -126,7 +126,7 @@ export const opfsFormat = {
       };
     },
   }),
-  models: layout.entry({ parent: [], name: 'models' }),
+  models: layoutEntry({ parent: [], name: 'models' }),
 };
 
 // Export internal state and logic used only for testing here. Do not reference these in production logic.

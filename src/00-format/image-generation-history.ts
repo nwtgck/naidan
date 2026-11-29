@@ -5,7 +5,7 @@ import { ExperimentalImageGenerationDtoSchema, ExperimentalImageGenerationIndexD
 import type { FileLocation } from './file-record';
 import { imageGenerationToIndexSummary } from './image-generation-index';
 import { imageGenerationFile, imageGenerationInputBinaryIds, imageGenerationRecordCodec, parseImageGenerationRawId, UnavailableRpcRecordError, type ImageGenerationIo, type ImageGenerationSavedFile } from './image-generation-record';
-import { entry, storageShardName } from './01-layout/layout-entries';
+import { layoutEntry, layoutShardName } from './01-layout/layout-entries';
 import { imageGenerationSummaryToDomain, imageGenerationToDomain, imageGenerationToDto } from './mapper/image-generation-history';
 
 // The legacy intent is a single-field identity object.
@@ -19,11 +19,11 @@ export function imageGenerationHistory({ parent, recordSuffix, indexName, deleti
   parent: readonly string[], recordSuffix: string, indexName: string, deletionSuffix: string,
 }) {
   function shardLocation({ rawId }: { rawId: string }) {
-    return entry({ parent, name: storageShardName({ rawId }) });
+    return layoutEntry({ parent, name: layoutShardName({ rawId }) });
   }
 
   function recordFile({ rawId }: { rawId: string }) {
-    const location = entry({ parent: shardLocation({ rawId }).path, name: rawId + recordSuffix });
+    const location = layoutEntry({ parent: shardLocation({ rawId }).path, name: rawId + recordSuffix });
     const codec = imageGenerationRecordCodec<ExperimentalImageGenerationDto>({
       parse: ({ value }) => ExperimentalImageGenerationDtoSchema.parse(value),
       rawId,
@@ -38,7 +38,7 @@ export function imageGenerationHistory({ parent, recordSuffix, indexName, deleti
   }
 
   function deletionMarker({ rawId }: { rawId: string }) {
-    const location = entry({ parent: shardLocation({ rawId }).path, name: rawId + deletionSuffix });
+    const location = layoutEntry({ parent: shardLocation({ rawId }).path, name: rawId + deletionSuffix });
     return imageGenerationFile({
       location,
       maxBytes: undefined,
@@ -59,7 +59,7 @@ export function imageGenerationHistory({ parent, recordSuffix, indexName, deleti
       return undefined;
     }
     const id = parseImageGenerationRawId({ raw: name.slice(0, -recordSuffix.length) });
-    if (storageShardName({ rawId: id }) !== shard) {
+    if (layoutShardName({ rawId: id }) !== shard) {
       throw new Error('Image generation record is in the wrong shard');
     }
     return id;
@@ -71,12 +71,12 @@ export function imageGenerationHistory({ parent, recordSuffix, indexName, deleti
 
   function savedIndex({ shard }: { shard: FileLocation }) {
     return imageGenerationFile({
-      location: entry({ parent: shard.path, name: indexName }),
+      location: layoutEntry({ parent: shard.path, name: indexName }),
       maxBytes: undefined,
       decode({ text }) {
         const index = ExperimentalImageGenerationIndexDtoSchema.parse(JSON.parse(text));
         for (const [rawId, summary] of Object.entries(index.generations)) {
-          if (summary.id !== rawId || storageShardName({ rawId }) !== shard.name) {
+          if (summary.id !== rawId || layoutShardName({ rawId }) !== shard.name) {
             throw new Error('Image generation index identity mismatch');
           }
         }
@@ -140,7 +140,7 @@ export function imageGenerationHistory({ parent, recordSuffix, indexName, deleti
         return undefined;
       }
       if (name === indexName) {
-        const index = savedIndex({ shard: entry({ parent, name: shard }) });
+        const index = savedIndex({ shard: layoutEntry({ parent, name: shard }) });
         return {
           maxBytes: index.file.maxBytes,
           inspect({ text }) {
@@ -151,7 +151,7 @@ export function imageGenerationHistory({ parent, recordSuffix, indexName, deleti
       }
       if (name.endsWith(deletionSuffix)) {
         const rawId = parseImageGenerationRawId({ raw: name.slice(0, -deletionSuffix.length) });
-        if (storageShardName({ rawId }) !== shard) {
+        if (layoutShardName({ rawId }) !== shard) {
           throw new Error('Image generation deletion intent is in the wrong shard');
         }
         const marker = deletionMarker({ rawId });
@@ -246,7 +246,7 @@ export function imageGenerationHistory({ parent, recordSuffix, indexName, deleti
         if (item.kind !== 'directory' || !/^[a-z0-9_-]{2}$/.test(item.name)) {
           continue;
         }
-        const shard = entry({ parent, name: item.name });
+        const shard = layoutEntry({ parent, name: item.name });
         const directory = item.directory();
         try {
           const { index, unavailable } = await readAndRepairIndex({ io: directory, shard });
