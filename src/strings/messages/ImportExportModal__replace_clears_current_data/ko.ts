@@ -1,1 +1,1 @@
-export const ImportExportModal__replace_clears_current_data = (): string => '현재 데이터를 지우고 ZIP 파일에서 상태를 복원합니다. 실험적 이미지 생성 기록(이미지와 설정의 연결 정보)은 ZIP 백업에 포함되지 않으며 교체 시 삭제됩니다.';
+export const ImportExportModal__replace_clears_current_data = (): string => "현재 채팅, 설정, 워크플로, 이미지 생성 데이터, 브라우저 폴더, 폴더 링크, 모델 그래프 정의 및 RPC 연결을 지운 뒤 ZIP의 데이터를 복원합니다. ZIP에 없는 현재 항목은 삭제됩니다.";

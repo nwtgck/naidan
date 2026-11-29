@@ -4,11 +4,11 @@ import type { Mount, Volume } from '@/01-models/types';
 import { toVolumeId } from '@/01-models/ids';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import VolumeMountList from './VolumeMountList.vue';
-import { storageService } from '@/00-storage/service';
-import { listLazyVolumeStates, publishLazyVolumeState, removeLazyVolumeState } from '@/00-storage/service/lazy-volume-state';
+import { storageService } from '@/storage/service';
+import { listLazyVolumeStates, publishLazyVolumeState, removeLazyVolumeState } from '@/storage/service/lazy-volume-state';
 
 vi.mock('@/composables/useToast', () => ({ useToast: () => ({ addToast: vi.fn() }) }));
-vi.mock('@/00-storage/service', () => ({ storageService: { pauseLazyVolumeCopy: vi.fn(), retryLazyVolumeCopy: vi.fn() } }));
+vi.mock('@/storage/service', () => ({ storageService: { pauseLazyVolumeCopy: vi.fn(), retryLazyVolumeCopy: vi.fn() } }));
 
 const activeId = toVolumeId({ raw: 'active-volume' });
 const availableId = toVolumeId({ raw: 'available-volume' });

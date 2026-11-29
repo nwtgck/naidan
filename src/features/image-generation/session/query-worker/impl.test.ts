@@ -1,12 +1,12 @@
 import { beforeEach, expect, it, vi } from 'vitest';
-import { generationAssetFixture, generationRunFixture } from '@/00-storage/service/image-generation/index.test-support';
+import { generationAssetFixture, generationRunFixture } from '@/storage/service/image-generation/index.test-support';
 import type { ImageGenerationAssetSummary } from '@/01-models/image-generation';
 import { toImageGenerationSessionId } from '@/01-models/ids';
 import { createImageGenerationQueryWorker } from './impl';
 import { generationQueryResultSchema } from './types';
 
 const mocks = vi.hoisted(() => ({ read: vi.fn() }));
-vi.mock('@/00-storage/service/image-generation', () => ({ readImageGenerationSessionIndex: mocks.read }));
+vi.mock('@/storage/service/image-generation', () => ({ readImageGenerationSessionIndex: mocks.read }));
 
 beforeEach(() => vi.resetAllMocks());
 

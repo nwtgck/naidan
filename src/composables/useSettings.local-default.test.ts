@@ -6,11 +6,11 @@ import { flushPromises } from '@vue/test-utils';
 import { DEFAULT_SETTINGS, type Settings } from '@/01-models/types';
 import { useSettings } from './useSettings';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 
 installSecretEqualityTester();
 const mocks = vi.hoisted(() => ({ update: vi.fn(), updateForStorage: vi.fn(), load: vi.fn<() => Promise<Settings | null>>(), listModels: vi.fn(async () => ['local-model']), loadProvider: vi.fn(), scheduleIdleTask: vi.fn(() => ({ cancel: vi.fn() })), stored: undefined as Settings | undefined, storageGeneration: 0 }));
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     init: vi.fn(async () => {}),
     updateSettings: mocks.update,

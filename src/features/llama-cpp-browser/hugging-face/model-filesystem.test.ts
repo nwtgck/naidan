@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { hostModelHandles, type HostModelDirectoryHandle } from '@/00-storage/service/host-model-handles';
-import { storageService } from '@/00-storage/service';
+import { hostModelHandles, type HostModelDirectoryHandle } from '@/storage/service/host-model-handles';
+import { storageService } from '@/storage/service';
 import { toHostModelDirectoryId } from '@/01-models/ids';
 import { MemoryDirectory } from '@/features/stable-diffusion-cpp-browser/test-utils/storage.test-support';
 import { listHostStoredModels, resolveHostModel } from '@/features/llama-cpp-browser/runtime/host-model-store';
@@ -10,7 +10,7 @@ import { acquireRepositoryModel } from '@/features/llama-cpp-browser/model-launc
 import { listHuggingFaceModels, resolveRepositoryModel } from './storage';
 import { ggufBytes } from './test-opfs';
 
-vi.mock('@/00-storage/service/host-model-handles', () => ({ hostModelHandles: { get: vi.fn() } }));
+vi.mock('@/storage/service/host-model-handles', () => ({ hostModelHandles: { get: vi.fn() } }));
 
 type FileTree = { [name: string]: Uint8Array | FileTree };
 

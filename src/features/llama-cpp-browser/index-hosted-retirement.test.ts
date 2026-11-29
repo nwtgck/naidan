@@ -103,7 +103,7 @@ beforeEach(async () => {
   harness.events.length = 0;
   harness.workers.length = 0;
   snapshots.length = 0;
-  const { storageService } = await import('@/00-storage/service');
+  const { storageService } = await import('@/storage/service');
   await storageService.init({ type: 'memory' });
   vi.spyOn(storageService, 'loadSettings').mockResolvedValue(null);
   harness.factoryGate = undefined;

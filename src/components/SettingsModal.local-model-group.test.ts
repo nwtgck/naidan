@@ -21,7 +21,7 @@ const mocks = vi.hoisted(() => ({
   loadHierarchy: vi.fn(),
   loadChat: vi.fn(),
 }));
-vi.mock('@/00-storage/service', () => ({ storageService: { prepareLocalModelChat: mocks.prepare, captureModelLaunchStorage: mocks.captureStorage } }));
+vi.mock('@/storage/service', () => ({ storageService: { prepareLocalModelChat: mocks.prepare, captureModelLaunchStorage: mocks.captureStorage } }));
 vi.mock('@/features/llama-cpp-browser/model-files', () => ({ llamaCppBrowserModelFiles: { getModelEntry: mocks.listModelEntries, subscribeModelList: () => () => {} }, captureTemporaryModelSource: vi.fn() }));
 vi.mock('@/composables/chat/global/chat-core-singletons', () => ({ registerLiveInstance: mocks.registerLive, loadData: vi.fn(async () => {}) }));
 vi.mock('@/composables/chat/chat-scoped/chat-model-binding-operations', () => ({ registerChatModelBindingOrigin: vi.fn() }));
@@ -33,7 +33,7 @@ vi.mock('@/composables/chat/ui/useChatLifecycle', () => ({ useChatLifecycle: () 
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ showConfirm: mocks.showConfirm }) }));
 vi.mock('@/composables/useToast', () => ({ useToast: () => ({ addToast: vi.fn() }) }));
 vi.mock('@/composables/useLayout', () => ({ useLayout: () => ({ setActiveFocusArea: vi.fn() }) }));
-vi.mock('@/composables/useFeatureFlags', () => ({ useFeatureFlags: () => ({ isFeatureEnabled: () => false }) }));
+vi.mock('@/composables/useVolumeSettings', () => ({ useVolumeSettings: () => ({ isEnabled: ref(false) }) }));
 vi.mock('@/features/llama-cpp-browser/hugging-face/session', () => ({ provideHuggingFaceSession: () => {} }));
 vi.mock('@/utils/vue', async importOriginal => {
   const actual = await importOriginal<typeof import('@/utils/vue')>();

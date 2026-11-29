@@ -1,1 +1,1 @@
-export const ImportExportModal__download_full_backup = (): string => 'Lade eine vollständige Sicherung deiner Chats und Einstellungen herunter.';
+export const ImportExportModal__download_full_backup = (): string => "Lade eine ZIP-Sicherung deiner Naidan-Daten herunter.";

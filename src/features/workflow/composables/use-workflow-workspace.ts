@@ -15,11 +15,11 @@ import { cloneEndpoint, areEndpointsEqual } from '@/01-models/endpoint';
 import { useSettings } from '@/composables/useSettings';
 import { useConfirm } from '@/composables/useConfirm';
 import { usePrompt } from '@/composables/usePrompt';
-import { storageService } from '@/00-storage/service';
-import { createWorkflowRunStore, type WorkflowRunSnapshot, type WorkflowRunListing } from '@/00-storage/service/workflow-run';
+import { storageService } from '@/storage/service';
+import { createWorkflowRunStore, type WorkflowRunSnapshot, type WorkflowRunListing } from '@/storage/service/workflow-run';
 import { workflowResultsPath } from '@/features/workflow/logic/history-results';
-import { createWorkflowDocumentStore, type WorkflowSnapshot, type WorkflowDocumentListing } from '@/00-storage/service/workflow-document';
-import { parseWorkflowDefinition, formatWorkflowDefinition, applyWorkflowStepJson, parseWorkflowJson } from '@/00-storage/service/workflow-json';
+import { createWorkflowDocumentStore, type WorkflowSnapshot, type WorkflowDocumentListing } from '@/storage/service/workflow-document';
+import { parseWorkflowDefinition, formatWorkflowDefinition, applyWorkflowStepJson, parseWorkflowJson } from '@/storage/service/workflow-json';
 import { createWorkflowHistory, findWorkflowStep, newWorkflowStep, replaceWorkflowStep, insertWorkflowSteps, moveWorkflowStep, removeWorkflowSteps, selectedWorkflowSteps, type WorkflowDropTarget } from '@/features/workflow/logic/editor';
 import { editWorkflowGraph, type WorkflowGraphEdit } from '@/features/workflow/logic/graph';
 import { copyWorkflowSteps, validateWorkflow } from '@/features/workflow/logic/definition';
@@ -243,7 +243,7 @@ function createWorkspace() {
       return;
     }
     try {
-      const listing = await createWorkflowRunStore({ storageType: storageService.getCurrentType() }).list();
+      const listing = await (await createWorkflowRunStore({ storageType: storageService.getCurrentType() })).list();
       if (request === historyRequest) {
         runs.value = listing;
       }
@@ -311,7 +311,7 @@ function createWorkspace() {
   async function refresh(): Promise<void> {
     await attempt({
       action: async () => {
-        library.value = canSave.value ? await createWorkflowDocumentStore({ storageType: storageService.getCurrentType() }).list() : { items: [], unreadable: [] };
+        library.value = canSave.value ? await (await createWorkflowDocumentStore({ storageType: storageService.getCurrentType() })).list() : { items: [], unreadable: [] };
         const found: Volume[] = [];
         for await (const volume of storageService.listVolumes()) {
           found.push(volume);
@@ -333,7 +333,7 @@ function createWorkspace() {
     }
     await attempt({
       action: async () => {
-        const snapshot = await createWorkflowDocumentStore({ storageType: storageService.getCurrentType() }).load({ id });
+        const snapshot = await (await createWorkflowDocumentStore({ storageType: storageService.getCurrentType() })).load({ id });
         adopt({ next: snapshot.document.definition, snapshot, documentKind: snapshot.document.kind });
       },
     });
@@ -345,8 +345,11 @@ function createWorkspace() {
     await attempt({
       action: async () => {
         const observed = editing;
-        const store = createWorkflowDocumentStore({ storageType: storageService.getCurrentType() });
-        const snapshot = await store.save({ previous: copy ? undefined : saved.value, definition: definition.value, kind: kind.value });
+        const previous = copy ? undefined : saved.value;
+        const next = clonePlainData({ value: definition.value });
+        const documentKind = kind.value;
+        const store = await createWorkflowDocumentStore({ storageType: storageService.getCurrentType() });
+        const snapshot = await store.save({ previous, definition: next, kind: documentKind });
         saved.value = snapshot;
         savedDefinition.value = formatWorkflowDefinition({ definition: snapshot.document.definition });
         if (editing === observed) {
@@ -366,7 +369,7 @@ function createWorkspace() {
     }
     await attempt({
       action: async () => {
-        const store = createWorkflowDocumentStore({ storageType: storageService.getCurrentType() });
+        const store = await createWorkflowDocumentStore({ storageType: storageService.getCurrentType() });
         await store.remove({ previous });
         adopt({ next: { name: await ensureStrings.workflow__untitled(), steps: [] }, snapshot: undefined, documentKind: 'workflow' });
         library.value = await store.list();
@@ -458,7 +461,7 @@ function createWorkspace() {
     }
     await attempt({
       action: async () => {
-        const store = createWorkflowDocumentStore({ storageType: storageService.getCurrentType() });
+        const store = await createWorkflowDocumentStore({ storageType: storageService.getCurrentType() });
         await store.save({ previous: undefined, definition: { name, steps: selected }, kind: 'part' });
         library.value = await store.list();
       },
@@ -470,7 +473,7 @@ function createWorkspace() {
     }
     await attempt({
       action: async () => {
-        const part = await createWorkflowDocumentStore({ storageType: storageService.getCurrentType() }).load({ id });
+        const part = await (await createWorkflowDocumentStore({ storageType: storageService.getCurrentType() })).load({ id });
         switch (part.document.kind) {
         case 'part': break;
         case 'workflow': throw new Error('Select a reusable part.');
@@ -738,7 +741,7 @@ function createWorkspace() {
     }
     let historySnapshot: WorkflowRunSnapshot | undefined;
     let imageProvider: ReturnType<typeof createWorkflowImageProvider> | undefined;
-    let historyStore: ReturnType<typeof createWorkflowRunStore> | undefined;
+    let historyStore: Awaited<ReturnType<typeof createWorkflowRunStore>> | undefined;
     try {
       if (!await clearResults({ confirm: false })) {
         return;
@@ -754,13 +757,14 @@ function createWorkspace() {
       const audioAuthorization = audioPermissions.beginRun();
       const imageAuthorization = imagePermissions.beginRun();
       const imageDirectories = (settings.value.experimental?.hostModelDirectories ?? []).map(({ id, name }) => ({ directoryId: idToRaw({ id }), directoryName: name }));
-      historyStore = canSave.value && typeof navigator.locks?.request === 'function' ? createWorkflowRunStore({ storageType: storageService.getCurrentType() }) : undefined;
       // Persist the exact run input before any provider or file side effect.
       // Saving can fail; in that case no execution has started.
-      if (historyStore) {
+      if (canSave.value && typeof navigator.locks?.request === 'function') {
+        const workflowId = saved.value?.document.id;
         finalizing.value = true;
         try {
-          historySnapshot = await historyStore.create({ workflowId: saved.value?.document.id, definition: snapshot });
+          historyStore = await createWorkflowRunStore({ storageType: storageService.getCurrentType() });
+          historySnapshot = await historyStore.create({ workflowId, definition: snapshot });
           activeRunId.value = historySnapshot.record.id;
           historyError.value = '';
           await refreshRuns();
@@ -1029,12 +1033,12 @@ function createWorkspace() {
       }
     }
   }
-  async function finishHistory({ historySnapshot, historyStore }: { historySnapshot: WorkflowRunSnapshot, historyStore: ReturnType<typeof createWorkflowRunStore> }): Promise<void> {
+  async function finishHistory({ historySnapshot, historyStore }: { historySnapshot: WorkflowRunSnapshot, historyStore: Awaited<ReturnType<typeof createWorkflowRunStore>> }): Promise<void> {
     finalizing.value = true;
     let resultsPath: string[] | undefined, resultError: string | undefined;
     try {
       if (result) {
-        const directory = await getOPFSTmpManager().createTmpDirectory({ prefix: 'workflow-results' });
+        const directory = await getOPFSTmpManager().createWorkflowResultsDirectory();
         try {
           // Archive immutable runtime outputs only. Reading mutable user
           // Volume files still requires the explicit open/export operation.
@@ -1095,7 +1099,7 @@ function createWorkspace() {
       action: async () => {
         const signal = new AbortController().signal;
         if (!exportDirectory || (retainedExport && writtenFiles.value.length > 0)) {
-          const directory = await getOPFSTmpManager().createTmpDirectory({ prefix: 'workflow-results' });
+          const directory = await getOPFSTmpManager().createWorkflowResultsDirectory();
           try {
             await exportWorkflowResults({ result: completed, directory, signal, writtenFiles: writtenFiles.value });
           } catch (reason) {

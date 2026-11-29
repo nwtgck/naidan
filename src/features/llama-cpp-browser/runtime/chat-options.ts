@@ -1,4 +1,4 @@
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { parseRuntimeOptions, parsePerformanceRuntimeOptions } from './profile-policy';
 import type { RuntimeOptions, GenerateInput } from '@/features/llama-cpp-browser/types';
 

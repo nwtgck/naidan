@@ -32,7 +32,7 @@ const mocks = vi.hoisted(() => ({
   storageCurrent: true,
   sourceCurrent: true,
 }));
-vi.mock('@/00-storage/service', () => ({ storageService: { captureSettingsStorage: () => () => mocks.storageCurrent } }));
+vi.mock('@/storage/service', () => ({ storageService: { captureSettingsStorage: () => () => mocks.storageCurrent } }));
 vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: mocks.settings }) }));
 vi.mock('@/composables/chat/global/chat-core-singletons', () => ({
   getLiveChatById: () => mocks.chat?.value ?? null,

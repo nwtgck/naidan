@@ -1,10 +1,11 @@
+import type { StorageSnapshot, ProviderMigrationChunkDto } from '@/storage/service/migration-chunk';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import JSZip from 'jszip';
 import { ImportExportService, type IImportExportStorage } from './service';
 import type { ImportConfig } from './types';
-import { EMPTY_LM_PARAMETERS, type Settings, type StorageSnapshot } from '@/01-models/types';
+import { EMPTY_LM_PARAMETERS, type Settings } from '@/01-models/types';
 // eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Exercise the existing archive DTO boundary until it is moved behind the storage service.
-import { ChatDtoSchema, ChatContentDtoSchema, ChatGroupDtoSchema, type ChatDto, type MigrationChunkDto } from '@/00-storage/00-dto/dto';
+import { ChatDtoSchema, ChatContentDtoSchema, ChatGroupDtoSchema, type ChatDto } from '@/00-format/00-dto/dto';
 import { IMAGE_BLOCK_LANG } from '@/utils/image-generation';
 
 vi.mock('@/composables/useGlobalEvents', () => ({ useGlobalEvents: () => ({ addErrorEvent: vi.fn() }) }));
@@ -39,12 +40,12 @@ const chat = ({ root }: { root: unknown }): ChatDto => ChatDtoSchema.parse({
 
 const marker = ({ id }: { id: string }) => `\`\`\`${IMAGE_BLOCK_LANG}\n{ "binaryObjectId": "${id}", "displayWidth": 32, "displayHeight": 32, "unknown": { "binaryObjectId": "do-not-change" } }\n\`\`\``;
 
-function binary({ id }: { id: string }): Extract<MigrationChunkDto, { type: 'binary_object' }> {
+function binary({ id }: { id: string }): Extract<ProviderMigrationChunkDto, { type: 'binary_object' }> {
   return { type: 'binary_object', id, name: `${id}.bin`, mimeType: 'application/octet-stream', size: 4, createdAt: 1, blob: new Blob(['body']) };
 }
 
 function fixture() {
-  const received: MigrationChunkDto[] = [];
+  const received: ProviderMigrationChunkDto[] = [];
   const storage = {
     loadSettings: vi.fn(async () => settings),
     updateSettings: vi.fn(async () => {}),

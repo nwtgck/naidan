@@ -1,6 +1,6 @@
 import type { Endpoint, ScopedTitleGeneration } from '@/01-models/types';
-import type { LocalModelPromotion } from '@/00-storage/service';
-import { localModelReferenceIds, savedLocalModelReferences } from '@/00-storage/service/local-model-references';
+import type { LocalModelPromotion } from '@/storage/service';
+import { localModelReferenceIds, savedLocalModelReferences } from '@/storage/service/local-model-references';
 
 export type LocalModelPromotionFields = { modelId?: string, titleGeneration?: ScopedTitleGeneration };
 

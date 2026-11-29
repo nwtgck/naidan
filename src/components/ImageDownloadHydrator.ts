@@ -5,7 +5,7 @@ import ImageInfoDisplay from './ImageInfoDisplay.vue';
 import ImageIndexBadge from './ImageIndexBadge.vue';
 import { detectFormat, embedMetadataInPng, embedMetadataInWebp, UNSUPPORTED } from '@/utils/image-metadata';
 import { sanitizeFilename } from '@/utils/string';
-import type { StorageService } from '@/00-storage/service';
+import type { StorageService } from '@/storage/service';
 import { toBinaryObjectId } from '@/01-models/ids';
 import type { BinaryObjectId } from '@/01-models/ids';
 import { twClassString } from 'virtual:naidan-tailwind';

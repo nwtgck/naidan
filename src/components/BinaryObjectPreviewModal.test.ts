@@ -3,13 +3,13 @@ import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { mount, flushPromises } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import BinaryObjectPreviewModal from './BinaryObjectPreviewModal.vue';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { BinaryObjectPreviewItem } from '@/composables/useImagePreview';
 import { toBinaryObjectId } from '@/01-models/ids';
 
 // --- Mocks ---
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     getFile: vi.fn(),
   },

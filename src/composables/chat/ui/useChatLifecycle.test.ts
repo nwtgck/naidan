@@ -1,7 +1,7 @@
 import { autoTitleScheduler } from '@/composables/chat/global/auto-title-runtime';
 import { chatRuntimeStore } from '@/composables/chat/global/chat-core-singletons';
-import { storageService, type StorageService } from '@/00-storage/service';
-import { createChatContentWrite, snapshotChatContent } from '@/00-storage/service/chat-content-binding';
+import { storageService, type StorageService } from '@/storage/service';
+import { createChatContentWrite, snapshotChatContent } from '@/storage/service/chat-content-binding';
 import type { ChatDataStore } from '@/composables/chat/global/chat-data-store';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { Secret } from '@/utils/secret';
@@ -39,7 +39,7 @@ const {
   mockCurrentChatRef: { value: null as Chat | null },
 }));
 
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     createChatContentWrite: vi.fn<StorageService['createChatContentWrite']>().mockImplementation(({ id, content, binding }) => createChatContentWrite({ id, content, binding, isCurrent: () => true })),
     updateHierarchy: mockUpdateHierarchy,

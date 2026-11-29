@@ -8,7 +8,7 @@ import { useImageGeneration } from './useImageGeneration';
 import { SENTINEL_IMAGE_PROCESSED, IMAGE_BLOCK_LANG } from '@/utils/image-generation';
 
 // Mock storage service
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     getFile: vi.fn(),
     saveFile: vi.fn().mockResolvedValue(undefined),
@@ -314,7 +314,7 @@ describe('useImageGeneration', () => {
 
     it('converts image to requested format when persistAs is specified', async () => {
       const { handleImageGeneration } = useImageGeneration();
-      const { storageService } = await import('@/00-storage/service');
+      const { storageService } = await import('@/storage/service');
 
       await handleImageGeneration({
         ...commonParams,
@@ -338,7 +338,7 @@ describe('useImageGeneration', () => {
 
     it('falls back to original format if re-encoding fails', async () => {
       const { handleImageGeneration } = useImageGeneration();
-      const { storageService } = await import('@/00-storage/service');
+      const { storageService } = await import('@/storage/service');
 
       // Force failure
       mockReencodeImage.mockRejectedValueOnce(new Error('Canvas failure'));

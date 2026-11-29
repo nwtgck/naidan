@@ -7,7 +7,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { XIcon } from 'lucide-vue-next';
 import type { Mount, Volume } from '@/01-models/types';
 import { idToRaw, type VolumeId } from '@/01-models/ids';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { useChatMounts } from '@/composables/chat/useChatMounts';
 import { useChatGroupMounts } from '@/composables/chat/useChatGroupMounts';
 import { useConfirm } from '@/composables/useConfirm';

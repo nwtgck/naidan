@@ -1,11 +1,11 @@
-import type { StorageService } from '@/00-storage/service';
+import type { StorageService } from '@/storage/service';
 import type { LmProvider } from '@/01-models/lm';
 import { createChatGenerationStream } from '@/logic/create-chat-generation-stream';
 import { getMessageText } from '@/01-models/message-text';
 import { idToRaw, toChatId, toMessageId } from '@/01-models/ids';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction } from './useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction.test-support';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { reactive } from 'vue';
 import type { SidebarItem, Hierarchy, AssistantMessageNode } from '@/01-models/types';
 import { useGlobalEvents } from './useGlobalEvents';
@@ -37,7 +37,7 @@ vi.mock('../features/lm/ollama', () => ({
   }),
 }));
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     getModelLaunch: vi.fn<StorageService['getModelLaunch']>().mockReturnValue(undefined),

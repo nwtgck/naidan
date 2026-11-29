@@ -13,7 +13,7 @@ const mocks = vi.hoisted(() => ({
   createVolumeFromFiles: vi.fn(),
   addToast: vi.fn(),
 }));
-vi.mock('@/00-storage/service', () => ({ storageService: { createVolume: mocks.createVolume, createVolumeFromFiles: mocks.createVolumeFromFiles } }));
+vi.mock('@/storage/service', () => ({ storageService: { createVolume: mocks.createVolume, createVolumeFromFiles: mocks.createVolumeFromFiles } }));
 vi.mock('@/utils/opfs-detection', () => ({ checkOPFSSupport: mocks.checkOPFSSupport, checkFileSystemAccessSupport: mocks.checkFileSystemAccessSupport }));
 vi.mock('@/composables/useToast', () => ({ useToast: () => ({ addToast: mocks.addToast }) }));
 

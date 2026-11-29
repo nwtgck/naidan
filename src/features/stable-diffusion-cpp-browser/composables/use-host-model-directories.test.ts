@@ -2,13 +2,13 @@
 import { effectScope, ref, type EffectScope, type Ref } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSettings } from '@/composables/useSettings';
-import { hostModelHandles, type HostModelDirectoryHandle } from '@/00-storage/service/host-model-handles';
+import { hostModelHandles, type HostModelDirectoryHandle } from '@/storage/service/host-model-handles';
 import { DEFAULT_SETTINGS, type Settings } from '@/01-models/types';
 import { toHostModelDirectoryId } from '@/01-models/ids';
 import { useHostModelDirectories } from './use-host-model-directories';
 
 vi.mock('@/composables/useSettings', () => ({ useSettings: vi.fn() }));
-vi.mock('@/00-storage/service/host-model-handles', () => ({ hostModelHandles: { get: vi.fn(), put: vi.fn(), delete: vi.fn() } }));
+vi.mock('@/storage/service/host-model-handles', () => ({ hostModelHandles: { get: vi.fn(), put: vi.fn(), delete: vi.fn() } }));
 const id = toHostModelDirectoryId({ raw: 'existing' });
 const otherId = toHostModelDirectoryId({ raw: 'other' });
 let settings: Ref<Settings>, scope: EffectScope;

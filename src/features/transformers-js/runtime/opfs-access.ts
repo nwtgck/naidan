@@ -1,4 +1,4 @@
-import { OPFS_MODELS_DIR } from '@/constants';
+import { opfsFormat } from '@/00-format/01-layout/layout';
 /** Cooperative locks cover the existing model storage, not the inference lane.
  * Every participant acquires root, model, file in that order. No lock stealing,
  * timeout-based release or shared-to-exclusive upgrade is permitted.
@@ -20,14 +20,16 @@ export function supportsOpfsCoordination(): boolean {
 
 function canonicalParts({ path }: { path: string }): string[] {
   const parts = path.split('/').filter(part => part.length > 0);
-  if (parts[0] !== OPFS_MODELS_DIR || parts.some(part => part === '.' || part === '..')) {
+  if (!opfsFormat.models.path.every((segment, index) => parts[index] === segment) || parts.some(part => part === '.' || part === '..')) {
     throw new Error('Invalid model storage path');
   }
   return parts;
 }
 
-function modelNamespace({ parts }: { parts: string[] }): string {
-  return parts.slice(0, parts[1] === 'user' || parts[1] === 'local' ? 3 : 4).join('/');
+function modelDepth({ parts }: { parts: readonly string[] }): number {
+  const rootLength = opfsFormat.models.path.length;
+  const source = parts[rootLength];
+  return rootLength + (source === 'user' || source === 'local' ? 2 : 3);
 }
 
 async function request<T>({ name, mode, availability, signal, run }: {
@@ -90,7 +92,7 @@ export async function withOpfsFileLease<T>({ path, mode, availability, signal, r
     return await execute();
   }
   // Local imports use models/user/<model>; remote paths include host/org/repo.
-  const model = modelNamespace({ parts });
+  const model = parts.slice(0, modelDepth({ parts })).join('/');
   return await request({
     name: rootKey,
     mode: 'shared',
@@ -112,14 +114,10 @@ export async function withOpfsModelDeletion<T>({ modelPath, run }: {
   modelPath: string; run: () => Promise<T>;
 }): Promise<T> {
   const parts = canonicalParts({ path: modelPath });
-  const depth = parts[1] === 'user' || parts[1] === 'local' ? 3 : 4;
-  if (parts.length !== depth) {
+  if (parts.length !== modelDepth({ parts })) {
     throw new Error('Model deletion requires its complete model directory path');
   }
-  const model = modelNamespace({ parts });
-  if (model !== parts.join('/')) {
-    throw new Error('Model deletion requires its model directory path');
-  }
+  const model = parts.join('/');
   if (!supportsOpfsCoordination()) {
     return await run();
   }

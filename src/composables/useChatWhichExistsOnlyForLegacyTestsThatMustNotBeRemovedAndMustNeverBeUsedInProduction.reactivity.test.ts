@@ -1,4 +1,4 @@
-import type { StorageService } from '@/00-storage/service';
+import type { StorageService } from '@/storage/service';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { flushPromises } from '@vue/test-utils';
 import type { LmProvider } from '@/01-models/lm';
@@ -9,7 +9,7 @@ import { useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeU
 import { nextTick } from 'vue';
 
 // Mock storage
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     getModelLaunch: vi.fn<StorageService['getModelLaunch']>().mockReturnValue(undefined),

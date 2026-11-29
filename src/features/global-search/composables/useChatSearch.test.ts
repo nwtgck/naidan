@@ -2,7 +2,7 @@ import { idToRaw, toChatId } from '@/01-models/ids';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick, ref } from 'vue';
 import type { SidebarItem } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { promiseAllKeyed } from '@/utils/promise';
 
 const {
@@ -13,7 +13,7 @@ const {
   storageChangeListeners: new Set<(payload: any) => void>(),
 }));
 
-vi.mock('../../../00-storage/service', () => ({
+vi.mock('../../../storage/service', () => ({
   storageService: {
     getCurrentType: vi.fn(),
     loadChatContentWithoutAttachments: vi.fn(),

@@ -1,4 +1,4 @@
-import type { StorageService } from '@/00-storage/service';
+import type { StorageService } from '@/storage/service';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { LmProvider } from '@/01-models/lm';
 import { createChatGenerationStream } from '@/logic/create-chat-generation-stream';
@@ -15,7 +15,7 @@ const mockSaveChat = vi.fn().mockImplementation((chat) => {
 });
 const mockLoadChat = vi.fn().mockImplementation(({ id }: { id: string }) => Promise.resolve(chats.get(id) ? JSON.parse(JSON.stringify(chats.get(id))) : null));
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     getModelLaunch: vi.fn<StorageService['getModelLaunch']>().mockReturnValue(undefined),

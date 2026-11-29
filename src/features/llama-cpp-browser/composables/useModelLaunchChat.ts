@@ -1,11 +1,11 @@
-import { areModelBindingSnapshotsEqual } from '@/00-storage/service';
+import { areModelBindingSnapshotsEqual } from '@/storage/service';
 import { useRestoredModelLaunch } from './useRestoredModelLaunch';
 import { computed, onScopeDispose, ref, shallowRef, watch, type ComputedRef } from 'vue';
 import { useSettings } from '@/composables/useSettings';
 import type { Chat, Endpoint } from '@/01-models/types';
 import { generateId } from '@/01-models/id';
 import { idToRaw, type ChatGroupId } from '@/01-models/ids';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { loadData, registerLiveInstance } from '@/composables/chat/global/chat-core-singletons';
 import { llamaCppBrowserService } from '@/features/llama-cpp-browser';
 import { getDownloadQueue, jobIsBusy } from '@/features/llama-cpp-browser/hugging-face/download-queue';

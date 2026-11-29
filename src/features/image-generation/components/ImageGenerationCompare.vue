@@ -2,7 +2,7 @@
 import { computed, ref, shallowRef, watch } from 'vue';
 import { lazyStrings } from '@/strings';
 import { idToRaw } from '@/01-models/ids';
-import { loadImageGenerationAsset, loadImageGenerationRun } from '@/00-storage/service/image-generation';
+import { loadImageGenerationAsset, loadImageGenerationRun } from '@/storage/service/image-generation';
 import { promiseAllKeyed } from '@/utils/promise';
 import type { ImageGenerationWorkspaceView } from '@/features/image-generation/composables/use-image-generation-workspace';
 import { compareImageGenerationImages, type ImageGenerationComparisonImage } from '@/features/image-generation/session/comparison';

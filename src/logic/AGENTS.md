@@ -34,4 +34,4 @@ Naidan-wide pure concepts → src/01-models
 Naidan-independent reusable helpers → src/utils
 ```
 
-Logic may use `src/00-storage/service/**`. It must not depend directly on Storage DTOs or mappers.
+Logic may use `src/storage/service/**`. It must not depend directly on Storage DTOs or mappers.

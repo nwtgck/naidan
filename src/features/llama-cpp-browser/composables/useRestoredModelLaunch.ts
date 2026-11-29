@@ -3,7 +3,7 @@ import { routerKey } from 'vue-router';
 import { idToRaw } from '@/01-models/ids';
 import type { Chat, Endpoint } from '@/01-models/types';
 import type { ChatModelLaunch } from '@/01-models/llama-cpp-browser-model-launch';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { useSettings } from '@/composables/useSettings';
 import { observeLegacyModelDownload, type ObservedLegacyModelDownload } from '@/features/llama-cpp-browser/model-launch/restore';
 

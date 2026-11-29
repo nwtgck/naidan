@@ -1,4 +1,4 @@
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { idToRaw } from '@/01-models/ids';
 import type { FileExplorerModalOptions } from '@/features/file-explorer/composables/useFileExplorerModal';
 import type { FileExplorerRemoteMount } from '@/features/file-explorer/worker/types';

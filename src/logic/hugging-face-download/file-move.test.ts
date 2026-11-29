@@ -11,7 +11,7 @@ import type { DownloadFetch } from './fetch-types';
 import type { DownloadDestination } from '@/01-models/download';
 
 const host = vi.hoisted(() => ({ get: vi.fn() }));
-vi.mock('@/00-storage/service/host-model-handles', () => ({ hostModelHandles: host }));
+vi.mock('@/storage/service/host-model-handles', () => ({ hostModelHandles: host }));
 const bytes = new Uint8Array(128).fill(7);
 const source = { repository: 'org/repo', revision: 'a'.repeat(40), path: 'weights/model.gguf', size: bytes.length, sha256: createHash('sha256').update(bytes).digest('hex') };
 let root: MemoryDirectory, moves: MemoryMoves;

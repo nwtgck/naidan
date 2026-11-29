@@ -28,8 +28,8 @@ import type { ResolvedModel } from '@/features/llama-cpp-browser/runtime/model-d
 import { profileSchema, type GenerationEvent, type GenerationResult } from '@/features/llama-cpp-browser/types';
 import { diagnosticSchema, subscribeDiagnostics, type Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import { createProjectorTrace } from './projector-trace';
-import { MemoryStorageProvider } from '@/00-storage/service/memory-storage';
-import { roundTripChatContentPersistenceSerialization } from '@/00-storage/service/chat-content-serialization';
+import { MemoryStorageProvider } from '@/storage/service/memory-storage';
+import { roundTripChatContentPersistenceSerialization } from '@/storage/service/chat-content-serialization';
 import { toBinaryObjectId, toMessageId, toToolCallId } from '@/01-models/ids';
 import type { AssistantMessageNode, ChatContent, ToolMessageNode, UserMessageNode } from '@/01-models/types';
 import { buildChatGenerationMessages } from '@/logic/build-chat-generation-messages';

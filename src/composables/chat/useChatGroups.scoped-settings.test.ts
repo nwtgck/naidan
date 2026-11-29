@@ -22,7 +22,7 @@ vi.mock('@/composables/useSettings', async () => {
   return { useSettings: () => ({ settings }) };
 });
 
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: () => () => {},
     updateChatGroup: mockUpdateChatGroup,

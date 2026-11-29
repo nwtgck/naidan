@@ -1,5 +1,5 @@
 import { PipingRetirementError } from '@/features/naidan-piping-duplex';
-import type { NaidanRpcRegistryAccess } from '@/00-storage/service/naidan-rpc';
+import type { NaidanRpcRegistryAccess } from '@/storage/service/naidan-rpc';
 import { expect, it, vi } from 'vitest';
 import { NaidanPeerManager } from './manager';
 import type { RpcLink, RpcManagerDependencies } from './manager';

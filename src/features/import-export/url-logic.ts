@@ -1,15 +1,15 @@
 import { ImportExportService } from './service';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { ExportExclusions, ImportConfig } from './types';
 import { decodeZipBase64, encodeZipStreamAsBase64 } from './zip-base64';
 
 export const APPEND_ONLY_CONFIG: ImportConfig = {
   settings: {
-    endpoint: 'none',
-    model: 'none',
-    titleModel: 'none',
-    systemPrompt: 'none',
-    lmParameters: 'none',
+    endpoint: 'initial',
+    model: 'initial',
+    titleModel: 'initial',
+    systemPrompt: 'initial',
+    lmParameters: 'initial',
     providerProfiles: 'append',
   },
   data: {

@@ -1,7 +1,7 @@
-import type { StorageService } from '@/00-storage/service';
+import type { StorageService } from '@/storage/service';
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
 import { useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction } from './useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction.test-support';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { Chat, Hierarchy } from '@/01-models/types';
 import { toChatId, toMessageId } from '@/01-models/ids';
 
@@ -20,7 +20,7 @@ const { mocks } = vi.hoisted(() => ({
   },
 }));
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     getModelLaunch: vi.fn<StorageService['getModelLaunch']>().mockReturnValue(undefined),

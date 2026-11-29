@@ -15,7 +15,7 @@ import { cloneLmParameters } from '@/utils/lm-parameters';
 import { useLayout } from '@/composables/useLayout';
 import { EMPTY_LM_PARAMETERS } from '@/01-models/types';
 import type { Attachment, MessageNode, SystemPrompt } from '@/01-models/types';
-import { ChatContentBindingChangedError, storageService, type ChatContentWrite } from '@/00-storage/service';
+import { ChatContentBindingChangedError, storageService, type ChatContentWrite } from '@/storage/service';
 import { useCurrentChatState } from '@/composables/chat/ui/useCurrentChatState';
 import { captureChatContentWrite } from '@/composables/chat/chat-scoped/chat-model-binding-operations';
 import { commitFullHistoryManipulationForChat } from '@/composables/chat/chat-scoped/chat-history-flow';

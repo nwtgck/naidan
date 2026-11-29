@@ -1,17 +1,17 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { hostModelHandles, type HostModelDirectoryHandle } from '@/00-storage/service/host-model-handles';
+import { hostModelHandles, type HostModelDirectoryHandle } from '@/storage/service/host-model-handles';
 import { MemoryDirectory } from '@/features/stable-diffusion-cpp-browser/test-utils/storage.test-support';
 import type { ModelDestination } from '@/features/llama-cpp-browser/runtime/model-destination-types';
 import { toHostModelDirectoryId } from '@/01-models/ids';
 import { resolveHostModel, listHostStoredModels } from '@/features/llama-cpp-browser/runtime/host-model-store';
 import { prepareModelRemoval, removeStoredModel } from '@/features/llama-cpp-browser/runtime/model-store';
 import { resolveModel } from '@/features/llama-cpp-browser/runtime/model-resolution';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { installedSelection, listHuggingFaceModels, repositoryDirectories, repositoryFolder, resolveRepositoryModel, selectedFile } from './storage';
 
-vi.mock('@/00-storage/service/host-model-handles', () => ({ hostModelHandles: { get: vi.fn() } }));
-vi.mock('@/00-storage/service', () => ({ storageService: { loadHostModelDirectories: vi.fn() } }));
+vi.mock('@/storage/service/host-model-handles', () => ({ hostModelHandles: { get: vi.fn() } }));
+vi.mock('@/storage/service', () => ({ storageService: { loadHostModelDirectories: vi.fn() } }));
 vi.mock('@/utils/worker-transport', () => ({ releaseWorkerRemote: vi.fn() }));
 const repository = 'LiquidAI/LFM2.5-230M-GGUF';
 const prefix = 'LFM2.5-230M-';

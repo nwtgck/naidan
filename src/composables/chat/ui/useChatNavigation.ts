@@ -9,7 +9,7 @@ import {
   rootItems,
 } from '@/composables/chat/global/chat-core-singletons';
 import type { ChatGroupId, ChatId, MessageId } from '@/01-models/ids';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 
 export type ChatNavigationAdapter = {
   openChat({

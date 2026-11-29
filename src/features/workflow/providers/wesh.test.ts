@@ -2,11 +2,11 @@ import { beforeEach, it, expect, vi } from 'vitest';
 import type { WeshWorkerClient } from '@/features/wesh/worker/types';
 import type { VolumeAccess } from '@/01-models/volume-access';
 import { toVolumeId } from '@/01-models/ids';
-import { createWorkflowTestFileSystem } from '@/00-storage/service/workflow-files.test-support';
+import { createWorkflowTestFileSystem } from '@/storage/service/workflow-files.test-support';
 import { openWorkflowShell } from './wesh';
 
 const mocks = vi.hoisted(() => ({ resolve: vi.fn<({ volumeId }: { volumeId: unknown }) => Promise<VolumeAccess>>(), create: vi.fn() }));
-vi.mock('@/00-storage/service', () => ({ storageService: { resolveVolumeAccess: mocks.resolve } }));
+vi.mock('@/storage/service', () => ({ storageService: { resolveVolumeAccess: mocks.resolve } }));
 vi.mock('@/features/wesh/worker/client', () => ({ createFileProtocolCompatibleWeshWorkerClient: mocks.create }));
 
 beforeEach(() => vi.resetAllMocks());

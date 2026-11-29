@@ -1,5 +1,5 @@
 import type { ChatContent, StorageType } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { toChatId } from '@/01-models/ids';
 
 export interface GlobalSearchRemoteContentReader {

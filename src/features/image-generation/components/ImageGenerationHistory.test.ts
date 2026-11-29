@@ -157,7 +157,7 @@ it('defaults exports to plain PNG and keeps deletion available beside independen
   const helpButton = wrapper.get('[data-testid="image-history-delete-help-toggle"]');
   expect(deleteButton.isVisible()).toBe(true);
   expect(wrapper.find('[data-testid="image-history-delete-help"]').exists()).toBe(false);
-  expect(wrapper.text()).toContain('ZIP backups include image files');
+  expect(wrapper.text()).toContain('New ZIP backups include saved generation history and available image files. Choose Replace to restore the history.');
   await helpButton.trigger('click');
   expect(helpButton.attributes('aria-expanded')).toBe('true');
   expect(section.attributes('class')).toBe(sectionClasses);

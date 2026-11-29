@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { createModuleLoader } from './module-loader';
 
 describe('createModuleLoader', () => {
-  it('shares the in-flight module promise', async () => {
+  it('shares an in-flight load and reuses the loaded module', async () => {
     const moduleValue = { value: 1 };
     const importModule = vi.fn().mockResolvedValue(moduleValue);
     const onPrefetchError = vi.fn();
@@ -13,6 +13,7 @@ describe('createModuleLoader', () => {
 
     await expect(first).resolves.toBe(moduleValue);
     await expect(second).resolves.toBe(moduleValue);
+    await expect(loader.load()).resolves.toBe(moduleValue);
     expect(importModule).toHaveBeenCalledOnce();
   });
 

@@ -8,7 +8,7 @@ import ImageGenerationOperationActions from '@/features/image-generation/compone
 
 const mocks = vi.hoisted(() => ({ confirm: vi.fn(), capture: vi.fn(), archive: vi.fn(), download: vi.fn() }));
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ showConfirm: mocks.confirm }) }));
-vi.mock('@/00-storage/service', () => ({ storageService: { captureImageGenerationResults: mocks.capture } }));
+vi.mock('@/storage/service', () => ({ storageService: { captureImageGenerationResults: mocks.capture } }));
 vi.mock('../session/export', () => ({ createImageGenerationResultsArchive: mocks.archive }));
 vi.mock('@/utils/stream-download', () => ({ downloadReadableStream: mocks.download }));
 

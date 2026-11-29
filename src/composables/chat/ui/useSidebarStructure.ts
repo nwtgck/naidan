@@ -1,6 +1,6 @@
 import { triggerRef } from 'vue';
 import type { Hierarchy, SidebarItem } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import {
   currentChatGroupRef,
   rootItems,

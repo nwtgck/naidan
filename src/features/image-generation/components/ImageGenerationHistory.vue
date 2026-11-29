@@ -301,7 +301,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
     </div>
     <ImageSettingsSection :title="lazyStrings.ImageGenerationResults__about_saved_history()" :summary="undefined">
       <p tw-class="text-xs text-gray-500 dark:text-gray-400">{{ lazyStrings.ImageGenerationHistory__experimental_history_notice() }}</p>
-      <p tw-class="text-xs text-gray-500 dark:text-gray-400">{{ lazyStrings.ImageGenerationHistory__backup_does_not_include_history() }}</p>
+      <p tw-class="text-xs text-gray-500 dark:text-gray-400">{{ lazyStrings.ImageGenerationHistory__zip_backups_include_saved_history() }}</p>
     </ImageSettingsSection>
     <ImageGenerationViewer :download-enabled="true" v-if="viewerIndex !== undefined && selected" v-model:index="viewerIndex" :count="viewerFrames.length" @close="viewerIndex = undefined">
       <template #download><ImageDownloadMenu :preferences="props.downloadPreferences" :on-preferences-change="onDownloadPreferencesChange" v-if="viewerFrames[viewerIndex]" :key="idToRaw({ id: viewerFrames[viewerIndex]!.binaryObjectId })" :active="active" :disabled="!available || detailLoading" :on-download="options => onDownload({ binaryObjectId: viewerFrames[viewerIndex!]!.binaryObjectId, record: selected!, ...options })" /></template>

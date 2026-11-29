@@ -25,7 +25,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   vi.mocked(resolveModel).mockImplementation(async ({ modelId }) => createResolvedModelForTest({ modelId, relativePath: 'model.gguf' }));
   fixture.canReuse.mockReturnValue(true);
-  const { storageService } = await import('@/00-storage/service');
+  const { storageService } = await import('@/storage/service');
   vi.spyOn(storageService, 'loadSettings').mockResolvedValue(null);
   fixture.prepareModel.mockResolvedValue(undefined);
   fixture.generate.mockResolvedValue({ content: 'text', reasoningContent: '', toolCalls: [], finishReason: 'stop' });

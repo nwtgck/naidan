@@ -6,8 +6,8 @@ import type { NaidanRpcRegistrationId } from '@/01-models/ids';
 import type { NaidanPeerManager } from './manager';
 import { scheduleIdleTask } from '@/utils/idle-task';
 import type { ScheduledIdleTask } from '@/utils/idle-task';
-import { naidanRpcStorage } from '@/00-storage/service/naidan-rpc';
-import { storageService } from '@/00-storage/service';
+import { naidanRpcStorage } from '@/storage/service/naidan-rpc';
+import { storageService } from '@/storage/service';
 
 let enabled = false;
 

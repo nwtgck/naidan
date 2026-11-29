@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import * as persistence from '@/00-storage/service/chat-content-serialization';
+import * as persistence from '@/storage/service/chat-content-serialization';
 import { inspectChatPersistenceRoundTrip } from '@/features/transformers-js/model-support-investigation/logic/inspect-chat-persistence-roundtrip';
 
 afterEach(() => vi.restoreAllMocks());

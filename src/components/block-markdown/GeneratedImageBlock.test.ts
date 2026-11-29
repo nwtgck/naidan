@@ -2,13 +2,13 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount, flushPromises } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import GeneratedImageBlock from './GeneratedImageBlock.vue';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { useImagePreview } from '@/composables/useImagePreview';
 import { ImageDownloadHydrator } from '@/components/ImageDownloadHydrator';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 
 // Mock storage service
-vi.mock('../../00-storage/service', () => ({
+vi.mock('../../storage/service', () => ({
   storageService: {
     getFile: vi.fn(),
     getBinaryObject: vi.fn(),

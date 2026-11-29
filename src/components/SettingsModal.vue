@@ -40,7 +40,7 @@ import type { SettingsNavigationTab as Tab } from './settings-navigation';
 
 import { useConfirm } from '@/composables/useConfirm'; // Import useConfirm
 import { useLayout } from '@/composables/useLayout';
-import { useFeatureFlags } from '@/composables/useFeatureFlags';
+import { useVolumeSettings } from '@/composables/useVolumeSettings';
 import { naturalSort } from '@/utils/string';
 import { lazyStrings, ensureStrings } from '@/strings';
 
@@ -75,7 +75,7 @@ const { startLocalModel } = useLocalModelStart();
 const { addToast } = useToast();
 const { showConfirm } = useConfirm(); // Initialize useConfirm
 const { setActiveFocusArea } = useLayout();
-const { isFeatureEnabled } = useFeatureFlags();
+const { isEnabled: isVolumesFeatureEnabled } = useVolumeSettings();
 provideHuggingFaceSession();
 const route = useRoute();
 const router = useRouter();
@@ -198,7 +198,6 @@ async function handleImportRecipes({ recipes }: { recipes: { newName: string, ma
 
 // Tab State
 const isRpcEnabled = computed(() => settings.value.experimental?.naidanRpc === 'enabled');
-const isVolumesFeatureEnabled = computed(() => isFeatureEnabled({ feature: 'volume' }));
 const localTab = ref<Tab>('connection');
 
 function resolveLocalTab({ value }: { value: string | undefined }): Tab {

@@ -5,7 +5,7 @@ import { BugIcon, XIcon, MessageSquareIcon, NetworkIcon, FileCodeIcon, Highlight
 import ChatDebugTreeNode from './ChatDebugTreeNode.vue';
 import BinaryObjectPreviewModal from './BinaryObjectPreviewModal.vue';
 import type { BinaryObjectPreviewItem } from '@/composables/useImagePreview';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { useRouter } from 'vue-router';
 import { useGlobalEvents } from '@/composables/useGlobalEvents';
 import type { Chat, MessageBranch, MessageNode } from '@/01-models/types';

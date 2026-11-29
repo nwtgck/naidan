@@ -4,7 +4,7 @@ import { archiveFor, start, installRawReplay } from '@/features/transformers-js/
 import { createQwen3_5Generation, qwen3_5ProtocolTokens } from '@/features/transformers-js/models/qwen3_5-generation';
 import { createInferenceGeneration } from '@/features/transformers-js/create-inference-generation';
 import { consumeChatGeneration } from '@/logic/consume-chat-generation';
-import { MemoryStorageProvider } from '@/00-storage/service/memory-storage';
+import { MemoryStorageProvider } from '@/storage/service/memory-storage';
 import { prepareInferenceRequest } from '@/features/transformers-js/message-projection';
 import { buildChatGenerationMessages } from '@/logic/build-chat-generation-messages';
 import { buildQwen3_5Prompt } from '@/features/transformers-js/models/qwen3_5';

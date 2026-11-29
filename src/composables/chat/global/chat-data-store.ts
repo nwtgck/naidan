@@ -4,14 +4,14 @@ import { isProxy, reactive, ref, toRaw, triggerRef, watch, type Ref } from 'vue'
 import type { ChatGroupId, ChatId, MessageId } from '@/01-models/ids';
 import type { ScopedSettingChange } from '@/01-models/scoped-setting-change';
 import type { Chat, ChatContent, ChatGroup, ChatMeta, SidebarItem } from '@/01-models/types';
-import { storageService, type ChatContentWrite } from '@/00-storage/service';
+import { storageService, type ChatContentWrite } from '@/storage/service';
 import { useSettings } from '@/composables/useSettings';
 import { resolveChatModelBinding } from '@/01-models/chat-model-binding';
 import { cloneEndpoint, areOptionalEndpointsEqual } from '@/01-models/endpoint';
-import { sameLocalModelBinding } from '@/00-storage/service/local-model-references';
+import { sameLocalModelBinding } from '@/storage/service/local-model-references';
 import { applyLocalModelPromotion, normalizeSavedLocalModelFields } from '@/features/llama-cpp-browser/model-reference-promotion';
-import { chatContentFingerprint, type ChatContentModelBinding } from '@/00-storage/service/chat-content-binding';
-import { ChatContentBindingChangedError } from '@/00-storage/service/chat-content-binding';
+import { chatContentFingerprint, type ChatContentModelBinding } from '@/storage/service/chat-content-binding';
+import { ChatContentBindingChangedError } from '@/storage/service/chat-content-binding';
 import { findDeepestLeaf, findNodeInBranch } from '@/logic/chat-tree';
 import { idToRaw, toChatId } from '@/01-models/ids';
 import {

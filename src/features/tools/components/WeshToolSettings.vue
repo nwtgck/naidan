@@ -4,7 +4,7 @@ import { computed } from 'vue';
 import { TerminalIcon, InfoIcon } from 'lucide-vue-next';
 import { useChatTools } from '@/features/tools/composables/useChatTools';
 import { useChatWeshPreferences } from '@/features/tools/composables/useChatWeshPreferences';
-import { useFeatureFlags } from '@/composables/useFeatureFlags';
+import { useWeshToolSettings } from '@/composables/useWeshToolSettings';
 import { useSettings } from '@/composables/useSettings';
 import { useToolDependencyActions } from '@/features/tools/composables/useToolDependencyActions';
 import { useCurrentChatState } from '@/composables/chat/ui/useCurrentChatState';
@@ -19,8 +19,7 @@ const {
   disableNaidanSysfsForCurrentChat,
   disableShellToolForCurrentChat,
 } = useToolDependencyActions();
-const { isFeatureEnabled } = useFeatureFlags();
-const isWeshToolFeatureEnabled = computed(() => isFeatureEnabled({ feature: 'wesh_tool' }));
+const { isEnabled: isWeshToolFeatureEnabled } = useWeshToolSettings();
 const naidanSysfsAccessScope = computed(() => getNaidanSysfsAccessScope({ chatId: currentChat.value?.id }));
 const isNaidanSysfsMounted = computed(() => naidanSysfsAccessScope.value !== 'none');
 const hasWritableTmp = computed(() => shouldIncludeWritableTmpMount({ storageType: settings.value.storageType }));

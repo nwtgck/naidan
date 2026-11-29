@@ -1,10 +1,10 @@
-import type { StorageService } from '@/00-storage/service';
+import type { StorageService } from '@/storage/service';
 import type { LmProvider } from '@/01-models/lm';
 import { createChatGenerationStream } from '@/logic/create-chat-generation-stream';
 import { getMessageText } from '@/01-models/message-text';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction } from './useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction.test-support';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { reactive, triggerRef } from 'vue';
 import type { Chat, SidebarItem } from '@/01-models/types';
 import { idToRaw, toChatId } from '@/01-models/ids';
@@ -12,7 +12,7 @@ import { idToRaw, toChatId } from '@/01-models/ids';
 // Mock storage service state
 const mockRootItems: SidebarItem[] = [];
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     getModelLaunch: vi.fn<StorageService['getModelLaunch']>().mockReturnValue(undefined),

@@ -43,7 +43,7 @@ vi.mock('@/features/import-export/service', () => ({
   },
 }));
 
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {},
 }));
 
@@ -194,6 +194,9 @@ describe('ImportExportModal.vue', () => {
     await nextTick();
     expect(wrapper.find('[data-testid="import-export-export-card"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="import-export-export-now-button"]').exists()).toBe(true);
+    expect(wrapper.text()).toContain('The ZIP can contain credentials from your connection settings.');
+    await wrapper.get('[data-testid="import-export-filename-tag"]').setValue('before\\after');
+    expect(wrapper.get('[data-testid="import-export-output-filename"]').text()).toContain('naidan-data-before_after-');
     expect(mocks.exportData).not.toHaveBeenCalled();
     const back = wrapper.findAll('button').find(button => button.text().includes('Back to Menu'));
     expect(back).toBeDefined();
@@ -295,11 +298,16 @@ describe('ImportExportModal.vue', () => {
     expect(updatedHistory.attributes('disabled')).toBeDefined();
   });
 
-  it('passes binary object exclusion when Exclude Attachments is checked', async () => {
-    const wrapper = mountModal({ initialMode: 'menu' });
-    await openExportMode({ wrapper });
+  it('explains which image files remain in the ZIP after excluding chat files', async () => {
+    using view = mountModalResource({ initialMode: 'export', teleport: 'stubbed' });
+    const { wrapper } = view;
 
-    await wrapper.find('[data-testid="export-exclude-attachments-checkbox"]').setValue(true);
+    const exclusion = wrapper.get('[data-testid="export-exclude-attachments-checkbox"]');
+    expect(wrapper.find('[data-testid="import-export-image-files-included"]').exists()).toBe(false);
+    await exclusion.setValue(true);
+    const note = wrapper.get('[data-testid="import-export-image-files-included"]');
+    expect(wrapper.get('[data-testid="export-exclude-attachments-checkbox"]').attributes('aria-describedby')).toBe(note.attributes('id'));
+    expect(note.text()).toBe('The ZIP still includes files used by saved image generations.');
     await exportNow({ wrapper });
 
     expect(mocks.exportData).toHaveBeenCalledWith({
@@ -581,6 +589,54 @@ describe('ImportExportModal.vue', () => {
     expect(wrapper.get('[data-testid="import-export-base64-generate"]').attributes('disabled')).toBeUndefined();
   });
 
+  it('previews a dropped ZIP and waits for confirmation before importing', async () => {
+    const zip = new File(['zip'], 'backup.zip', { type: 'application/zip' });
+    using view = mountModalResource({ initialMode: 'menu', teleport: 'stubbed' });
+    const { wrapper } = view;
+    const card = wrapper.get('[data-testid="import-export-import-card"]');
+    const transfer = { files: [zip], types: ['Files'], dropEffect: 'none' };
+    await card.trigger('dragover', { dataTransfer: transfer });
+    expect(transfer.dropEffect).toBe('copy');
+    await card.trigger('drop', { dataTransfer: transfer });
+    await flushPromises();
+
+    expect(mocks.analyze).toHaveBeenCalledExactlyOnceWith({ zipFile: zip });
+    expect(wrapper.find('[data-testid="import-export-preview"]').exists()).toBe(true);
+    expect(mocks.verify).not.toHaveBeenCalled();
+    expect(mocks.executeImport).not.toHaveBeenCalled();
+    await wrapper.get('[data-testid="import-export-preview-next"]').trigger('click');
+    await wrapper.get('[data-testid="import-export-import-now"]').trigger('click');
+    await vi.waitFor(() => expect(mocks.executeImport).toHaveBeenCalledOnce());
+    expect(mocks.executeImport.mock.calls[0]?.[0].zipFile).toBe(zip);
+  });
+
+  it('rejects a drop with multiple archives and allows a retry', async () => {
+    const first = new File(['first'], 'first.zip');
+    const second = new File(['second'], 'second.zip');
+    using view = mountModalResource({ initialMode: 'menu', teleport: 'stubbed' });
+    const { wrapper } = view;
+    const card = wrapper.get('[data-testid="import-export-import-card"]');
+    await card.trigger('drop', { dataTransfer: { files: [first, second], types: ['Files'] } });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Drop one ZIP file at a time.');
+    expect(mocks.analyze).not.toHaveBeenCalled();
+    await card.trigger('drop', { dataTransfer: { files: [second], types: ['Files'] } });
+    await flushPromises();
+    expect(mocks.analyze).toHaveBeenCalledExactlyOnceWith({ zipFile: second });
+  });
+
+  it('prevents the browser from opening a file dropped outside the Import card', () => {
+    using view = mountModalResource({ initialMode: 'menu', teleport: 'stubbed' });
+    const file = new File(['zip'], 'backup.zip');
+    const event = new Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'dataTransfer', { value: { files: [file], types: ['Files'] } });
+    view.wrapper.get('[data-testid="import-export-export-card"]').element.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(mocks.analyze).not.toHaveBeenCalled();
+  });
+
   it('routes pasted Base64 through preview and configuration before verify and execute', async () => {
     const order: string[] = [];
     mocks.analyze.mockImplementation(async () => {
@@ -597,6 +653,7 @@ describe('ImportExportModal.vue', () => {
     const { wrapper } = view;
     await pasteAndRead({ wrapper, serialized: '+/8=' });
     expect(wrapper.find('[data-testid="import-export-preview"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="import-export-additional-contents"]').exists()).toBe(false);
     expect(order).toEqual(['analyze']);
     const file: File = mocks.analyze.mock.calls[0]?.[0].zipFile;
     expect(await readBlobBytes({ blob: file })).toEqual(Uint8Array.of(0xfb, 0xff));
@@ -609,6 +666,35 @@ describe('ImportExportModal.vue', () => {
     expect(mocks.verify.mock.calls[0]?.[0].config.data.mode).toBe('append');
     expect(mocks.executeImport.mock.calls[0]?.[0].config).toEqual(mocks.verify.mock.calls[0]?.[0].config);
     expect(mocks.executeImport.mock.calls[0]?.[0].zipFile).toBe(file);
+  });
+
+  it('previews the additional areas present in the ZIP and keeps settings strategies specific to Append', async () => {
+    const preview = emptyPreview();
+    preview.stats.hasSettings = true;
+    preview.backupSections = ['workflowRuns', 'imageGeneration', 'volumes', 'rpcConnections'];
+    mocks.analyze.mockResolvedValueOnce(preview);
+    using view = mountModalResource({ initialMode: 'menu', teleport: 'stubbed' });
+    const { wrapper } = view;
+    await pasteAndRead({ wrapper, serialized: 'emlw' });
+
+    const sections = wrapper.get('[data-testid="import-export-additional-contents"]').findAll('li');
+    expect(sections.map(item => item.text())).toEqual(['Workflow run history', 'Image generation data', 'Folders', 'RPC connections']);
+    expect(wrapper.get('[data-testid="import-export-linked-folders-note"]').text()).toContain('Restored links need access');
+    expect(wrapper.get('[data-testid="import-export-rpc-keys-note"]').text()).toBe('RPC private keys stay in the browser that created them.');
+    await wrapper.get('[data-testid="import-export-preview-next"]').trigger('click');
+
+    const append = wrapper.get('[data-testid="import-export-mode-append"]');
+    const replace = wrapper.get('[data-testid="import-export-mode-replace"]');
+    expect(wrapper.get('[data-testid="import-export-append-initial-settings-note"]').text()).toContain('Append also restores settings from the ZIP');
+    expect(wrapper.get('[data-testid="import-export-replace-data-scope"]').text()).toContain('Current items absent from the ZIP are removed.');
+    const settings = wrapper.get('[data-testid="import-export-append-settings"]');
+    await settings.get('select').setValue('replace');
+    expect(append.element).toHaveProperty('checked', true);
+
+    await replace.setValue(true);
+    expect(wrapper.find('[data-testid="import-export-append-settings"]').exists()).toBe(false);
+    await append.setValue(true);
+    expect(wrapper.get('[data-testid="import-export-append-settings"]').get('select').element).toHaveProperty('value', 'initial');
   });
 
   it('rejects invalid Base64 before analysis and keeps malformed ZIP analysis failures local', async () => {

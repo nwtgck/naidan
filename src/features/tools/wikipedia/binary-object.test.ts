@@ -12,7 +12,7 @@ const { mockSaveFile, mockGenerateId } = vi.hoisted(() => ({
   mockGenerateId: vi.fn(),
 }));
 
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     saveFile: mockSaveFile,
   },

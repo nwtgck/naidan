@@ -12,7 +12,7 @@ import ToolCallDraftItem from '@/features/tools/components/ToolCallDraftItem.vue
 import type { FlowMetadata, MessageMode } from '@/composables/useChatDisplayFlow';
 import { EMPTY_LM_PARAMETERS } from '@/01-models/types';
 import { UserIcon, BirdIcon, ChevronLeftIcon, ChevronRightIcon, AlertTriangleIcon, DownloadIcon, RefreshCwIcon, Settings2Icon, XCircleIcon, SquareIcon, FileEditIcon, MoreHorizontalIcon, BrainIcon } from 'lucide-vue-next';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 // IMPORTANT: SpeechControl is used in every message and should be immediately available.
 import SpeechControl from '@/features/speech/components/SpeechControl.vue';
 // IMPORTANT: ImageConjuringLoader is essential for showing image generation progress immediately.

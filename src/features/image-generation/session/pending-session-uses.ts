@@ -1,5 +1,5 @@
 import type { ImageGenerationRunId, ImageGenerationSessionId } from '@/01-models/ids';
-import type { ImageGenerationStoreAccess } from '@/00-storage/service/image-generation';
+import type { ImageGenerationStoreAccess } from '@/storage/service/image-generation';
 
 type PendingUse = { store: ImageGenerationStoreAccess, sessionId: ImageGenerationSessionId, runId: ImageGenerationRunId };
 

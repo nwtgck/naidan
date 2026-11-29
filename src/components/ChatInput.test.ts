@@ -7,8 +7,8 @@ import ReasoningSettings from './ReasoningSettings.vue';
 import { computed, nextTick, ref } from 'vue';
 import { toVolumeId, toChatId, type ChatId } from '@/01-models/ids';
 import { EMPTY_LM_PARAMETERS, type Mount, type Volume } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
-import { listLazyVolumeStates, publishLazyVolumeState, removeLazyVolumeState } from '@/00-storage/service/lazy-volume-state';
+import { storageService } from '@/storage/service';
+import { listLazyVolumeStates, publishLazyVolumeState, removeLazyVolumeState } from '@/storage/service/lazy-volume-state';
 import type { ChatTextSubmissionAction } from '@/logic/chat-text-submission';
 import type { AppInteraction } from '@/composables/useAppPresentation';
 
@@ -134,7 +134,7 @@ vi.mock('../features/file-explorer/composables/useFileExplorerModal', () => ({
     openFileExplorer: mockOpenFileExplorer,
   }),
 }));
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     getVolume: vi.fn(),
     loadChatMeta: vi.fn(),
@@ -167,7 +167,7 @@ vi.mock('@/features/wesh/chat-worker-mounts', () => ({
     chatGroupId: string | undefined,
     naidanSysfsAccessScope: 'none' | 'current_chat_only' | 'current_chat_with_chat_group' | 'main_chats',
   }) => {
-    const { storageService } = await import('@/00-storage/service');
+    const { storageService } = await import('@/storage/service');
     const mounts: Array<{ type: string, path: string, readOnly?: boolean, visibility?: string }> = [];
 
     if (chatId !== undefined && mockSettings.value.storageType === 'opfs') {
@@ -1013,7 +1013,7 @@ describe('ChatInput Integration', () => {
       modelId: 'model-1',
       mounts: [{ type: 'volume', volumeId: 'vol-1', mountPath: '/workspace', readOnly: false }],
     };
-    const { storageService } = await import('@/00-storage/service');
+    const { storageService } = await import('@/storage/service');
     vi.mocked(storageService.listVolumes).mockImplementation(async function*() {
       yield { id: toVolumeId({ raw: 'vol-1' }), name: 'Workspace', type: 'opfs', createdAt: 0 };
     });
@@ -1044,7 +1044,7 @@ describe('ChatInput Integration', () => {
       mounts: [],
     };
 
-    const { storageService } = await import('@/00-storage/service');
+    const { storageService } = await import('@/storage/service');
     vi.mocked(storageService.getVolumeDirectoryHandle).mockResolvedValue({ kind: 'directory', name: 'work' } as FileSystemDirectoryHandle);
 
     const wrapper = getWrapper();
@@ -1075,7 +1075,7 @@ describe('ChatInput Integration', () => {
       mounts: [],
     };
 
-    const { storageService } = await import('@/00-storage/service');
+    const { storageService } = await import('@/storage/service');
     vi.mocked(storageService.getVolumeDirectoryHandle).mockResolvedValue({ kind: 'directory', name: 'work' } as FileSystemDirectoryHandle);
 
     const wrapper = getWrapper();
@@ -1103,7 +1103,7 @@ describe('ChatInput Integration', () => {
       mounts: [{ type: 'volume', volumeId: 'vol-global', mountPath: '/home/user/global-vol', readOnly: true }],
     };
 
-    const { storageService } = await import('@/00-storage/service');
+    const { storageService } = await import('@/storage/service');
     vi.mocked(storageService.getVolumeDirectoryHandle).mockResolvedValue({ kind: 'directory', name: 'vol' } as FileSystemDirectoryHandle);
 
     const wrapper = getWrapper();
@@ -1141,7 +1141,7 @@ describe('ChatInput Integration', () => {
     };
     mockGetNaidanSysfsAccessScope.mockReturnValue('current_chat_only');
 
-    const { storageService } = await import('@/00-storage/service');
+    const { storageService } = await import('@/storage/service');
     vi.mocked(storageService.getVolumeDirectoryHandle).mockResolvedValue({ kind: 'directory', name: 'vol' } as FileSystemDirectoryHandle);
 
     const wrapper = getWrapper();

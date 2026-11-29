@@ -1,6 +1,6 @@
-import { sameLocalModelBinding } from '@/00-storage/service/local-model-references';
+import { sameLocalModelBinding } from '@/storage/service/local-model-references';
 import { generationMetricsState } from '@/composables/chat/global/generation-metrics-state';
-import type { ChatContentWrite } from '@/00-storage/service';
+import type { ChatContentWrite } from '@/storage/service';
 import { getImageGenerationToolsForChat } from '@/features/image-generation/session/assistant-registry';
 import { assertModelLaunchReady } from '@/features/llama-cpp-browser/model-launch/readiness';
 import { assertLocalModelLaunchReady } from '@/features/llama-cpp-browser/composables/local-model-launch-session';
@@ -13,7 +13,7 @@ import type { LmProvider } from '@/01-models/lm';
 import { type Tool } from '@/01-models/tool';
 import { loadLmProvider } from '@/features/lm/providerFactory';
 import { promptApiRuntimeState } from '@/features/prompt-api/runtime';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { getEnabledTools } from '@/features/tools/factory';
 import { findLastToolConfigByKey, lmToolNamesFromToolConfigs } from '@/features/tools/tool-config';
 import { getEffectiveToolConfigsForChat } from '@/features/tools/composables/useChatTools';

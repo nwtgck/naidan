@@ -54,7 +54,7 @@ vi.mock('vue-router', () => ({
   }),
 }));
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     getBinaryObject: vi.fn(),
     getFile: vi.fn().mockResolvedValue(new Blob()),
@@ -688,7 +688,7 @@ not-json
     const chat = createMockChat(activeMessages);
     const clickedBinaryObjectId = toBinaryObjectId({ raw: 'clicked-image' });
 
-    const { storageService } = await import('@/00-storage/service');
+    const { storageService } = await import('@/storage/service');
     vi.mocked(storageService.getBinaryObject).mockResolvedValue({
       id: clickedBinaryObjectId,
       mimeType: 'image/png',
@@ -745,7 +745,7 @@ not-json
     ]);
 
     // Mock storageService.getBinaryObject to return valid objects
-    const { storageService } = await import('@/00-storage/service');
+    const { storageService } = await import('@/storage/service');
     vi.mocked(storageService.getBinaryObject).mockImplementation(async ({ binaryObjectId }) => {
       if (idToRaw({ id: binaryObjectId }) === 'obj-1') {
         return { id: toBinaryObjectId({ raw: 'obj-1' }), mimeType: 'image/png', name: 'img1.png' } as any;
@@ -799,7 +799,7 @@ not-json
       blob,
     };
     const node = createNode({ id: 'memory-u', role: 'user', content: 'local', replies: [], extra: { attachments: [attachment] } });
-    const { storageService } = await import('@/00-storage/service');
+    const { storageService } = await import('@/storage/service');
     vi.mocked(storageService.getBinaryObject).mockResolvedValue(null);
     const wrapper = mount(ChatDebugInspector, {
       props: { show: true, chat: createMockChat([node]), activeMessages: [node] },

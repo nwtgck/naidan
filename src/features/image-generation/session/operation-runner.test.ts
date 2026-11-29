@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises } from '@vue/test-utils';
-import * as storage from '@/00-storage/service/image-generation';
-import { createImageGenerationStorageHarness, generationRunFixture, generationSessionFixture } from '@/00-storage/service/image-generation/index.test-support';
-import { listImageGenerationOperations } from '@/00-storage/service/image-generation/operations';
+import * as storage from '@/storage/service/image-generation';
+import { createImageGenerationStorageHarness, generationRunFixture, generationSessionFixture } from '@/storage/service/image-generation/index.test-support';
+import { listImageGenerationOperations } from '@/storage/service/image-generation/operations';
 import { toImageGenerationId } from '@/01-models/ids';
 import type { ImageGenerationOperation } from '@/01-models/image-generation';
 import { copyImageGenerationSnapshot, finishImageGenerationSnapshot } from '@/features/image-generation/history/snapshot';
@@ -16,7 +16,7 @@ import { imageOperationSaveLockName } from './operation-saves';
 import { imagePendingSessionUses } from './pending-session-uses';
 
 const mocks = vi.hoisted(() => ({ publish: vi.fn() }));
-vi.mock('@/00-storage/service', () => ({ storageService: { publishImageGeneration: mocks.publish } }));
+vi.mock('@/storage/service', () => ({ storageService: { publishImageGeneration: mocks.publish } }));
 let fs: ReturnType<typeof createImageGenerationStorageHarness>;
 let store: storage.ImageGenerationStoreAccess;
 const session = generationSessionFixture({ id: 'session-aa' });

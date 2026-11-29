@@ -11,7 +11,7 @@ import type { NaidanPipingIdentity } from '@/features/naidan-piping-duplex';
 import { createPipingFetchPool } from '@/features/naidan-rpc-integration/runtime/test-support/piping-pool.test-support';
 import { FiniteMemoryRelay } from '@/features/naidan-piping-duplex/finite-memory-relay.test-support';
 import type { NaidanRpcRegistration } from '@/01-models/naidan-rpc';
-import type { NaidanRpcStorage } from '@/00-storage/service/naidan-rpc';
+import type { NaidanRpcStorage } from '@/storage/service/naidan-rpc';
 import { toNaidanRpcRegistrationId, toNaidanRpcPeerPublicKey, toNaidanRpcRegistryId } from '@/01-models/ids';
 import { createInferenceBudget } from '@/features/naidan-rpc-integration/handlers/inference/budget';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';

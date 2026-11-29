@@ -14,7 +14,7 @@ import { MemoryDirectory, MemoryFile } from './test-utils/storage.test-support';
 import ImageModelCatalog from './components/ImageModelCatalog.vue';
 
 const mocks = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), delete: vi.fn(), download: vi.fn(), inspect: vi.fn() }));
-vi.mock('@/00-storage/service/host-model-handles', () => ({ hostModelHandles: { get: mocks.get, put: mocks.put, delete: mocks.delete } }));
+vi.mock('@/storage/service/host-model-handles', () => ({ hostModelHandles: { get: mocks.get, put: mocks.put, delete: mocks.delete } }));
 vi.mock('./download-worker/client', () => ({ downloadImageRecipeInWorker: (...args: unknown[]) => mocks.download(...args) }));
 vi.mock('./inventory-worker/client', () => ({ inspectImageInventory: (...args: unknown[]) => mocks.inspect(...args) }));
 vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings, updateExperimental: update, captureExperimentalStorage: captureStorage }) }));

@@ -1,9 +1,13 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { mount, flushPromises } from '@vue/test-utils';
-import { ref } from 'vue';
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest';
+import { enableAutoUnmount, mount, flushPromises } from '@vue/test-utils';
+import { reactive, ref } from 'vue';
 import ChatWeshTerminalModal from './ChatWeshTerminalModal.vue';
 import { toChatGroupId, toChatId, toVolumeId } from '@/01-models/ids';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
+import { DEFAULT_SETTINGS, type Mount } from '@/01-models/types';
+import { chatTmpDirectories, clearChatTmpDirectories } from '@/composables/chat/global/chat-tmp-directory-store';
+
+enableAutoUnmount(afterEach);
 
 const mocks = vi.hoisted(() => ({
   startExecution: vi.fn(() => ({ completion: Promise.resolve({ status: 'exited', exitCode: 0, shellState: { cwd: '/home/user', env: {} } }), cancel: vi.fn() })),
@@ -15,12 +19,11 @@ const mocks = vi.hoisted(() => ({
     handle: {} as FileSystemDirectoryHandle,
   })),
   getDirectory: vi.fn(),
-  subscribeToChanges: vi.fn(),
   showConfirm: vi.fn(),
   ensureChatTmpDirectory: vi.fn(),
   settingsValue: {
     storageType: 'opfs' as 'opfs' | 'local' | 'memory',
-    mounts: [] as Array<{ type: 'volume', volumeId: unknown, mountPath: string, readOnly: boolean }>,
+    mounts: [] as Mount[],
   },
 }));
 
@@ -30,11 +33,17 @@ vi.mock('@/composables/useSettings', () => ({
   }),
 }));
 
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     resolveVolumeAccess: mocks.resolveVolumeAccess,
-    subscribeToChanges: mocks.subscribeToChanges,
   },
+}));
+
+vi.mock('@/features/tools/wesh/volume-extension-cache', () => ({
+  abortOngoingScans: vi.fn(),
+  getVolumeExtensions: () => [],
+  isVolumeScanned: () => true,
+  startVolumeAccessExtensionScan: vi.fn(),
 }));
 
 vi.mock('@/features/wesh/worker/client', () => ({
@@ -59,14 +68,6 @@ vi.mock('lucide-vue-next', () => ({
   PlusIcon: { template: '<span>Plus</span>' },
 }));
 
-function createDirectoryHandleMock({ name }: { name: string }): FileSystemDirectoryHandle {
-  const handle = {
-    name,
-    getDirectoryHandle: vi.fn(async (childName: string) => createDirectoryHandleMock({ name: childName })),
-  } as unknown as FileSystemDirectoryHandle;
-  return handle;
-}
-
 beforeEach(async () => {
   await ensureAllStringsForTest({ locale: 'en' });
 });
@@ -86,12 +87,7 @@ describe('ChatWeshTerminalModal', () => {
       startExecution: mocks.startExecution,
       dispose: mocks.dispose,
     });
-    const globalRoot = createDirectoryHandleMock({ name: 'global-root' });
-    const terminalRoot = createDirectoryHandleMock({ name: 'naidan-chat-wesh' });
-    vi.mocked(terminalRoot.getDirectoryHandle).mockResolvedValue(globalRoot);
-    mocks.getDirectory.mockResolvedValue({
-      getDirectoryHandle: vi.fn().mockResolvedValue(terminalRoot),
-    });
+    mocks.getDirectory.mockRejectedValue(new Error('The chat terminal must use the shared worker environment.'));
     vi.stubGlobal('navigator', {
       storage: {
         getDirectory: mocks.getDirectory,
@@ -131,11 +127,133 @@ describe('ChatWeshTerminalModal', () => {
           expect.objectContaining({ path: '/home/user/global', readOnly: true }),
           expect.objectContaining({ path: '/home/user/chat', readOnly: false }),
         ]),
+        rootHandle: 'readonly',
         user: 'user',
-        initialEnv: { HOME: '/home/user', TMPDIR: '/tmp' },
+        initialEnv: {},
         initialCwd: '/home/user',
       }));
     });
+    expect(mocks.getDirectory).not.toHaveBeenCalled();
+  });
+
+  it('uses the same worker environment as Shell in Browser for this chat', async () => {
+    const { createShellExecuteTool } = await import('@/features/tools/wesh/create-shell-execute-tool');
+    const context = {
+      chatId: toChatId({ raw: 'chat-1' }),
+      chatGroupId: toChatGroupId({ raw: 'group-1' }),
+      chatGroupMounts: [{ type: 'volume', volumeId: toVolumeId({ raw: 'group-vol' }), mountPath: '/home/user/global', readOnly: true }],
+      chatMounts: [{ type: 'volume', volumeId: toVolumeId({ raw: 'chat-vol' }), mountPath: '/home/user/global/.', readOnly: false }],
+      naidanSysfsAccessScope: 'current_chat_with_chat_group',
+    } satisfies Omit<InstanceType<typeof ChatWeshTerminalModal>['$props'], 'isOpen'>;
+    mount(ChatWeshTerminalModal, { props: { isOpen: true, ...context } });
+    await flushPromises();
+    expect(mocks.createClient).toHaveBeenCalledOnce();
+
+    const settings = { ...DEFAULT_SETTINGS, endpoint: { type: 'llama_cpp_browser' as const }, ...mocks.settingsValue };
+    const tool = await createShellExecuteTool({ ...context, settings, tmpHandle });
+    await using _tool = {
+      async [Symbol.asyncDispose]() {
+        await tool?.dispose?.();
+      },
+    };
+
+    expect(tool).toBeDefined();
+    expect(mocks.createClient).toHaveBeenCalledTimes(2);
+    const [terminalOptions] = mocks.createClient.mock.calls[0]!;
+    const [toolOptions] = mocks.createClient.mock.calls[1]!;
+    expect(terminalOptions).toMatchObject(toolOptions);
+    expect(terminalOptions.mounts.filter((entry: { path: string }) => entry.path.startsWith('/home/user/global'))).toEqual([
+      expect.objectContaining({ path: '/home/user/global/.', readOnly: false }),
+    ]);
+  });
+
+  it('opens a fresh worker when a storage change invalidates the shared chat tmp', async () => {
+    const chatId = toChatId({ raw: 'chat-1' });
+    chatTmpDirectories.set(chatId, { handle: tmpHandle, mountPath: '/tmp' });
+    mount(ChatWeshTerminalModal, {
+      props: {
+        isOpen: true,
+        chatId,
+        chatGroupId: undefined,
+        chatMounts: undefined,
+        chatGroupMounts: undefined,
+        naidanSysfsAccessScope: 'main_chats',
+      },
+    });
+    await flushPromises();
+    expect(mocks.createClient).toHaveBeenCalledOnce();
+
+    const nextHandle = { name: 'next-tmp' } as unknown as FileSystemDirectoryHandle;
+    mocks.ensureChatTmpDirectory.mockResolvedValue({ handle: nextHandle, mountPath: '/tmp' });
+    clearChatTmpDirectories();
+    await flushPromises();
+    expect(mocks.dispose).toHaveBeenCalledOnce();
+    expect(mocks.createClient).toHaveBeenCalledTimes(2);
+    expect(mocks.createClient).toHaveBeenLastCalledWith(expect.objectContaining({
+      mounts: expect.arrayContaining([expect.objectContaining({ path: '/tmp', handle: nextHandle })]),
+    }));
+  });
+
+  it('replaces the open worker when a mount loses write access or is detached', async () => {
+    const mountEntry: Mount = { type: 'volume', volumeId: toVolumeId({ raw: 'workspace-vol' }), mountPath: '/workspace', readOnly: false };
+    const wrapper = mount(ChatWeshTerminalModal, {
+      props: {
+        isOpen: true,
+        chatId: toChatId({ raw: 'chat-1' }),
+        chatGroupId: undefined,
+        chatGroupMounts: undefined,
+        chatMounts: [mountEntry],
+        naidanSysfsAccessScope: 'none',
+      },
+    });
+    await flushPromises();
+    await wrapper.setProps({ chatMounts: [{ ...mountEntry, readOnly: true }] });
+    await flushPromises();
+    expect(mocks.dispose).toHaveBeenCalledTimes(1);
+    expect(mocks.createClient).toHaveBeenLastCalledWith(expect.objectContaining({
+      mounts: expect.arrayContaining([expect.objectContaining({ path: '/workspace', readOnly: true })]),
+    }));
+
+    await wrapper.setProps({ chatMounts: [] });
+    await flushPromises();
+    expect(mocks.dispose).toHaveBeenCalledTimes(2);
+    expect(mocks.createClient.mock.lastCall?.[0].mounts).not.toContainEqual(expect.objectContaining({ path: '/workspace' }));
+
+    reactive(mocks.settingsValue).mounts = [{ ...mountEntry, mountPath: '/global', readOnly: true }];
+    await flushPromises();
+    expect(mocks.dispose).toHaveBeenCalledTimes(3);
+    expect(mocks.createClient).toHaveBeenLastCalledWith(expect.objectContaining({
+      mounts: expect.arrayContaining([expect.objectContaining({ path: '/global', readOnly: true })]),
+    }));
+  });
+
+  it('disposes a worker from the previous chat if it finishes starting after a switch', async () => {
+    const dispose = vi.fn().mockResolvedValue(undefined);
+    const lateClient = Promise.withResolvers<{ dispose: typeof dispose }>();
+    mocks.createClient.mockImplementationOnce(() => lateClient.promise);
+    const wrapper = mount(ChatWeshTerminalModal, {
+      props: {
+        isOpen: true,
+        chatId: toChatId({ raw: 'chat-1' }),
+        chatGroupId: undefined,
+        chatGroupMounts: undefined,
+        chatMounts: [],
+        naidanSysfsAccessScope: 'current_chat_only',
+      },
+    });
+    await flushPromises();
+    expect(mocks.createClient).toHaveBeenCalledOnce();
+    await wrapper.setProps({ chatId: toChatId({ raw: 'chat-2' }) });
+    await flushPromises();
+    lateClient.resolve({ dispose });
+    await flushPromises();
+
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(mocks.dispose).not.toHaveBeenCalled();
+    expect(mocks.ensureChatTmpDirectory).toHaveBeenLastCalledWith({ chatId: 'chat-2' });
+    expect(mocks.createClient).toHaveBeenLastCalledWith(expect.objectContaining({
+      mounts: expect.arrayContaining([expect.objectContaining({ type: 'naidan_sysfs', currentChatId: 'chat-2' })]),
+    }));
   });
 
   it('does not call ensureChatTmpDirectory when chatId is undefined', async () => {
@@ -166,6 +284,7 @@ describe('ChatWeshTerminalModal', () => {
 
     expect(mocks.ensureChatTmpDirectory).not.toHaveBeenCalled();
     expect(mocks.createClient).toHaveBeenCalledWith(expect.objectContaining({
+      rootHandle: 'readonly',
       mounts: expect.arrayContaining([
         expect.objectContaining({
           type: 'naidan_sysfs',

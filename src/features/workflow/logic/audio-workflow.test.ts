@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { parseWorkflowDefinition, formatWorkflowDefinition, applyWorkflowStepJson } from '@/00-storage/service/workflow-json';
+import { parseWorkflowDefinition, formatWorkflowDefinition, applyWorkflowStepJson } from '@/storage/service/workflow-json';
 import type { WorkflowDefinition, WorkflowStep } from '@/01-models/workflow';
 import { validateWorkflow, copyWorkflowSteps, workflowOutputNames } from './definition';
 import { analyzeWorkflowTypes } from './value-types';
@@ -10,7 +10,7 @@ import { generateWorkflowAudio } from './audio-generation';
 import type { WorkflowRuntimeServices } from './runtime';
 import { defaultAudioParameters } from '@/features/audio-generation/types';
 import { workflowAudioParameterKeys } from './audio-input';
-import { createWorkflowTestFileSystem } from '@/00-storage/service/workflow-files.test-support';
+import { createWorkflowTestFileSystem } from '@/storage/service/workflow-files.test-support';
 import { exportWorkflowResults } from './files';
 
 const generateAudio = (): WorkflowRuntimeServices['generateAudio'] => async ({ input }) => generateWorkflowAudio({

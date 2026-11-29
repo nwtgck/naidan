@@ -1,12 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import BinaryObjectPreviewModal from './BinaryObjectPreviewModal.vue';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { toBinaryObjectId } from '@/01-models/ids';
 import type { BinaryObjectPreviewItem } from '@/composables/useImagePreview';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 
-vi.mock('@/00-storage/service', () => ({ storageService: { getFile: vi.fn() } }));
+vi.mock('@/storage/service', () => ({ storageService: { getFile: vi.fn() } }));
 const wrappers: ReturnType<typeof mount>[] = [];
 
 function pendingBlob() {

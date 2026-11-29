@@ -638,7 +638,7 @@ export function provideAppEntry({ startupState }: { startupState: ShallowRef<Sta
     captureStorage: () => settingsStore.captureExperimentalStorage(),
     captureModelLaunchDefaults: () => settingsStore.captureModelLaunchDefaults(),
     readHistoryEmpty: async () => {
-      const { storageService } = await import('@/00-storage/service');
+      const { storageService } = await import('@/storage/service');
       return (await storageService.getSidebarStructure()).length === 0;
     },
     deferModelRefresh: () => settingsStore.deferModelRefresh(),

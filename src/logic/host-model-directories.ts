@@ -1,4 +1,4 @@
-import { hostModelHandles } from '@/00-storage/service/host-model-handles';
+import { hostModelHandles } from '@/storage/service/host-model-handles';
 import { idToRaw, type HostModelDirectoryId } from '@/01-models/ids';
 
 export const hostModelDirectoryRegistrationChangeEvent = 'naidan-host-model-directories-changed';

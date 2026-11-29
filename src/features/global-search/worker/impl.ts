@@ -1,7 +1,7 @@
 import type { WorkerServerApi } from '@/utils/worker-transport';
 import { idToRaw, toChatId } from '@/01-models/ids';
 import type { ChatContent, StorageType } from '@/01-models/types';
-import { OPFSStorageProvider } from '@/00-storage/service/opfs-storage';
+import { OPFSStorageProvider } from '@/storage/service/opfs-storage';
 
 import { searchChatTree, searchLinearBranch } from '@/features/global-search/logic/chat-search';
 import { getChatBranchIterator } from '@/logic/chat-tree';
@@ -36,7 +36,7 @@ export function createGlobalSearchWorker(): WorkerServerApi<IGlobalSearchWorker>
         if (remoteContentReader !== undefined) {
           throw new Error('Global Search OPFS storage must not receive a remote content reader');
         }
-        const provider = new OPFSStorageProvider();
+        const provider = await OPFSStorageProvider.create();
         await provider.init();
         contentReader = {
           loadChatContentWithoutAttachments({ chatId }) {

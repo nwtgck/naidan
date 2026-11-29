@@ -1,7 +1,7 @@
 import type { WorkflowValue } from '@/01-models/workflow';
 import { it, expect, vi } from 'vitest';
 import { toVolumeId } from '@/01-models/ids';
-import { parseWorkflowDefinition, formatWorkflowDefinition, applyWorkflowStepJson } from '@/00-storage/service/workflow-json';
+import { parseWorkflowDefinition, formatWorkflowDefinition, applyWorkflowStepJson } from '@/storage/service/workflow-json';
 import { validateWorkflow, copyWorkflowSteps, workflowOutputNames } from './definition';
 import { resolveWorkflowToolRequest } from './tool-input';
 import { toolStep, toolRequest } from './tool.test-support';

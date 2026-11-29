@@ -4,7 +4,7 @@ import { CheckIcon, FilePlus2Icon, PlusIcon, XIcon } from 'lucide-vue-next';
 import ActionButton from '@/components/ActionButton.vue';
 import { lazyStrings } from '@/strings';
 import type { ModelGraphRegistration } from '@/01-models/model-graph-registry';
-import { modelGraphSourceDigest } from '@/01-models/model-graph-registry';
+import { modelGraphSourceDigest } from '@/00-format/model-graph-registry';
 import { parseModelGraphDefinitions } from '@/features/llama-cpp-browser/model-graph/definition';
 
 const props = defineProps<{ input: string; disabled: boolean; registrations: readonly ModelGraphRegistration[] }>();

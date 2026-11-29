@@ -1,4 +1,4 @@
-import { storageService, type StorageService } from '@/00-storage/service';
+import { storageService, type StorageService } from '@/storage/service';
 import type { useSettings } from './useSettings';
 import type { LmProvider } from '@/01-models/lm';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
@@ -10,7 +10,7 @@ const { mockRequestAppSettings } = vi.hoisted(() => ({ mockRequestAppSettings: v
 vi.mock('./useAppEntry', () => ({ requestAppSettings: mockRequestAppSettings }));
 
 // Mock storage service
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     getModelLaunch: vi.fn<StorageService['getModelLaunch']>().mockReturnValue(undefined),

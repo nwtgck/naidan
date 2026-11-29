@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { reactive, computed } from 'vue';
 import type { AssistantMessageNode, Chat, ToolMessageNode } from '@/01-models/types';
 import { EMPTY_LM_PARAMETERS } from '@/01-models/types';
-import { LocalStorageProvider } from '@/00-storage/service/local-storage';
+import { LocalStorageProvider } from '@/storage/service/local-storage';
 import type { GenerationMetrics } from '@/01-models/generation-metrics';
 import { toChatId, toMessageId } from '@/01-models/ids';
 import { createTokenMetrics } from '@/logic/generation-metrics/measurement';

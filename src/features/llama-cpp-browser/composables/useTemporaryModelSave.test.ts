@@ -28,7 +28,7 @@ const mocks = vi.hoisted(() => ({
   inFence: false,
   storageCurrent: true,
 }));
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     loadChatMeta: async () => mocks.live ?? null,
     loadChatContent: async () => mocks.content ?? null,

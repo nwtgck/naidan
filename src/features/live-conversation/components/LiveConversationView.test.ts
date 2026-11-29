@@ -60,7 +60,7 @@ vi.mock('@/features/live-conversation/composables/useSpeechResponseRecording', (
 vi.mock('@/features/speech-cpp-browser/investigation/archive', () => ({ downloadSpeechInvestigation: vi.fn(async () => {}) }));
 vi.mock('@/features/speech-cpp-browser/recognition/models', () => ({ inspectStoredSpeechRecognitionModel: vi.fn(async () => ({ kind: 'other' })), openStoredSpeechRecognitionModel: vi.fn(async () => new File(['ASR model'], 'recognition.gguf')) }));
 vi.mock('@/features/speech-cpp-browser/models', () => ({ inspectStoredSpeechModel: vi.fn(async () => ({ kind: 'other' })), openStoredSpeechModel: vi.fn(async () => new File(['model'], 'model.gguf')) }));
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     listVolumes: async function* () {},
     subscribeLocalModelPromotions: () => () => {},

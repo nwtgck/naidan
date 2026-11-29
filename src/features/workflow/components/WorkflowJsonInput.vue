@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, watch, inject, onBeforeUnmount } from 'vue';
 import type { JsonValue } from '@/01-models/lm';
-import { parseWorkflowJson } from '@/00-storage/service/workflow-json';
+import { parseWorkflowJson } from '@/storage/service/workflow-json';
 import { workflowInputDraftsKey } from '@/features/workflow/composables/input-drafts';
 import { lazyStrings } from '@/strings';
 const props = defineProps<{ value: JsonValue, disabled: boolean, validate?: ({ value }: { value: JsonValue }) => void }>();

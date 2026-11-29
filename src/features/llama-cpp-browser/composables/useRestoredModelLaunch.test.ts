@@ -13,7 +13,7 @@ const settings = ref<Settings>({ ...DEFAULT_SETTINGS, storageType: 'memory', end
 let storageCurrent = true;
 vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings }) }));
 vi.mock('../model-launch/restore', () => ({ observeLegacyModelDownload: calls.target }));
-vi.mock('@/00-storage/service', () => ({ storageService: { getModelLaunch: calls.get, captureModelLaunchStorage: () => () => storageCurrent } }));
+vi.mock('@/storage/service', () => ({ storageService: { getModelLaunch: calls.get, captureModelLaunchStorage: () => () => storageCurrent } }));
 const chatId = toChatId({ raw: 'saved-chat' });
 const untrustedHistoryKey = '_internalNaidanLlamaCppBrowserModelLaunchView';
 const chatGroupId = toChatGroupId({ raw: 'saved-cg' });

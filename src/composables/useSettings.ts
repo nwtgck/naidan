@@ -1,5 +1,5 @@
 import { clonePlainData } from '@/utils/clone-plain-data';
-import { sameLocalModelBinding } from '@/00-storage/service/local-model-references';
+import { sameLocalModelBinding } from '@/storage/service/local-model-references';
 import { configureRpcFeature } from '@/features/naidan-rpc-integration/runtime/feature';
 import { canInitializeModelLaunchDefaults, type ModelLaunchDefaultSnapshot } from '@/features/llama-cpp-browser/model-launch/defaults';
 import { llamaCppBrowserService } from '@/features/llama-cpp-browser';
@@ -23,19 +23,18 @@ import {
   type ProviderProfile,
   type UiLocale,
 } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { applyLocalModelPromotion, normalizeSavedLocalModelFields, type LocalModelPromotionFields } from '@/features/llama-cpp-browser/model-reference-promotion';
 import { checkOPFSSupport } from '@/utils/opfs-detection';
-import { STORAGE_BOOTSTRAP_KEY } from '@/constants';
 import { loadLmProvider, prefetchLmProvider } from '@/features/lm/providerFactory';
 import type { FakeLmDebugModeStatus } from '@/features/fake-lm';
 import { prefetchFakeLmRuntime } from '@/features/lm/fetchFactory';
 import { transformersJsService } from '@/features/transformers-js';
 import { scheduleIdleTask, type ScheduledIdleTask } from '@/utils/idle-task';
 import {
-  parseBootstrapStorageTypeOverride,
   readStoredBootstrapStorageType,
-} from '@/00-storage/service/bootstrap-storage-type';
+  writeStoredBootstrapStorageType,
+} from '@/storage/service/bootstrap-storage-type';
 import { useGlobalEvents } from './useGlobalEvents';
 import { useConfirm } from './useConfirm';
 import { areEndpointsEqual, cloneEndpoint, isConfiguredEndpoint, isHttpEndpoint, isSupportedEndpoint } from '@/01-models/endpoint';
@@ -218,6 +217,7 @@ let scheduledFakeLmRuntimePrefetch: ScheduledIdleTask | undefined;
 // --- Synchronization ---
 
 storageService.subscribeToChanges({
+  includeLocalSettingsStorageChanges: true,
   listener: async ({ event }) => {
     if (event.type === 'settings' || event.type === 'migration') {
       try {
@@ -226,7 +226,8 @@ storageService.subscribeToChanges({
           if (!canRefreshModelsAutomatically() && !areEndpointsEqual({ left: _settings.value.endpoint, right: fresh.endpoint })) {
             pendingModelRefresh = true;
           }
-          _settings.value = fresh;
+          const storageType = storageService.getCurrentType();
+          _settings.value = fresh.storageType === storageType ? fresh : { ...fresh, storageType };
           scheduleFakeLmRuntimePrefetch({ status: fresh.experimental?.fakeLm ?? 'disabled' });
           await setStringLocale({
             locale: fresh.experimental?.locale ?? resolveBrowserLocale(),
@@ -235,12 +236,16 @@ storageService.subscribeToChanges({
           const type = event.type;
           switch (type) {
           case 'settings': break;
-          case 'migration':
-          // Clearing storage still retires editor write owners. Republish the
-          // current UI settings so mounted editors can capture the new provider
-          // boundary even when no saved Settings record exists yet.
-            _settings.value = { ..._settings.value };
+          case 'migration': {
+            // Republish the provider boundary for mounted editors and clear the
+            // Volume and Wesh tool preferences from the removed Settings record.
+            const previous = _settings.value;
+            const experimental = previous.experimental;
+            _settings.value = experimental === undefined
+              ? { ...previous }
+              : { ...previous, experimental: { ...experimental, volume: undefined, weshTool: undefined } };
             break;
+          }
           default: {
             const unreachable: never = type;
             throw new Error(String(unreachable));
@@ -403,33 +408,37 @@ export function useSettings(): UseSettingsApi {
       try {
         const startupNotices: (() => Promise<void>)[] = [];
         // Determine storage type from persisted flag
-        const {
-          rawSavedStorageType,
-          parsedSavedStorageType,
-        } = readStoredBootstrapStorageType();
-        let bootstrapType: 'local' | 'opfs' | 'memory' | null = (() => {
-          switch (parsedSavedStorageType.status) {
-          case 'valid':
-            return parsedSavedStorageType.savedStorageType;
-          case 'invalid':
-          case 'missing':
-            return null;
-          default: {
-            const _ex: never = parsedSavedStorageType;
-            throw new Error(`Unhandled stored bootstrap storage type status: ${((_ex satisfies never) as { readonly status: string }).status}`);
-          }
-          }
-        })();
+        const savedStorageType = readStoredBootstrapStorageType();
+        let bootstrapType: 'local' | 'opfs' | 'memory' | null = null;
+        let savedTypeLabel: string | null = null;
+        let invalidSavedType: Extract<typeof savedStorageType, { status: 'invalid' }> | undefined;
+        switch (savedStorageType.status) {
+        case 'valid':
+          bootstrapType = savedStorageType.savedStorageType;
+          savedTypeLabel = bootstrapType;
+          break;
+        case 'invalid':
+          savedTypeLabel = savedStorageType.rawSavedStorageType;
+          invalidSavedType = savedStorageType;
+          break;
+        case 'missing':
+          break;
+        default: {
+          const exhaustive: never = savedStorageType;
+          throw new Error(`Unhandled bootstrap storage type status: ${String(exhaustive)}`);
+        }
+        }
 
         if (storageTypeOverride) {
-          if (rawSavedStorageType !== null) {
-            if (storageTypeOverride !== rawSavedStorageType) {
+          if (savedTypeLabel !== null) {
+            if (storageTypeOverride !== savedTypeLabel) {
+              const preservedTypeLabel = savedTypeLabel;
               startupNotices.push(async () => {
                 const { addInfoEvent } = useGlobalEvents();
                 addInfoEvent({
                   source: 'SettingsService',
                   message: await ensureStrings.useSettings__storage_type_is_already_set_and_requested_type_was_ignored({
-                    savedStorageType: rawSavedStorageType,
+                    savedStorageType: preservedTypeLabel,
                     requestedStorageType: storageTypeOverride,
                   }),
                 });
@@ -439,7 +448,7 @@ export function useSettings(): UseSettingsApi {
                 showConfirm({
                   title: await ensureStrings.useSettings__storage_already_initialized(),
                   message: await ensureStrings.useSettings__request_to_use_storage_type_was_ignored({
-                    savedStorageType: rawSavedStorageType,
+                    savedStorageType: preservedTypeLabel,
                     requestedStorageType: storageTypeOverride,
                   }),
                   confirmButtonText: await ensureStrings.useSettings__ok(),
@@ -447,54 +456,43 @@ export function useSettings(): UseSettingsApi {
               });
             }
           } else {
-            const parsedOverrideStorageType = parseBootstrapStorageTypeOverride({
-              rawStorageType: storageTypeOverride,
-            });
-            switch (parsedOverrideStorageType.status) {
-            case 'valid':
-              bootstrapType = parsedOverrideStorageType.savedStorageType;
+            switch (storageTypeOverride) {
+            case 'local':
+            case 'opfs':
+            case 'memory':
+              bootstrapType = storageTypeOverride;
               break;
-            case 'invalid':
+            default:
               console.warn(`Invalid storage-type override: "${storageTypeOverride}". Ignoring.`);
-              break;
-            default: {
-              const _ex: never = parsedOverrideStorageType;
-              throw new Error(`Unhandled bootstrap storage type override status: ${((_ex satisfies never) as { readonly status: string }).status}`);
-            }
             }
           }
         }
 
-        if (rawSavedStorageType !== null && parsedSavedStorageType.status === 'invalid') {
-          console.warn(`Invalid storage type found in localStorage: "${rawSavedStorageType}". Falling back to detection.`, parsedSavedStorageType.savedStorageTypeValidationError);
+        if (invalidSavedType !== undefined) {
+          console.warn(`Invalid storage type found in localStorage: "${invalidSavedType.rawSavedStorageType}". Falling back to detection.`, invalidSavedType.savedStorageTypeValidationError);
+          const { savedStorageTypeValidationError } = invalidSavedType;
           startupNotices.push(async () => {
             const { addErrorEvent } = useGlobalEvents();
             addErrorEvent({
               source: 'SettingsService',
               message: await ensureStrings.useSettings__invalid_storage_type_falling_back_to_default_detection(),
-              details: parsedSavedStorageType.savedStorageTypeValidationError,
+              details: savedStorageTypeValidationError,
             });
           });
-        }
-
-        if (rawSavedStorageType === null && bootstrapType && typeof localStorage !== 'undefined') {
-          localStorage.setItem(STORAGE_BOOTSTRAP_KEY, bootstrapType);
         }
 
         if (!bootstrapType) {
           // First run or cleared state: detect best available storage
           const isSupported = await checkOPFSSupport();
           bootstrapType = isSupported ? 'opfs' : 'local';
-
-          if (typeof localStorage !== 'undefined') {
-            localStorage.setItem(STORAGE_BOOTSTRAP_KEY, bootstrapType);
-          }
         }
 
-        // Sync local settings ref with determined storage type
-        _settings.value.storageType = bootstrapType;
-
         await storageService.init({ type: bootstrapType });
+        const actualType = storageService.getCurrentType();
+        if (savedTypeLabel !== actualType) {
+          writeStoredBootstrapStorageType({ type: actualType });
+        }
+        _settings.value.storageType = actualType;
 
         let s = await storageService.loadSettings();
         const initialSavedLocale = s?.experimental?.locale;
@@ -531,7 +529,7 @@ export function useSettings(): UseSettingsApi {
         }
 
         if (s) {
-          _settings.value = s;
+          _settings.value = { ...s, storageType: storageService.getCurrentType() };
           scheduleFakeLmRuntimePrefetch({ status: s.experimental?.fakeLm ?? 'disabled' });
         } else {
           // If no settings saved yet (new user), ensure defaults are clean but functional
@@ -628,9 +626,18 @@ export function useSettings(): UseSettingsApi {
     }
 
     const previousEndpoint = _settings.value.endpoint;
-    const normalizedPatch: Partial<Settings> = patch.endpoint === undefined
+    let normalizedPatch: Partial<Settings> = patch.endpoint === undefined
       ? patch
       : { ...patch, endpoint: cloneEndpoint({ endpoint: patch.endpoint }) };
+
+    const requestedStorageType = normalizedPatch.storageType;
+    if (requestedStorageType !== undefined) {
+      await updateStorageType({ type: requestedStorageType });
+      if (Object.keys(normalizedPatch).length === 1) {
+        return;
+      }
+      normalizedPatch = { ...normalizedPatch, storageType: storageService.getCurrentType() };
+    }
 
     // Update local reactive state
     _settings.value = { ..._settings.value, ...normalizedPatch };
@@ -640,16 +647,15 @@ export function useSettings(): UseSettingsApi {
       unsavedGlobalDefaultRevision = defaultRevision;
     }
 
-    // If storage type is changed, handle provider switching/migration
-    if (normalizedPatch.storageType && normalizedPatch.storageType !== storageService.getCurrentType()) {
-      await storageService.switchProvider({ type: normalizedPatch.storageType });
-    }
-
     // Persist as a patch to ensure we don't overwrite concurrent changes to other fields
     await storageService.updateSettings({
       updater: ({ current: curr }) => {
         const base = curr || _settings.value;
-        return { ...base, ...normalizedPatch } as Settings;
+        const updated = { ...base, ...normalizedPatch };
+        if (requestedStorageType !== undefined) {
+          updated.storageType = storageService.getCurrentType();
+        }
+        return updated;
       },
     });
     if (writesDefault && unsavedGlobalDefaultRevision === defaultRevision) {
@@ -1038,13 +1044,13 @@ export function useSettings(): UseSettingsApi {
   }
 
   async function updateStorageType({ type }: { type: StorageType }) {
-    if (_settings.value.storageType === type) {
-      return;
+    if (storageService.getCurrentType() !== type) {
+      await storageService.switchProvider({ type });
     }
-
-    _settings.value.storageType = type;
-    await storageService.switchProvider({ type });
-    await storageService.updateSettings({ updater: ({ current: curr }) => ({ ...(curr || _settings.value), storageType: type }) });
+    const actualType = storageService.getCurrentType();
+    if (_settings.value.storageType !== actualType) {
+      _settings.value = { ..._settings.value, storageType: actualType };
+    }
   }
 
   function setIsOnboardingDismissed({ dismissed }: { dismissed: boolean }) {

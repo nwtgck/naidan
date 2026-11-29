@@ -28,7 +28,7 @@ const mocks = vi.hoisted(() => ({
   loadData: vi.fn(),
   modelListeners: new Set<() => void>(),
 }));
-vi.mock('@/00-storage/service', () => ({ storageService: { captureModelLaunchStorage: () => () => mocks.storageCurrent, prepareLocalModelChat: mocks.prepare } }));
+vi.mock('@/storage/service', () => ({ storageService: { captureModelLaunchStorage: () => () => mocks.storageCurrent, prepareLocalModelChat: mocks.prepare } }));
 vi.mock('@/composables/useAppEntry', () => ({ handoffAppEntryToChat: mocks.navigate, useAppEntry: () => ({ captureModelLaunchContext: () => ({ homeOriginId: undefined }) }) }));
 vi.mock('@/composables/useToast', () => ({ useToast: () => ({ addToast: mocks.warning }) }));
 vi.mock('@/features/llama-cpp-browser/composables/local-model-launch-session', () => ({ registerLocalModelLaunchSession: mocks.registerSession }));

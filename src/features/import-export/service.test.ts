@@ -1,14 +1,15 @@
+import type { ProviderMigrationChunkDto } from '@/storage/service/migration-chunk';
+import type { StorageBackupAccess } from '@/storage/service/backup-types';
 import { installSecretEqualityTester } from '@/utils/secret.test-support';
 import { Secret } from '@/utils/secret';
-import { LocalStorageProvider } from '@/00-storage/service/local-storage';
-import { STORAGE_KEY_PREFIX } from '@/constants';
+import { LocalStorageProvider } from '@/storage/service/local-storage';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ImportExportService, type IImportExportStorage } from './service';
 import JSZip from 'jszip';
 // eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Replace the DTO dependency with the storage service API.
-import { ChatDtoSchema } from '@/00-storage/00-dto/dto';
+import { ChatDtoSchema } from '@/00-format/00-dto/dto';
 // eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Replace the DTO dependency with the storage service API.
-import type { SettingsDto, ChatMetaDto, ChatGroupDto, MigrationChunkDto } from '@/00-storage/00-dto/dto';
+import type { SettingsDto, ChatMetaDto, ChatGroupDto } from '@/00-format/00-dto/dto';
 import type { ExportOptions, ImportConfig } from './types';
 import type { Mocked } from 'vitest';
 import type { Settings, ChatMeta } from '@/01-models/types';
@@ -156,7 +157,7 @@ describe('ImportExportService', () => {
       expect(reloaded?.endpoint.type).toBe('unsupported_experimental_endpoint');
       expect(reloaded?.systemPrompt).toBe('Keep this prompt');
       expect(reloaded?.defaultModelId).toBe('keep-model');
-      expect(JSON.parse(localStorage.getItem(`${STORAGE_KEY_PREFIX}lsp:settings`)!).endpoint).toEqual({ type: 'experimental_type' });
+      expect(JSON.parse(localStorage.getItem(`naidan:lsp:settings`)!).endpoint).toEqual({ type: 'experimental_type' });
     }
     await provider.saveSettings({ settings: createValidSettings() });
     const kept = await provider.loadSettings();
@@ -193,7 +194,7 @@ describe('ImportExportService', () => {
         settings: { endpoint: 'replace', model: 'none', titleModel: 'none', systemPrompt: 'none', lmParameters: 'none', providerProfiles: 'none' },
       },
     });
-    const saved = JSON.parse(localStorage.getItem(`${STORAGE_KEY_PREFIX}lsp:settings`)!);
+    const saved = JSON.parse(localStorage.getItem(`naidan:lsp:settings`)!);
     expect(saved.experimental.browserImageGeneration).toMatchObject({ inferenceLocation: { kind: 'unavailable' } });
     expect(saved.experimental.browserImageGeneration.remoteModelEditors).toBeUndefined();
     const reloaded = await provider.loadSettings();
@@ -408,7 +409,7 @@ describe('ImportExportService', () => {
             items: [],
           }],
         },
-        contentStream: (async function* (): AsyncGenerator<MigrationChunkDto> {
+        contentStream: (async function* (): AsyncGenerator<ProviderMigrationChunkDto> {
           for (const id of [UUID_A1, UUID_A2, UUID_A3, UUID_A4, UUID_A5]) {
             yield {
               type: 'binary_object' as const,
@@ -558,7 +559,7 @@ ${JSON.stringify({
           })],
           chatGroups: [],
         },
-        contentStream: (async function* (): AsyncGenerator<MigrationChunkDto> {
+        contentStream: (async function* (): AsyncGenerator<ProviderMigrationChunkDto> {
           for (const id of [UUID_A1, UUID_A2, UUID_A3]) {
             yield {
               type: 'binary_object',
@@ -668,7 +669,7 @@ ${JSON.stringify({
           chatMetas: [createValidChatMeta({ id: toChatId({ raw: UUID_C1 }) })],
           chatGroups: [],
         },
-        contentStream: (async function* (): AsyncGenerator<MigrationChunkDto> {
+        contentStream: (async function* (): AsyncGenerator<ProviderMigrationChunkDto> {
           yield {
             type: 'chat',
             data: ChatDtoSchema.parse({
@@ -879,7 +880,7 @@ ${JSON.stringify({
           localStorage.clear();
         },
       };
-      const key = `${STORAGE_KEY_PREFIX}lsp:settings`;
+      const key = `naidan:lsp:settings`;
       const original = JSON.stringify({
         ...createValidSettingsDto(),
         endpoint: { type: 'experimental_type', experimental: { endpoint: { type: 'llama_cpp_browser' } } },
@@ -928,10 +929,11 @@ ${JSON.stringify({
       });
 
       const longName = 'A'.repeat(300); // Exceeds typical OS limits
-      const { filename } = await service.exportData({ fileNameSegment: `Illegal/Name:${longName}` });
+      const { filename } = await service.exportData({ fileNameSegment: `Illegal/Name:\\${longName}` });
 
       expect(filename).not.toContain('/');
       expect(filename).not.toContain(':');
+      expect(filename).not.toContain('\\');
       // Byte length check (naidan-data- + sanitized_segment + -YYYY-MM-DD.zip)
       // textEncoder helps verify actual byte length rather than just string length
       expect(new TextEncoder().encode(filename).length).toBeLessThanOrEqual(255);
@@ -998,6 +1000,154 @@ ${JSON.stringify({
   });
 
   describe('Import - Replace Mode', () => {
+    const replaceConfig: ImportConfig = {
+      data: { mode: 'replace' },
+      settings: { endpoint: 'none', model: 'none', titleModel: 'none', systemPrompt: 'none', lmParameters: 'none', providerProfiles: 'none' },
+    };
+
+    function createBackupAwareService() {
+      const backup = {
+        withBackupSource: vi.fn<StorageBackupAccess['withBackupSource']>(),
+        verifyBackupRestore: vi.fn<StorageBackupAccess['verifyBackupRestore']>(),
+        replaceBackup: vi.fn<StorageBackupAccess['replaceBackup']>(),
+        verifyBackupAppend: vi.fn<StorageBackupAccess['verifyBackupAppend']>(),
+        appendBackup: vi.fn<StorageBackupAccess['appendBackup']>(),
+      };
+      return { importer: new ImportExportService({ storage: mockStorage, backup }), backup };
+    }
+
+    it.each([
+      { path: 'chat-metas.json', content: '{' },
+      { path: 'chat-metas.json', content: '{}' },
+      { path: 'chat-metas.json', content: '{"entries":[{"id":"missing-attributes"}]}' },
+      { path: `chat-groups/${UUID_G1}.json`, content: '{}' },
+      { path: `chat-groups/${UUID_G1}.json`, content: JSON.stringify({ id: UUID_C1, name: 'Wrong filename', updatedAt: 1 }) },
+      { path: `chat-contents/${UUID_C1}.json`, content: '{"root":{"items":[]}}' },
+      { path: 'hierarchy.json', content: '{}' },
+      { path: 'settings.json', content: '{}' },
+    ])('rejects a malformed or unmatched $path before replacement', async ({ path, content }) => {
+      const { importer, backup } = createBackupAwareService();
+      const zip = new JSZip();
+      zip.file('export-manifest.json', '{}');
+      zip.file(path, content);
+      const zipFile = await zip.generateAsync({ type: 'blob' });
+
+      await expect(importer.verify({ zipFile, config: replaceConfig })).rejects.toThrow();
+      await expect(importer.executeImport({ zipFile, config: replaceConfig })).rejects.toThrow();
+      expect(backup.verifyBackupRestore).not.toHaveBeenCalled();
+      expect(backup.replaceBackup).not.toHaveBeenCalled();
+      expect(mockStorage.clearAll).not.toHaveBeenCalled();
+    });
+
+    it('rejects a core file represented by a directory before replacement', async () => {
+      const { importer, backup } = createBackupAwareService();
+      const zip = new JSZip();
+      zip.file('export-manifest.json', '{}');
+      zip.folder('chat-metas.json');
+
+      await expect(importer.executeImport({ zipFile: await zip.generateAsync({ type: 'blob' }), config: replaceConfig }))
+        .rejects.toThrow('Expected a backup file at chat-metas.json');
+      expect(backup.replaceBackup).not.toHaveBeenCalled();
+    });
+
+    it.each(['CRC', 'size'])('rejects a chat metadata %s mismatch before replacement', async kind => {
+      const { importer, backup } = createBackupAwareService();
+      const zip = new JSZip();
+      const metaName = 'chat-metas.json';
+      zip.file(metaName, '{"entries":[]}');
+      zip.file('export-manifest.json', '{}');
+      const bytes = await zip.generateAsync({ type: 'uint8array', compression: 'STORE' });
+      const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      if (kind === 'CRC') {
+        bytes[30 + metaName.length] = ' '.charCodeAt(0);
+      } else {
+        const centralDirectory = header.getUint32(bytes.length - 22 + 16, true);
+        const wrongExpandedSize = header.getUint32(22, true) + 1;
+        header.setUint32(22, wrongExpandedSize, true);
+        header.setUint32(centralDirectory + 24, wrongExpandedSize, true);
+      }
+
+      await expect(importer.executeImport({ zipFile: new Blob([Uint8Array.from(bytes)]), config: replaceConfig }))
+        .rejects.toThrow(new RegExp(`ZIP entry ${kind} mismatch: ${metaName}`));
+      expect(backup.replaceBackup).not.toHaveBeenCalled();
+    });
+
+    it('uses the shallow wrapped manifest and restores legacy core records with their IDs', async () => {
+      const { importer, backup } = createBackupAwareService();
+      const zip = new JSZip();
+      const root = 'naidan-data-legacy\\name-2025-01-01/';
+      zip.file(root + 'volumes/ab/example/export-manifest.json', 'A user file with the same name');
+      zip.file(root + 'export-manifest.json', '{}');
+      zip.file(root + 'chat-metas.json', JSON.stringify({
+        entries: [
+          { id: UUID_C1, title: 'Legacy chat', updatedAt: 2, createdAt: 1 },
+          { id: UUID_C2, title: 'Metadata only', updatedAt: 2, createdAt: 1 },
+        ],
+      }));
+      zip.file(root + `chat-contents/${UUID_C1}.json`, JSON.stringify({ id: UUID_C1, root: { items: [] } }));
+      zip.file(root + `chat-groups/${UUID_G1}.json`, JSON.stringify({ id: UUID_G1, name: 'Legacy group', updatedAt: 1 }));
+      const binaryId = 'attachment-AB';
+      zip.file(root + `binary-objects/ab/${binaryId}.bin`, 'abc');
+      zip.file(root + 'binary-objects/ab/index.json', JSON.stringify({
+        objects: { [binaryId]: { id: binaryId, mimeType: 'text/plain', size: 3, createdAt: 1 } },
+      }));
+
+      const zipFile = await zip.generateAsync({ type: 'blob' });
+      const chatIds: string[] = [];
+      backup.replaceBackup.mockImplementation(async ({ snapshot, data }) => {
+        expect(snapshot.structure.chatMetas.map(({ id }) => id)).toEqual([UUID_C1, UUID_C2]);
+        expect(snapshot.structure.chatGroups.map(({ id }) => id)).toEqual([UUID_G1]);
+        expect(data.binaries.get(binaryId)).toMatchObject({ id: binaryId, name: 'file', size: 3 });
+        for await (const chunk of snapshot.contentStream) {
+          if (chunk.type === 'chat') {
+            chatIds.push(chunk.data.id);
+          }
+        }
+      });
+
+      await importer.verify({ zipFile, config: replaceConfig });
+      await importer.executeImport({ zipFile, config: replaceConfig });
+      expect(backup.verifyBackupRestore).toHaveBeenCalledOnce();
+      expect(backup.replaceBackup).toHaveBeenCalledOnce();
+      expect(chatIds).toEqual([UUID_C1]);
+    });
+
+    it('rejects competing manifests at the same directory depth', async () => {
+      const { importer, backup } = createBackupAwareService();
+      const zip = new JSZip();
+      zip.file('folder-one/export-manifest.json', '{}');
+      zip.file('folder-two/export-manifest.json', '{}');
+
+      await expect(importer.executeImport({ zipFile: await zip.generateAsync({ type: 'blob' }), config: replaceConfig }))
+        .rejects.toThrow('Multiple backup manifests');
+      expect(backup.replaceBackup).not.toHaveBeenCalled();
+    });
+
+    it('does not treat a Volume file as the manifest when the root manifest is missing', async () => {
+      const { importer, backup } = createBackupAwareService();
+      const zip = new JSZip();
+      zip.file('naidan-data-legacy/volumes/ab/example/export-manifest.json', '{}');
+
+      await expect(importer.executeImport({ zipFile: await zip.generateAsync({ type: 'blob' }), config: replaceConfig }))
+        .rejects.toThrow('Expected export-manifest.json at the backup root');
+      expect(backup.replaceBackup).not.toHaveBeenCalled();
+    });
+
+    it('rejects binary index entries attributed to a different shard', async () => {
+      const { importer, backup } = createBackupAwareService();
+      const zip = new JSZip();
+      zip.file('export-manifest.json', '{}');
+      const binaryId = 'attachment-ab';
+      const index = JSON.stringify({ objects: { [binaryId]: { id: binaryId, mimeType: 'text/plain', createdAt: 1, size: 3 } } });
+      zip.file('binary-objects/ab/attachment-ab.bin', 'abc');
+      zip.file('binary-objects/ab/index.json', index);
+      zip.file('binary-objects/xx/index.json', index);
+
+      await expect(importer.executeImport({ zipFile: await zip.generateAsync({ type: 'blob' }), config: replaceConfig }))
+        .rejects.toThrow('Binary backup metadata does not match its shard');
+      expect(backup.replaceBackup).not.toHaveBeenCalled();
+    });
+
     it('wipes current data and calls restore() even with empty ZIP', async () => {
       const zip = new JSZip();
       zip.file('export-manifest.json', '{}');
@@ -1073,6 +1223,40 @@ ${JSON.stringify({
   });
 
   describe('Import - Append Mode (ID Remapping)', () => {
+    it('adds binary objects that do not appear in any imported chat', async () => {
+      const zip = new JSZip();
+      const id = 'standalone-ab';
+      zip.file('export-manifest.json', '{}');
+      zip.file(`binary-objects/ab/${id}.bin`, 'bytes');
+      zip.file('binary-objects/ab/index.json', JSON.stringify({
+        objects: { [id]: { id, name: 'standalone.txt', mimeType: 'text/plain', size: 5, createdAt: 12 } },
+      }));
+      const zipFile = await zip.generateAsync({ type: 'blob' });
+
+      await service.executeImport({
+        zipFile,
+        config: {
+          data: { mode: 'append' },
+          settings: { endpoint: 'none', model: 'none', titleModel: 'none', systemPrompt: 'none', lmParameters: 'none', providerProfiles: 'none' },
+        },
+      });
+
+      const { contentStream } = mockStorage.restore.mock.calls[0]![0].snapshot;
+      const chunks = [];
+      for await (const chunk of contentStream) {
+        chunks.push(chunk);
+      }
+      expect(chunks).toEqual([{
+        type: 'binary_object',
+        id: NEW_UUID,
+        name: 'standalone.txt',
+        mimeType: 'text/plain',
+        size: 5,
+        createdAt: 12,
+        blob: expect.any(Blob),
+      }]);
+    });
+
     it('preserves timestamps but remaps IDs', async () => {
       const zip = new JSZip();
       zip.file('export-manifest.json', '{}');

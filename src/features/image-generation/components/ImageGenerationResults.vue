@@ -169,7 +169,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
         </div>
         <div :id="historyHelpId" v-show="historyHelpOpen" :inert="historyHelpOpen ? undefined : true" tw-class="space-y-1 border-t border-gray-200 dark:border-gray-700 pt-3 pb-2 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
           <p>{{ lazyStrings.ImageGenerationHistory__experimental_history_notice() }}</p>
-          <p>{{ lazyStrings.ImageGenerationHistory__backup_does_not_include_history() }}</p>
+          <p>{{ lazyStrings.ImageGenerationHistory__zip_backups_include_saved_history() }}</p>
         </div>
       </div>
     </section>

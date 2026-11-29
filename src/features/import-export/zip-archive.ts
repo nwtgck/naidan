@@ -21,12 +21,18 @@ import {
 export interface IndexedZipFile {
   readonly name: string,
   readonly isDirectory: boolean,
+  readonly isSymbolicLink: boolean,
+  readonly uncompressedSize: number,
+  openStream(): Promise<ReadableStream<Uint8Array>>,
   readText(): Promise<string>,
+  readTextLimited({ maxBytes }: { maxBytes: number }): Promise<string>,
   readBlob(): Promise<Blob>,
 }
 
 export interface IndexedZipArchive {
   readonly fileNames: readonly string[],
+  /** Central-directory order, including repeated names. */
+  readonly entries: readonly IndexedZipFile[],
   file({ name }: { name: string }): IndexedZipFile | undefined,
   close(): Promise<void>,
 }
@@ -48,22 +54,38 @@ function createIndexedZipFile({
   reader: StreamingZipReader,
   entry: ZipArchiveEntry,
 }): IndexedZipFile {
+  const openStream = () => reader.openEntry({ entry });
+
+  async function readText({ maxBytes }: { maxBytes: number | undefined }): Promise<string> {
+    if (maxBytes !== undefined && entry.uncompressedSize > maxBytes) {
+      throw new Error(`ZIP entry exceeds the ${maxBytes}-byte text limit: ${entry.name}`);
+    }
+    const decoder = new TextDecoder('utf-8', { fatal: maxBytes !== undefined });
+    const textParts: string[] = [];
+    const stream = await openStream();
+    // The ZIP reader also checks the actual decoded byte count and CRC.
+    for await (const chunk of iterateZipStreamChunks({ stream })) {
+      textParts.push(decoder.decode(chunk, { stream: true }));
+    }
+    textParts.push(decoder.decode());
+    return textParts.join('');
+  }
+
   return {
     name: entry.name,
     isDirectory: entry.isDirectory,
-    async readText() {
-      const decoder = new TextDecoder();
-      const textParts: string[] = [];
-      const stream = await reader.openEntry({ entry });
-      for await (const chunk of iterateZipStreamChunks({ stream })) {
-        textParts.push(decoder.decode(chunk, { stream: true }));
-      }
-      textParts.push(decoder.decode());
-      return textParts.join('');
+    isSymbolicLink: entry.isSymbolicLink,
+    uncompressedSize: entry.uncompressedSize,
+    openStream,
+    readText() {
+      return readText({ maxBytes: undefined });
+    },
+    readTextLimited({ maxBytes }) {
+      return readText({ maxBytes });
     },
     async readBlob() {
       const parts: BlobPart[] = [];
-      const stream = await reader.openEntry({ entry });
+      const stream = await openStream();
       for await (const chunk of iterateZipStreamChunks({ stream })) {
         parts.push(createBlobPart({ chunk }));
       }
@@ -84,15 +106,19 @@ export async function openIndexedZipArchive({
 
   try {
     const files = new Map<string, IndexedZipFile>();
+    const entries: IndexedZipFile[] = [];
     for await (const entry of reader.entries()) {
+      const file = createIndexedZipFile({ reader, entry });
+      entries.push(file);
       if (files.has(entry.name)) {
         files.delete(entry.name);
       }
-      files.set(entry.name, createIndexedZipFile({ reader, entry }));
+      files.set(entry.name, file);
     }
 
     return {
       fileNames: [...files.keys()],
+      entries,
       file({ name }) {
         return files.get(name);
       },

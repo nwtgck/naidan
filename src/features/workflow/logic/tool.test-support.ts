@@ -1,6 +1,6 @@
 import type { WorkflowStep } from '@/01-models/workflow';
 import { toWorkflowStepId, toVolumeId } from '@/01-models/ids';
-import { parseWorkflowJson } from '@/00-storage/service/workflow-json';
+import { parseWorkflowJson } from '@/storage/service/workflow-json';
 import type { WorkflowToolRequest } from './tool-input';
 
 export function toolRequest({ name }: { name: WorkflowToolRequest['name'] }): WorkflowToolRequest {

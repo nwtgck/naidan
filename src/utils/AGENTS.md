@@ -18,7 +18,8 @@ Utilities must not depend on:
 
 ```text
 src/01-models/**
-src/00-storage/**
+src/00-format/**
+src/storage/**
 src/features/**
 src/components/**
 src/composables/**

@@ -1,4 +1,4 @@
-import type { StorageService } from '@/00-storage/service';
+import type { StorageService } from '@/storage/service';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const chats = new Map<string, any>();
@@ -6,7 +6,7 @@ let hierarchy = { items: [] as any[] };
 
 vi.unmock('../features/lm/openai');
 vi.unmock('../features/lm/ollama');
-vi.unmock('../00-storage/service');
+vi.unmock('../storage/service');
 
 describe('useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction Persistence Timing', () => {
   let persistMock: any;
@@ -35,7 +35,7 @@ describe('useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBe
       },
     }));
 
-    vi.doMock('../00-storage/service', () => ({
+    vi.doMock('../storage/service', () => ({
       storageService: {
         subscribeLocalModelPromotions: vi.fn(() => () => {}),
         getModelLaunch: vi.fn<StorageService['getModelLaunch']>().mockReturnValue(undefined),

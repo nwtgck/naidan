@@ -22,7 +22,7 @@ const mocks = vi.hoisted(() => ({
   addToast: vi.fn(),
   showConfirm: vi.fn(),
 }));
-vi.mock('@/00-storage/service', () => ({ storageService: { listVolumes: mocks.listVolumes, getVolumeDirectoryHandle: mocks.getVolumeDirectoryHandle, resolveVolumeAccess: mocks.resolveVolumeAccess, createVolume: mocks.createVolume } }));
+vi.mock('@/storage/service', () => ({ storageService: { listVolumes: mocks.listVolumes, getVolumeDirectoryHandle: mocks.getVolumeDirectoryHandle, resolveVolumeAccess: mocks.resolveVolumeAccess, createVolume: mocks.createVolume } }));
 vi.mock('@/composables/chat/useChatMounts', () => ({ useChatMounts: () => ({ addMount: mocks.chatAdd, removeMount: mocks.chatRemove, updateMount: mocks.chatUpdate }) }));
 vi.mock('@/composables/chat/useChatGroupMounts', () => ({ useChatGroupMounts: () => ({ addMount: mocks.chatGroupAdd, removeMount: mocks.chatGroupRemove, setMountReadOnly: mocks.chatGroupReadOnly }) }));
 vi.mock('@/features/file-explorer/composables/useFileExplorerModal', () => ({ useFileExplorerModal: () => ({ openFileExplorer: mocks.openFileExplorer }) }));

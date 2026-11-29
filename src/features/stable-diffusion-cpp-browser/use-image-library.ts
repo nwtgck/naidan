@@ -1,3 +1,4 @@
+import { opfsFormat } from '@/00-format/01-layout/layout';
 import { modelForImageCandidate } from './logic/model-files';
 import { validateLinkedModelRoot } from '@/logic/model-directory-input';
 import { temporaryModelFiles } from '@/logic/temporary-model-files';
@@ -6,7 +7,7 @@ import { temporaryImageRepositories, restoreTemporaryImageFiles } from './logic/
 import { imageModelLocation, sameImageModelLocation } from './logic/model-location';
 import { createDownloadManager, getDownloadManager, type DownloadExecution, type DownloadManager } from '@/logic/download-manager';
 import { downloadFilesForDisplay } from '@/logic/hugging-face-download/presentation';
-import { hostModelHandles } from '@/00-storage/service/host-model-handles';
+import { hostModelHandles } from '@/storage/service/host-model-handles';
 import { awaitInspection } from './logic/inspection-abort';
 import { inspectImageInventory } from './inventory-worker/client';
 import type { InspectionProgress } from './inventory-worker/types';
@@ -23,7 +24,6 @@ import type { ImageRuntimeFeatures, ModelSlot, Request } from './types';
 import type { ImageBenchmarkTarget, ImageComponentChoice, ImageLibraryView, ImageModelChoice, ImageRecipeAvailability, SavedImageLoraChoice } from './library-view';
 import { useHostModelDirectories } from './composables/use-host-model-directories';
 import { createDisabledImageLibrary } from './library-standalone';
-import { OPFS_MODELS_DIR } from '@/constants';
 import { idToRaw, toHostModelDirectoryId } from '@/01-models/ids';
 import type { ImageGenerationModelFile } from '@/01-models/image-generation-history';
 import type { BrowserImageModelLocation, BrowserImageModelSelection } from '@/01-models/types';
@@ -1252,7 +1252,7 @@ export function useImageLibrary({ blocked, downloadsBlocked, onSelection, depend
           }
           break;
         case 'opfs':
-          if (modelLocation({ candidate }).kind === 'opfs' && `${OPFS_MODELS_DIR}/${candidate.repositoryKey}/${entry.relativePath}` === location.path) {
+          if (modelLocation({ candidate }).kind === 'opfs' && `${opfsFormat.models.path.join('/')}/${candidate.repositoryKey}/${entry.relativePath}` === location.path) {
             return file;
           }
           break;

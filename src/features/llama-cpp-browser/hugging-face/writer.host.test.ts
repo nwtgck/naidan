@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { storageService } from '@/00-storage/service';
-import { hostModelHandles, type HostModelDirectoryHandle } from '@/00-storage/service/host-model-handles';
+import { storageService } from '@/storage/service';
+import { hostModelHandles, type HostModelDirectoryHandle } from '@/storage/service/host-model-handles';
 import { idToRaw, toHostModelDirectoryId } from '@/01-models/ids';
 import { MemoryDirectory, MemoryFile } from '@/features/stable-diffusion-cpp-browser/test-utils/storage.test-support';
 import { listHostImageRepositories } from '@/features/stable-diffusion-cpp-browser/logic/repository-store';
@@ -11,7 +11,7 @@ import { listHuggingFaceModels, listPendingDownloads, repositoryFolder, selected
 import { listHostStoredModels, getHostModelInventoryIssues, resolveHostModel } from '@/features/llama-cpp-browser/runtime/host-model-store';
 import { prepareRepositoryRemoval, removeStoredModel } from '@/features/llama-cpp-browser/runtime/model-store';
 import type { DownloadSelection } from './types';
-vi.mock('@/00-storage/service/host-model-handles', () => ({ hostModelHandles: { get: vi.fn() } }));
+vi.mock('@/storage/service/host-model-handles', () => ({ hostModelHandles: { get: vi.fn() } }));
 vi.mock('@/utils/worker-transport', () => ({ releaseWorkerRemote: vi.fn() }));
 const destination = { kind: 'host' as const, directoryId: 'root-one' };
 const directories = [{ id: toHostModelDirectoryId({ raw: destination.directoryId }), name: 'models' }];

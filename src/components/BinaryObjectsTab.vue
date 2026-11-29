@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, computed, watch } from 'vue';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { BinaryObject } from '@/01-models/types';
 import {
   SearchIcon, ArrowUpIcon, ArrowDownIcon, DownloadIcon,

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { toHostModelDirectoryId } from '@/01-models/ids';
-import { hostModelHandles, type HostModelDirectoryHandle } from '@/00-storage/service/host-model-handles';
+import { hostModelHandles, type HostModelDirectoryHandle } from '@/storage/service/host-model-handles';
 import { MemoryDirectory, MemoryFile } from '@/features/stable-diffusion-cpp-browser/test-utils/storage.test-support';
 import { listHostImageRepositories } from '@/features/stable-diffusion-cpp-browser/logic/repository-store';
 import { prepareRepositoryRemoval } from '@/features/llama-cpp-browser/runtime/model-store';
@@ -11,7 +11,7 @@ import { ggufBytes } from './test-opfs';
 import type { DownloadSelection } from './types';
 
 vi.mock('@/utils/worker-transport', () => ({ releaseWorkerRemote: vi.fn() }));
-vi.mock('@/00-storage/service/host-model-handles', () => ({ hostModelHandles: { get: vi.fn() } }));
+vi.mock('@/storage/service/host-model-handles', () => ({ hostModelHandles: { get: vi.fn() } }));
 
 let root: MemoryDirectory;
 const opfs = vi.fn();

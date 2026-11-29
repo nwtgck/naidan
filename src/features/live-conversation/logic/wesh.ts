@@ -1,6 +1,6 @@
 import { liveShellArgsSchema, readLiveShellCall, type LiveToolCall } from './wesh-policy';
 import { z } from 'zod';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { VolumeId } from '@/01-models/ids';
 import { formatToolExecutionOutcomeForLm } from '@/01-models/tool';
 import { createFileProtocolCompatibleWeshWorkerClient } from '@/features/wesh/worker/client';

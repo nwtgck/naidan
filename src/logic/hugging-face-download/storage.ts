@@ -1,7 +1,8 @@
 import type { DownloadDestination } from '@/01-models/download';
-import { hostModelHandles } from '@/00-storage/service/host-model-handles';
+import { hostModelHandles } from '@/storage/service/host-model-handles';
 import { toHostModelDirectoryId } from '@/01-models/ids';
 import { hostModelDirectoryLock, hostModelPermissionGranted } from '@/logic/host-model-directories';
+import { opfsFormat } from '@/00-format/01-layout/layout';
 
 /** Retain historical lock names to interoperate with readers, importers, deletion
  * and older open tabs. The owner of these locks is now the shared file service. */
@@ -26,7 +27,7 @@ export async function withDownloadRepository<T>({ repository, destination, expec
     switch (destination.kind) {
     case 'opfs':
       folder = await navigator.storage.getDirectory();
-      path = ['models', 'huggingface.co', ...repository.split('/'), 'resolve', 'main'];
+      path = [...opfsFormat.models.path, 'huggingface.co', ...repository.split('/'), 'resolve', 'main'];
       break;
     case 'host': {
       const handle = await hostModelHandles.get({ id: toHostModelDirectoryId({ raw: destination.directoryId }) });

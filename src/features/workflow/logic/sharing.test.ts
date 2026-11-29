@@ -2,7 +2,7 @@ import { Secret } from '@/utils/secret';
 import { it, expect } from 'vitest';
 import type { WorkflowStep, WorkflowDefinition } from '@/01-models/workflow';
 import { toVolumeId, toToolCallId } from '@/01-models/ids';
-import { formatWorkflowDefinition, parseWorkflowDefinition } from '@/00-storage/service/workflow-json';
+import { formatWorkflowDefinition, parseWorkflowDefinition } from '@/storage/service/workflow-json';
 import { baseStep, stepId, reference } from './workflow.test-support';
 import { shareWorkflowStructure } from './sharing';
 import { flatWorkflowSteps } from './editor';

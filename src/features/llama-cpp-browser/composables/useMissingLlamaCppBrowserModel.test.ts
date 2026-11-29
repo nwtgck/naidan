@@ -32,7 +32,7 @@ vi.mock('@/utils/idle-task', () => ({
   },
 }));
 vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings }) }));
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     captureModelLaunchStorage: () => {
       const version = storageVersion;

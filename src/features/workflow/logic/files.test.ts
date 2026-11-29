@@ -2,7 +2,7 @@ import { Secret } from '@/utils/secret';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import JSZip from 'jszip';
 import { toVolumeId } from '@/01-models/ids';
-import { createWorkflowTestFileSystem } from '@/00-storage/service/workflow-files.test-support';
+import { createWorkflowTestFileSystem } from '@/storage/service/workflow-files.test-support';
 import { stepId, baseStep } from './workflow.test-support';
 import { createOutputStoreFixture } from './output-store.test-support';
 import { readText, releaseValues, type RuntimeValue } from './values';
@@ -10,7 +10,7 @@ import { createWorkflowFileServices, exportWorkflowResults, workflowFileChunks, 
 import type { WorkflowRunResult } from './runtime';
 
 const resolveVolumeAccess = vi.hoisted(() => vi.fn());
-vi.mock('@/00-storage/service', () => ({ storageService: { resolveVolumeAccess } }));
+vi.mock('@/storage/service', () => ({ storageService: { resolveVolumeAccess } }));
 
 afterEach(() => {
   vi.unstubAllGlobals();

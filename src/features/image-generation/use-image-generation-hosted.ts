@@ -33,7 +33,7 @@ import { emptyImageInputs } from './image-input-form';
 import type { ImageModelFacts } from '@/features/stable-diffusion-cpp-browser/recommendations';
 import { recommendationForSelection } from '@/features/stable-diffusion-cpp-browser/recommendations';
 import type { ImageGenerationView, ImageDownloadFormat, ImageDownloadResult } from './use-image-generation-types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { StorageType } from '@/01-models/types';
 import type { BinaryObjectId, ImageGenerationId } from '@/01-models/ids';
 import type { ImageGenerationRecord, ImageGenerationSampling } from '@/01-models/image-generation-history';

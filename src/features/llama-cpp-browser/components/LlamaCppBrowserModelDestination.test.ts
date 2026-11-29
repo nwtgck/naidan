@@ -12,7 +12,7 @@ import { discoverRepository, groupModelFiles } from '@/features/llama-cpp-browse
 import { installedSelection } from '@/features/llama-cpp-browser/hugging-face/storage';
 import { modelSuggestions, preferredQuantizationHint } from '@/features/llama-cpp-browser/hugging-face/model-suggestions';
 import type { AuthorizedModelDestination } from '@/features/llama-cpp-browser/composables/useModelDownloadDestination';
-import type { HostModelDirectoryHandle } from '@/00-storage/service/host-model-handles';
+import type { HostModelDirectoryHandle } from '@/storage/service/host-model-handles';
 import { hostModelRoot, type ModelDestination } from '@/features/llama-cpp-browser/runtime/model-destination';
 import LlamaCppBrowserModelSuggestion from './LlamaCppBrowserModelSuggestion.vue';
 import LlamaCppBrowserModelSuggestions from './LlamaCppBrowserModelSuggestions.vue';

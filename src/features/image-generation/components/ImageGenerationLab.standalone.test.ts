@@ -19,7 +19,7 @@ vi.mock('@/features/image-generation/use-image-generation', () => import('@/feat
 vi.mock('@/features/image-generation/providers/local-environment', () => import('@/features/image-generation/providers/local-environment-standalone'));
 const settings = ref({ ...DEFAULT_SETTINGS, experimental: { naidanRpc: 'enabled' as const } });
 vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings, initialized: ref(false), updateExperimental: vi.fn(), captureExperimentalStorage: () => () => true, updateExperimentalForStorage: vi.fn(async () => 'saved' as const) }) }));
-vi.mock('@/00-storage/service', () => ({ storageService: { getCurrentType: () => 'memory', subscribeToChanges: () => () => {} } }));
+vi.mock('@/storage/service', () => ({ storageService: { getCurrentType: () => 'memory', subscribeToChanges: () => () => {} } }));
 vi.mock('@/features/naidan-rpc-integration/runtime/feature', () => ({ subscribeRpcState: () => () => {}, getRpcManager: vi.fn(async () => ({ reload: async () => {}, list: () => [] })) }));
 vi.mock('@/features/stable-diffusion-cpp-browser/capabilities', () => {
   throw new Error('Device probes leaked into standalone');

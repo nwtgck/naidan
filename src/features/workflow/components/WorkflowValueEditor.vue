@@ -2,7 +2,7 @@
 import { computed, ref, watch, inject, onBeforeUnmount } from 'vue';
 import { PlusIcon, Trash2Icon } from 'lucide-vue-next';
 import type { WorkflowValue, WorkflowStep } from '@/01-models/workflow';
-import { parseWorkflowValue, formatWorkflowValue } from '@/00-storage/service/workflow-json';
+import { parseWorkflowValue, formatWorkflowValue } from '@/storage/service/workflow-json';
 import { lazyStrings } from '@/strings';
 import SettingsFormSelect from '@/components/SettingsFormSelect.vue';
 import ToggleSwitch from '@/components/ToggleSwitch.vue';

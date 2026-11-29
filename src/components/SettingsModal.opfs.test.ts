@@ -39,7 +39,7 @@ vi.mock('../composables/useConfirm', () => ({
 vi.mock('../composables/usePrompt', () => ({
   usePrompt: () => ({ showPrompt: vi.fn() }),
 }));
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     init: vi.fn(),

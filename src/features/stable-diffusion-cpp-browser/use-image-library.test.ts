@@ -4,7 +4,7 @@ import { effectScope } from 'vue';
 import { useImageLibrary } from './use-image-library';
 import { scanImageRepositories, type ModelInventory } from './logic/model-candidates';
 import type { LocalImageRepository } from './logic/repository-store';
-import { MemoryStorageProvider } from '@/00-storage/service/memory-storage';
+import { MemoryStorageProvider } from '@/storage/service/memory-storage';
 import { DEFAULT_SETTINGS } from '@/01-models/types';
 import { idToRaw } from '@/01-models/ids';
 import { ggufFixture, safetensorsFixture, zImageTensors, fluxVaeTensors, qwenTextTensors } from './test-utils/weights.test-support';

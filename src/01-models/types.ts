@@ -1,6 +1,7 @@
 import type { Secret } from '@/utils/secret';
 import type { ImageInferenceLocationPreference, RemoteImageModelEditorPreference } from './image-generation-preferences';
 import type { NaidanRpcRegistrationId } from '@/01-models/ids';
+import type { VolumeSettings, WeshToolSettings } from './experimental-settings';
 /**
  * Domain Definitions (Single Source of Truth)
  *
@@ -384,25 +385,6 @@ export interface MountVolume extends MountBase {
 export type Mount = MountVolume;
 
 /**
- * Storage Snapshot
- * Represents a complete snapshot of the storage for migration or backup.
- */
-export interface StorageSnapshot {
-  structure: {
-    settings: Settings,
-    hierarchy: Hierarchy,
-    chatMetas: ChatMeta[],
-    chatGroups: ChatGroup[],
-  },
-  /**
-   * Stream of heavy content (full message trees and binary attachments).
-   * This is kept as a generator to manage memory efficiency.
-   */
-  // eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Move the storage snapshot contract into the storage service API.
-  contentStream: AsyncGenerator<import('@/00-storage/00-dto/dto').MigrationChunkDto>,
-}
-
-/**
  * Provider Profile
  * Represents a reusable template/preset for connection settings.
  * Profiles are used to quickly populate global settings or chat overrides,
@@ -507,6 +489,8 @@ export interface Settings {
      * permissions or ON/OFF decisions. Undefined clears the saved setting.
      */
     metaCspForDevelopmentNotForSecurity?: string,
+    volume?: VolumeSettings,
+    weshTool?: WeshToolSettings,
     chatBrowserModelPickerTab?: 'files' | 'linked-folders' | 'hugging-face' | 'saved',
     modelDiscoveryTab?: 'candidates' | 'hugging_face' | 'local_files',
     huggingFaceModelSearch?: {

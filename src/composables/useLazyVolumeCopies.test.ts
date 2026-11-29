@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { toVolumeId } from '@/01-models/ids';
 import type { VolumeId } from '@/01-models/ids';
 import type { LazyVolumeState } from '@/01-models/volume-access';
-import { listLazyVolumeStates, publishLazyVolumeState, removeLazyVolumeState } from '@/00-storage/service/lazy-volume-state';
+import { listLazyVolumeStates, publishLazyVolumeState, removeLazyVolumeState } from '@/storage/service/lazy-volume-state';
 import { useLazyVolumeCopies } from './useLazyVolumeCopies';
 
 const firstId = toVolumeId({ raw: 'first-copy' });

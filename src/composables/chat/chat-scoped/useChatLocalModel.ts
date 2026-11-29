@@ -6,7 +6,7 @@ import { cloneModelLaunchTarget, type ModelLaunchTarget } from '@/01-models/llam
 import { cloneDownloadDestination, type DownloadDestination } from '@/01-models/download';
 import type { AuthorizeModelLaunchDestination } from '@/features/llama-cpp-browser/model-launch/entry-state';
 import { retargetTitleGenerationToSameScope } from '@/01-models/title-generation';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { getLiveChatById, rootItems, updateChatScopedSettings, updateEmptyChatScopedSettings } from '@/composables/chat/global/chat-core-singletons';
 import { useSettings } from '@/composables/useSettings';
 import { resolveChatSettings } from '@/logic/chat-settings-resolver';

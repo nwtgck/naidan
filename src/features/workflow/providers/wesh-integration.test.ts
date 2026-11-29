@@ -10,7 +10,7 @@ import type { WeshMount } from '@/features/wesh/types';
 import { openWorkflowShell } from './wesh';
 
 const mocks = vi.hoisted(() => ({ resolve: vi.fn<() => Promise<VolumeAccess>>(), create: vi.fn() }));
-vi.mock('@/00-storage/service', () => ({ storageService: { resolveVolumeAccess: mocks.resolve } }));
+vi.mock('@/storage/service', () => ({ storageService: { resolveVolumeAccess: mocks.resolve } }));
 vi.mock('@/features/wesh/worker/client', () => ({ createFileProtocolCompatibleWeshWorkerClient: mocks.create }));
 
 beforeEach(() => {

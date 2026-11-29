@@ -1,7 +1,7 @@
 import { Secret } from '@/utils/secret';
 import { computed, type ComputedRef } from 'vue';
 import type { Attachment, Chat, ChatContent, EndpointType, LmParameters, MessageNode, Mount, Reasoning, Settings } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { captureChatContentWrite } from '@/composables/chat/chat-scoped/chat-model-binding-operations';
 import { resolveChatSettings } from '@/logic/chat-settings-resolver';
 import { useSettings } from '@/composables/useSettings';

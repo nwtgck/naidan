@@ -1,5 +1,5 @@
-import type { ImageGenerationResultExportSnapshot } from '@/00-storage/service/image-generation-results-export';
-import type { ImageGenerationExportSnapshot } from '@/00-storage/service/image-generation-export';
+import type { ImageGenerationResultExportSnapshot } from '@/storage/service/image-generation-results-export';
+import type { ImageGenerationExportSnapshot } from '@/storage/service/image-generation-export';
 import { idToRaw } from '@/01-models/ids';
 import { createMemoryZipCentralDirectoryStore, createReadableZipOutput } from '@/utils/zip-stream/memory';
 import { StreamingZipWriter, createWebZipCompressionCodec } from '@/utils/zip-stream';
