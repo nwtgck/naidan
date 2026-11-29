@@ -72,7 +72,12 @@ function readExperimentalField<TSchema extends dtozod.DtoObject<dtozod.DtoShape>
     : attachUnreadable({ value, unreadable });
 }
 
-/** Keep a missing field absent and isolate unreadable values within the optional field. */
+/**
+ * Keep a missing experimental field absent and isolate unreadable values.
+ * This helper is used across many DTOs, so materializing `experimental: undefined`
+ * everywhere adds runtime overhead and review noise.
+ * Fields inside `experimental` still follow the normal DTO schema rules.
+ */
 export function optionalExperimentalFieldDtoSchema<TSchema extends dtozod.DtoObject<dtozod.DtoShape>>({ schema }: { schema: TSchema }) {
   return createOptionalExperimentalFieldSchema({
     read: ({ raw }): ExperimentalOutput<TSchema> => readExperimentalField({ schema, raw }),
