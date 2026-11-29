@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { StorageService } from './index';
-import { retireLegacyFeatureFlagsAfterReplace } from './feature-flags-migration';
+import { retireLegacyFeatureFlagsAfterReplace } from './legacy-feature-flags-migration';
 import { createImageGenerationStorageHarness } from './image-generation/index.test-support';
 
 const legacyValue = JSON.stringify({
@@ -31,7 +31,7 @@ async function prepareOpfsSettings() {
   return { dir, file, faults };
 }
 
-describe('Feature Flags migration through StorageService', () => {
+describe('Legacy feature flags migration through StorageService', () => {
   beforeEach(() => {
     localStorage.clear();
     localStorage.setItem('naidan:feature_flags', legacyValue);
@@ -48,10 +48,9 @@ describe('Feature Flags migration through StorageService', () => {
       storageType: 'local',
       experimental: {
         ...legacySettings.experimental,
-        featureFlags: {
-          volume: { status: 'enabled', compatibilityRiskAcknowledgedAt: 45, params: {} },
-          futureFlag: { status: 'enabled' },
-        },
+        volume: { status: 'enabled', compatibilityRiskAcknowledgedAt: 45, params: {} },
+        weshTool: migratedFlags.weshTool,
+        futureFlag: { status: 'enabled' },
       },
     };
     const source = JSON.stringify(canonical);
@@ -60,8 +59,23 @@ describe('Feature Flags migration through StorageService', () => {
     const service = new StorageService();
     await service.init({ type: 'local' });
 
-    expect((await service.loadSettings())?.experimental?.featureFlags?.volume.status).toBe('enabled');
+    expect((await service.loadSettings())?.experimental?.volume?.status).toBe('enabled');
     expect(localStorage.getItem('naidan:lsp:settings')).toBe(source);
+    expect(localStorage.getItem('naidan:feature_flags')).toBeNull();
+  });
+
+  it('fills only the missing setting when the other setting is already saved', async () => {
+    const volume = { status: 'enabled', compatibilityRiskAcknowledgedAt: 45, params: {} };
+    const saved = { ...legacySettings, storageType: 'local', experimental: { ...legacySettings.experimental, volume } };
+    localStorage.setItem('naidan:lsp:settings', JSON.stringify(saved));
+
+    const service = new StorageService();
+    await service.init({ type: 'local' });
+
+    expect(JSON.parse(localStorage.getItem('naidan:lsp:settings')!)).toEqual({
+      ...saved,
+      experimental: { ...saved.experimental, weshTool: migratedFlags.weshTool },
+    });
     expect(localStorage.getItem('naidan:feature_flags')).toBeNull();
   });
 
@@ -81,7 +95,7 @@ describe('Feature Flags migration through StorageService', () => {
     const service = new StorageService();
     await service.init({ type: 'local' });
 
-    expect((await service.loadSettings())?.experimental?.featureFlags).toEqual({
+    expect((await service.loadSettings())?.experimental).toMatchObject({
       volume,
       weshTool: { status: 'enabled', compatibilityRiskAcknowledgedAt: 0, params: {} },
     });
@@ -96,9 +110,9 @@ describe('Feature Flags migration through StorageService', () => {
     expect(service.getCurrentType()).toBe('opfs');
     expect(JSON.parse(file.text)).toEqual({
       ...legacySettings,
-      experimental: { ...legacySettings.experimental, featureFlags: migratedFlags },
+      experimental: { ...legacySettings.experimental, ...migratedFlags },
     });
-    expect((await service.loadSettings())?.experimental).toMatchObject({ locale: 'ja', featureFlags: migratedFlags });
+    expect((await service.loadSettings())?.experimental).toMatchObject({ locale: 'ja', ...migratedFlags });
     expect(localStorage.getItem('naidan:lsp:settings')).toBeNull();
     expect(localStorage.getItem('naidan:feature_flags')).toBeNull();
   });
@@ -117,7 +131,7 @@ describe('Feature Flags migration through StorageService', () => {
     expect(file.text).toBe(source);
 
     await service.init({ type: 'opfs' });
-    expect((await service.loadSettings())?.experimental?.featureFlags).toEqual(migratedFlags);
+    expect((await service.loadSettings())?.experimental).toMatchObject(migratedFlags);
     expect(localStorage.getItem('naidan:feature_flags')).toBeNull();
   });
 
@@ -133,11 +147,11 @@ describe('Feature Flags migration through StorageService', () => {
     expect(localStorage.getItem('naidan:feature_flags')).toBe(legacyValue);
   });
 
-  it.each([{ featureFlags: null }, { featureFlags: 'unknown' }, { featureFlags: [] }])('retains legacy flags when the saved feature flags root is unreadable: $featureFlags', async ({ featureFlags }) => {
+  it.each([{ volume: null }, { volume: 'unknown' }, { volume: [] }])('retains legacy flags when the saved Volume setting is unreadable: $volume', async ({ volume }) => {
     const source = JSON.stringify({
       ...legacySettings,
       storageType: 'local',
-      experimental: { ...legacySettings.experimental, featureFlags },
+      experimental: { ...legacySettings.experimental, volume },
     });
     localStorage.setItem('naidan:lsp:settings', source);
     vi.spyOn(console, 'warn').mockImplementation(() => {});
@@ -158,11 +172,9 @@ describe('Feature Flags migration through StorageService', () => {
       storageType: 'local',
       experimental: {
         ...legacySettings.experimental,
-        featureFlags: {
-          [unreadable]: { status: 'unknown', params: {} },
-          [readable]: savedFlag,
-          futureFlag: { status: 'enabled' },
-        },
+        [unreadable]: { status: 'unknown', params: {} },
+        [readable]: savedFlag,
+        futureFlag: { status: 'enabled' },
       },
     });
     localStorage.setItem('naidan:lsp:settings', source);
@@ -170,7 +182,7 @@ describe('Feature Flags migration through StorageService', () => {
     const service = new StorageService();
     await service.init({ type: 'local' });
 
-    expect((await service.loadSettings())?.experimental?.featureFlags?.[readable]).toEqual(savedFlag);
+    expect((await service.loadSettings())?.experimental?.[readable]).toEqual(savedFlag);
     expect(localStorage.getItem('naidan:lsp:settings')).toBe(source);
     expect(localStorage.getItem('naidan:feature_flags')).toBe(legacyValue);
   });
@@ -187,7 +199,7 @@ describe('Feature Flags migration through StorageService', () => {
     await expect(dir.getFileHandle('settings.json')).rejects.toMatchObject({ name: 'NotFoundError' });
 
     await service.init({ type: 'opfs' });
-    expect((await service.loadSettings())?.experimental?.featureFlags).toEqual(migratedFlags);
+    expect((await service.loadSettings())?.experimental).toMatchObject(migratedFlags);
     expect(localStorage.getItem('naidan:feature_flags')).toBeNull();
   });
 
@@ -200,7 +212,7 @@ describe('Feature Flags migration through StorageService', () => {
 
     await service.switchProvider({ type: 'local' });
 
-    expect((await service.loadSettings())?.experimental?.featureFlags).toEqual(migratedFlags);
+    expect((await service.loadSettings())?.experimental).toMatchObject(migratedFlags);
     expect(localStorage.getItem('naidan:feature_flags')).toBeNull();
   });
 
@@ -223,11 +235,11 @@ describe('Feature Flags migration through StorageService', () => {
   });
 
   it('retains unreadable flag values and the legacy key through a provider switch', async () => {
-    const featureFlags = { volume: { status: 'future-volume-mode' }, weshTool: { status: 'disabled', params: {} } };
+    const experimental = { volume: { status: 'future-volume-mode' }, weshTool: { status: 'disabled', params: {} } };
     localStorage.setItem('naidan:lsp:settings', JSON.stringify({
       ...legacySettings,
       storageType: 'local',
-      experimental: { ...legacySettings.experimental, featureFlags },
+      experimental: { ...legacySettings.experimental, ...experimental },
     }));
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const service = new StorageService();
@@ -237,7 +249,7 @@ describe('Feature Flags migration through StorageService', () => {
     localStorage.removeItem('naidan:lsp:settings');
     await service.switchProvider({ type: 'local' });
 
-    expect(JSON.parse(localStorage.getItem('naidan:lsp:settings')!).experimental.featureFlags).toEqual(featureFlags);
+    expect(JSON.parse(localStorage.getItem('naidan:lsp:settings')!).experimental).toMatchObject(experimental);
     expect(localStorage.getItem('naidan:feature_flags')).toBe(legacyValue);
   });
 

@@ -10,7 +10,7 @@ import { captureBackupRegistries, prepareBackupRegistries } from './backup-regis
 import { openExistingBackupDirectory } from './backup-opfs-files';
 import type { BackupBinary, BackupDirectorySection, BackupRestoreData, BackupSource, BackupSourceEntry } from './backup-types';
 import type { IStorageProvider } from './interface';
-import { retireLegacyFeatureFlagsAfterReplace } from './feature-flags-migration';
+import { retireLegacyFeatureFlagsAfterReplace } from './legacy-feature-flags-migration';
 import { captureImageGenerationBackup, clearImageGenerationBackup, restoreImageGenerationBackup, validateImageGenerationBackup } from './image-generation-backup';
 import { captureOpfsBackupBinary, captureOptionalOpfsBackupBinary, preflightOpfsBackupBinaryRestore, restoreOpfsBackupBinary } from './opfs-backup-binary';
 import { captureVolumeBackup, clearVolumeBackup, prepareVolumeBackup } from './volume-backup';

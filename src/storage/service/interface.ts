@@ -8,7 +8,7 @@ import type { BinaryObjectId, ChatGroupId, ChatId, VolumeId } from '@/01-models/
 import { idToRaw } from '@/01-models/ids';
 import type { ExperimentalNaidanRpcRegistryDto } from '@/00-format/00-dto/experimental-naidan-rpc.dto';
 import type { StoredVolumeAccess } from '@/01-models/volume-access';
-import type { FeatureFlags } from '@/01-models/feature-flags';
+import type { VolumeSettings, WeshToolSettings } from '@/01-models/experimental-settings';
 
 export type { ChatSummary };
 
@@ -233,7 +233,7 @@ export abstract class IStorageProvider {
     return this.loadSettings();
   }
 
-  async migrateLegacyFeatureFlags({ featureFlags: _featureFlags }: { featureFlags: FeatureFlags }): Promise<void> {
+  async migrateLegacyFeatureFlags({ volume: _volume, weshTool: _weshTool }: { volume: VolumeSettings, weshTool: WeshToolSettings }): Promise<void> {
     throw new Error('This storage provider cannot migrate persisted feature flags');
   }
 

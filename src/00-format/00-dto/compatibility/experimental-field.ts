@@ -2,7 +2,6 @@ import type * as dtozod from '@/utils/dtozod';
 import { createOptionalExperimentalFieldSchema } from '@/utils/persistence-compatibility/optional-experimental-field';
 
 const ExperimentalUnreadableRootKey = '_root';
-const experimentalUnreadableRoot = Symbol('unreadable-experimental-root');
 
 type ExperimentalUnreadable = Readonly<Record<string, unknown>>;
 
@@ -33,11 +32,9 @@ function readExperimentalField<TSchema extends dtozod.DtoObject<dtozod.DtoShape>
   const empty = schema.parse({}) as ExperimentalOutput<TSchema>;
 
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
-    const unreadable = { [ExperimentalUnreadableRootKey]: raw };
-    Object.defineProperty(unreadable, experimentalUnreadableRoot, { value: true });
     return attachUnreadable({
       value: empty,
-      unreadable,
+      unreadable: { [ExperimentalUnreadableRootKey]: raw },
     });
   }
 
@@ -73,12 +70,6 @@ function readExperimentalField<TSchema extends dtozod.DtoObject<dtozod.DtoShape>
   return Object.keys(unreadable).length === 0
     ? value
     : attachUnreadable({ value, unreadable });
-}
-
-export function readUnreadableExperimentalRoot({ unreadable }: { unreadable: ExperimentalUnreadable | undefined }): { value: unknown } | undefined {
-  return unreadable !== undefined && Object.hasOwn(unreadable, experimentalUnreadableRoot)
-    ? { value: unreadable[ExperimentalUnreadableRootKey] }
-    : undefined;
 }
 
 /** Keep a missing field absent and isolate unreadable values within the optional field. */

@@ -277,19 +277,7 @@ export const ExperimentalFileExplorerSettingsDtoSchema = resolveMissingAsUndefin
   editorLineNumbers: missingAsUndefined(dtozod.enum(['shown', 'hidden'])),
 }));
 
-export const ExperimentalFeatureFlagDtoV1Schema = resolveMissingAsUndefined(dtozod.object({
-  status: dtozod.enum(['enabled', 'disabled']),
-  compatibilityRiskAcknowledgedAt: missingAsUndefined(dtozod.number()),
-  params: dtozod.object({}),
-}));
-
-const FeatureFlagsDtoSchema = resolveMissingAsUndefined(dtozod.object({
-  volume: missingAsUndefined(ExperimentalFeatureFlagDtoV1Schema),
-  weshTool: missingAsUndefined(ExperimentalFeatureFlagDtoV1Schema),
-}));
-
 export const ExperimentalSettingsDtoSchema = resolveMissingAsUndefined(dtozod.object({
-  featureFlags: missingAsUndefined(optionalExperimentalFieldDtoSchema({ schema: FeatureFlagsDtoSchema })),
   locale: missingAsUndefined(ExperimentalSettingsLocaleDtoSchema),
   /**
    * Development convenience only. This does not improve security and MUST NOT
@@ -298,6 +286,16 @@ export const ExperimentalSettingsDtoSchema = resolveMissingAsUndefined(dtozod.ob
    * decisions. Clearing the setting means undefined, not an empty string.
    */
   metaCsp: missingAsUndefined(dtozod.string()),
+  volume: missingAsUndefined(resolveMissingAsUndefined(dtozod.object({
+    status: dtozod.enum(['enabled', 'disabled']),
+    compatibilityRiskAcknowledgedAt: missingAsUndefined(dtozod.number()),
+    params: dtozod.object({}),
+  }))),
+  weshTool: missingAsUndefined(resolveMissingAsUndefined(dtozod.object({
+    status: dtozod.enum(['enabled', 'disabled']),
+    compatibilityRiskAcknowledgedAt: missingAsUndefined(dtozod.number()),
+    params: dtozod.object({}),
+  }))),
   chatBrowserModelPickerTab: missingAsUndefined(dtozod.enum(['files', 'linked-folders', 'hugging-face', 'saved'])),
   modelDiscoveryTab: missingAsUndefined(dtozod.enum(['candidates', 'hugging_face', 'local_files'])),
   huggingFaceModelSearch: missingAsUndefined(resolveMissingAsUndefined(dtozod.object({

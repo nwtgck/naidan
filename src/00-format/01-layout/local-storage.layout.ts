@@ -1,7 +1,7 @@
 import { localModelGraphRegistryKey, localRpcRegistryKey } from './registries';
 import { localProviderRecords } from '@/00-format/core-records';
 import { bootstrapStorageTypeRecord } from '@/00-format/bootstrap-storage-type';
-import { legacyFeatureFlagsRecord } from '@/00-format/feature-flags';
+import { legacyFeatureFlagsRecord } from '@/00-format/legacy-feature-flags';
 import { themeModeFormat } from '@/00-format/theme-mode';
 import { idToRaw, toOPFSTmpOwnerScopeId, type OPFSTmpOwnerScopeId } from '@/01-models/ids';
 import * as dtozod from '@/utils/dtozod';

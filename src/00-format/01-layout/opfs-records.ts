@@ -15,7 +15,7 @@ import { migrationStateFile } from '@/00-format/migrations/migration-state';
 import { createLegacyUploadedFileId } from '@/00-format/migrations/legacy-uploaded-file-id';
 import type { FileLocation, ReadFileText, WriteFileText } from '@/00-format/file-record';
 import type { ChatContent, ChatGroup, ChatMeta, Hierarchy, Settings } from '@/01-models/types';
-import type { FeatureFlags } from '@/01-models/feature-flags';
+import type { VolumeSettings, WeshToolSettings } from '@/01-models/experimental-settings';
 import { idToRaw, type BinaryObjectId, type ChatGroupId, type ChatId, type VolumeId } from '@/01-models/ids';
 
 function fileRecords<I extends ChatId | ChatGroupId>({ directory }: { directory: FileLocation }) {
@@ -92,10 +92,10 @@ function bindOpfsStorageFormat({ storage }: {
       write({ settings: value, writeText }: { settings: Settings, writeText: WriteFileText }) {
         return writeText({ file: storage.settings, text: settingsText({ settings: value }) });
       },
-      async migrateLegacyFeatureFlags({ featureFlags, readText, writeText }: {
-        featureFlags: FeatureFlags, readText: ReadFileText, writeText: WriteFileText,
+      async migrateLegacyFeatureFlags({ volume, weshTool, readText, writeText }: {
+        volume: VolumeSettings, weshTool: WeshToolSettings, readText: ReadFileText, writeText: WriteFileText,
       }) {
-        const text = settingsTextWithLegacyFeatureFlags({ text: await readText({ file: storage.settings }), featureFlags, storageType: 'opfs' });
+        const text = settingsTextWithLegacyFeatureFlags({ text: await readText({ file: storage.settings }), volume, weshTool, storageType: 'opfs' });
         if (text !== undefined) {
           await writeText({ file: storage.settings, text });
         }

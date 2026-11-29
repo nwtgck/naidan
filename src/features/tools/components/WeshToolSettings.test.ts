@@ -12,9 +12,9 @@ beforeEach(async () => {
 });
 
 const mockIsFeatureEnabled = vi.fn();
-vi.mock('@/composables/useFeatureFlags', () => ({
-  useFeatureFlags: () => ({
-    isFeatureEnabled: mockIsFeatureEnabled,
+vi.mock('@/composables/useWeshToolSettings', () => ({
+  useWeshToolSettings: () => ({
+    isEnabled: computed(() => mockIsFeatureEnabled()),
   }),
 }));
 
@@ -109,7 +109,7 @@ describe('WeshToolSettings.vue', () => {
   });
 
   it('hides the shell toggle when the feature flag is disabled', async () => {
-    mockIsFeatureEnabled.mockImplementation(({ feature }: { feature: string }) => feature !== 'weshTool');
+    mockIsFeatureEnabled.mockReturnValue(false);
 
     const wrapper = mount(WeshToolSettings);
     await flushPromises();

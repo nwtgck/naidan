@@ -115,7 +115,7 @@ export const DATA_DELETION_OPTIONS = [
     advanced: true,
   },
   {
-    id: 'local-storage-feature-flags',
+    id: 'local-storage-legacy-feature-flags',
     group: 'localStorage',
     label: 'localStorage: naidan:feature_flags',
     description: 'Legacy feature flag state from before it moved into Settings.',

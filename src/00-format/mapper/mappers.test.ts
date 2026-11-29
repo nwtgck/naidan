@@ -706,7 +706,8 @@ describe('Settings Mapping', () => {
       systemPrompt: 'Global prompt',
       lmParameters,
       experimental: {
-        featureFlags: undefined,
+        volume: undefined,
+        weshTool: undefined,
         locale: 'ja',
         markdownRendering: 'monolithic_html',
         toolConfigPersistence: 'enabled',
@@ -759,7 +760,8 @@ describe('Settings Mapping', () => {
       systemPrompt: 'Global prompt',
       lmParameters,
       experimental: {
-        featureFlags: undefined,
+        volume: undefined,
+        weshTool: undefined,
         locale: 'ja',
         unimplementedLauncherEntries: undefined,
         audioTranscription: undefined,

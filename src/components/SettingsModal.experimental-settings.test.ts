@@ -12,9 +12,9 @@ beforeEach(async () => {
 const mockIsFeatureEnabled = vi.fn();
 const mockRpcStatus = ref<'disabled' | 'enabled'>('disabled');
 
-vi.mock('@/composables/useFeatureFlags', () => ({
-  useFeatureFlags: () => ({
-    isFeatureEnabled: mockIsFeatureEnabled,
+vi.mock('@/composables/useVolumeSettings', () => ({
+  useVolumeSettings: () => ({
+    isEnabled: computed(() => mockIsFeatureEnabled()),
   }),
 }));
 
@@ -89,7 +89,7 @@ vi.mock('lucide-vue-next', () => ({
   WrenchIcon: { template: '<span>Wrench</span>' },
 }));
 
-describe('SettingsModal feature flags', () => {
+describe('SettingsModal experimental settings', () => {
   const route = reactive({
     path: '/settings/connection',
     params: {} as { tab?: string },
@@ -109,7 +109,7 @@ describe('SettingsModal feature flags', () => {
   });
 
   it('hides the volumes tab by default', () => {
-    mockIsFeatureEnabled.mockImplementation(({ feature }: { feature: string }) => feature !== 'volume');
+    mockIsFeatureEnabled.mockReturnValue(false);
 
     const wrapper = mount(SettingsModal, {
       props: { isOpen: true },

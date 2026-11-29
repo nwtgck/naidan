@@ -1304,7 +1304,7 @@ export class ImportExportService {
         const newSettingsDomain = settingsToDomain({ dto: zipSettings });
         const finalSettings: Settings = currentSettings ? { ...currentSettings } : { ...newSettingsDomain };
         if (mode === 'append' && currentSettings === null && finalSettings.experimental !== undefined) {
-          const { featureFlags: _featureFlags, ...experimental } = finalSettings.experimental;
+          const { volume: _volume, weshTool: _weshTool, ...experimental } = finalSettings.experimental;
           finalSettings.experimental = experimental;
         }
 

@@ -589,6 +589,54 @@ describe('ImportExportModal.vue', () => {
     expect(wrapper.get('[data-testid="import-export-base64-generate"]').attributes('disabled')).toBeUndefined();
   });
 
+  it('previews a dropped ZIP and waits for confirmation before importing', async () => {
+    const zip = new File(['zip'], 'backup.zip', { type: 'application/zip' });
+    using view = mountModalResource({ initialMode: 'menu', teleport: 'stubbed' });
+    const { wrapper } = view;
+    const card = wrapper.get('[data-testid="import-export-import-card"]');
+    const transfer = { files: [zip], types: ['Files'], dropEffect: 'none' };
+    await card.trigger('dragover', { dataTransfer: transfer });
+    expect(transfer.dropEffect).toBe('copy');
+    await card.trigger('drop', { dataTransfer: transfer });
+    await flushPromises();
+
+    expect(mocks.analyze).toHaveBeenCalledExactlyOnceWith({ zipFile: zip });
+    expect(wrapper.find('[data-testid="import-export-preview"]').exists()).toBe(true);
+    expect(mocks.verify).not.toHaveBeenCalled();
+    expect(mocks.executeImport).not.toHaveBeenCalled();
+    await wrapper.get('[data-testid="import-export-preview-next"]').trigger('click');
+    await wrapper.get('[data-testid="import-export-import-now"]').trigger('click');
+    await vi.waitFor(() => expect(mocks.executeImport).toHaveBeenCalledOnce());
+    expect(mocks.executeImport.mock.calls[0]?.[0].zipFile).toBe(zip);
+  });
+
+  it('rejects a drop with multiple archives and allows a retry', async () => {
+    const first = new File(['first'], 'first.zip');
+    const second = new File(['second'], 'second.zip');
+    using view = mountModalResource({ initialMode: 'menu', teleport: 'stubbed' });
+    const { wrapper } = view;
+    const card = wrapper.get('[data-testid="import-export-import-card"]');
+    await card.trigger('drop', { dataTransfer: { files: [first, second], types: ['Files'] } });
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('Drop one ZIP file at a time.');
+    expect(mocks.analyze).not.toHaveBeenCalled();
+    await card.trigger('drop', { dataTransfer: { files: [second], types: ['Files'] } });
+    await flushPromises();
+    expect(mocks.analyze).toHaveBeenCalledExactlyOnceWith({ zipFile: second });
+  });
+
+  it('prevents the browser from opening a file dropped outside the Import card', () => {
+    using view = mountModalResource({ initialMode: 'menu', teleport: 'stubbed' });
+    const file = new File(['zip'], 'backup.zip');
+    const event = new Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'dataTransfer', { value: { files: [file], types: ['Files'] } });
+    view.wrapper.get('[data-testid="import-export-export-card"]').element.dispatchEvent(event);
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(mocks.analyze).not.toHaveBeenCalled();
+  });
+
   it('routes pasted Base64 through preview and configuration before verify and execute', async () => {
     const order: string[] = [];
     mocks.analyze.mockImplementation(async () => {

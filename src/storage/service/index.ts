@@ -1,6 +1,6 @@
 import type { StorageSnapshot, ProviderMigrationChunkDto } from './migration-chunk';
 import { writeStoredBootstrapStorageType } from './bootstrap-storage-type';
-import { migrateLegacyFeatureFlags } from './feature-flags-migration';
+import { migrateLegacyFeatureFlags } from './legacy-feature-flags-migration';
 import type { ModelGraphRegistration } from '@/01-models/model-graph-registry';
 import { readModelGraphRegistry, writeModelGraphRegistry, sameModelGraphRegistry, type ModelGraphRegistryAccess, type ModelGraphRegistrySnapshot } from './model-graph-registry';
 export { areModelBindingSnapshotsEqual } from './model-binding';

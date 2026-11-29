@@ -4,7 +4,7 @@ import { toNaidanRpcRegistrationId } from '@/01-models/ids';
 import { browserImageModelSelectionToDomain, browserImageModelSelectionToDto } from './browser-image-model-selection';
 import { llamaCppBrowserSettingsToDomain, llamaCppBrowserSettingsToDto } from './llama-cpp-browser-settings';
 import { fileExplorerSettingsToDomain, fileExplorerSettingsToDto } from './file-explorer-settings';
-import { featureFlagsToDomain, featureFlagsToDto } from './feature-flags';
+import { defaultVolumeSettings, defaultWeshToolSettings } from '@/01-models/experimental-settings';
 /**
  * Mappers
  */
@@ -2148,6 +2148,10 @@ const browserImageGenerationToDto = ({ domain }: { domain: BrowserImageGeneratio
   });
 };
 
+function retainUnreadableSetting<T extends object>({ fallback, value }: { fallback: T, value: unknown }): T {
+  return Object.defineProperty(fallback, 'unreadable', { value: { value } });
+}
+
 export const settingsToDomain = ({ dto }: { dto: SettingsDto }): Settings => {
   const titleGeneration = settingsTitleGenerationToDomain({ dto });
 
@@ -2175,9 +2179,10 @@ export const settingsToDomain = ({ dto }: { dto: SettingsDto }): Settings => {
 
   const experimentalDomain = (() => {
     const {
-      featureFlags,
       locale,
       metaCsp,
+      volume,
+      weshTool,
       chatBrowserModelPickerTab,
       modelDiscoveryTab,
       huggingFaceModelSearch,
@@ -2203,6 +2208,7 @@ export const settingsToDomain = ({ dto }: { dto: SettingsDto }): Settings => {
 
     unhandledExperimental satisfies Record<PropertyKey, never>;
 
+    const { volume: unreadableVolume, weshTool: unreadableWeshTool, ...unreadableSettings } = unreadable ?? {};
     const globalSearchDomain = (() => {
       if (globalSearch === undefined) {
         return undefined;
@@ -2227,9 +2233,14 @@ export const settingsToDomain = ({ dto }: { dto: SettingsDto }): Settings => {
     })();
 
     return exactObject<NonNullable<Settings['experimental']>>()({
-      featureFlags: featureFlagsToDomain({ dto: featureFlags }),
       locale,
       metaCspForDevelopmentNotForSecurity: metaCsp,
+      volume: volume === undefined
+        ? unreadableVolume === undefined ? undefined : retainUnreadableSetting({ fallback: defaultVolumeSettings(), value: unreadableVolume })
+        : { status: volume.status, compatibilityRiskAcknowledgedAt: volume.compatibilityRiskAcknowledgedAt, params: volume.params },
+      weshTool: weshTool === undefined
+        ? unreadableWeshTool === undefined ? undefined : retainUnreadableSetting({ fallback: defaultWeshToolSettings(), value: unreadableWeshTool })
+        : { status: weshTool.status, compatibilityRiskAcknowledgedAt: weshTool.compatibilityRiskAcknowledgedAt, params: weshTool.params },
       chatBrowserModelPickerTab,
       modelDiscoveryTab,
       huggingFaceModelSearch: huggingFaceModelSearch === undefined ? undefined : (() => {
@@ -2275,7 +2286,7 @@ export const settingsToDomain = ({ dto }: { dto: SettingsDto }): Settings => {
       browserImageGeneration: browserImageGeneration === undefined && typeof unreadable?.browserImageGeneration === 'object' && unreadable.browserImageGeneration !== null && Object.hasOwn(unreadable.browserImageGeneration, 'inferenceLocation')
         ? { inferenceLocation: { kind: 'unavailable' } }
         : browserImageGenerationToDomain({ dto: browserImageGeneration }),
-      unreadable,
+      unreadable: Object.keys(unreadableSettings).length === 0 ? undefined : unreadableSettings,
       hostModelDirectories: hostModelDirectories?.map(({ id, name, ...unhandledDirectory }) => {
         unhandledDirectory satisfies Record<PropertyKey, never>;
         return exactObject<NonNullable<NonNullable<Settings['experimental']>['hostModelDirectories']>[number]>()({
@@ -2345,9 +2356,10 @@ export const settingsToDto = ({ domain }: { domain: Settings }): SettingsDto => 
 
   const experimentalDto = (() => {
     const {
-      featureFlags,
       locale,
       metaCspForDevelopmentNotForSecurity,
+      volume,
+      weshTool,
       chatBrowserModelPickerTab,
       modelDiscoveryTab,
       huggingFaceModelSearch,
@@ -2397,9 +2409,18 @@ export const settingsToDto = ({ domain }: { domain: Settings }): SettingsDto => 
     })();
 
     const value = exactObject<NonNullable<SettingsDto['experimental']>>()({
-      featureFlags: featureFlagsToDto({ domain: featureFlags }),
       locale,
       metaCsp: metaCspForDevelopmentNotForSecurity,
+      volume: volume === undefined ? undefined : {
+        status: volume.status,
+        compatibilityRiskAcknowledgedAt: volume.compatibilityRiskAcknowledgedAt,
+        params: volume.params,
+      },
+      weshTool: weshTool === undefined ? undefined : {
+        status: weshTool.status,
+        compatibilityRiskAcknowledgedAt: weshTool.compatibilityRiskAcknowledgedAt,
+        params: weshTool.params,
+      },
       chatBrowserModelPickerTab,
       modelDiscoveryTab,
       huggingFaceModelSearch: huggingFaceModelSearch === undefined ? undefined : (() => {

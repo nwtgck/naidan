@@ -1427,6 +1427,7 @@ import { ImportExportModal__default_marker } from '@/strings/messages/ImportExpo
 import { ImportExportModal__default_model } from '@/strings/messages/ImportExportModal__default_model/pt-BR';
 import { ImportExportModal__download_full_backup } from '@/strings/messages/ImportExportModal__download_full_backup/pt-BR';
 import { ImportExportModal__download_zip } from '@/strings/messages/ImportExportModal__download_zip/pt-BR';
+import { ImportExportModal__drop_one_zip_at_a_time } from '@/strings/messages/ImportExportModal__drop_one_zip_at_a_time/pt-BR';
 import { ImportExportModal__error } from '@/strings/messages/ImportExportModal__error/pt-BR';
 import { ImportExportModal__exclude_chat_files } from '@/strings/messages/ImportExportModal__exclude_chat_files/pt-BR';
 import { ImportExportModal__exclude_chat_history } from '@/strings/messages/ImportExportModal__exclude_chat_history/pt-BR';
@@ -5941,6 +5942,7 @@ export const catalog = {
   ImportExportModal__default_model,
   ImportExportModal__download_full_backup,
   ImportExportModal__download_zip,
+  ImportExportModal__drop_one_zip_at_a_time,
   ImportExportModal__error,
   ImportExportModal__exclude_chat_files,
   ImportExportModal__exclude_chat_history,

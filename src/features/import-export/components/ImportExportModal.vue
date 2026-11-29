@@ -51,6 +51,7 @@ const mode = ref<'menu' | 'export' | 'import_base64' | 'import_preview' | 'impor
 const modalPanel = useTemplateRef<HTMLElement>('modal-panel');
 const processingMessage = ref('');
 const error = ref<string | null>(null);
+const isDraggingImportFile = ref(false);
 
 // Export State
 let exportAbort: AbortController | undefined;
@@ -211,6 +212,7 @@ function resetState() {
   mode.value = 'menu';
   processingMessage.value = '';
   error.value = null;
+  isDraggingImportFile.value = false;
   selectedFile.value = null;
   importPreview.value = null;
   exportName.value = '';
@@ -509,6 +511,56 @@ async function handleFileSelect({ event }: { event: Event }) {
   }
 }
 
+function preventFileDropOutsideImportCard({ event }: { event: DragEvent }): void {
+  const transfer = event.dataTransfer;
+  if (transfer?.types.includes('Files')) {
+    event.preventDefault();
+    transfer.dropEffect = 'none';
+  }
+}
+
+function handleImportDragOver({ event }: { event: DragEvent }): void {
+  const transfer = event.dataTransfer;
+  if (!transfer?.types.includes('Files')) {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  transfer.dropEffect = 'copy';
+  isDraggingImportFile.value = true;
+}
+
+function handleImportDragLeave({ event }: { event: DragEvent }): void {
+  const { currentTarget, relatedTarget } = event;
+  if (currentTarget instanceof HTMLElement && relatedTarget instanceof Node && currentTarget.contains(relatedTarget)) {
+    return;
+  }
+  isDraggingImportFile.value = false;
+}
+
+async function handleImportDrop({ event }: { event: DragEvent }): Promise<void> {
+  isDraggingImportFile.value = false;
+  const files = event.dataTransfer?.files;
+  if (files === undefined || files.length === 0) {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  if (disposed || !props.isOpen || mode.value !== 'menu') {
+    return;
+  }
+  const file = files[0];
+  if (files.length === 1 && file !== undefined) {
+    await analyzeImportFile({ file, source: 'file' });
+    return;
+  }
+  const token = ++importRevision;
+  const message = await ensureStrings.ImportExportModal__drop_one_zip_at_a_time();
+  if (!disposed && props.isOpen && mode.value === 'menu' && token === importRevision) {
+    error.value = message;
+  }
+}
+
 async function handleBase64Import(): Promise<void> {
   if (disposed || !props.isOpen || mode.value !== 'import_base64') {
     return;
@@ -642,7 +694,7 @@ defineExpose({
 
 <template>
   <Teleport to="body">
-    <div v-if="isOpen" tw-class="fixed inset-0 z-[110] flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4 transition-all">
+    <div v-if="isOpen" tw-class="fixed inset-0 z-[110] flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4 transition-all" @dragover="preventFileDropOutsideImportCard({ event: $event })" @drop="preventFileDropOutsideImportCard({ event: $event })">
       <div ref="modal-panel" tabindex="-1" class="animate-in fade-in zoom-in-95" tw-class="bg-white dark:bg-gray-900 rounded-3xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col border border-gray-100 dark:border-gray-800 duration-200 overflow-hidden relative">
 
         <!-- Close Button -->
@@ -699,8 +751,14 @@ defineExpose({
             </div>
 
             <!-- Import Card -->
-            <label tw-class="p-6 rounded-3xl border-2 border-gray-100 dark:border-gray-800 hover:border-green-500 dark:hover:border-green-500 hover:bg-green-50/10 dark:hover:bg-green-900/5 transition-all cursor-pointer group flex flex-col gap-4 relative">
-              <input type="file" accept=".zip" data-testid="import-export-file-input" tw-class="hidden" @change="handleFileSelect({ event: $event })" />
+            <label
+              data-testid="import-export-import-card"
+              :tw-class="['p-6 rounded-3xl border-2 transition-all cursor-pointer group flex flex-col gap-4 relative focus-within:border-green-500 hover:border-green-500 dark:hover:border-green-500 hover:bg-green-50/10 dark:hover:bg-green-900/5', isDraggingImportFile ? 'border-green-500 bg-green-50 dark:bg-green-900/20' : 'border-gray-100 dark:border-gray-800']"
+              @dragover="handleImportDragOver({ event: $event })"
+              @dragleave="handleImportDragLeave({ event: $event })"
+              @drop="handleImportDrop({ event: $event })"
+            >
+              <input type="file" accept=".zip" data-testid="import-export-file-input" tw-class="sr-only" @change="handleFileSelect({ event: $event })" />
               <div tw-class="p-3 bg-green-100 dark:bg-green-900/30 rounded-2xl w-fit text-green-600 dark:text-green-400 group-hover:scale-110 transition-transform">
                 <component :is="ImportIcon" tw-class="w-6 h-6" />
               </div>

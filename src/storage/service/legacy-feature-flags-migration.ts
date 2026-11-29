@@ -25,7 +25,7 @@ export async function migrateLegacyFeatureFlags({ type, provider }: { type: Stor
       return;
     }
 
-    await provider.migrateLegacyFeatureFlags({ featureFlags: legacy.featureFlags });
+    await provider.migrateLegacyFeatureFlags({ volume: legacy.volume, weshTool: legacy.weshTool });
     legacy.retire({ storage });
   } catch {
     // Retry on a later startup. Keep loading Settings through its normal reader.

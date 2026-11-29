@@ -238,12 +238,12 @@ storageService.subscribeToChanges({
           case 'settings': break;
           case 'migration': {
             // Republish the provider boundary for mounted editors and clear the
-            // flags from the removed Settings record.
+            // Volume and Wesh tool preferences from the removed Settings record.
             const previous = _settings.value;
             const experimental = previous.experimental;
-            _settings.value = experimental?.featureFlags === undefined
+            _settings.value = experimental === undefined
               ? { ...previous }
-              : { ...previous, experimental: { ...experimental, featureFlags: undefined } };
+              : { ...previous, experimental: { ...experimental, volume: undefined, weshTool: undefined } };
             break;
           }
           default: {

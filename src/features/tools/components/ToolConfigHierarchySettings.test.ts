@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount } from '@vue/test-utils';
+import { computed } from 'vue';
 import ToolConfigHierarchySettings from './ToolConfigHierarchySettings.vue';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import type { ToolConfig } from '@/01-models/tool';
@@ -16,9 +17,9 @@ vi.mock('@/composables/useCspMessageHintsOnly', () => ({
   }),
 }));
 
-vi.mock('@/composables/useFeatureFlags', () => ({
-  useFeatureFlags: () => ({
-    isFeatureEnabled: ({ feature }: { feature: string }) => feature !== 'weshTool' || featureState.weshEnabled,
+vi.mock('@/composables/useWeshToolSettings', () => ({
+  useWeshToolSettings: () => ({
+    isEnabled: computed(() => featureState.weshEnabled),
   }),
 }));
 

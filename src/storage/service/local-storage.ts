@@ -11,7 +11,7 @@ import { IStorageProvider } from './interface';
 
 import { promiseAllKeyed } from '@/utils/promise';
 import { type ExperimentalNaidanRpcRegistryDto } from '@/00-format/00-dto/experimental-naidan-rpc.dto';
-import type { FeatureFlags } from '@/01-models/feature-flags';
+import type { VolumeSettings, WeshToolSettings } from '@/01-models/experimental-settings';
 
 /**
  * LocalStorage Implementation
@@ -207,8 +207,8 @@ export class LocalStorageProvider extends IStorageProvider {
     return localStorageFormat.provider.settings.capture({ storage: localStorage })?.() ?? null;
   }
 
-  override async migrateLegacyFeatureFlags({ featureFlags }: { featureFlags: FeatureFlags }): Promise<void> {
-    localStorageFormat.provider.settings.migrateLegacyFeatureFlags({ featureFlags, storage: localStorage });
+  override async migrateLegacyFeatureFlags({ volume, weshTool }: { volume: VolumeSettings, weshTool: WeshToolSettings }): Promise<void> {
+    localStorageFormat.provider.settings.migrateLegacyFeatureFlags({ volume, weshTool, storage: localStorage });
   }
 
   async loadSettings(): Promise<Settings | null> {

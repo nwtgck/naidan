@@ -40,7 +40,7 @@ export async function generateChatShareURL({ chatId }: { chatId: ChatId }): Prom
   const currentSettings = await storageService.loadSettings();
   if (currentSettings) {
     const { experimental, ...settings } = currentSettings;
-    const { featureFlags: _featureFlags, ...sharedExperimental } = experimental ?? {};
+    const { volume: _volume, weshTool: _weshTool, ...sharedExperimental } = experimental ?? {};
     await memoryProvider.saveSettings({
       settings: {
         ...settings,

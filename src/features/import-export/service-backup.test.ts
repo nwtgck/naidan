@@ -2,7 +2,7 @@ import { Blob as NodeBlob, File as NodeFile } from 'node:buffer';
 import JSZip from 'jszip';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toBinaryObjectId, toImageGenerationId } from '@/01-models/ids';
-import { createDefaultFeatureFlags } from '@/01-models/feature-flags';
+import { defaultWeshToolSettings } from '@/01-models/experimental-settings';
 import { DEFAULT_SETTINGS, DEFAULT_SETTINGS_ENDPOINT } from '@/01-models/types';
 import { StorageService } from '@/storage/service';
 import { loadImageGenerationRecord, saveImageGenerationRecord } from '@/storage/service/image-generation-history';
@@ -66,7 +66,7 @@ describe('Naidan ZIP backup', () => {
         endpoint: DEFAULT_SETTINGS_ENDPOINT,
         storageType: 'opfs',
         systemPrompt: 'From backup',
-        experimental: { featureFlags: { ...createDefaultFeatureFlags(), volume: { status: 'disabled', params: {}, compatibilityRiskAcknowledgedAt: undefined } } },
+        experimental: { volume: { status: 'disabled', params: {} }, weshTool: defaultWeshToolSettings() },
       }),
     });
     await openDirectoryPath({ root: original.root, path: workflowPath, create: true });
@@ -113,7 +113,7 @@ describe('Naidan ZIP backup', () => {
     });
     await destination.executeImport({ zipFile, config: replace });
 
-    expect(await destinationStorage.loadSettings()).toMatchObject({ storageType: 'opfs', systemPrompt: 'From backup', experimental: { featureFlags: { volume: { status: 'disabled' } } } });
+    expect(await destinationStorage.loadSettings()).toMatchObject({ storageType: 'opfs', systemPrompt: 'From backup', experimental: { volume: { status: 'disabled' } } });
     expect(restored.text({ path: [...workflowPath, 'example.json'].join('/') })).toBe(workflow);
     expect(await loadImageGenerationRecord({ storageType: 'opfs', id: history.id })).toEqual(history);
     expect(await (await destinationStorage.getFile({ binaryObjectId }))?.text()).toBe('image bytes');
@@ -157,13 +157,13 @@ describe('Naidan ZIP backup', () => {
     const settingsKey = 'naidan:lsp:settings';
     const saved = JSON.parse(localStorage.getItem(settingsKey)!) as Record<string, unknown>;
     const volume = { status: 'future', params: { behavior: 'keep' } };
-    localStorage.setItem(settingsKey, JSON.stringify({ ...saved, experimental: { featureFlags: { volume } } }));
+    localStorage.setItem(settingsKey, JSON.stringify({ ...saved, experimental: { volume } }));
 
     const service = new ImportExportService({ storage, backup: storage });
     const zipFile = new Blob([await exportBytes({ service })]);
     await service.executeImport({ zipFile, config: replace });
 
-    expect(JSON.parse(localStorage.getItem(settingsKey)!)).toMatchObject({ experimental: { featureFlags: { volume } } });
+    expect(JSON.parse(localStorage.getItem(settingsKey)!)).toMatchObject({ experimental: { volume } });
   });
 
   it.each(['naidan-workflow-run-owner:live-id', 'naidan-image-operation:store:operation', 'naidan-image-operation-save:store:operation'])('does not clear storage while another tab holds %s', async name => {

@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import { ref } from 'vue';
-import FeatureFlagsSettings from './FeatureFlagsSettings.vue';
+import ExperimentalFeaturesSettings from './ExperimentalFeaturesSettings.vue';
 import RadioButton from './RadioButton.vue';
-import { useFeatureFlags } from '@/composables/useFeatureFlags';
+import { useVolumeSettings } from '@/composables/useVolumeSettings';
+import { useWeshToolSettings } from '@/composables/useWeshToolSettings';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import type { Settings } from '@/01-models/types';
 import type { useSettings } from '@/composables/useSettings';
@@ -65,7 +66,7 @@ vi.mock('lucide-vue-next', () => ({
   TerminalIcon: { template: '<span>Terminal</span>' },
 }));
 
-describe('FeatureFlagsSettings.vue', () => {
+describe('ExperimentalFeaturesSettings.vue', () => {
   beforeEach(async () => {
     localStorage.clear();
     mockShowConfirm.mockReset();
@@ -81,7 +82,7 @@ describe('FeatureFlagsSettings.vue', () => {
   });
 
   it('renders all feature controls in one vertical settings list', () => {
-    const wrapper = mount(FeatureFlagsSettings);
+    const wrapper = mount(ExperimentalFeaturesSettings);
     const list = wrapper.find('[data-testid="experimental-feature-list"]');
 
     const rows = list.findAll('[data-testid$="-row"]');
@@ -97,7 +98,7 @@ describe('FeatureFlagsSettings.vue', () => {
 
   it('saves visibility and persistent inline statistics independently from the developer controls', async () => {
     mockSettings.value.experimental = { fakeLm: 'enabled', generationSpeed: { inlineStats: 'always' } };
-    const wrapper = mount(FeatureFlagsSettings);
+    const wrapper = mount(ExperimentalFeaturesSettings);
     using cleanup = {
       [Symbol.dispose]() {
         wrapper.unmount();
@@ -115,8 +116,8 @@ describe('FeatureFlagsSettings.vue', () => {
 
   it('changes only Home and launcher entry visibility without enabling features or reloading models', async () => {
     mockSettings.value.experimental = { locale: 'ja', fakeLm: 'enabled' };
-    await useFeatureFlags().setFeatureEnabled({ feature: 'weshTool', enabled: false, isCurrent: () => true });
-    const wrapper = mount(FeatureFlagsSettings);
+    await useWeshToolSettings().setEnabled({ enabled: false, isCurrent: () => true });
+    const wrapper = mount(ExperimentalFeaturesSettings);
     using cleanup = {
       [Symbol.dispose]() {
         wrapper.unmount();
@@ -128,7 +129,7 @@ describe('FeatureFlagsSettings.vue', () => {
     await flushPromises();
     expect(mockSettings.value.experimental).toMatchObject({ locale: 'ja', fakeLm: 'enabled', unimplementedLauncherEntries: 'show' });
     expect(mockShowConfirm).not.toHaveBeenCalled();
-    expect(useFeatureFlags().isFeatureEnabled({ feature: 'weshTool' })).toBe(false);
+    expect(useWeshToolSettings().isEnabled.value).toBe(false);
     await toggle.setValue(false);
     await flushPromises();
     expect(mockSettings.value.experimental?.unimplementedLauncherEntries).toBe('hide');
@@ -136,7 +137,7 @@ describe('FeatureFlagsSettings.vue', () => {
   });
 
   it('keeps long descriptions collapsed until details are requested', async () => {
-    const wrapper = mount(FeatureFlagsSettings);
+    const wrapper = mount(ExperimentalFeaturesSettings);
     const details = wrapper.find('[data-testid="feature-volume-details"]');
     const toggle = wrapper.find('[data-testid="feature-volume-details-toggle"]');
 
@@ -153,7 +154,7 @@ describe('FeatureFlagsSettings.vue', () => {
   });
 
   it('animates details while respecting reduced motion preferences', () => {
-    const wrapper = mount(FeatureFlagsSettings);
+    const wrapper = mount(ExperimentalFeaturesSettings);
     const details = wrapper.find('[data-testid="feature-volume-details"]');
     const detailsContent = details.find('.overflow-hidden > div');
 
@@ -165,7 +166,7 @@ describe('FeatureFlagsSettings.vue', () => {
   });
 
   it('uses neutral surfaces and limits warning color to status accents', () => {
-    const wrapper = mount(FeatureFlagsSettings);
+    const wrapper = mount(ExperimentalFeaturesSettings);
     const row = wrapper.find('[data-testid="feature-volume-row"]');
     const warning = wrapper.find('[data-testid="experimental-feature-warning"]');
 
@@ -176,8 +177,8 @@ describe('FeatureFlagsSettings.vue', () => {
   });
 
   it('exposes feature toggles as accessible switches', async () => {
-    const wrapper = mount(FeatureFlagsSettings);
-    const toggle = wrapper.find('[data-testid="feature-flag-volume-toggle"]');
+    const wrapper = mount(ExperimentalFeaturesSettings);
+    const toggle = wrapper.find('[data-testid="volume-setting-toggle"]');
 
     expect(toggle.attributes('role')).toBe('switch');
     expect(toggle.attributes('aria-checked')).toBe('true');
@@ -188,49 +189,49 @@ describe('FeatureFlagsSettings.vue', () => {
   });
 
   it('disables an enabled feature without confirmation', async () => {
-    const wrapper = mount(FeatureFlagsSettings);
-    await wrapper.find('[data-testid="feature-flag-volume-toggle"]').trigger('click');
+    const wrapper = mount(ExperimentalFeaturesSettings);
+    await wrapper.find('[data-testid="volume-setting-toggle"]').trigger('click');
 
     expect(mockShowConfirm).not.toHaveBeenCalled();
-    expect(useFeatureFlags().isFeatureEnabled({ feature: 'volume' })).toBe(false);
+    expect(useVolumeSettings().isEnabled.value).toBe(false);
   });
 
   it('does not re-enable a feature when confirmation is rejected', async () => {
     mockShowConfirm.mockResolvedValue(false);
 
-    const wrapper = mount(FeatureFlagsSettings);
-    await wrapper.find('[data-testid="feature-flag-wesh-tool-toggle"]').trigger('click');
+    const wrapper = mount(ExperimentalFeaturesSettings);
+    await wrapper.find('[data-testid="wesh-tool-setting-toggle"]').trigger('click');
     await flushPromises();
-    await wrapper.find('[data-testid="feature-flag-wesh-tool-toggle"]').trigger('click');
+    await wrapper.find('[data-testid="wesh-tool-setting-toggle"]').trigger('click');
     await flushPromises();
 
-    expect(useFeatureFlags().isFeatureEnabled({ feature: 'weshTool' })).toBe(false);
+    expect(useWeshToolSettings().isEnabled.value).toBe(false);
   });
 
   it('asks for confirmation before re-enabling a feature', async () => {
     mockShowConfirm.mockResolvedValue(true);
 
-    const wrapper = mount(FeatureFlagsSettings);
-    await wrapper.find('[data-testid="feature-flag-volume-toggle"]').trigger('click');
+    const wrapper = mount(ExperimentalFeaturesSettings);
+    await wrapper.find('[data-testid="volume-setting-toggle"]').trigger('click');
     await flushPromises();
-    await wrapper.find('[data-testid="feature-flag-volume-toggle"]').trigger('click');
+    await wrapper.find('[data-testid="volume-setting-toggle"]').trigger('click');
 
     await vi.waitFor(() => {
       expect(mockShowConfirm).toHaveBeenCalled();
-      expect(useFeatureFlags().isFeatureEnabled({ feature: 'volume' })).toBe(true);
+      expect(useVolumeSettings().isEnabled.value).toBe(true);
     });
   });
 
   it('describes persistence across Global, Chat Group, and Chat layers', () => {
     mockSettings.value.experimental = { toolConfigPersistence: 'disabled' };
-    const wrapper = mount(FeatureFlagsSettings);
+    const wrapper = mount(ExperimentalFeaturesSettings);
 
     expect(wrapper.text()).toContain('Saves Global, Chat Group, and Chat tool settings.');
     expect(wrapper.text()).toContain('Saved settings remain active.');
   });
 
   it('enables tool persistence by default and saves an explicit opt-out', async () => {
-    const wrapper = mount(FeatureFlagsSettings);
+    const wrapper = mount(ExperimentalFeaturesSettings);
     expect(wrapper.get('[data-testid="feature-tool-config-persistence-toggle"]').attributes('aria-checked')).toBe('true');
     await wrapper.find('[data-testid="feature-tool-config-persistence-toggle"]').trigger('click');
 
@@ -238,14 +239,14 @@ describe('FeatureFlagsSettings.vue', () => {
   });
 
   it('auto-saves the sidebar send reorder setting when toggled', async () => {
-    const wrapper = mount(FeatureFlagsSettings);
+    const wrapper = mount(ExperimentalFeaturesSettings);
     await wrapper.find('[data-testid="feature-sidebar-send-reorder-toggle"]').trigger('click');
 
     expect(mockSettings.value.experimental?.sidebarSendMessageReorder).toBe('move_sent_chat');
   });
 
   it('persists fake LM debug mode through settings', async () => {
-    const wrapper = mount(FeatureFlagsSettings);
+    const wrapper = mount(ExperimentalFeaturesSettings);
 
     await wrapper.find('[data-testid="feature-fake-lm-toggle"]').trigger('click');
 
@@ -254,7 +255,7 @@ describe('FeatureFlagsSettings.vue', () => {
 
   it('disables fake LM in standalone builds and explains why', async () => {
     mockFakeLmDebugModeAvailability.value = 'unavailable_in_standalone';
-    const wrapper = mount(FeatureFlagsSettings);
+    const wrapper = mount(ExperimentalFeaturesSettings);
     const toggle = wrapper.find('[data-testid="feature-fake-lm-toggle"]');
 
     expect(toggle.attributes('disabled')).toBeDefined();
@@ -268,7 +269,7 @@ describe('FeatureFlagsSettings.vue', () => {
 
   it('saves the same server mode from the developer section and preserves display preferences', async () => {
     mockSettings.value.experimental = { generationSpeed: { status: 'disabled', inlineStats: 'always' } };
-    const wrapper = mount(FeatureFlagsSettings);
+    const wrapper = mount(ExperimentalFeaturesSettings);
     using cleanup = {
       [Symbol.dispose]() {
         wrapper.unmount();

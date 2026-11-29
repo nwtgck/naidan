@@ -19,7 +19,7 @@ import {
   chatToDto,
 } from '@/00-format/mapper/mappers';
 import { IStorageProvider } from './interface';
-import type { FeatureFlags } from '@/01-models/feature-flags';
+import type { VolumeSettings, WeshToolSettings } from '@/01-models/experimental-settings';
 
 import { toBinaryObjectId } from '@/01-models/ids';
 import { promiseAllKeyed } from '@/utils/promise';
@@ -753,9 +753,10 @@ export class OPFSStorageProvider extends IStorageProvider {
     return await (await opfsFormat.storage.load()).settings.read({ readText: this.readStorageText }) ?? null;
   }
 
-  override async migrateLegacyFeatureFlags({ featureFlags }: { featureFlags: FeatureFlags }): Promise<void> {
+  override async migrateLegacyFeatureFlags({ volume, weshTool }: { volume: VolumeSettings, weshTool: WeshToolSettings }): Promise<void> {
     await (await opfsFormat.storage.load()).settings.migrateLegacyFeatureFlags({
-      featureFlags,
+      volume,
+      weshTool,
       readText: this.readStorageText,
       writeText: async ({ file, text }) => {
         const directory = await this.getEntryParent({ file, create: undefined });

@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { useFeatureFlags } from './useFeatureFlags';
+import { useVolumeSettings } from './useVolumeSettings';
+import { useWeshToolSettings } from './useWeshToolSettings';
 import { useSettings } from './useSettings';
 import { storageService } from '@/storage/service';
 import * as opfs from '@/utils/opfs-detection';
@@ -8,32 +9,26 @@ async function initializeSettings() {
   await useSettings().init({ storageTypeOverride: 'local', dataZipBase64: undefined, modelRefresh: 'deferred' });
 }
 
-function storeSettingsWithFlags({ featureFlags }: { featureFlags: unknown }): void {
+function storeExperimentalSettings({ experimental }: { experimental: object }): void {
   localStorage.setItem('naidan:lsp:settings', JSON.stringify({
     endpoint: { type: 'openai', url: 'https://example.invalid' },
     storageType: 'local',
-    experimental: { featureFlags },
+    experimental,
   }));
 }
 
 const futureVolume = { status: 'future-volume-mode', params: { volumeMode: 'new' } };
 
-describe('useFeatureFlags', () => {
+describe('Volume and Wesh tool settings', () => {
   beforeEach(() => {
     localStorage.clear();
     useSettings().TEST_ONLY.__testOnlyReset();
   });
 
-  it('defaults all feature flags to enabled', async () => {
+  it('defaults both settings to enabled', async () => {
     await initializeSettings();
-    const { featureFlags, isFeatureEnabled } = useFeatureFlags();
-
-    expect(featureFlags.value.volume.status).toBe('enabled');
-    expect(featureFlags.value.volume.compatibilityRiskAcknowledgedAt).toBe(0);
-    expect(featureFlags.value.weshTool.status).toBe('enabled');
-    expect(featureFlags.value.weshTool.compatibilityRiskAcknowledgedAt).toBe(0);
-    expect(isFeatureEnabled({ feature: 'volume' })).toBe(true);
-    expect(isFeatureEnabled({ feature: 'weshTool' })).toBe(true);
+    expect(useVolumeSettings().isEnabled.value).toBe(true);
+    expect(useWeshToolSettings().isEnabled.value).toBe(true);
     expect(localStorage.getItem('naidan:feature_flags')).toBeNull();
   });
 
@@ -41,12 +36,8 @@ describe('useFeatureFlags', () => {
     const source = '{"volume":{"status":"broken"}}';
     localStorage.setItem('naidan:feature_flags', source);
     await initializeSettings();
-    const { featureFlags } = useFeatureFlags();
-
-    expect(featureFlags.value.volume.status).toBe('enabled');
-    expect(featureFlags.value.volume.compatibilityRiskAcknowledgedAt).toBe(0);
-    expect(featureFlags.value.weshTool.status).toBe('enabled');
-    expect(featureFlags.value.weshTool.compatibilityRiskAcknowledgedAt).toBe(0);
+    expect(useVolumeSettings().isEnabled.value).toBe(true);
+    expect(useWeshToolSettings().isEnabled.value).toBe(true);
     expect(localStorage.getItem('naidan:feature_flags')).toBe(source);
     expect(localStorage.getItem('naidan:lsp:settings')).toBeNull();
   });
@@ -67,30 +58,29 @@ describe('useFeatureFlags', () => {
     localStorage.setItem('naidan:feature_flags', source);
 
     await initializeSettings();
-    const { featureFlags } = useFeatureFlags();
+    const experimental = useSettings().settings.value.experimental;
 
-    expect(featureFlags.value.volume.status).toBe('enabled');
-    expect(featureFlags.value.volume.compatibilityRiskAcknowledgedAt).toBe(123);
-    expect(featureFlags.value.weshTool.status).toBe('enabled');
-    expect(featureFlags.value.weshTool.compatibilityRiskAcknowledgedAt).toBe(0);
+    expect(experimental?.volume?.status).toBe('enabled');
+    expect(experimental?.volume?.compatibilityRiskAcknowledgedAt).toBe(123);
+    expect(experimental?.weshTool?.status).toBe('enabled');
+    expect(experimental?.weshTool?.compatibilityRiskAcknowledgedAt).toBe(0);
     expect(localStorage.getItem('naidan:feature_flags')).toBe(source);
   });
 
   it('persists compatibility acknowledgment when enabling a feature', async () => {
     await initializeSettings();
-    const { featureFlags, setFeatureEnabled } = useFeatureFlags();
+    const { setEnabled } = useVolumeSettings();
 
-    await setFeatureEnabled({
-      feature: 'volume',
+    await setEnabled({
       enabled: true,
       isCurrent: useSettings().captureExperimentalStorage(),
     });
 
-    expect(featureFlags.value.volume.status).toBe('enabled');
-    expect(featureFlags.value.volume.compatibilityRiskAcknowledgedAt).toEqual(expect.any(Number));
+    expect(useVolumeSettings().isEnabled.value).toBe(true);
+    expect(useSettings().settings.value.experimental?.volume?.compatibilityRiskAcknowledgedAt).toEqual(expect.any(Number));
 
     const raw = JSON.parse(localStorage.getItem('naidan:lsp:settings')!);
-    expect(raw.experimental.featureFlags.volume).toEqual({
+    expect(raw.experimental.volume).toEqual({
       status: 'enabled',
       compatibilityRiskAcknowledgedAt: expect.any(Number),
       params: {},
@@ -98,19 +88,19 @@ describe('useFeatureFlags', () => {
     expect(localStorage.getItem('naidan:feature_flags')).toBeNull();
   });
 
-  it('clears previous feature flags through settings synchronization when the saved record is gone', async () => {
+  it('clears previous Volume and Wesh tool settings through synchronization when the saved record is gone', async () => {
     await initializeSettings();
-    const { setFeatureEnabled, isFeatureEnabled } = useFeatureFlags();
+    const { setEnabled, isEnabled } = useVolumeSettings();
     const { updateExperimental, captureExperimentalStorage } = useSettings();
     const isCurrent = captureExperimentalStorage();
-    await setFeatureEnabled({ feature: 'volume', enabled: false, isCurrent });
-    expect(isFeatureEnabled({ feature: 'volume' })).toBe(false);
+    await setEnabled({ enabled: false, isCurrent });
+    expect(isEnabled.value).toBe(false);
     const stored = JSON.parse(localStorage.getItem('naidan:lsp:settings')!);
-    expect(stored.experimental.featureFlags.volume).toEqual({ status: 'disabled', params: {} });
+    expect(stored.experimental.volume).toEqual({ status: 'disabled', params: {} });
 
     await storageService.clearAll();
-    expect(isFeatureEnabled({ feature: 'volume' })).toBe(true);
-    await expect(setFeatureEnabled({ feature: 'volume', enabled: false, isCurrent })).resolves.toBe('changed');
+    expect(isEnabled.value).toBe(true);
+    await expect(setEnabled({ enabled: false, isCurrent })).resolves.toBe('changed');
 
     await updateExperimental({ updater: ({ experimental }) => ({ ...experimental, fakeLm: 'enabled' }) });
     expect(JSON.parse(localStorage.getItem('naidan:lsp:settings')!).experimental).toEqual({ fakeLm: 'enabled' });
@@ -121,8 +111,7 @@ describe('useFeatureFlags', () => {
     const unreadable = 'private-connection-secret';
     localStorage.setItem('naidan:lsp:settings', unreadable);
 
-    await expect(useFeatureFlags().setFeatureEnabled({
-      feature: 'volume',
+    await expect(useVolumeSettings().setEnabled({
       enabled: false,
       isCurrent: useSettings().captureExperimentalStorage(),
     })).rejects.toThrow('Could not parse saved Settings JSON');
@@ -144,67 +133,65 @@ describe('useFeatureFlags', () => {
   it('round-trips an unreadable flag through another settings edit and leaves its legacy bytes recoverable', async () => {
     const legacy = JSON.stringify({ volume: { status: 'disabled', params: {} } });
     const weshTool = { status: 'disabled', params: {} };
-    storeSettingsWithFlags({ featureFlags: { volume: futureVolume, weshTool } });
+    storeExperimentalSettings({ experimental: { volume: futureVolume, weshTool } });
     localStorage.setItem('naidan:feature_flags', legacy);
     await initializeSettings();
 
-    expect(useFeatureFlags().isFeatureEnabled({ feature: 'volume' })).toBe(true);
+    expect(useVolumeSettings().isEnabled.value).toBe(true);
     expect(JSON.stringify(useSettings().settings.value)).not.toContain('future-volume-mode');
     await useSettings().updateExperimental({ updater: ({ experimental }) => ({ ...experimental, sidebarSendMessageReorder: 'move_sent_chat' }) });
     await storageService.init({ type: 'local' });
 
     expect(JSON.parse(localStorage.getItem('naidan:lsp:settings')!).experimental).toEqual({
-      featureFlags: { volume: futureVolume, weshTool },
+      volume: futureVolume,
+      weshTool,
       sidebarSendMessageReorder: 'move_sent_chat',
     });
     expect(localStorage.getItem('naidan:feature_flags')).toBe(legacy);
   });
 
   it('replaces only the edited flag when the sibling is also unreadable', async () => {
-    storeSettingsWithFlags({ featureFlags: { volume: futureVolume, weshTool: { status: 'future-tool-mode' } } });
+    storeExperimentalSettings({ experimental: { volume: futureVolume, weshTool: { status: 'future-tool-mode' } } });
     await initializeSettings();
 
-    await useFeatureFlags().setFeatureEnabled({
-      feature: 'weshTool',
+    await useWeshToolSettings().setEnabled({
       enabled: false,
       isCurrent: useSettings().captureExperimentalStorage(),
     });
 
-    expect(JSON.parse(localStorage.getItem('naidan:lsp:settings')!).experimental.featureFlags).toEqual({
+    expect(JSON.parse(localStorage.getItem('naidan:lsp:settings')!).experimental).toMatchObject({
       volume: futureVolume,
       weshTool: { status: 'disabled', params: {} },
     });
   });
 
-  it('preserves the unreadable flag collection until a flag is edited', async () => {
-    storeSettingsWithFlags({ featureFlags: null });
+  it('preserves an unreadable Wesh tool setting until it is edited', async () => {
+    storeExperimentalSettings({ experimental: { weshTool: null } });
     await initializeSettings();
 
     await useSettings().updateExperimental({ updater: ({ experimental }) => ({ ...experimental, sidebarSendMessageReorder: 'move_sent_chat' }) });
-    expect(JSON.parse(localStorage.getItem('naidan:lsp:settings')!).experimental.featureFlags).toBeNull();
+    expect(JSON.parse(localStorage.getItem('naidan:lsp:settings')!).experimental.weshTool).toBeNull();
 
-    await useFeatureFlags().setFeatureEnabled({
-      feature: 'weshTool',
+    await useWeshToolSettings().setEnabled({
       enabled: false,
       isCurrent: useSettings().captureExperimentalStorage(),
     });
-    expect(JSON.parse(localStorage.getItem('naidan:lsp:settings')!).experimental.featureFlags).toEqual({
-      volume: { status: 'enabled', compatibilityRiskAcknowledgedAt: 0, params: {} },
+    expect(JSON.parse(localStorage.getItem('naidan:lsp:settings')!).experimental).toMatchObject({
       weshTool: { status: 'disabled', params: {} },
     });
   });
 
-  it('refreshes mounted flags when switching from Memory to durable Settings', async () => {
+  it('refreshes mounted settings when switching from Memory to durable Settings', async () => {
     localStorage.setItem('naidan:feature_flags', JSON.stringify({ volume: { status: 'disabled', params: {} } }));
     const { init, updateStorageType, settings } = useSettings();
-    const { isFeatureEnabled } = useFeatureFlags();
+    const { isEnabled } = useVolumeSettings();
     await init({ storageTypeOverride: 'memory', dataZipBase64: undefined, modelRefresh: 'deferred' });
-    expect(isFeatureEnabled({ feature: 'volume' })).toBe(true);
+    expect(isEnabled.value).toBe(true);
     expect(settings.value.storageType).toBe('memory');
 
     await updateStorageType({ type: 'local' });
 
-    expect(isFeatureEnabled({ feature: 'volume' })).toBe(false);
+    expect(isEnabled.value).toBe(false);
     expect(settings.value.storageType).toBe('local');
     expect((await storageService.loadSettings())?.storageType).toBe('local');
     expect(localStorage.getItem('naidan:feature_flags')).toBeNull();

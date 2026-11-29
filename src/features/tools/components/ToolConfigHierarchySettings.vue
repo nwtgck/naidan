@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { lazyStrings } from '@/strings';
 import { computed, type Component } from 'vue';
-import { useFeatureFlags } from '@/composables/useFeatureFlags';
+import { useWeshToolSettings } from '@/composables/useWeshToolSettings';
 import { useSettings } from '@/composables/useSettings';
 import {
   BookOpenIcon,
@@ -44,7 +44,7 @@ const emit = defineEmits<{
   (event: 'reset-all'): void,
 }>();
 
-const { isFeatureEnabled } = useFeatureFlags();
+const { isEnabled: isWeshFeatureEnabled } = useWeshToolSettings();
 const { settings } = useSettings();
 
 type ToolDefinition = {
@@ -104,7 +104,7 @@ const visibleToolDefinitions = computed(() => toolDefinitions.value.filter((tool
   case 'builtin.wikipedia':
     return true;
   case 'builtin.wesh':
-    return isFeatureEnabled({ feature: 'weshTool' });
+    return isWeshFeatureEnabled.value;
   default: {
     const _ex: never = tool.key;
     throw new Error(`Unhandled builtin tool key: ${_ex}`);
@@ -112,7 +112,6 @@ const visibleToolDefinitions = computed(() => toolDefinitions.value.filter((tool
   }
 }));
 
-const isWeshFeatureEnabled = computed(() => isFeatureEnabled({ feature: 'weshTool' }));
 const hasWritableTmp = computed(() => shouldIncludeWritableTmpMount({
   storageType: settings.value.storageType,
 }));
