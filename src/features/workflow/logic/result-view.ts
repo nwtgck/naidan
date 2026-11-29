@@ -1,4 +1,4 @@
-import { workflowResultsFormat } from '@/00-format/workflow-results';
+import { listStoredWorkflowResults, readArchivedWorkflowConversation } from '@/storage/service/workflow-results';
 import { boundedImageDimensions } from '@/utils/image-bounds';
 import type { ChatMessage } from '@/01-models/types';
 import { idToRaw } from '@/01-models/ids';
@@ -102,11 +102,11 @@ async function viewValue({ value, signal }: { value: RuntimeValue, signal: Abort
 /** Old archives without a kind marker remain ordinary JSON, never executable input. */
 export async function readWorkflowArchivedConversation({ text, signal }: { text: string, signal: AbortSignal }): Promise<ChatMessage[]> {
   signal.throwIfAborted();
-  return materializeArchive({ archived: workflowResultsFormat.readConversation({ text }), signal });
+  return materializeArchive({ archived: readArchivedWorkflowConversation({ text }), signal });
 }
 
 async function materializeArchive({ archived, signal }: {
-  archived: ReturnType<typeof workflowResultsFormat.readConversation>, signal: AbortSignal,
+  archived: ReturnType<typeof readArchivedWorkflowConversation>, signal: AbortSignal,
 }): Promise<ChatMessage[]> {
   const messages: RuntimeMessage[] = archived.map(message => ({
     role: message.role,
@@ -127,10 +127,7 @@ async function materializeArchive({ archived, signal }: {
 }
 
 export async function archivedWorkflowResultSources({ directory, signal }: { directory: FileSystemDirectoryHandle, signal: AbortSignal }): Promise<WorkflowResultSource[]> {
-  const results = await workflowResultsFormat.listViewableResults({
-    signal,
-    openFile: async ({ name }) => (await directory.getFileHandle(name)).getFile(),
-  });
+  const results = await listStoredWorkflowResults({ directory, signal });
   return results.map(result => ({
     id: `${result.offset}:${result.name}`,
     label: `${result.stepId} / ${result.output}`,

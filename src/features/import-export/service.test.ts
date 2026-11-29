@@ -6,9 +6,7 @@ import { LocalStorageProvider } from '@/storage/service/local-storage';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ImportExportService, type IImportExportStorage } from './service';
 import JSZip from 'jszip';
-// eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Replace the DTO dependency with the storage service API.
 import { ChatDtoSchema } from '@/00-format/00-dto/dto';
-// eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Replace the DTO dependency with the storage service API.
 import type { SettingsDto, ChatMetaDto, ChatGroupDto } from '@/00-format/00-dto/dto';
 import type { ExportOptions, ImportConfig } from './types';
 import type { Mocked } from 'vitest';

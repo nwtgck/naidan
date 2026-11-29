@@ -1,4 +1,4 @@
-import { opfsFormat } from '@/00-format/01-layout/layout';
+import { opfsModelPath } from '@/storage/service/model-files';
 import { modelForImageCandidate } from './logic/model-files';
 import { validateLinkedModelRoot } from '@/logic/model-directory-input';
 import { temporaryModelFiles } from '@/logic/temporary-model-files';
@@ -1252,7 +1252,7 @@ export function useImageLibrary({ blocked, downloadsBlocked, onSelection, depend
           }
           break;
         case 'opfs':
-          if (modelLocation({ candidate }).kind === 'opfs' && `${opfsFormat.models.path.join('/')}/${candidate.repositoryKey}/${entry.relativePath}` === location.path) {
+          if (modelLocation({ candidate }).kind === 'opfs' && opfsModelPath({ directory: 'models', relativePath: `${candidate.repositoryKey}/${entry.relativePath}` }) === location.path) {
             return file;
           }
           break;

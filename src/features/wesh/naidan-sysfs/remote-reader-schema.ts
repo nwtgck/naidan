@@ -1,6 +1,5 @@
 import { z } from 'zod';
 import { resolveMissingAsUndefined } from '@/utils/zod/missingAsUndefined';
-// eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Replace the DTO dependency with the storage service API.
 import {
   BinaryObjectDtoSchema,
   ChatContentDtoSchema,

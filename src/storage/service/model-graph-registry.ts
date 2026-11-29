@@ -4,6 +4,8 @@ import { toModelGraphRegistryId } from '@/01-models/ids';
 import type { ModelGraphRegistration } from '@/01-models/model-graph-registry';
 import type { IStorageProvider } from './interface';
 
+export { modelGraphSourceDigest } from '@/00-format/model-graph-registry';
+
 export type ModelGraphRegistryAccess = {
   providerGeneration: number,
   registryId: ModelGraphRegistryId | undefined,

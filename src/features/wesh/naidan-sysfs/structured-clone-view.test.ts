@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { NaidanSysfsRemoteChatMetaValue } from "./remote-reader-schema";
 
-// eslint-disable-next-line local-rules/enforce-dependency-directions -- This test verifies the existing persistence DTO descriptor contract at the Worker transport boundary.
 import {
   ExperimentalChatMetaDtoSchema,
   optionalExperimentalFieldDtoSchema,

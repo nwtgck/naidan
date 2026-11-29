@@ -1,4 +1,4 @@
-import { opfsFormat } from '@/00-format/01-layout/layout';
+import { opfsModelPath } from '@/storage/service/model-files';
 import { normalizeTransformersJsProductionModelId } from '@/features/transformers-js/production-routing';
 import { createOpfsModelCache, sanitizedCacheRequestPath, type OpfsModelCacheMatchObservation } from '@/features/transformers-js/runtime/opfs-model-cache';
 import { urlToPath } from '@/features/transformers-js/utils';
@@ -21,7 +21,7 @@ export function createDownloadedModelCacheScope({ modelId, revision }: {
 }) {
   const normalizedModelId = normalizeTransformersJsProductionModelId({ modelId });
   const localModelPath = normalizedModelId.startsWith('user/') || normalizedModelId.startsWith('local/')
-    ? `${opfsFormat.models.path.join('/')}/user/${normalizedModelId.slice(normalizedModelId.indexOf('/') + 1)}/`
+    ? opfsModelPath({ directory: 'user', relativePath: normalizedModelId.slice(normalizedModelId.indexOf('/') + 1) + '/' })
     : undefined;
   const encodedModelId = normalizedModelId.split('/').map(part => encodeURIComponent(part)).join('/');
   const selectedPrefix = `/${encodedModelId}/resolve/${encodeURIComponent(revision ?? 'main')}/`;

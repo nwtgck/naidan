@@ -1,26 +1,14 @@
-import { openDirectoryPath } from '@/utils/file-system-directory-path';
-import { opfsFormat } from '@/00-format/01-layout/layout';
+import { prepareDebugWeshDirectory } from '@/storage/service/debug-wesh-directory';
 import { useSettings } from '@/composables/useSettings';
 import { createWeshTerminalSessions } from '@/features/wesh-terminal/composables/useWeshTerminalSessions';
 import { storageService } from '@/storage/service';
 import type { WeshMount } from '@/features/wesh/types';
 import { volumeAccessToWeshMount } from '@/features/wesh/volume-mount';
 
-const { path: opfsPath, home: homeEntry, tmp: tmpEntry } = opfsFormat.debugWesh.global;
-const home = '/' + homeEntry.path.slice(opfsPath.length).join('/');
-const tmp = '/' + tmpEntry.path.slice(opfsPath.length).join('/');
 const store = createWeshTerminalSessions();
 
 async function prepareWorker({ signal }: { signal: AbortSignal }) {
-  if (!navigator.storage || typeof navigator.storage.getDirectory !== 'function') {
-    throw new Error('OPFS is not available in this environment.');
-  }
-  const root = await navigator.storage.getDirectory();
-  signal.throwIfAborted();
-  const rootHandle = await openDirectoryPath({ root, path: opfsPath, create: true, signal });
-  await openDirectoryPath({ root: rootHandle, path: homeEntry.path.slice(opfsPath.length), create: true, signal });
-  await openDirectoryPath({ root: rootHandle, path: tmpEntry.path.slice(opfsPath.length), create: true, signal });
-  signal.throwIfAborted();
+  const { rootHandle, home, tmp } = await prepareDebugWeshDirectory({ signal });
   return {
     rootHandle,
     mounts: await buildWorkerMounts(),

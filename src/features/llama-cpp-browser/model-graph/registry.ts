@@ -1,9 +1,18 @@
 import { generateId } from '@/01-models/id';
 import type { ModelGraphRegistrationId } from '@/01-models/ids';
-import { modelGraphSourceDigest } from '@/00-format/model-graph-registry';
+import { modelGraphSourceDigest } from '@/storage/service/model-graph-registry';
 import type { ModelGraphRegistration } from '@/01-models/model-graph-registry';
 import { parseModelGraphDefinitions } from './definition';
 import type { ModelGraphRequestRegistration } from './request-registry';
+
+export function describeImportedModelGraphDefinitions({ input }: { input: string }) {
+  return parseModelGraphDefinitions({ input }).map(({ source, definition }) => ({
+    source,
+    digest: modelGraphSourceDigest({ source }),
+    name: definition.name,
+    architecture: definition.applicability.architecture,
+  }));
+}
 
 export function importModelGraphRegistrations({ input, existing }: { input: string, existing: readonly ModelGraphRegistration[] }): ModelGraphRegistration[] {
   const parsed = parseModelGraphDefinitions({ input });

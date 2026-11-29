@@ -1,9 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { THEME_MODE_STORAGE_KEY } from '@/00-format/theme-mode';
 import {
   RESOLVED_THEME_ATTRIBUTE_NAME,
   THEME_CONTROL_ATTRIBUTE_NAME,
 } from '@/features/theme/logic/theme';
+
+const THEME_MODE_STORAGE_KEY = 'naidan:theme_mode';
 import { initializeThemeController, useTheme } from './useTheme';
 
 class FakeMediaQueryList extends EventTarget {

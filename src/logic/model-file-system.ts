@@ -1,4 +1,4 @@
-import { opfsFormat } from '@/00-format/01-layout/layout';
+import { opfsModelPath } from '@/storage/service/model-files';
 import { z } from 'zod';
 import type { BrowserImageModelLocation } from '@/01-models/types';
 import type { TemporaryModelDirectory } from '@/01-models/temporary-model-files';
@@ -71,7 +71,7 @@ export function modelFileLocation({ repositoryKey, hostSource, relativePath }: {
     temporaryRootPathSchema.parse(repositoryKey);
     return { kind: 'temp', path: `${repositoryKey}/${relativePath}` };
   }
-  return { kind: 'opfs', path: `${opfsFormat.models.path.join('/')}/${repositoryKey}/${relativePath}` };
+  return { kind: 'opfs', path: opfsModelPath({ directory: 'models', relativePath: `${repositoryKey}/${relativePath}` }) };
 }
 
 export const TEST_ONLY = {

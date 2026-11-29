@@ -1,7 +1,7 @@
 import { reactive, ref } from 'vue';
 import { idToRaw } from '@/01-models/ids';
 import type { ChatId } from '@/01-models/ids';
-import { getOPFSTmpManager } from '@/logic/opfs-tmp-manager';
+import { getOPFSTmpManager } from '@/storage/service/opfs-tmp-manager';
 
 export type ChatTmpDirectoryEntry = {
   handle: FileSystemDirectoryHandle,

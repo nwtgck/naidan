@@ -1,4 +1,4 @@
-import { workflowResultsFormat } from '@/00-format/workflow-results';
+import { serializeArchivedWorkflowConversation } from '@/storage/service/workflow-results';
 import { parseWorkflowJson, parseWorkflowModelConfiguration } from '@/storage/service/workflow-json';
 import type { JsonValue } from '@/01-models/lm';
 import type { WorkflowMessage } from '@/01-models/workflow';
@@ -336,7 +336,7 @@ export async function* serializeValue({ value, signal }: { value: RuntimeValue, 
     yield '}';
     return;
   case 'conversation':
-    yield* workflowResultsFormat.serializeConversation({
+    yield* serializeArchivedWorkflowConversation({
       messages: value.messages,
       *parts({ message }) {
         for (const part of message.parts) {

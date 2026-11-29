@@ -1,6 +1,3 @@
-// eslint-disable-next-line local-rules-imports/prefer-root-alias-imports -- Vite reads this module before resolving application aliases.
-export { THEME_MODE_VALUES, ThemeModeSchema, type ThemeMode } from '../../../00-format/theme-mode.ts';
-
 export const RESOLVED_THEME_VALUES = [
   'light',
   'dark',

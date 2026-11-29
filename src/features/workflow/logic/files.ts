@@ -1,4 +1,4 @@
-import { workflowResultsFormat } from '@/00-format/workflow-results';
+import { createWorkflowResultsWriter } from '@/storage/service/workflow-results';
 import { storageService } from '@/storage/service';
 import { createRemoteDirectoryHandle } from '@/utils/remote-directory-handle';
 import { idToRaw, type VolumeId } from '@/01-models/ids';
@@ -250,7 +250,7 @@ export function exportable({ value }: { value: RuntimeValue }): boolean {
 /** Export to a temporary folder first, allowing Explorer and ZIP to share the same files. */
 export async function exportWorkflowResults({ result, directory, signal, writtenFiles }: { result: WorkflowRunResult, directory: FileSystemDirectoryHandle, signal: AbortSignal, writtenFiles: readonly WorkflowWrittenFile[] }): Promise<void> {
   let remaining = 256 * 1024 * 1024;
-  const archive = workflowResultsFormat.createWriter({ status: result.status });
+  const archive = createWorkflowResultsWriter({ status: result.status });
   for (const [stepId, outputs] of result.outputs) {
     for (const [name, source] of Object.entries(outputs)) {
       await archive.writeOutput({

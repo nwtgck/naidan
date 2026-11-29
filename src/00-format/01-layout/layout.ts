@@ -126,7 +126,28 @@ export const opfsFormat = {
       };
     },
   }),
-  models: layoutEntry({ parent: [], name: 'models' }),
+  models: layoutDirectory({
+    parent: [],
+    name: 'models',
+    entries: ({ path }) => ({
+      user: layoutEntry({ parent: path, name: 'user' }),
+      // Retain the old Transformers.js location. New imports use the user directory.
+      legacyLocal: layoutEntry({ parent: path, name: 'local' }),
+      huggingFace: layoutDirectory({
+        parent: path,
+        name: 'huggingface.co',
+        entries: ({ path }) => ({
+          repository({ id }: { id: string }) {
+            const repositoryPath = [...path, ...id.split('/')];
+            return {
+              path: repositoryPath,
+              revisions: layoutEntry({ parent: repositoryPath, name: 'resolve' }),
+            };
+          },
+        }),
+      }),
+    }),
+  }),
 };
 
 // Export internal state and logic used only for testing here. Do not reference these in production logic.

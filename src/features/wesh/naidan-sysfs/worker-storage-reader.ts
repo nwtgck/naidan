@@ -1,4 +1,3 @@
-// eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Replace the mapper dependency with the storage service API.
 import { chatContentToDomain, chatMetaToDomain, lmParametersToDomain } from '@/00-format/mapper/mappers';
 import { idToRaw, toChatGroupId, toChatId } from '@/01-models/ids';
 import type { BinaryObjectId, ChatGroupId, ChatId } from '@/01-models/ids';

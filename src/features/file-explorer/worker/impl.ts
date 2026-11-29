@@ -1,4 +1,4 @@
-import { opfsFormat } from '@/00-format/01-layout/layout';
+import { isProtectedOpfsFileEditTarget } from '@/storage/service/opfs-file-edit';
 import { serveByteStream, byteStreamPortSchema } from '@/utils/byte-stream-port';
 
 import { createValidatedMessagePort, workerTransfer, type WorkerServerApi } from '@/utils/worker-transport';
@@ -1062,8 +1062,7 @@ function isProtectedFileEditTarget({ session, path }: {
 }): boolean {
   return session.kind === 'native-directory'
     && session.rootSource === 'opfs-root'
-    && [opfsFormat.storage.settings, opfsFormat.storage.hierarchy, opfsFormat.storage.migrationState]
-      .some(entry => path === '/' + entry.path.join('/'));
+    && isProtectedOpfsFileEditTarget({ path });
 }
 
 async function isReadOnlyFileViewPath({ session, path }: {

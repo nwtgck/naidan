@@ -3,8 +3,8 @@ import {
   THEME_CONTROL_ATTRIBUTE_NAME,
   type ResolvedTheme,
   type ThemeControl,
-  type ThemeMode,
 } from '@/features/theme/logic/theme';
+import type { ThemeMode } from '@/storage/service/theme-mode';
 
 export function resolveTheme({ mode, systemTheme }: {
   mode: ThemeMode,

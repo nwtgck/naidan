@@ -1,4 +1,4 @@
-import { opfsFormat } from '@/00-format/01-layout/layout';
+import { openOpfsModelRevisionsDirectory } from '@/storage/service/model-files';
 import { directoryForModelFile } from './model-directory-input';
 import { withModelFileMarkers } from '@/logic/model-file-publication';
 import { hostDownloadMarker, hostDownloadMarkerPath } from '@/features/llama-cpp-browser/hugging-face/host-download-marker';
@@ -118,10 +118,7 @@ async function captureRoot({ location }: { location: StoredLocation }): Promise<
     break;
   }
   case 'hugging-face': {
-    parent = await opfsRoot();
-    for (const segment of [...opfsFormat.models.path, 'huggingface.co', ...location.repository.split('/'), 'resolve']) {
-      parent = await parent.getDirectoryHandle(segment);
-    }
+    parent = await openOpfsModelRevisionsDirectory({ root: await opfsRoot(), repository: location.repository, create: undefined });
     rootName = 'main';
     break;
   }

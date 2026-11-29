@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { ThemeMode } from '@/features/theme/logic/theme';
+import type { ThemeMode } from './theme-mode';
 import {
   readPersistedThemeMode,
   subscribeToPersistedThemeMode,
   writePersistedThemeMode,
-} from './theme-mode-persistence';
+} from './theme-mode';
 
 describe('theme mode persistence', () => {
   beforeEach(() => {

@@ -501,18 +501,31 @@ function isForbiddenWeshCommandDependency({ sourceOwner, targetOwner }) {
   return true;
 }
 
-function isForbiddenDependency({ sourceCategory, targetCategory }) {
-  if (sourceCategory === 'application') {
-    return targetCategory === 'storage-mapper' || targetCategory === 'storage-dto';
+const storageFormatImportAllowlist = [
+  '00-format/',
+  'storage/',
+  'features/data-deletion/logic/data-deletion.ts',
+  'features/import-export/backup-layout.ts',
+  'features/import-export/service.ts',
+  'features/import-export/service-parts.test.ts',
+  'features/import-export/service.test.ts',
+  'features/wesh/naidan-sysfs/',
+];
+
+function canImportStorageFormat({ rootDir, sourcePath }) {
+  const source = normalizePath({ filePath: path.relative(rootDir, sourcePath) });
+  return storageFormatImportAllowlist.some(entry => entry.endsWith('/') ? source.startsWith(entry) : source === entry);
+}
+
+function isForbiddenDependency({ sourceCategory, targetCategory, rootDir, sourcePath }) {
+  if (['storage-format', 'storage-dto', 'storage-mapper'].includes(targetCategory)) {
+    return !canImportStorageFormat({ rootDir, sourcePath }) || (sourceCategory === 'storage-dto' && targetCategory === 'storage-mapper');
   }
 
   if (sourceCategory === '01-models') {
     return [
       'application',
       'storage-service',
-      'storage-mapper',
-      'storage-dto',
-      'storage-format',
       'strings',
     ].includes(targetCategory);
   }
@@ -537,7 +550,6 @@ function isForbiddenDependency({ sourceCategory, targetCategory }) {
     return [
       'application',
       'storage-service',
-      'storage-mapper',
       'strings',
     ].includes(targetCategory);
   }
@@ -547,9 +559,6 @@ function isForbiddenDependency({ sourceCategory, targetCategory }) {
       'application',
       '01-models',
       'storage-service',
-      'storage-mapper',
-      'storage-dto',
-      'storage-format',
       'strings',
     ].includes(targetCategory);
   }
@@ -559,9 +568,6 @@ function isForbiddenDependency({ sourceCategory, targetCategory }) {
       'application',
       '01-models',
       'storage-service',
-      'storage-mapper',
-      'storage-dto',
-      'storage-format',
       'strings',
     ].includes(targetCategory);
   }
@@ -658,7 +664,7 @@ function createImportPathReporter({ context }) {
 
     const sourceCategory = classifyPath({ rootDir: resolved.rootDir, filePath: resolved.sourcePath });
     const targetCategory = classifyPath({ rootDir: resolved.rootDir, filePath: resolved.targetPath });
-    if (!isForbiddenDependency({ sourceCategory, targetCategory })) {
+    if (!isForbiddenDependency({ sourceCategory, targetCategory, rootDir: resolved.rootDir, sourcePath: resolved.sourcePath })) {
       return;
     }
 

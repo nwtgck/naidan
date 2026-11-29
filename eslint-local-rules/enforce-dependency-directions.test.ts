@@ -350,6 +350,7 @@ describe('enforce-dependency-directions rule', () => {
   });
 
   it.each([
+    '@/00-format/01-layout/layout',
     '@/00-format/00-dto/dto',
     '@/00-format/mapper/mappers',
   ])('rejects application dependencies on storage internals: %s', async (importPath) => {
@@ -357,6 +358,27 @@ describe('enforce-dependency-directions rule', () => {
       code: `import type { Example } from '${importPath}';`,
       filePath: 'src/components/Example.ts',
     });
+  });
+
+  it.each([
+    'src/storage/model-files.ts',
+    'src/features/data-deletion/logic/data-deletion.ts',
+    'src/features/import-export/backup-layout.ts',
+    'src/features/import-export/service.ts',
+    'src/features/wesh/naidan-sysfs/storage-reader.ts',
+  ])('allows direct format dependencies from the listed storage boundaries: %s', async (filePath) => {
+    await expectAllowed({ code: `import { opfsFormat } from '@/00-format/01-layout/layout';`, filePath });
+  });
+
+  it.each([
+    'src/features/data-deletion/adapter.ts',
+    'src/features/import-export/preview.ts',
+    'src/features/wesh/worker/impl.ts',
+    'src/features/wesh/worker/entry.test.ts',
+    'src/features/wesh/naidan-sysfs-adapter.ts',
+    'src/strings/example.ts',
+  ])('rejects direct format dependencies outside the listed storage boundaries: %s', async (filePath) => {
+    await expectForbidden({ code: `const format = import('@/00-format/01-layout/layout');`, filePath });
   });
 
   it.each([

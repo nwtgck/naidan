@@ -1,4 +1,4 @@
-import { opfsFormat } from '@/00-format/01-layout/layout';
+import { openOpfsModelRevisionDirectory } from '@/storage/service/model-files';
 
 export async function readReplayMetadataLocal({ storageRoot, modelId, revision, path }: {
   storageRoot: FileSystemDirectoryHandle,
@@ -7,10 +7,7 @@ export async function readReplayMetadataLocal({ storageRoot, modelId, revision, 
   path: string,
 }): Promise<Blob | undefined> {
   try {
-    let directory = storageRoot;
-    for (const part of [...opfsFormat.models.path, 'huggingface.co', ...modelId.split('/'), 'resolve', revision]) {
-      directory = await directory.getDirectoryHandle(part, { create: false });
-    }
+    const directory = await openOpfsModelRevisionDirectory({ root: storageRoot, repository: modelId, revision, create: false });
     await directory.getFileHandle(`.${path}.complete`, { create: false });
     // getFile obtains a snapshot/size; bytes are streamed only after the collector's budget check.
     return await (await directory.getFileHandle(path, { create: false })).getFile();

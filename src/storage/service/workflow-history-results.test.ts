@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { createWorkflowTestFileSystem } from '@/storage/service/workflow-files.test-support';
-import { openWorkflowHistoryResults } from './history-results';
+import { openWorkflowHistoryResults } from './workflow-history-results';
 
 describe('Workflow history result locations', () => {
   it('opens a retained folder without creating a missing replacement', async () => {

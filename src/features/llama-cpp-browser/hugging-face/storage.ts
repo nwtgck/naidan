@@ -1,4 +1,4 @@
-import { opfsFormat } from '@/00-format/01-layout/layout';
+import { openOpfsModelDirectory, openOpfsModelRevisionDirectory } from '@/storage/service/model-files';
 import { openDirectoryPath } from '@/utils/file-system-directory-path';
 import { hostDownloadMarker } from './host-download-marker';
 import { isHostDestination, hostModelRoot, type ModelDestination } from '@/features/llama-cpp-browser/runtime/model-destination';
@@ -20,13 +20,13 @@ export function isMissing({ error }: { error: unknown }): boolean {
 }
 
 export async function repositoryFolder({ repository, create, destination }: { repository: string, create: boolean, destination?: ModelDestination }): Promise<FileSystemDirectoryHandle> {
-  const [owner, repo] = repositorySchema.parse(repository).split('/');
-  let folder = isHostDestination(destination) ? await hostModelRoot({ destination, mode: create ? 'readwrite' : 'read' }) : await opfsRoot();
-  const path = isHostDestination(destination) ? [owner!, repo!] : [...opfsFormat.models.path, 'huggingface.co', owner!, repo!, 'resolve', 'main'];
-  for (const name of path) {
-    folder = await folder.getDirectoryHandle(name, { create });
+  const id = repositorySchema.parse(repository);
+  if (!isHostDestination(destination)) {
+    return openOpfsModelRevisionDirectory({ root: await opfsRoot(), repository: id, revision: 'main', create });
   }
-  return folder;
+  const [owner, repo] = id.split('/');
+  const folder = await hostModelRoot({ destination, mode: create ? 'readwrite' : 'read' });
+  return openDirectoryPath({ root: folder, path: [owner!, repo!], create });
 }
 
 export async function selectedFile({ folder, path, create }: { folder: FileSystemDirectoryHandle, path: string, create: boolean }): Promise<FileSystemFileHandle> {
@@ -62,7 +62,7 @@ export async function visitRepositories({ visit, destination, onIssue }: { desti
   try {
     host = isHostDestination(destination)
       ? await hostModelRoot({ destination, mode: 'read' })
-      : await openDirectoryPath({ root: await opfsRoot(), path: [...opfsFormat.models.path, 'huggingface.co'], create: undefined });
+      : await openOpfsModelDirectory({ root: await opfsRoot(), directory: 'hugging-face', create: undefined });
   } catch (error) {
     if (isMissing({ error })) {
       return;

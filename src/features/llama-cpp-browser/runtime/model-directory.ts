@@ -1,5 +1,4 @@
-import { opfsFormat } from '@/00-format/01-layout/layout';
-import { openDirectoryPath } from '@/utils/file-system-directory-path';
+import { openOpfsModelDirectory } from '@/storage/service/model-files';
 import { createFileMoveSupportCache, moveStagedFile, optionalFile, publicationFileName, temporaryFileName } from '@/utils/file-system-publication';
 import { localRepositoryInput, modelImportPendingName, normalizeModelDirectoryInput } from './model-directory-input';
 import { isModelSourceSegment, localRepositoryReference } from '@/01-models/llama-cpp-browser-model-id';
@@ -41,15 +40,13 @@ export async function opfsRoot(): Promise<FileSystemDirectoryHandle> {
 }
 
 export async function userModelDirectory(): Promise<FileSystemDirectoryHandle> {
-  const models = await openDirectoryPath({ root: await opfsRoot(), path: opfsFormat.models.path, create: true });
-  return models.getDirectoryHandle('user', { create: true });
+  return openOpfsModelDirectory({ root: await opfsRoot(), directory: 'user', create: true });
 }
 
 /** Read-only lookup. Listing or opening a model must never create storage. */
 export async function existingUserModelDirectory(): Promise<FileSystemDirectoryHandle | undefined> {
   try {
-    const models = await openDirectoryPath({ root: await opfsRoot(), path: opfsFormat.models.path, create: undefined });
-    return await models.getDirectoryHandle('user');
+    return await openOpfsModelDirectory({ root: await opfsRoot(), directory: 'user', create: undefined });
   } catch (error) {
     if (missing({ error })) {
       return undefined;

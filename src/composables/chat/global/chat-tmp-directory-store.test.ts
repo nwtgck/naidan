@@ -3,7 +3,7 @@ import { toChatId } from '@/01-models/ids';
 import { clearChatTmpDirectories, deleteChatTmpDirectory, ensureChatTmpDirectory, getChatTmpDirectory } from './chat-tmp-directory-store';
 
 const { createTmpDirectory } = vi.hoisted(() => ({ createTmpDirectory: vi.fn() }));
-vi.mock('@/logic/opfs-tmp-manager', () => ({ getOPFSTmpManager: () => ({ createTmpDirectory }) }));
+vi.mock('@/storage/service/opfs-tmp-manager', () => ({ getOPFSTmpManager: () => ({ createTmpDirectory }) }));
 
 describe('chat temporary directory', () => {
   const chatId = toChatId({ raw: 'chat-1' });

@@ -11,7 +11,6 @@ import type {
   PreviewChat,
   ImportFieldStrategy,
 } from './types';
-// eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Replace the DTO dependency with the storage service API.
 import {
   ChatGroupDtoSchema,
   ChatMetaDtoSchema,
@@ -30,7 +29,6 @@ import {
   type BinaryShardIndexDto,
   BinaryShardIndexDtoSchema,
 } from '@/00-format/00-dto/dto';
-// eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Replace the mapper dependency with the storage service API.
 import {
   settingsToDomain,
   chatGroupConfigurationToDomain,
@@ -558,7 +556,6 @@ export class ImportExportService {
     const rootPath = `${finalBaseName}/`;
     const backup = this.backup;
     const scopedSnapshot = backup === undefined ? await this.storage.dumpWithoutLock() : undefined;
-    // eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Replace the mapper dependency with the storage service API.
     const { hierarchyToDto, chatGroupToDto, chatMetaToDto } = await import('@/00-format/mapper/mappers');
 
     const { settingsText } = await import('@/00-format/core-records');

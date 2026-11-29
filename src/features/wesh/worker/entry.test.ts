@@ -10,17 +10,9 @@ import { createWeshWorker, TEST_ONLY } from './impl';
 // Load the Worker module graph during test collection.
 import './entry';
 import type { WeshWorkerRemoteExecutionEvent } from './types';
-// eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Replace the mapper dependency with the storage service API.
-import { chatMetaToDomain } from '@/00-format/mapper/mappers';
 import type { ChatContent, ChatGroup, ChatMeta } from '@/01-models/types';
-// eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Replace the mapper dependency with the storage service API.
-import { chatContentToDto, chatGroupToDto, chatMetaToDto } from '@/00-format/mapper/mappers';
 import { renderChatMetadataMarkdown } from '@/features/wesh/naidan-sysfs/render/metadata-markdown';
-import {
-  naidanSysfsRemoteChatContentPayloadSchema,
-  naidanSysfsRemoteChatGroupPayloadSchema,
-  naidanSysfsRemoteChatMetaPayloadSchema,
-} from '@/features/wesh/naidan-sysfs/remote-reader-schema';
+import { createRemoteChatRecords } from '@/features/wesh/naidan-sysfs/remote-reader.test-support';
 import { toChatGroupId, toChatId, toMessageId } from '@/01-models/ids';
 
 installSecretEqualityTester();
@@ -190,17 +182,7 @@ describe('wesh.worker', () => {
         },
       }],
     };
-    const expectedMetadata = chatMetaToDomain({ dto: chatMetaToDto({ domain: chatMeta }) });
-    expectedMetadata.groupId = toChatGroupId({ raw: 'chat-group-1' });
-    const remoteMetadata = naidanSysfsRemoteChatMetaPayloadSchema.parse({
-      dto: chatMetaToDto({ domain: chatMeta }),
-      groupId: 'chat-group-1',
-    });
-    const remoteContent = naidanSysfsRemoteChatContentPayloadSchema.parse(chatContentToDto({ domain: chatContent }));
-    const remoteGroup = naidanSysfsRemoteChatGroupPayloadSchema.parse({
-      dto: chatGroupToDto({ domain: chatGroup }),
-      items: chatGroup.items,
-    });
+    const { expectedMetadata, remoteMetadata, remoteContent, remoteGroup } = createRemoteChatRecords({ chatMeta, chatContent, chatGroup });
 
     await workerApi.init(
       {

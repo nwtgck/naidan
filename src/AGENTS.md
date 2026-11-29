@@ -98,15 +98,11 @@ src/constants.ts
 src/utils/**
 ```
 
-Application code must not depend directly on:
-
-```text
-src/00-format/00-dto/**
-src/00-format/mapper/**
-```
-
 Use the public API under `src/storage/service/**` for persistence operations.
-Application code that owns a storage boundary can refer to its definition under `src/00-format`.
+The dependency rule lists direct `src/00-format/**` consumers. Outside the format
+and Storage, the exceptions are the ZIP codec and its tests, the Data Deletion
+target inventory, and Naidan Sysfs under `src/features/wesh/naidan-sysfs/`.
+Keep direct references in those places specific to transfer or inspection.
 
 Type-only imports, dynamic imports, test mocks, worker URLs, and other static module references count as dependencies.
 

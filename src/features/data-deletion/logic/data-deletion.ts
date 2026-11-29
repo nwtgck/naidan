@@ -263,7 +263,7 @@ export const DATA_DELETION_OPTIONS = [
     group: 'opfs',
     label: 'OPFS: /models/user',
     description: 'User-provided local model cache.',
-    selector: { kind: 'opfsPath', path: `/${opfsFormat.models.path.join('/')}/user` },
+    selector: { kind: 'opfsPath', path: '/' + opfsFormat.models.user.path.join('/') },
     advanced: true,
   },
   {

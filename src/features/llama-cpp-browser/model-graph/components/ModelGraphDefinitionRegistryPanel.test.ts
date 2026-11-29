@@ -9,7 +9,7 @@ import { storageService } from '@/storage/service';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { graphFixture } from '@/features/llama-cpp-browser/model-graph/fixtures.test-support';
 import { importModelGraphRegistrations } from '@/features/llama-cpp-browser/model-graph/registry';
-import { modelGraphSourceDigest } from '@/00-format/model-graph-registry';
+import { modelGraphSourceDigest } from '@/storage/service/model-graph-registry';
 
 const mocks = vi.hoisted(() => ({ confirm: vi.fn(), clipboard: vi.fn(), download: vi.fn<({ blob, filename }: { blob: Blob; filename: string }) => void>() }));
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ showConfirm: mocks.confirm }) }));

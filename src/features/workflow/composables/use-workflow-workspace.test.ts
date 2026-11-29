@@ -37,7 +37,7 @@ vi.mock('@/storage/service', () => ({ storageService: { getCurrentType: () => se
 vi.mock('@/features/llama-cpp-browser', () => ({ llamaCppBrowserService: { generateAudio: mocks.generateAudio } }));
 vi.mock('@/features/audio-generation/reference-audio', () => ({ normalizeReferenceAudio: mocks.normalizeReference }));
 vi.mock('@/features/lm/providerFactory', () => ({ loadLmProvider: mocks.loadLmProvider }));
-vi.mock('@/logic/opfs-tmp-manager', () => ({
+vi.mock('@/storage/service/opfs-tmp-manager', () => ({
   getOPFSTmpManager: () => ({
     createTmpDirectory: mocks.createTmpDirectory,
     createWorkflowResultsDirectory: () => mocks.createTmpDirectory({ prefix: 'workflow-results' }),

@@ -1,4 +1,4 @@
-import { opfsFormat } from '@/00-format/01-layout/layout';
+import { opfsModelPath, opfsModelRelativeParts } from '@/storage/service/model-files';
 import { createOpfsStagingFileName } from './runtime/opfs-staging-file';
 import { assertOpfsFileLease, withOpfsFileLease, type OpfsFileLease } from './runtime/opfs-access';
 
@@ -10,17 +10,13 @@ export interface FileSystemFileHandleWithWritable extends FileSystemFileHandle {
 }
 
 function localModelPath({ parts }: { parts: readonly string[] }): string | null {
-  const root = opfsFormat.models.path;
-  let startIndex = 0;
-  if (root.every((segment, index) => parts[index] === segment)) {
-    startIndex = root.length;
-  } else if (parts[0] !== 'user' && parts[0] !== 'local') {
+  const relative = opfsModelRelativeParts({ parts });
+  if (relative === undefined && parts[0] !== 'user' && parts[0] !== 'local') {
     return null;
   }
-  if (parts[startIndex] === 'user' || parts[startIndex] === 'local') {
-    startIndex++;
-  }
-  return `${root.join('/')}/user/${parts.slice(startIndex).join('/')}`;
+  const model = relative ?? parts;
+  const start = model[0] === 'user' || model[0] === 'local' ? 1 : 0;
+  return opfsModelPath({ directory: 'user', relativePath: model.slice(start).join('/') });
 }
 
 /**
@@ -39,7 +35,7 @@ export function urlToPath({ url }: { url: string }): string | null {
       return localModelPath({ parts: pathParts });
     }
 
-    const resolved = `${opfsFormat.models.path.join('/')}/${parsed.hostname}/${pathParts.join('/')}`;
+    const resolved = opfsModelPath({ directory: 'models', relativePath: `${parsed.hostname}/${pathParts.join('/')}` });
     return resolved;
   } catch {
     return localModelPath({ parts: url.split('/').filter(p => !!p) });

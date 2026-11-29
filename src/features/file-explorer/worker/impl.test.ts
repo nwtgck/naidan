@@ -7,19 +7,13 @@ import { createRemoteDirectoryAccess, type RemoteDirectoryEntry } from '@/utils/
 import { MessageChannel } from 'node:worker_threads';
 import JSZip from 'jszip';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-// eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Replace the mapper dependency with the storage service API.
-import { chatContentToDto, chatGroupToDto, chatMetaToDomain, chatMetaToDto } from '@/00-format/mapper/mappers';
 import { createFileExplorerWorker } from './impl';
 import { ZipArchiveView } from './zip-archive-view';
 import { MockFileSystemDirectoryHandle } from '@/features/wesh/mocks/InMemoryFileSystem';
 import { OPFSStorageProvider } from '@/storage/service/opfs-storage';
 import type { ChatContent, ChatGroup, ChatMeta } from '@/01-models/types';
 import { renderChatMetadataMarkdown } from '@/features/wesh/naidan-sysfs/render/metadata-markdown';
-import {
-  naidanSysfsRemoteChatContentPayloadSchema,
-  naidanSysfsRemoteChatGroupPayloadSchema,
-  naidanSysfsRemoteChatMetaPayloadSchema,
-} from '@/features/wesh/naidan-sysfs/remote-reader-schema';
+import { createRemoteChatRecords } from '@/features/wesh/naidan-sysfs/remote-reader.test-support';
 import { toChatGroupId, toChatId, toMessageId } from '@/01-models/ids';
 
 installSecretEqualityTester();
@@ -1589,17 +1583,7 @@ describe('file-explorer.worker.impl', () => {
         },
       }],
     };
-    const expectedMetadata = chatMetaToDomain({ dto: chatMetaToDto({ domain: chatMeta }) });
-    expectedMetadata.groupId = toChatGroupId({ raw: 'chat-group-1' });
-    const remoteMetadata = naidanSysfsRemoteChatMetaPayloadSchema.parse({
-      dto: chatMetaToDto({ domain: chatMeta }),
-      groupId: 'chat-group-1',
-    });
-    const remoteContent = naidanSysfsRemoteChatContentPayloadSchema.parse(chatContentToDto({ domain: chatContent }));
-    const remoteGroup = naidanSysfsRemoteChatGroupPayloadSchema.parse({
-      dto: chatGroupToDto({ domain: chatGroup }),
-      items: chatGroup.items,
-    });
+    const { expectedMetadata, remoteMetadata, remoteContent, remoteGroup } = createRemoteChatRecords({ chatMeta, chatContent, chatGroup });
 
     const { sessionId } = await worker.prepareSession({
       request: {

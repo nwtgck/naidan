@@ -1,4 +1,14 @@
-import { themeModeFormat, type ThemeMode } from '@/00-format/theme-mode';
+// eslint-disable-next-line local-rules-imports/prefer-root-alias-imports -- Vite reads this module before resolving application aliases.
+import { THEME_MODE_VALUES, themeModeFormat, type ThemeMode } from '../../00-format/theme-mode.ts';
+
+export type { ThemeMode };
+
+/** The pre-paint reader uses precisely the same values as the app. */
+export const themeModeBootstrap = {
+  key: themeModeFormat.key,
+  defaultMode: themeModeFormat.defaultMode,
+  modes: THEME_MODE_VALUES,
+};
 
 export function readPersistedThemeMode({ storage }: {
   storage: Pick<Storage, 'getItem'>,

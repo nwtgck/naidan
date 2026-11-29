@@ -8,7 +8,7 @@ import { hostModelHandles } from '@/storage/service/host-model-handles';
 import { toHostModelDirectoryId } from '@/01-models/ids';
 import { hostModelPermissionGranted } from '@/logic/host-model-directories';
 import { readStoredModelFile } from '@/logic/model-file-system';
-import { opfsFormat } from '@/00-format/01-layout/layout';
+import { openOpfsModelDirectory } from '@/storage/service/model-files';
 import { openDirectoryPath } from '@/utils/file-system-directory-path';
 
 // Use the existing model-import marker and mutation lock. Other model readers
@@ -156,9 +156,15 @@ export async function listImageRepositories({ signal, onProgress, repositoryKeys
   if (!navigator.storage?.getDirectory) {
     throw new Error('Local model storage is unavailable');
   }
-  const root = await optionalDirectory({ root: await navigator.storage.getDirectory(), path: opfsFormat.models.path });
-  if (!root) {
-    return [];
+  const opfsRoot = await navigator.storage.getDirectory();
+  let root: FileSystemDirectoryHandle;
+  try {
+    root = await openOpfsModelDirectory({ root: opfsRoot, directory: 'models', create: undefined });
+  } catch (error) {
+    if (missing({ error })) {
+      return [];
+    }
+    throw error;
   }
   const result: LocalImageRepository[] = [];
   async function append({ folder, repositoryKey }: { folder: FileSystemDirectoryHandle, repositoryKey: string }): Promise<void> {
@@ -345,8 +351,7 @@ export async function importImageRepository({ input, signal, onProgress }: {
   }
   return navigator.locks.request(lockName, { mode: 'exclusive', signal }, async () => {
     signal?.throwIfAborted();
-    const models = await openDirectoryPath({ root: await navigator.storage.getDirectory(), path: opfsFormat.models.path, create: true });
-    const user = await models.getDirectoryHandle('user', { create: true });
+    const user = await openOpfsModelDirectory({ root: await navigator.storage.getDirectory(), directory: 'user', create: true });
     // Reject files as well as directories with that name; never overwrite, rename
     // or merge a previous import (including incomplete ones) implicitly.
     for await (const [name] of user.entries()) {
