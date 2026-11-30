@@ -80,7 +80,7 @@ const displayedError = computed(() => localError.value ?? listError.value);
 let unsubscribeModels: (() => void) | undefined;
 let refreshController: AbortController | undefined;
 let refreshPromise: Promise<void> | undefined;
-let refreshRequested = false;
+let pendingRefresh: 'ensure' | 'reload' | undefined;
 let disposed = false;
 
 async function handleCreateChatGroup({ model }: { model: LocalModel }): Promise<void> {
@@ -102,13 +102,22 @@ async function handleCreateChatGroup({ model }: { model: LocalModel }): Promise<
 }
 
 function refresh(): Promise<void> {
+  return requestRefresh({ mode: 'reload' });
+}
+
+function requestRefresh({ mode }: { mode: 'ensure' | 'reload' }): Promise<void> {
   if (unavailable.value || disposed || props.suspended) {
     return Promise.resolve();
   }
   if (props.inventory !== undefined) {
     return props.inventory.refresh();
   }
-  refreshRequested = true;
+  switch (pendingRefresh) {
+  case 'reload': break;
+  case 'ensure': case undefined: pendingRefresh = mode;
+    break;
+  default: throw new Error(String(pendingRefresh satisfies never));
+  }
   if (refreshPromise) {
     return refreshPromise;
   }
@@ -117,12 +126,13 @@ function refresh(): Promise<void> {
   ownedRefreshing.value = true;
   // Defer execution until refreshPromise is assigned, including synchronous failures.
   refreshPromise = Promise.resolve().then(async () => {
-    while (refreshRequested && !disposed && !props.suspended && !controller.signal.aborted) {
-      refreshRequested = false;
+    while (pendingRefresh !== undefined && !disposed && !props.suspended && !controller.signal.aborted) {
+      const refreshMode = pendingRefresh;
+      pendingRefresh = undefined;
       ownedListError.value = undefined;
       try {
-        const { models: found, issues } = await readModelInventory({ signal: controller.signal, mode: 'reload' });
-        if (!disposed && !props.suspended && !controller.signal.aborted && !refreshRequested) {
+        const { models: found, issues } = await readModelInventory({ signal: controller.signal, mode: refreshMode });
+        if (!disposed && !props.suspended && !controller.signal.aborted && pendingRefresh === undefined) {
           ownedModels.value = found;
           ownedHostIssues.value = issues;
           emit('modelsChanged', found);
@@ -139,7 +149,7 @@ function refresh(): Promise<void> {
     refreshPromise = undefined;
     // A list notification or resume can arrive before this cleanup. Resume must
     // drain its queued refresh even if the previous controller was aborted.
-    return refreshRequested && !disposed && !props.suspended ? refresh() : undefined;
+    return pendingRefresh !== undefined && !disposed && !props.suspended ? requestRefresh({ mode: pendingRefresh }) : undefined;
   });
   return refreshPromise;
 }
@@ -171,7 +181,7 @@ watch(() => props.suspended, suspended => {
     modelSelectionVersion++;
     defaultSelection.value = undefined;
     creatingChatGroup.value?.controller.abort();
-    refreshRequested = false;
+    pendingRefresh = undefined;
     refreshController?.abort();
   } else if (props.inventory === undefined) {
     void refresh();
@@ -191,7 +201,9 @@ onMounted(() => {
   window.addEventListener('focus', refreshOnFocus);
   unsubscribeModels = llamaCppBrowserModelFiles.subscribeModelList({
     listener: () => {
-      void refresh();
+      // The shared inventory rechecks files when a change arrives during its
+      // scan. Reuse that result if it already includes the notification.
+      void requestRefresh({ mode: 'ensure' });
     },
   });
   // The authoritative list combines browser storage and linked folders on every mount, not module-local state.
