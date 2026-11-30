@@ -27,6 +27,24 @@ See changelog-unreleased/AGENTS.md for instructions.
 Do not add entries directly here during ordinary development.
 -->
 
+## [0.77.0] - 2026-11-30
+
+### Added
+
+- ZIP backups now preserve workflows and run history, saved image generation records and available images, browser folder contents and linked folder registrations, model graph definitions, RPC connection settings, and the experimental Folders and Shell in Browser settings. Replace also accepts older ZIPs and removes current data in these areas when the archive omits it. Restored linked folders need access to the original folders, and RPC private keys stay in the browser that created them.
+- Drop a backup ZIP on the Import card to preview it and choose how to import its data.
+- Append workflows, image generation data, folders, model graph definitions, and RPC connections from backup ZIPs. By default, Append restores settings when the destination still uses its initial settings. You can choose to keep the current values.
+
+### Changed
+
+- Compare CPU and WebGPU placement for eligible Inkling-2-Mini Q2_0 expert weights using the existing `q2Placement=ab` speed diagnostics.
+- **Breaking:** The chat Wesh Terminal now uses the same filesystem and permissions as Shell in Browser. To reuse files from its former private filesystem, open `/naidan-chat-wesh/` in File Explorer and move the files into a volume mounted in the chat.
+
+### Fixed
+
+- Start a fresh Wesh Terminal session when the chat, its mounts, or its filesystem access settings change so the terminal sees the current files and permissions.
+- Honor the choice to keep current settings when appending a ZIP before Naidan has saved its initial settings.
+
 ## [0.76.0] - 2026-11-26
 
 ### Added
@@ -1396,7 +1414,8 @@ Do not add entries directly here during ordinary development.
 - Concurrent responses in different chats and synchronization between browser tabs.
 - Browser-local conversation storage, data import/export, standalone browser downloads, and a local HTTP-server executable.
 
-[Unreleased]: https://github.com/nwtgck/naidan/compare/v0.76.0...develop
+[Unreleased]: https://github.com/nwtgck/naidan/compare/v0.77.0...develop
+[0.77.0]: https://github.com/nwtgck/naidan/compare/v0.76.0...v0.77.0
 [0.76.0]: https://github.com/nwtgck/naidan/compare/v0.75.0...v0.76.0
 [0.75.0]: https://github.com/nwtgck/naidan/compare/v0.74.0...v0.75.0
 [0.74.0]: https://github.com/nwtgck/naidan/compare/v0.73.0...v0.74.0
