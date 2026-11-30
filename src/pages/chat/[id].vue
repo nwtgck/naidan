@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { watch, computed, shallowRef, onScopeDispose } from 'vue';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { hasModelEntryQuery } from '@/logic/startup/entry-intent';
 import { useRouter } from 'vue-router';
 import { useChatNavigation } from '@/composables/chat/ui/useChatNavigation';

@@ -856,7 +856,7 @@ vi.mock('../features/file-explorer/composables/useFileExplorerModal', () => ({
   }),
 }));
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     getModelLaunch: () => undefined,
     captureModelLaunchStorage: () => {

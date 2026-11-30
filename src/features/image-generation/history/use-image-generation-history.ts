@@ -1,5 +1,5 @@
 import { computed, ref, shallowRef } from 'vue';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { BinaryObjectId, ImageGenerationId } from '@/01-models/ids';
 import type { ImageGenerationHistoryPage, ImageGenerationRecord, ImageGenerationSummary } from '@/01-models/image-generation-history';
 import type { StorageType } from '@/01-models/types';

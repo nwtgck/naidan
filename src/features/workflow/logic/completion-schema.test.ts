@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { toVolumeId, toToolCallId } from '@/01-models/ids';
-import { parseWorkflowDefinition, formatWorkflowDefinition } from '@/00-storage/service/workflow-json';
+import { parseWorkflowDefinition, formatWorkflowDefinition } from '@/storage/service/workflow-json';
 import { copyWorkflowSteps } from './definition';
 import { baseStep, reference, valueStep, literal } from './workflow.test-support';
 import { imageStep } from './image-generation.test-support';

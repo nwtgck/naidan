@@ -5,11 +5,11 @@ import Panel from './ModelGraphDefinitionRegistryPanel.vue';
 import SettingsFormSelect from '@/components/SettingsFormSelect.vue';
 import ImportForm from './ModelGraphDefinitionImportForm.vue';
 import StandardCodeBlock from '@/components/block-markdown/StandardCodeBlock.vue';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { graphFixture } from '@/features/llama-cpp-browser/model-graph/fixtures.test-support';
 import { importModelGraphRegistrations } from '@/features/llama-cpp-browser/model-graph/registry';
-import { modelGraphSourceDigest } from '@/01-models/model-graph-registry';
+import { modelGraphSourceDigest } from '@/storage/service/model-graph-registry';
 
 const mocks = vi.hoisted(() => ({ confirm: vi.fn(), clipboard: vi.fn(), download: vi.fn<({ blob, filename }: { blob: Blob; filename: string }) => void>() }));
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ showConfirm: mocks.confirm }) }));

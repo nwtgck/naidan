@@ -1,5 +1,5 @@
 import { downloadBlob } from '@/utils/stream-download';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { idToRaw } from '@/01-models/ids';
 import { useConfirm } from './useConfirm';
 import { useImagePreview } from './useImagePreview';

@@ -1,1 +1,1 @@
-export const ImportExportModal__replace_clears_current_data = (): string => '現在のデータを消去し、ZIPファイルから状態を復元します。 実験的な画像生成履歴（画像と設定の関連情報）はZIPバックアップに含まれず、置き換え時に削除されます。';
+export const ImportExportModal__replace_clears_current_data = (): string => "現在のチャット、設定、ワークフロー、画像生成データ、ブラウザ内のフォルダ、フォルダへのリンク、モデル構造定義、RPC接続を消去してから、ZIP内のデータを復元します。ZIPに含まれない項目は削除されます。";

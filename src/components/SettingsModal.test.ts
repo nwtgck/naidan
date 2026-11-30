@@ -19,7 +19,7 @@ import { useSettings } from '@/composables/useSettings';
 import { useChatLifecycle } from '@/composables/chat/ui/useChatLifecycle';
 import { useChatOrganization } from '@/composables/chat/ui/useChatOrganization';
 import { useSampleChat } from '@/composables/useSampleChat';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { ApplyDefaultModel } from '@/features/llama-cpp-browser/default-model';
 import type { ProviderProfile, Settings } from '@/01-models/types';
 import { TEST_ONLY as modelPresetTestOnly, type ModelPreset } from '@/features/llama-cpp-browser/model-preset';
@@ -133,7 +133,7 @@ vi.mock('../composables/useToast', () => ({
   })),
 }));
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     init: vi.fn(),

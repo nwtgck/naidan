@@ -5,7 +5,7 @@ import { idToRaw, toChatGroupId, toChatId, toMessageId } from '@/01-models/ids';
 import { EMPTY_LM_PARAMETERS, type Chat, type ChatGroup, type ChatMeta, type Endpoint } from '@/01-models/types';
 import type { ChatDataStore } from '@/composables/chat/global/chat-data-store';
 import { createChatDataStore } from '@/composables/chat/global/chat-data-store';
-import type { storageService } from '@/00-storage/service';
+import type { storageService } from '@/storage/service';
 import { applyModelConnectionSelection } from './apply-model-connection';
 
 installSecretEqualityTester();
@@ -20,7 +20,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: { value: { endpoint: { type: 'openai', url: '' } } }, commitGlobalModelConnection: mocks.commitGlobal, resumeModelRefresh: mocks.resumeModels }) }));
 vi.mock('@/composables/chat/global/chat-core-singletons', () => ({ updateChatScopedSettings: mocks.applyChat }));
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     getSidebarStructure: vi.fn(async () => []),

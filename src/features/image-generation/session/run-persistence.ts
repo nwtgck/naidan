@@ -1,8 +1,8 @@
-import { saveImageGenerationOperation } from '@/00-storage/service/image-generation/operations';
+import { saveImageGenerationOperation } from '@/storage/service/image-generation/operations';
 import type { ImageGenerationOperation } from '@/01-models/image-generation';
 import { imagePendingSessionUses } from './pending-session-uses';
-import { storageService } from '@/00-storage/service';
-import { updateImageGenerationRunExecution, type ImageGenerationStoreAccess } from '@/00-storage/service/image-generation';
+import { storageService } from '@/storage/service';
+import { updateImageGenerationRunExecution, type ImageGenerationStoreAccess } from '@/storage/service/image-generation';
 import type { ImageGenerationRunPersistence } from './run-sink';
 
 /** Capture only the original storage address, never a component or current

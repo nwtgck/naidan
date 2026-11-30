@@ -19,6 +19,6 @@ A composable belongs under `src/features/<name>/composables` when removing that 
 
 Do not place Vue-independent logic, Storage DTO conversion, Vue components, or files that only hold shared types here.
 
-Composables may depend on `src/strings/**` and `src/00-storage/service/**`. They must not depend directly on Storage DTOs or mappers.
+Composables may depend on `src/strings/**` and `src/storage/service/**`. They must not depend directly on Storage DTOs or mappers.
 
 `src/composables/chat/**` is an intentional cohesive area. Follow its deeper `AGENTS.md` before proposing structural changes there.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MemoryStorageProvider } from '@/00-storage/service/memory-storage';
+import { MemoryStorageProvider } from '@/storage/service/memory-storage';
 import { DEFAULT_SETTINGS, type BrowserImageGenerationSettings } from '@/01-models/types';
 import { modelFileSchema, parametersSchema } from './types';
 import { ggufFile, parametersFixture } from './test-fixtures';

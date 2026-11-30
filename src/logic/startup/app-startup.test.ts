@@ -3,7 +3,7 @@ import { defineComponent, ref, shallowRef } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { useSettings } from '@/composables/useSettings';
-import type { ChangeListener } from '@/00-storage/service/synchronizer';
+import type { ChangeListener } from '@/storage/service/synchronizer';
 import { DEFAULT_SETTINGS, type Settings, type SidebarItem } from '@/01-models/types';
 import { toChatId } from '@/01-models/ids';
 import type { StartupState } from '@/logic/startup/types';
@@ -17,7 +17,7 @@ const loadChatsForAppStartup = vi.hoisted(() => vi.fn(async () => {}));
 const loadInitialSidebar = vi.hoisted(() => vi.fn<() => Promise<SidebarItem[]>>());
 const initialSidebarListener = vi.hoisted(() => vi.fn<(listener: ChangeListener) => void>());
 const stopInitialSidebarWatch = vi.hoisted(() => vi.fn());
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     getSidebarStructure: loadInitialSidebar,
     subscribeToChanges: ({ listener }: { listener: ChangeListener }) => {

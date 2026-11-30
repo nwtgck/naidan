@@ -1,4 +1,4 @@
-import { OPFS_MODELS_DIR } from '@/constants';
+import { opfsModelRevisionsPath } from '@/storage/service/model-files';
 
 function isNotFoundError({ error }: { error: unknown }): boolean {
   return error instanceof DOMException
@@ -18,10 +18,7 @@ export async function readCompletedCachedModelFile({
   repositoryPath: string,
 }): Promise<Uint8Array | undefined> {
   const pathParts = [
-    OPFS_MODELS_DIR,
-    "huggingface.co",
-    ...normalizedModelId.split("/"),
-    "resolve",
+    ...opfsModelRevisionsPath({ repository: normalizedModelId }).split("/"),
     revision,
     ...repositoryPath.split("/"),
   ];

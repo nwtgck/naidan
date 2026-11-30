@@ -2,7 +2,7 @@ import { computed, ref, shallowRef, type ComputedRef, type Ref } from 'vue';
 import { nanoid } from 'nanoid';
 import { z } from 'zod';
 import { useSettings } from '@/composables/useSettings';
-import { hostModelHandles, hostModelDirectoryHandleSchema, type HostModelDirectoryHandle } from '@/00-storage/service/host-model-handles';
+import { hostModelHandles, hostModelDirectoryHandleSchema, type HostModelDirectoryHandle } from '@/storage/service/host-model-handles';
 import { idToRaw, toHostModelDirectoryId } from '@/01-models/ids';
 import type { Settings } from '@/01-models/types';
 import { missingHostModelDirectoryApis, hostModelDirectoryLock, hostModelPermissionGranted, unregisterHostModelDirectory } from '@/logic/host-model-directories';

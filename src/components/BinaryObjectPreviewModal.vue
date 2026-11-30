@@ -4,7 +4,7 @@ import type { BinaryObjectPreviewItem } from '@/composables/useImagePreview';
 import { idToRaw } from '@/01-models/ids';
 import { lazyStrings } from '@/strings';
 import type { BinaryObjectId } from '@/01-models/ids';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { useEventTargetListener } from '@/composables/useEventTargetListener';
 import {
   XIcon, DownloadIcon, Trash2Icon, ChevronLeftIcon, ChevronRightIcon,

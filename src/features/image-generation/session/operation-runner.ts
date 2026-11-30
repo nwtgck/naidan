@@ -3,9 +3,9 @@ import type { ImageGenerationOperationId, ImageGenerationRunId, ImageGenerationS
 import type { ImageGenerationOperation, ImageGenerationRun, ImageGenerationSource } from '@/01-models/image-generation';
 import type { PreparedImageGeneration } from '@/features/image-generation/generation-submission';
 import type { HistoryBinaryFile } from '@/features/image-generation/history/snapshot';
-import { storageService } from '@/00-storage/service';
-import { updateImageGenerationRunExecution, type ImageGenerationStoreAccess } from '@/00-storage/service/image-generation';
-import { saveImageGenerationOperation } from '@/00-storage/service/image-generation/operations';
+import { storageService } from '@/storage/service';
+import { updateImageGenerationRunExecution, type ImageGenerationStoreAccess } from '@/storage/service/image-generation';
+import { saveImageGenerationOperation } from '@/storage/service/image-generation/operations';
 import { createImageRunPersistence } from './run-persistence';
 import { imagePendingRuns } from './pending-runs';
 import { imagePendingOperations } from './pending-operations';

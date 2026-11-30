@@ -1,15 +1,3 @@
-import { z } from 'zod';
-
-export const THEME_MODE_VALUES = [
-  'light',
-  'dark',
-  'system',
-] as const;
-
-export const ThemeModeSchema = z.enum(THEME_MODE_VALUES);
-
-export type ThemeMode = z.infer<typeof ThemeModeSchema>;
-
 export const RESOLVED_THEME_VALUES = [
   'light',
   'dark',

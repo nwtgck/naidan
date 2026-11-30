@@ -3,7 +3,7 @@ import { ref } from 'vue';
 import type { ChatGenerationItem, LmProvider } from '@/01-models/lm';
 import { toChatId, toMessageId } from '@/01-models/ids';
 import { DEFAULT_SETTINGS, type Chat, type Settings } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { autoTitleScheduler } from '@/composables/chat/global/auto-title-runtime';
 import {

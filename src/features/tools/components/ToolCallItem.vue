@@ -3,7 +3,7 @@ import { lazyStrings } from '@/strings';
 import { HammerIcon, CheckCircle2Icon, AlertCircleIcon, ChevronDownIcon, ChevronUpIcon, Loader2Icon } from 'lucide-vue-next';
 import { ref, watch, onMounted, nextTick, inject, computed, markRaw } from 'vue';
 import type { CombinedToolCall } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { useToolCallOutput } from '@/composables/chat/ui/useToolCallOutput';
 import ShellExecuteToolCall from './ShellExecuteToolCall.vue';
 import WikipediaToolErrorCspHint from './WikipediaToolErrorCspHint.vue';

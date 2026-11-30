@@ -18,7 +18,7 @@ vi.mock('@/components/csp/CspMessageHint.vue', () => ({
     },
   }),
 }));
-vi.mock('@/00-storage/service', () => ({ storageService: { getFile: vi.fn() } }));
+vi.mock('@/storage/service', () => ({ storageService: { getFile: vi.fn() } }));
 vi.mock('@/composables/chat/ui/useToolCallOutput', () => ({
   useToolCallOutput: () => ({ getOutput: () => computed(() => undefined), TEST_ONLY: {} }),
 }));

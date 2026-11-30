@@ -9,7 +9,7 @@ import {
   DatabaseIcon, Settings2Icon, FolderInputIcon, ChevronDownIcon, FolderOpenIcon, CheckIcon,
 } from 'lucide-vue-next';
 import { ImportExportService } from '@/features/import-export/service';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { useToast } from '@/composables/useToast';
 import type {
   ExportOptions,
@@ -34,7 +34,7 @@ const emit = defineEmits<{
   (e: 'close'): void,
 }>();
 
-const service = new ImportExportService({ storage: storageService });
+const service = new ImportExportService({ storage: storageService, backup: storageService });
 const { addToast } = useToast();
 const { openFileExplorer } = useFileExplorerModal();
 
@@ -51,6 +51,7 @@ const mode = ref<'menu' | 'export' | 'import_base64' | 'import_preview' | 'impor
 const modalPanel = useTemplateRef<HTMLElement>('modal-panel');
 const processingMessage = ref('');
 const error = ref<string | null>(null);
+const isDraggingImportFile = ref(false);
 
 // Export State
 let exportAbort: AbortController | undefined;
@@ -79,6 +80,7 @@ const isExportActionMenuOpen = ref(false);
 const exportActionButton = ref<HTMLButtonElement | null>(null);
 const exportActionMenu = ref<HTMLElement | null>(null);
 const exportActionMenuId = useId();
+const exportImageFilesNoteId = useId();
 const exportActionPopup = useAnchoredPopup({
   anchor: exportActionButton,
   preferredWidth: { unit: 'rem', value: 18 },
@@ -95,7 +97,7 @@ const {
 const previewFilename = computed(() => {
   const dateStr = new Date().toISOString().split('T')[0];
   // eslint-disable-next-line no-control-regex
-  const sanitized = exportName.value.replace(/[/?%*:|"<>\x00-\x1F]/g, '_').trim();
+  const sanitized = exportName.value.replace(/[\\/?%*:|"<>\x00-\x1F]/g, '_').trim();
   const midSegment = sanitized ? `-${sanitized}` : '';
   return `naidan-data${midSegment}-${dateStr}.zip`;
 });
@@ -103,15 +105,32 @@ const previewFilename = computed(() => {
 // Import State
 const selectedFile = ref<File | null>(null);
 const importPreview = ref<ImportPreview | null>(null);
+const backupSections = computed(() => importPreview.value?.backupSections ?? []);
+const importModeName = useId();
+
+function backupSectionName({ section }: { section: NonNullable<ImportPreview['backupSections']>[number] }): string | undefined {
+  switch (section) {
+  case 'workflowDocuments': return lazyStrings.ImportExportModal__workflows();
+  case 'workflowRuns': return lazyStrings.ImportExportModal__workflow_run_history();
+  case 'imageGeneration': return lazyStrings.ImportExportModal__image_generation_data();
+  case 'volumes': return lazyStrings.ImportExportModal__folders();
+  case 'modelGraph': return lazyStrings.ImportExportModal__model_graph_definitions();
+  case 'rpcConnections': return lazyStrings.ImportExportModal__rpc_connections();
+  default: {
+    const exhaustive: never = section;
+    throw new Error(`Unhandled backup section: ${exhaustive}`);
+  }
+  }
+}
 
 // Default configurations
 const APPEND_DEFAULT_CONFIG: ImportConfig = {
   settings: {
-    endpoint: 'none',
-    model: 'none',
-    titleModel: 'none',
-    systemPrompt: 'none',
-    lmParameters: 'none',
+    endpoint: 'initial',
+    model: 'initial',
+    titleModel: 'initial',
+    systemPrompt: 'initial',
+    lmParameters: 'initial',
     providerProfiles: 'append',
   },
   data: {
@@ -143,11 +162,11 @@ const activePreset = computed(() => {
 
   const isAppendPreset =
       c.data.mode === 'append' &&
-      c.settings.endpoint === 'none' &&
-      c.settings.model === 'none' &&
-      c.settings.titleModel === 'none' &&
-      c.settings.systemPrompt === 'none' &&
-      c.settings.lmParameters === 'none' &&
+      c.settings.endpoint === 'initial' &&
+      c.settings.model === 'initial' &&
+      c.settings.titleModel === 'initial' &&
+      c.settings.systemPrompt === 'initial' &&
+      c.settings.lmParameters === 'initial' &&
       c.settings.providerProfiles === 'append';
 
   const isReplacePreset =
@@ -193,6 +212,7 @@ function resetState() {
   mode.value = 'menu';
   processingMessage.value = '';
   error.value = null;
+  isDraggingImportFile.value = false;
   selectedFile.value = null;
   importPreview.value = null;
   exportName.value = '';
@@ -491,6 +511,56 @@ async function handleFileSelect({ event }: { event: Event }) {
   }
 }
 
+function preventFileDropOutsideImportCard({ event }: { event: DragEvent }): void {
+  const transfer = event.dataTransfer;
+  if (transfer?.types.includes('Files')) {
+    event.preventDefault();
+    transfer.dropEffect = 'none';
+  }
+}
+
+function handleImportDragOver({ event }: { event: DragEvent }): void {
+  const transfer = event.dataTransfer;
+  if (!transfer?.types.includes('Files')) {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  transfer.dropEffect = 'copy';
+  isDraggingImportFile.value = true;
+}
+
+function handleImportDragLeave({ event }: { event: DragEvent }): void {
+  const { currentTarget, relatedTarget } = event;
+  if (currentTarget instanceof HTMLElement && relatedTarget instanceof Node && currentTarget.contains(relatedTarget)) {
+    return;
+  }
+  isDraggingImportFile.value = false;
+}
+
+async function handleImportDrop({ event }: { event: DragEvent }): Promise<void> {
+  isDraggingImportFile.value = false;
+  const files = event.dataTransfer?.files;
+  if (files === undefined || files.length === 0) {
+    return;
+  }
+  event.preventDefault();
+  event.stopPropagation();
+  if (disposed || !props.isOpen || mode.value !== 'menu') {
+    return;
+  }
+  const file = files[0];
+  if (files.length === 1 && file !== undefined) {
+    await analyzeImportFile({ file, source: 'file' });
+    return;
+  }
+  const token = ++importRevision;
+  const message = await ensureStrings.ImportExportModal__drop_one_zip_at_a_time();
+  if (!disposed && props.isOpen && mode.value === 'menu' && token === importRevision) {
+    error.value = message;
+  }
+}
+
 async function handleBase64Import(): Promise<void> {
   if (disposed || !props.isOpen || mode.value !== 'import_base64') {
     return;
@@ -624,7 +694,7 @@ defineExpose({
 
 <template>
   <Teleport to="body">
-    <div v-if="isOpen" tw-class="fixed inset-0 z-[110] flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4 transition-all">
+    <div v-if="isOpen" tw-class="fixed inset-0 z-[110] flex items-center justify-center bg-black/50 backdrop-blur-[2px] p-4 transition-all" @dragover="preventFileDropOutsideImportCard({ event: $event })" @drop="preventFileDropOutsideImportCard({ event: $event })">
       <div ref="modal-panel" tabindex="-1" class="animate-in fade-in zoom-in-95" tw-class="bg-white dark:bg-gray-900 rounded-3xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col border border-gray-100 dark:border-gray-800 duration-200 overflow-hidden relative">
 
         <!-- Close Button -->
@@ -681,8 +751,14 @@ defineExpose({
             </div>
 
             <!-- Import Card -->
-            <label tw-class="p-6 rounded-3xl border-2 border-gray-100 dark:border-gray-800 hover:border-green-500 dark:hover:border-green-500 hover:bg-green-50/10 dark:hover:bg-green-900/5 transition-all cursor-pointer group flex flex-col gap-4 relative">
-              <input type="file" accept=".zip" data-testid="import-export-file-input" tw-class="hidden" @change="handleFileSelect({ event: $event })" />
+            <label
+              data-testid="import-export-import-card"
+              :tw-class="['p-6 rounded-3xl border-2 transition-all cursor-pointer group flex flex-col gap-4 relative focus-within:border-green-500 hover:border-green-500 dark:hover:border-green-500 hover:bg-green-50/10 dark:hover:bg-green-900/5', isDraggingImportFile ? 'border-green-500 bg-green-50 dark:bg-green-900/20' : 'border-gray-100 dark:border-gray-800']"
+              @dragover="handleImportDragOver({ event: $event })"
+              @dragleave="handleImportDragLeave({ event: $event })"
+              @drop="handleImportDrop({ event: $event })"
+            >
+              <input type="file" accept=".zip" data-testid="import-export-file-input" tw-class="sr-only" @change="handleFileSelect({ event: $event })" />
               <div tw-class="p-3 bg-green-100 dark:bg-green-900/30 rounded-2xl w-fit text-green-600 dark:text-green-400 group-hover:scale-110 transition-transform">
                 <component :is="ImportIcon" tw-class="w-6 h-6" />
               </div>
@@ -718,7 +794,7 @@ defineExpose({
               </div>
               <div tw-class="space-y-1">
                 <h3 tw-class="text-lg font-bold text-gray-800 dark:text-white">{{ lazyStrings.ImportExportModal__ready_to_export() }}</h3>
-                <p tw-class="text-sm text-gray-500 dark:text-gray-400 leading-relaxed">{{ lazyStrings.ImportExportModal__zip_contains_all_data_by_default() }}</p>
+                <p tw-class="text-sm text-gray-500 dark:text-gray-400 leading-relaxed">{{ lazyStrings.ImportExportModal__zip_may_include_connection_credentials() }}</p>
               </div>
 
               <div tw-class="w-full space-y-3 pt-2">
@@ -727,6 +803,7 @@ defineExpose({
                   <input
                     v-model="exportName"
                     type="text"
+                    data-testid="import-export-filename-tag"
                     :placeholder="lazyStrings.ImportExportModal__filename_tag_example()"
                     tw-class="w-full bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl px-4 py-2.5 text-xs font-bold focus:ring-4 focus:ring-blue-500/10 outline-none transition-all dark:text-white shadow-sm"
                   />
@@ -759,16 +836,18 @@ defineExpose({
                       v-model="excludeAttachments"
                       data-testid="export-exclude-attachments-checkbox"
                       type="checkbox"
+                      :aria-describedby="excludeAttachments ? exportImageFilesNoteId : undefined"
                       tw-class="w-4 h-4 rounded border-gray-300 dark:border-gray-600 text-blue-600 focus:ring-blue-500 dark:bg-gray-700"
                     />
-                    <span tw-class="text-xs font-bold text-gray-600 dark:text-gray-400 group-hover:text-gray-800 dark:group-hover:text-gray-200 transition-colors">{{ lazyStrings.ImportExportModal__exclude_attachments() }}</span>
+                    <span tw-class="text-xs font-bold text-gray-600 dark:text-gray-400 group-hover:text-gray-800 dark:group-hover:text-gray-200 transition-colors">{{ lazyStrings.ImportExportModal__exclude_chat_files() }}</span>
                   </label>
                 </div>
+                <p v-if="excludeAttachments" :id="exportImageFilesNoteId" data-testid="import-export-image-files-included" tw-class="text-xs text-gray-500 dark:text-gray-400">{{ lazyStrings.ImportExportModal__image_generation_files_are_still_included() }}</p>
 
                 <div tw-class="flex flex-col items-center gap-4">
                   <div tw-class="w-full max-w-md bg-gray-100 dark:bg-gray-800/50 border border-gray-200 dark:border-gray-700 rounded-xl p-3 flex flex-col gap-1.5 shadow-inner">
                     <span tw-class="text-[9px] font-black text-gray-400 uppercase tracking-[0.2em] text-center">{{ lazyStrings.ImportExportModal__output_filename() }}</span>
-                    <p tw-class="text-xs font-mono font-bold text-blue-600 dark:text-blue-400 break-all text-center">
+                    <p data-testid="import-export-output-filename" tw-class="text-xs font-mono font-bold text-blue-600 dark:text-blue-400 break-all text-center">
                       {{ previewFilename }}
                     </p>
                   </div>
@@ -887,6 +966,15 @@ defineExpose({
               </div>
             </div>
 
+            <section v-if="backupSections.length > 0" tw-class="space-y-2">
+              <h4 tw-class="text-sm font-bold text-gray-800 dark:text-gray-100">{{ lazyStrings.ImportExportModal__also_in_this_zip() }}</h4>
+              <ul data-testid="import-export-additional-contents" tw-class="grid list-disc gap-x-6 pl-5 text-sm text-gray-600 dark:text-gray-300 sm:grid-cols-2">
+                <li v-for="section in backupSections" :key="section">{{ backupSectionName({ section }) }}</li>
+              </ul>
+              <p v-if="backupSections.includes('volumes')" data-testid="import-export-linked-folders-note" tw-class="text-xs text-gray-500 dark:text-gray-400">{{ lazyStrings.ImportExportModal__linked_folders_need_access_on_this_device() }}</p>
+              <p v-if="backupSections.includes('rpcConnections')" data-testid="import-export-rpc-keys-note" tw-class="text-xs text-gray-500 dark:text-gray-400">{{ lazyStrings.ImportExportModal__rpc_private_keys_stay_in_the_original_browser() }}</p>
+            </section>
+
             <div tw-class="max-h-60 overflow-y-auto p-4 border border-gray-100 dark:border-gray-700 rounded-2xl space-y-2 overscroll-contain">
               <h4 tw-class="text-xs font-bold text-gray-400 uppercase tracking-widest sticky top-0 bg-white dark:bg-gray-900 pb-2">{{ lazyStrings.ImportExportModal__content_preview() }}</h4>
               <div v-for="(item, idx) in importPreview.items" :key="idx" tw-class="text-sm">
@@ -933,25 +1021,26 @@ defineExpose({
 
               <div tw-class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <label
-                  :tw-class="['cursor-pointer p-4 rounded-2xl border-2 transition-all flex flex-col gap-2', activePreset === 'append' ? 'border-blue-500 bg-blue-50/20 dark:bg-blue-900/10' : 'border-gray-100 dark:border-gray-800 hover:border-blue-300']">
+                  :tw-class="['cursor-pointer p-4 rounded-2xl border-2 transition-all flex flex-col gap-2', importConfig.data.mode === 'append' ? 'border-blue-500 bg-blue-50/20 dark:bg-blue-900/10' : 'border-gray-100 dark:border-gray-800 hover:border-blue-300']">
                   <div tw-class="flex items-center justify-between">
                     <div tw-class="font-bold text-gray-800 dark:text-white flex items-center gap-2">
                       <CopyPlusIcon tw-class="w-4 h-4" /> {{ lazyStrings.ImportExportModal__append_merge() }}
                     </div>
-                    <input type="radio" :checked="activePreset === 'append'" @change="applyPreset({ preset: 'append' })" tw-class="w-4 h-4 accent-blue-600" />
+                    <input type="radio" :name="importModeName" :checked="importConfig.data.mode === 'append'" data-testid="import-export-mode-append" @change="applyPreset({ preset: 'append' })" tw-class="w-4 h-4 accent-blue-600" />
                   </div>
                   <p tw-class="text-xs text-gray-500 dark:text-gray-400">{{ lazyStrings.ImportExportModal__append_keeps_current_data() }}</p>
+                  <p v-if="importPreview?.stats.hasSettings" data-testid="import-export-append-initial-settings-note" tw-class="text-xs text-gray-500 dark:text-gray-400">{{ lazyStrings.ImportExportModal__append_restores_initial_settings() }}</p>
                 </label>
 
                 <label
-                  :tw-class="['cursor-pointer p-4 rounded-2xl border-2 transition-all flex flex-col gap-2', activePreset === 'replace' ? 'border-blue-500 bg-blue-50/20 dark:bg-blue-900/10' : 'border-gray-100 dark:border-gray-800 hover:border-blue-300']">
+                  :tw-class="['cursor-pointer p-4 rounded-2xl border-2 transition-all flex flex-col gap-2', importConfig.data.mode === 'replace' ? 'border-blue-500 bg-blue-50/20 dark:bg-blue-900/10' : 'border-gray-100 dark:border-gray-800 hover:border-blue-300']">
                   <div tw-class="flex items-center justify-between">
                     <div tw-class="font-bold text-gray-800 dark:text-white flex items-center gap-2">
                       <RefreshCwIcon tw-class="w-4 h-4" /> {{ lazyStrings.ImportExportModal__replace_restore() }}
                     </div>
-                    <input type="radio" :checked="activePreset === 'replace'" @change="applyPreset({ preset: 'replace' })" tw-class="w-4 h-4 accent-blue-600" />
+                    <input type="radio" :name="importModeName" :checked="importConfig.data.mode === 'replace'" data-testid="import-export-mode-replace" @change="applyPreset({ preset: 'replace' })" tw-class="w-4 h-4 accent-blue-600" />
                   </div>
-                  <p tw-class="text-xs text-gray-500 dark:text-gray-400">{{ lazyStrings.ImportExportModal__replace_clears_current_data() }}</p>
+                  <p data-testid="import-export-replace-data-scope" tw-class="text-xs text-gray-500 dark:text-gray-400">{{ lazyStrings.ImportExportModal__replace_clears_current_data() }}</p>
                 </label>
               </div>
 
@@ -971,7 +1060,7 @@ defineExpose({
             </section>
 
             <!-- Settings Strategy -->
-            <section tw-class="space-y-4">
+            <section v-if="importConfig.data.mode === 'append'" data-testid="import-export-append-settings" tw-class="space-y-4">
               <div tw-class="flex items-center justify-between">
                 <h3 tw-class="text-sm font-bold text-gray-800 dark:text-white flex items-center gap-2">
                   <Settings2Icon tw-class="w-4 h-4 text-blue-500" />
@@ -984,8 +1073,9 @@ defineExpose({
                 <div tw-class="flex items-center justify-between">
                   <span tw-class="text-xs font-bold text-gray-600 dark:text-gray-300">{{ lazyStrings.ImportExportModal__url_and_http_headers() }}</span>
                   <select v-model="importConfig.settings.endpoint" tw-class="text-xs bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-2 py-1 outline-none focus:ring-2 focus:ring-blue-500/20 min-w-[160px]">
-                    <option value="replace">{{ lazyStrings.ImportExportModal__overwrite() }} {{ activePreset === 'replace' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
-                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="replace">{{ lazyStrings.ImportExportModal__overwrite() }}</option>
+                    <option value="initial">{{ lazyStrings.ImportExportModal__restore_if_initial() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }}</option>
                   </select>
                 </div>
 
@@ -993,8 +1083,9 @@ defineExpose({
                 <div tw-class="flex items-center justify-between">
                   <span tw-class="text-xs font-bold text-gray-600 dark:text-gray-300">{{ lazyStrings.ImportExportModal__default_model() }}</span>
                   <select v-model="importConfig.settings.model" tw-class="text-xs bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-2 py-1 outline-none focus:ring-2 focus:ring-blue-500/20 min-w-[160px]">
-                    <option value="replace">{{ lazyStrings.ImportExportModal__overwrite() }} {{ activePreset === 'replace' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
-                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="replace">{{ lazyStrings.ImportExportModal__overwrite() }}</option>
+                    <option value="initial">{{ lazyStrings.ImportExportModal__restore_if_initial() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }}</option>
                   </select>
                 </div>
 
@@ -1002,8 +1093,9 @@ defineExpose({
                 <div tw-class="flex items-center justify-between">
                   <span tw-class="text-xs font-bold text-gray-600 dark:text-gray-300">{{ lazyStrings.ImportExportModal__title_generation_model() }}</span>
                   <select v-model="importConfig.settings.titleModel" tw-class="text-xs bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-2 py-1 outline-none focus:ring-2 focus:ring-blue-500/20 min-w-[160px]">
-                    <option value="replace">{{ lazyStrings.ImportExportModal__overwrite() }} {{ activePreset === 'replace' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
-                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="replace">{{ lazyStrings.ImportExportModal__overwrite() }}</option>
+                    <option value="initial">{{ lazyStrings.ImportExportModal__restore_if_initial() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }}</option>
                   </select>
                 </div>
 
@@ -1012,7 +1104,7 @@ defineExpose({
                   <span tw-class="text-xs font-bold text-gray-600 dark:text-gray-300">{{ lazyStrings.ImportExportModal__provider_profiles() }}</span>
                   <select v-model="importConfig.settings.providerProfiles" tw-class="text-xs bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-2 py-1 outline-none focus:ring-2 focus:ring-blue-500/20 min-w-[160px]">
                     <option value="append">{{ lazyStrings.ImportExportModal__add_new() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
-                    <option value="replace">{{ lazyStrings.ImportExportModal__overwrite() }} {{ activePreset === 'replace' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="replace">{{ lazyStrings.ImportExportModal__overwrite() }}</option>
                     <option value="none">{{ lazyStrings.ImportExportModal__ignore() }}</option>
                   </select>
                 </div>
@@ -1021,8 +1113,9 @@ defineExpose({
                 <div tw-class="flex items-center justify-between">
                   <span tw-class="text-xs font-bold text-gray-600 dark:text-gray-300">{{ lazyStrings.ImportExportModal__global_system_prompt() }}</span>
                   <select v-model="importConfig.settings.systemPrompt" tw-class="text-xs bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-2 py-1 outline-none focus:ring-2 focus:ring-blue-500/20 min-w-[160px]">
-                    <option value="replace">{{ lazyStrings.ImportExportModal__overwrite() }} {{ activePreset === 'replace' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
-                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="replace">{{ lazyStrings.ImportExportModal__overwrite() }}</option>
+                    <option value="initial">{{ lazyStrings.ImportExportModal__restore_if_initial() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }}</option>
                   </select>
                 </div>
 
@@ -1030,8 +1123,9 @@ defineExpose({
                 <div tw-class="flex items-center justify-between">
                   <span tw-class="text-xs font-bold text-gray-600 dark:text-gray-300">{{ lazyStrings.ImportExportModal__lm_parameters() }}</span>
                   <select v-model="importConfig.settings.lmParameters" tw-class="text-xs bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg px-2 py-1 outline-none focus:ring-2 focus:ring-blue-500/20 min-w-[160px]">
-                    <option value="replace">{{ lazyStrings.ImportExportModal__overwrite() }} {{ activePreset === 'replace' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
-                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="replace">{{ lazyStrings.ImportExportModal__overwrite() }}</option>
+                    <option value="initial">{{ lazyStrings.ImportExportModal__restore_if_initial() }} {{ activePreset === 'append' ? lazyStrings.ImportExportModal__default_marker() : '' }}</option>
+                    <option value="none">{{ lazyStrings.ImportExportModal__keep_current() }}</option>
                   </select>
                 </div>
               </div>

@@ -2,8 +2,8 @@ import { mount, flushPromises } from '@vue/test-utils';
 import { computed, defineComponent, ref } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MemoryStorageProvider } from '@/00-storage/service/memory-storage';
-import { prepareModelLaunchChat, readModelLaunch, type ModelLaunchChatRequest } from '@/00-storage/service/model-launch';
+import { MemoryStorageProvider } from '@/storage/service/memory-storage';
+import { prepareModelLaunchChat, readModelLaunch, type ModelLaunchChatRequest } from '@/storage/service/model-launch';
 import type { RepositoryCatalog } from '@/features/llama-cpp-browser/hugging-face/catalog';
 import { useModelLaunchCoordinator } from './useModelLaunchCoordinator';
 import { confirmModelLaunchSelection, modelLaunchEntryState, registerModelLaunchEntryContext, retireModelLaunch, startModelLaunch, retryModelLaunch, TEST_ONLY } from '@/features/llama-cpp-browser/model-launch/entry-state';
@@ -56,7 +56,7 @@ vi.mock('../hugging-face/download-queue', () => ({ getDownloadQueue: () => ({ en
 vi.mock('../model-launch/readiness', () => ({ isModelLaunchTargetReady: vi.fn(async () => false) }));
 vi.mock('../runtime/model-destination', async () => ({ ...await import('@/features/llama-cpp-browser/runtime/model-destination-types'), hostModelRoot: hostRoot }));
 vi.mock('../hugging-face/metadata-session', () => ({ getMetadataSession: () => ({ inspect }) }));
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     loadChatMeta: ({ id }: Parameters<MemoryStorageProvider['loadChatMeta']>[0]) => provider.loadChatMeta({ id }),
     loadChat: ({ id }: Parameters<MemoryStorageProvider['loadChat']>[0]) => provider.loadChat({ id }),

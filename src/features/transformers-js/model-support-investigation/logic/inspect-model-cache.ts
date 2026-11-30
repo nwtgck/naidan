@@ -1,4 +1,4 @@
-import { OPFS_MODELS_DIR } from '@/constants';
+import { openOpfsModelRepository, opfsModelPath } from '@/storage/service/model-files';
 import type {
   ModelSupportInvestigationCacheFile,
   ModelSupportInvestigationCacheInventory,
@@ -49,12 +49,7 @@ async function getModelDirectory({
   normalizedModelId: string,
 }): Promise<FileSystemDirectoryHandle | undefined> {
   try {
-    let directory = await storageRoot.getDirectoryHandle(OPFS_MODELS_DIR, { create: false });
-    directory = await directory.getDirectoryHandle('huggingface.co', { create: false });
-    for (const part of normalizedModelId.split('/')) {
-      directory = await directory.getDirectoryHandle(part, { create: false });
-    }
-    return directory;
+    return await openOpfsModelRepository({ root: storageRoot, repository: normalizedModelId, create: false });
   } catch (error) {
     if (isNotFoundError({ error })) {
       return undefined;
@@ -75,7 +70,7 @@ export async function inspectModelCache({
   if (modelDirectory === undefined) {
     return {
       normalizedModelId,
-      rootPath: `${OPFS_MODELS_DIR}/huggingface.co/${normalizedModelId}`,
+      rootPath: opfsModelPath({ directory: 'hugging-face', relativePath: normalizedModelId }),
       exists: false,
       revisionProvenance: 'unknown',
       revisionProvenanceReason: 'The cache path records a requested revision segment, but completion markers do not independently verify file bytes against the resolved Hugging Face commit SHA',
@@ -157,7 +152,7 @@ export async function inspectModelCache({
   const weightFileCount = files.filter(file => file.isWeightFile).length;
   return {
     normalizedModelId,
-    rootPath: `${OPFS_MODELS_DIR}/huggingface.co/${normalizedModelId}`,
+    rootPath: opfsModelPath({ directory: 'hugging-face', relativePath: normalizedModelId }),
     exists: true,
     revisionProvenance: 'unknown',
     revisionProvenanceReason: 'The cache path records a requested revision segment, but completion markers do not independently verify file bytes against the resolved Hugging Face commit SHA',

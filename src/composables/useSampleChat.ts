@@ -1,6 +1,6 @@
 import { generateId } from '@/01-models/id';
 import type { Chat, MessageNode } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import sampleContent from '@/assets/sample-showcase.md?raw';
 import { useChatBootstrap } from '@/composables/chat/ui/useChatBootstrap';
 import type { ChatId, MessageId } from '@/01-models/ids';

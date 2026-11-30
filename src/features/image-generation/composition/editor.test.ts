@@ -10,7 +10,7 @@ import { compositionDraftFixture } from './draft.test-support';
 import { parseImageGenerationInput, validateImageGenerationInputs } from './input';
 const mocks = vi.hoisted(() => ({ confirm: vi.fn() }));
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ showConfirm: mocks.confirm }) }));
-vi.mock('@/00-storage/service/image-generation/composition', () => ({ loadImageGenerationComposition: vi.fn(), saveImageGenerationComposition: vi.fn() }));
+vi.mock('@/storage/service/image-generation/composition', () => ({ loadImageGenerationComposition: vi.fn(), saveImageGenerationComposition: vi.fn() }));
 
 beforeEach(async () => {
   await ensureAllStringsForTest({ locale: 'en' });

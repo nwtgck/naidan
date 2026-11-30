@@ -6,7 +6,7 @@ export type CreatedVolumeMount = { volumeId: VolumeId, mountPath: string, readOn
 import { ref, onMounted, onUnmounted, computed, watch, inject, useId, nextTick, type Ref } from 'vue';
 import { ensureStrings, lazyStrings } from '@/strings';
 import { onClickOutside, useToggle } from '@vueuse/core';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { checkOPFSSupport, checkFileSystemAccessSupport } from '@/utils/opfs-detection';
 import { useToast } from '@/composables/useToast';
 import { useAnchoredPopup } from '@/composables/useAnchoredPopup';

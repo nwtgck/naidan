@@ -1,10 +1,10 @@
 import { readonly, ref, type Ref } from 'vue';
-import type { ThemeMode } from '@/features/theme/logic/theme';
 import {
   readPersistedThemeMode,
   subscribeToPersistedThemeMode,
   writePersistedThemeMode,
-} from '@/features/theme/logic/theme-mode-persistence';
+  type ThemeMode,
+} from '@/storage/service/theme-mode';
 import {
   applyResolvedTheme,
   readSystemTheme,

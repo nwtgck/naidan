@@ -1,1 +1,1 @@
-export const ImportExportModal__replace_clears_current_data = (): string => 'Clear current data and restore state from the ZIP file. Experimental image generation history (links between images and settings) is not included in ZIP backups and will be removed.';
+export const ImportExportModal__replace_clears_current_data = (): string => "Clear current chats, settings, workflows, image generation data, browser folders, linked folder registrations, model graph definitions, and RPC connections, then restore the data in the ZIP. Current items absent from the ZIP are removed.";

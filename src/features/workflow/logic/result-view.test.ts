@@ -1,6 +1,6 @@
 import { Secret } from '@/utils/secret';
 import { expect, it, vi } from 'vitest';
-import { createWorkflowTestFileSystem } from '@/00-storage/service/workflow-files.test-support';
+import { createWorkflowTestFileSystem } from '@/storage/service/workflow-files.test-support';
 import { toToolCallId } from '@/01-models/ids';
 import { copyImportedChatHistory } from '@/logic/imported-chat-history';
 import { createOutputStoreFixture } from './output-store.test-support';
@@ -11,7 +11,7 @@ import { stepId } from './workflow.test-support';
 import type { WorkflowRunResult } from './runtime';
 import { imageResult } from './image-generation.test-support';
 
-vi.mock('@/00-storage/service', () => ({ storageService: {} }));
+vi.mock('@/storage/service', () => ({ storageService: {} }));
 
 const signal = (): AbortSignal => new AbortController().signal;
 
@@ -45,6 +45,13 @@ it.each(['../secret.txt', '/result-0000.txt', 'result-0000xpng', 'result-0000\\.
   fs.setText({ path: 'index.json', text: JSON.stringify({ outputs: [{ stepId: 'x', output: 'y', path }] }) });
   await expect(archivedWorkflowResultSources({ directory: fs.root, signal: signal() })).rejects.toThrow();
   expect(fs.calls.some(call => call.includes('secret'))).toBe(false);
+});
+
+it('rejects duplicate manifest keys before opening any output', async () => {
+  using fs = createWorkflowTestFileSystem();
+  fs.setText({ path: 'index.json', text: '{"outputs":[],"outputs":[{"stepId":"x","output":"y","path":"result-0000.txt"}]}' });
+  await expect(archivedWorkflowResultSources({ directory: fs.root, signal: signal() })).rejects.toThrow('Duplicate JSON key: outputs');
+  expect(fs.calls.some(call => call.includes('result-0000.txt'))).toBe(false);
 });
 
 it('keeps old JSON archives as ordinary text and skips unknown binary/streaming outputs', async () => {

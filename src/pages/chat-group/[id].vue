@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router';
 import { useChatNavigation } from '@/composables/chat/ui/useChatNavigation';
 import ChatGroupSettingsPanel from '@/components/ChatGroupSettingsPanel.vue';
 import { toChatGroupId } from '@/01-models/ids';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { useAppEntry } from '@/composables/useAppEntry';
 import { hasModelEntryQuery } from '@/logic/startup/entry-intent';
 import { lazyStrings } from '@/strings';

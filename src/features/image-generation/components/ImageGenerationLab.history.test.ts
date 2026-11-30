@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import type { ChangeListener } from '@/00-storage/service/synchronizer';
+import type { ChangeListener } from '@/storage/service/synchronizer';
 import type { StorageType } from '@/01-models/types';
 import type { ImageGenerationHistoryPage } from '@/01-models/image-generation-history';
 import { toBinaryObjectId, toImageGenerationId } from '@/01-models/ids';
@@ -9,7 +9,7 @@ import ImageGenerationLab from './ImageGenerationLab.vue';
 import ImageGenerationHistory from './ImageGenerationHistory.vue';
 
 const mocks = vi.hoisted(() => ({ query: vi.fn(), dispose: vi.fn(), subscribe: vi.fn(), getType: vi.fn() }));
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     subscribeToChanges: mocks.subscribe,

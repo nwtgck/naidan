@@ -1,10 +1,10 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { useBinaryActions } from './useBinaryActions';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { toBinaryObjectId } from '@/01-models/ids';
 import { TEST_ONLY } from '@/utils/stream-download';
 
-vi.mock('@/00-storage/service', () => ({ storageService: { getFile: vi.fn() } }));
+vi.mock('@/storage/service', () => ({ storageService: { getFile: vi.fn() } }));
 vi.mock('./useImagePreview', () => ({ useImagePreview: () => ({ closePreview: vi.fn() }) }));
 vi.mock('./useConfirm', () => ({ useConfirm: () => ({ showConfirm: vi.fn() }) }));
 const obj = { id: toBinaryObjectId({ raw: 'binary' }), name: 'local.bin' };

@@ -1,6 +1,6 @@
 import type { ImageGenerationOperation } from '@/01-models/image-generation';
 import type { ImageGenerationOperationId } from '@/01-models/ids';
-import type { ImageGenerationStoreAccess } from '@/00-storage/service/image-generation';
+import type { ImageGenerationStoreAccess } from '@/storage/service/image-generation';
 import { withImageOperationExecution } from './operation-lock';
 
 type PendingOperation = {

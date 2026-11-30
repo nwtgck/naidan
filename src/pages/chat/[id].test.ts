@@ -8,7 +8,7 @@ import { useRouter } from 'vue-router';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 
 enableAutoUnmount(afterEach);
-vi.mock('@/00-storage/service', () => ({ storageService: { captureSettingsStorage: () => () => true, subscribeToChanges: () => () => {} } }));
+vi.mock('@/storage/service', () => ({ storageService: { captureSettingsStorage: () => () => true, subscribeToChanges: () => () => {} } }));
 
 vi.mock('../../composables/chat/ui/useChatNavigation', () => ({
   useChatNavigation: vi.fn(),

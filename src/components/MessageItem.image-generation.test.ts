@@ -31,7 +31,7 @@ vi.mock('../composables/useSettings', () => ({
 }));
 
 // Mock storage service
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     getFile: vi.fn().mockResolvedValue(new Blob(['data'], { type: 'image/png' })),
@@ -74,7 +74,7 @@ vi.mock('../features/speech/logic/web-speech', () => ({
 import MessageItem from './MessageItem.vue';
 import ImageDownloadButton from './ImageDownloadButton.vue';
 import { SENTINEL_IMAGE_PENDING, SENTINEL_IMAGE_PROCESSED, IMAGE_BLOCK_LANG } from '@/utils/image-generation';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 
 beforeEach(async () => {
   await ensureAllStringsForTest({ locale: 'en' });

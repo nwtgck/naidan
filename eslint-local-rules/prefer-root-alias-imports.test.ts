@@ -80,7 +80,7 @@ describe('prefer-root-alias-imports rule', () => {
   });
 
   it('allows root alias imports', async () => {
-    const result = await lintText({ code: `import { storageService } from '@/00-storage/service'` });
+    const result = await lintText({ code: `import { storageService } from '@/storage/service'` });
 
     expect(result.messages).toHaveLength(0);
     expect(result.output).toBeUndefined();
@@ -95,8 +95,8 @@ describe('prefer-root-alias-imports rule', () => {
 
   it('fixes parent-folder imports to root alias imports', async () => {
     await expectFixed({
-      code: `import { storageService } from '../00-storage/service'`,
-      output: `import { storageService } from '@/00-storage/service'`,
+      code: `import { storageService } from '../storage/service'`,
+      output: `import { storageService } from '@/storage/service'`,
     });
   });
 
@@ -110,22 +110,22 @@ describe('prefer-root-alias-imports rule', () => {
 
   it('fixes re-exports', async () => {
     await expectFixed({
-      code: `export { createStorage } from '../00-storage/service'`,
-      output: `export { createStorage } from '@/00-storage/service'`,
+      code: `export { createStorage } from '../storage/service'`,
+      output: `export { createStorage } from '@/storage/service'`,
     });
   });
 
   it('fixes export-all declarations', async () => {
     await expectFixed({
-      code: `export * from '../00-storage/service'`,
-      output: `export * from '@/00-storage/service'`,
+      code: `export * from '../storage/service'`,
+      output: `export * from '@/storage/service'`,
     });
   });
 
   it('fixes dynamic imports', async () => {
     await expectFixed({
-      code: `const mod = await import('../00-storage/service')`,
-      output: `const mod = await import('@/00-storage/service')`,
+      code: `const mod = await import('../storage/service')`,
+      output: `const mod = await import('@/storage/service')`,
     });
   });
 

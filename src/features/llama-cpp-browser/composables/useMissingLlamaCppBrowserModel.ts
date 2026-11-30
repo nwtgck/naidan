@@ -1,6 +1,6 @@
 import { computed, onScopeDispose, ref, watch, type ComputedRef } from 'vue';
 import type { Chat, Endpoint } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { useSettings } from '@/composables/useSettings';
 import { scheduleIdleTask, type ScheduledIdleTask } from '@/utils/idle-task';
 import { llamaCppBrowserService } from '@/features/llama-cpp-browser';

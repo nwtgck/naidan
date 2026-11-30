@@ -1,7 +1,8 @@
 import type { DownloadDestination } from '@/01-models/download';
-import { hostModelHandles } from '@/00-storage/service/host-model-handles';
+import { hostModelHandles } from '@/storage/service/host-model-handles';
 import { toHostModelDirectoryId } from '@/01-models/ids';
 import { hostModelDirectoryLock, hostModelPermissionGranted } from '@/logic/host-model-directories';
+import { openOpfsModelRevisionDirectory } from '@/storage/service/model-files';
 
 /** Retain historical lock names to interoperate with readers, importers, deletion
  * and older open tabs. The owner of these locks is now the shared file service. */
@@ -22,11 +23,9 @@ export async function withDownloadRepository<T>({ repository, destination, expec
   return navigator.locks.request(mutationLock, { mode: 'exclusive', signal }, () => navigator.locks.request(`naidan-llama-cpp-browser-hf:${repository}`, { mode: 'exclusive', signal }, async () => {
     signal.throwIfAborted();
     let folder: FileSystemDirectoryHandle;
-    let path: string[];
     switch (destination.kind) {
     case 'opfs':
-      folder = await navigator.storage.getDirectory();
-      path = ['models', 'huggingface.co', ...repository.split('/'), 'resolve', 'main'];
+      folder = await openOpfsModelRevisionDirectory({ root: await navigator.storage.getDirectory(), repository, revision: 'main', create: true, signal });
       break;
     case 'host': {
       const handle = await hostModelHandles.get({ id: toHostModelDirectoryId({ raw: destination.directoryId }) });
@@ -40,17 +39,16 @@ export async function withDownloadRepository<T>({ repository, destination, expec
         throw new Error('Linked model folder changed after this download was queued');
       }
       folder = handle;
-      path = repository.split('/');
+      for (const part of repository.split('/')) {
+        signal.throwIfAborted();
+        folder = await folder.getDirectoryHandle(part, { create: true });
+      }
       break;
     }
     default: {
       const exhaustive: never = destination;
       throw new Error(String(exhaustive));
     }
-    }
-    for (const part of path) {
-      signal.throwIfAborted();
-      folder = await folder.getDirectoryHandle(part, { create: true });
     }
     signal.throwIfAborted();
     return run({ folder });

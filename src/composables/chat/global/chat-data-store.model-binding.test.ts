@@ -6,9 +6,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { nextTick } from 'vue';
 import type { Chat, ChatContent, ChatMeta, HttpEndpoint, ScopedTitleGeneration, UserMessageNode } from '@/01-models/types';
 import { toChatId, toMessageId } from '@/01-models/ids';
-import { ChatContentBindingChangedError, createChatContentWrite, snapshotChatContent, type ChatContentWrite } from '@/00-storage/service/chat-content-binding';
-import { rememberSavedLocalModelReference, TEST_ONLY as localReferences, type LocalModelPromotion } from '@/00-storage/service/local-model-references';
-import type { StorageChangeEvent } from '@/00-storage/service/synchronizer';
+import { ChatContentBindingChangedError, createChatContentWrite, snapshotChatContent, type ChatContentWrite } from '@/storage/service/chat-content-binding';
+import { rememberSavedLocalModelReference, TEST_ONLY as localReferences, type LocalModelPromotion } from '@/storage/service/local-model-references';
+import type { StorageChangeEvent } from '@/storage/service/synchronizer';
 
 const { loadChat, updateContent, updateMeta, subscribe, promotions } = vi.hoisted(() => ({ promotions: new Set<({ promotion }: { promotion: LocalModelPromotion }) => void>(), loadChat: vi.fn(), updateContent: vi.fn(), updateMeta: vi.fn(), subscribe: vi.fn((_args: { listener: ({ event }: { event: StorageChangeEvent }) => void | Promise<void> }) => () => undefined) }));
 vi.mock('@/composables/useSettings', async () => {
@@ -18,7 +18,7 @@ vi.mock('@/composables/useSettings', async () => {
   return { useSettings: () => ({ settings }) };
 });
 
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: ({ listener }: { listener({ promotion }: { promotion: LocalModelPromotion }): void }) => {
       promotions.add(listener);

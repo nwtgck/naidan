@@ -8,10 +8,10 @@ import { prepareModelRemoval } from './runtime/model-store';
 import { cancelLocalRepositorySave, captureTemporaryModelSource, llamaCppBrowserModelFiles, localRepositorySaveState, saveLocalRepository, subscribeLocalRepositorySaves, TEST_ONLY } from './model-files';
 import { DEFAULT_SETTINGS, type ChatContent } from '@/01-models/types';
 import { toChatId, toMessageId } from '@/01-models/ids';
-import { savedLocalModelReferences, sameLocalModelBinding, TEST_ONLY as referenceTest } from '@/00-storage/service/local-model-references';
+import { savedLocalModelReferences, sameLocalModelBinding, TEST_ONLY as referenceTest } from '@/storage/service/local-model-references';
 
 const storage = vi.hoisted(() => ({ promote: vi.fn() }));
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     captureSettingsStorage: () => () => true,
     subscribeToChanges: () => () => {},
@@ -23,7 +23,7 @@ vi.mock('./index', () => {
   throw new Error('File registration must not initialize inference');
 });
 vi.mock('@/composables/useGlobalEvents', () => ({ useGlobalEvents: () => ({ addErrorEvent: vi.fn(), addInfoEvent: vi.fn() }) }));
-const { StorageService } = await vi.importActual<typeof import('@/00-storage/service')>('@/00-storage/service');
+const { StorageService } = await vi.importActual<typeof import('@/storage/service')>('@/storage/service');
 
 function gguf({ path }: { path: string }): File {
   const data = new Uint8Array(32);

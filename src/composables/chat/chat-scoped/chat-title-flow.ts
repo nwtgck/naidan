@@ -12,7 +12,7 @@ import { stripNaidanSentinels } from '@/utils/image-generation';
 import { cleanGeneratedTitle, detectLanguage, getTitleSystemPrompt } from '@/utils/title-generator';
 import { resolveChatSettings } from '@/logic/chat-settings-resolver';
 import { useSettings } from '@/composables/useSettings';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { collectTitleGeneration } from '@/logic/collect-title-generation';
 import {
   chatRuntimeStore,

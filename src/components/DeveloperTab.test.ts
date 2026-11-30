@@ -38,7 +38,7 @@ describe('DeveloperTab', () => {
       props: { storageType: 'localStorage', modelGraphInput: '' },
       global: {
         stubs: {
-          FeatureFlagsSettings: true,
+          ExperimentalFeaturesSettings: true,
           ModelGraphDefinitionRegistryPanel: true,
           DeveloperOpenStateLinks: true,
         },

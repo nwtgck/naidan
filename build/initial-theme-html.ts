@@ -1,5 +1,5 @@
 import type { HtmlTagDescriptor, Plugin } from 'vite';
-import { THEME_MODE_STORAGE_KEY } from '../src/constants.ts';
+import { themeModeBootstrap } from '../src/storage/service/theme-mode.ts';
 import {
   FILE_PROTOCOL_STANDALONE_PRE_RUNTIME_SCRIPT_PHASE,
   FILE_PROTOCOL_STANDALONE_SCRIPT_PHASE_ATTRIBUTE,
@@ -9,12 +9,10 @@ import {
   INITIAL_THEME_BOOTSTRAP_ELEMENT_ID,
   RESOLVED_THEME_ATTRIBUTE_NAME,
   THEME_CONTROL_ATTRIBUTE_NAME,
-  THEME_MODE_VALUES,
-  type ThemeMode,
 } from '../src/features/theme/logic/theme.ts';
 
 function createInitialThemeValidationCases(): string {
-  return THEME_MODE_VALUES.map((mode) => {
+  return themeModeBootstrap.modes.map((mode) => {
     switch (mode) {
     case 'light':
     case 'dark':
@@ -31,7 +29,7 @@ function createInitialThemeValidationCases(): string {
 }
 
 function createInitialThemeResolutionCases(): string {
-  return THEME_MODE_VALUES.map((mode: ThemeMode) => {
+  return themeModeBootstrap.modes.map((mode) => {
     switch (mode) {
     case 'light':
       return `  case 'light':
@@ -54,7 +52,8 @@ function createInitialThemeResolutionCases(): string {
 }
 
 export function createInitialThemeBootstrapSource(): string {
-  const storageKey = JSON.stringify(THEME_MODE_STORAGE_KEY);
+  const storageKey = JSON.stringify(themeModeBootstrap.key);
+  const defaultMode = JSON.stringify(themeModeBootstrap.defaultMode);
   const resolvedThemeAttribute = JSON.stringify(RESOLVED_THEME_ATTRIBUTE_NAME);
   const themeControlAttribute = JSON.stringify(THEME_CONTROL_ATTRIBUTE_NAME);
   const validationCases = createInitialThemeValidationCases();
@@ -66,14 +65,14 @@ export function createInitialThemeBootstrapSource(): string {
  *
  * Measurements showed the browser's default white page remained visible until
  * the normal app module graph and Vue startup completed. This generated
- * reader intentionally validates ${THEME_MODE_STORAGE_KEY} without Zod so the
+ * reader intentionally validates ${themeModeBootstrap.key} without Zod so the
  * correct page background can be applied before the first paint. This is the
  * only approved non-Zod persistence read in Naidan. It is read-only, falls back
  * to system, and must never be copied to another persisted value without an
  * independently reviewed first-paint requirement.
  */
 (function () {
-  var mode = 'system';
+  var mode = ${defaultMode};
   try {
     var rawMode = localStorage.getItem(${storageKey});
     switch (rawMode) {
@@ -84,7 +83,7 @@ ${validationCases}
       break;
     }
   } catch (_error) {
-    mode = 'system';
+    mode = ${defaultMode};
   }
 
   var systemIsDark = typeof matchMedia === 'function'

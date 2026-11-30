@@ -1,4 +1,4 @@
-import { OPFS_MODELS_DIR } from '@/constants';
+import { openOpfsModelDirectory, openOpfsModelSubdirectory, opfsModelPath } from '@/storage/service/model-files';
 import type { InferenceGenerationCallback } from './generation-events';
 import type { LmParameters } from '@/01-models/types';
 import type { InferenceMessage } from '@/features/transformers-js/types';
@@ -724,7 +724,7 @@ export function createTransformersJsService({ createWorkerClient }: {
         const root = await navigator.storage.getDirectory();
         let modelsDir: FileSystemDirectoryHandle;
         try {
-          modelsDir = await root.getDirectoryHandle(OPFS_MODELS_DIR, { create: false });
+          modelsDir = await openOpfsModelDirectory({ root, directory: 'models', create: false });
         } catch {
           return [];
         }
@@ -850,9 +850,9 @@ export function createTransformersJsService({ createWorkerClient }: {
           };
         };
 
-        // Try 'user' directory (new)
+        // List models from the current import directory.
         try {
-          const userDir = await modelsDir.getDirectoryHandle('user', { create: false });
+          const userDir = await openOpfsModelSubdirectory({ models: modelsDir, directory: 'user', create: false });
           for await (const [name, handle] of userDir.entries()) {
             const h = handle as FileSystemHandle;
             switch (h.kind) {
@@ -874,9 +874,9 @@ export function createTransformersJsService({ createWorkerClient }: {
           }
         } catch (e) { /* ignore */ }
 
-        // Try 'local' directory (old/fallback for migration)
+        // Include models saved under the legacy location.
         try {
-          const localDir = await modelsDir.getDirectoryHandle('local', { create: false });
+          const localDir = await openOpfsModelSubdirectory({ models: modelsDir, directory: 'legacy-local', create: false });
           for await (const [name, handle] of localDir.entries()) {
             const h = handle as FileSystemHandle;
             switch (h.kind) {
@@ -900,7 +900,7 @@ export function createTransformersJsService({ createWorkerClient }: {
         } catch (e) { /* ignore */ }
 
         try {
-          const hfDir = await modelsDir.getDirectoryHandle('huggingface.co', { create: false });
+          const hfDir = await openOpfsModelSubdirectory({ models: modelsDir, directory: 'hugging-face', create: false });
           for await (const [orgName, orgHandle] of hfDir.entries()) {
             const oh = orgHandle as FileSystemHandle;
             switch (oh.kind) {
@@ -944,7 +944,7 @@ export function createTransformersJsService({ createWorkerClient }: {
 
     async importFile({ modelName, fileName, data }: { modelName: string, fileName: string, data: ArrayBuffer | ReadableStream }) {
       ensureOpen();
-      const storagePath = `${OPFS_MODELS_DIR}/user/${modelName}/${fileName.split('/').filter(part => part.length > 0).join('/')}`;
+      const storagePath = opfsModelPath({ directory: 'user', relativePath: `${modelName}/${fileName.split('/').filter(part => part.length > 0).join('/')}` });
       await withOpfsFileLease({
         path: storagePath,
         mode: 'exclusive',
@@ -952,8 +952,8 @@ export function createTransformersJsService({ createWorkerClient }: {
         signal: undefined,
         run: async () => {
           const root = await navigator.storage.getDirectory();
-          const modelsDir = await root.getDirectoryHandle(OPFS_MODELS_DIR, { create: true });
-          const userDir = await modelsDir.getDirectoryHandle('user', { create: true });
+          const modelsDir = await openOpfsModelDirectory({ root, directory: 'models', create: true });
+          const userDir = await openOpfsModelSubdirectory({ models: modelsDir, directory: 'user', create: true });
           const modelDir = await userDir.getDirectoryHandle(modelName, { create: true });
 
           const parts = fileName.split('/').filter(p => !!p);
@@ -1005,12 +1005,12 @@ export function createTransformersJsService({ createWorkerClient }: {
       if (modelId.startsWith('user/')) {
         const name = modelId.substring(5);
         const removed = await withOpfsModelDeletion({
-          modelPath: `${OPFS_MODELS_DIR}/user/${name}`,
+          modelPath: opfsModelPath({ directory: 'user', relativePath: name }),
           run: async () => {
             const root = await navigator.storage.getDirectory();
-            const modelsDir = await root.getDirectoryHandle(OPFS_MODELS_DIR, { create: true });
+            const modelsDir = await openOpfsModelDirectory({ root, directory: 'models', create: true });
             try {
-              const userDir = await modelsDir.getDirectoryHandle('user', { create: true });
+              const userDir = await openOpfsModelSubdirectory({ models: modelsDir, directory: 'user', create: true });
               await removeTransformersModelFiles({ parent: userDir, name });
               return true;
             } catch {
@@ -1020,12 +1020,12 @@ export function createTransformersJsService({ createWorkerClient }: {
         });
         if (!removed) {
           await withOpfsModelDeletion({
-            modelPath: `${OPFS_MODELS_DIR}/local/${name}`,
+            modelPath: opfsModelPath({ directory: 'legacy-local', relativePath: name }),
             run: async () => {
               const root = await navigator.storage.getDirectory();
-              const modelsDir = await root.getDirectoryHandle(OPFS_MODELS_DIR, { create: true });
+              const modelsDir = await openOpfsModelDirectory({ root, directory: 'models', create: true });
               try {
-                const localDir = await modelsDir.getDirectoryHandle('local', { create: true });
+                const localDir = await openOpfsModelSubdirectory({ models: modelsDir, directory: 'legacy-local', create: true });
                 await removeTransformersModelFiles({ parent: localDir, name });
               } catch { /* Preserve the legacy absent-local fallback. */ }
             },
@@ -1035,11 +1035,11 @@ export function createTransformersJsService({ createWorkerClient }: {
         const [org, repo] = modelId.substring(6).split('/');
         if (org && repo) {
           await withOpfsModelDeletion({
-            modelPath: `${OPFS_MODELS_DIR}/huggingface.co/${org}/${repo}`,
+            modelPath: opfsModelPath({ directory: 'hugging-face', relativePath: `${org}/${repo}` }),
             run: async () => {
               const root = await navigator.storage.getDirectory();
-              const modelsDir = await root.getDirectoryHandle(OPFS_MODELS_DIR, { create: true });
-              const hfDir = await modelsDir.getDirectoryHandle('huggingface.co', { create: true });
+              const modelsDir = await openOpfsModelDirectory({ root, directory: 'models', create: true });
+              const hfDir = await openOpfsModelSubdirectory({ models: modelsDir, directory: 'hugging-face', create: true });
               const orgDir = await hfDir.getDirectoryHandle(org, { create: false });
               await removeTransformersModelFiles({ parent: orgDir, name: repo });
             },
@@ -1050,8 +1050,8 @@ export function createTransformersJsService({ createWorkerClient }: {
             run: async () => {
               const root = await navigator.storage.getDirectory();
               try {
-                const modelsDir = await root.getDirectoryHandle(OPFS_MODELS_DIR, { create: false });
-                const hfDir = await modelsDir.getDirectoryHandle('huggingface.co', { create: false });
+                const modelsDir = await openOpfsModelDirectory({ root, directory: 'models', create: false });
+                const hfDir = await openOpfsModelSubdirectory({ models: modelsDir, directory: 'hugging-face', create: false });
                 const orgDir = await hfDir.getDirectoryHandle(org, { create: false });
                 for await (const _ of orgDir.entries()) {
                   return;
@@ -1068,8 +1068,8 @@ export function createTransformersJsService({ createWorkerClient }: {
           await withOpfsRootDeletion({
             run: async () => {
               const root = await navigator.storage.getDirectory();
-              const modelsDir = await root.getDirectoryHandle(OPFS_MODELS_DIR, { create: true });
-              const hfDir = await modelsDir.getDirectoryHandle('huggingface.co', { create: true });
+              const modelsDir = await openOpfsModelDirectory({ root, directory: 'models', create: true });
+              const hfDir = await openOpfsModelSubdirectory({ models: modelsDir, directory: 'hugging-face', create: true });
               await removeTransformersModelFiles({ parent: hfDir, name: org });
             },
           });
@@ -1080,12 +1080,12 @@ export function createTransformersJsService({ createWorkerClient }: {
         await withOpfsRootDeletion({
           run: async () => {
             const root = await navigator.storage.getDirectory();
-            const modelsDir = await root.getDirectoryHandle(OPFS_MODELS_DIR, { create: true });
+            const modelsDir = await openOpfsModelDirectory({ root, directory: 'models', create: true });
             try {
-              const localDir = await modelsDir.getDirectoryHandle('local', { create: true });
+              const localDir = await openOpfsModelSubdirectory({ models: modelsDir, directory: 'legacy-local', create: true });
               await removeTransformersModelFiles({ parent: localDir, name: modelId });
             } catch {
-              const hfDir = await modelsDir.getDirectoryHandle('huggingface.co', { create: true });
+              const hfDir = await openOpfsModelSubdirectory({ models: modelsDir, directory: 'hugging-face', create: true });
               await removeTransformersModelFiles({ parent: hfDir, name: modelId });
             }
           },

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Settings } from '@/01-models/types';
 import type { createRpcStopControl } from './stop-control';
-import type { NaidanRpcRegistrySnapshot } from '@/00-storage/service/naidan-rpc';
+import type { NaidanRpcRegistrySnapshot } from '@/storage/service/naidan-rpc';
 import { toNaidanRpcRegistrationId, toNaidanRpcPeerPublicKey } from '@/01-models/ids';
 
 const fixture = vi.hoisted(() => ({
@@ -15,8 +15,8 @@ const fixture = vi.hoisted(() => ({
   registryListeners: new Set<() => void>(),
 }));
 vi.mock('./state', () => ({ createRpcManager: fixture.create }));
-vi.mock('@/00-storage/service/naidan-rpc', () => ({ naidanRpcStorage: { list: fixture.list } }));
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service/naidan-rpc', () => ({ naidanRpcStorage: { list: fixture.list } }));
+vi.mock('@/storage/service', () => ({
   storageService: {
     subscribeNaidanRpcRegistryChanges: ({ listener }: { listener(): void }) => {
       fixture.registryListeners.add(listener);

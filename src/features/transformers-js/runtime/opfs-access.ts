@@ -1,4 +1,4 @@
-import { OPFS_MODELS_DIR } from '@/constants';
+import { opfsModelRelativeParts } from '@/storage/service/model-files';
 /** Cooperative locks cover the existing model storage, not the inference lane.
  * Every participant acquires root, model, file in that order. No lock stealing,
  * timeout-based release or shared-to-exclusive upgrade is permitted.
@@ -18,16 +18,14 @@ export function supportsOpfsCoordination(): boolean {
   return navigator.locks !== undefined;
 }
 
-function canonicalParts({ path }: { path: string }): string[] {
+function canonicalParts({ path }: { path: string }): { parts: string[], modelDepth: number } {
   const parts = path.split('/').filter(part => part.length > 0);
-  if (parts[0] !== OPFS_MODELS_DIR || parts.some(part => part === '.' || part === '..')) {
+  const relative = opfsModelRelativeParts({ parts });
+  if (relative === undefined || parts.some(part => part === '.' || part === '..')) {
     throw new Error('Invalid model storage path');
   }
-  return parts;
-}
-
-function modelNamespace({ parts }: { parts: string[] }): string {
-  return parts.slice(0, parts[1] === 'user' || parts[1] === 'local' ? 3 : 4).join('/');
+  const source = relative[0];
+  return { parts, modelDepth: parts.length - relative.length + (source === 'user' || source === 'local' ? 2 : 3) };
 }
 
 async function request<T>({ name, mode, availability, signal, run }: {
@@ -62,7 +60,7 @@ export function assertOpfsFileLease({ lease, path, mode }: {
   lease: OpfsFileLease; path: string; mode: LockMode;
 }): void {
   const held = leases.get(lease);
-  const canonical = canonicalParts({ path }).join('/');
+  const canonical = canonicalParts({ path }).parts.join('/');
   if (held === undefined || !held.active || held.path !== canonical || (mode === 'exclusive' && held.mode !== 'exclusive')) {
     throw new Error('Model file access requires its active matching lease');
   }
@@ -73,7 +71,7 @@ export async function withOpfsFileLease<T>({ path, mode, availability, signal, r
   signal: AbortSignal | undefined; run: ({ lease }: { lease: OpfsFileLease }) => Promise<T>;
 }): Promise<T> {
   signal?.throwIfAborted();
-  const parts = canonicalParts({ path });
+  const { parts, modelDepth } = canonicalParts({ path });
   const canonical = parts.join('/');
   const coordinated = supportsOpfsCoordination();
   const execute = async () => {
@@ -90,7 +88,7 @@ export async function withOpfsFileLease<T>({ path, mode, availability, signal, r
     return await execute();
   }
   // Local imports use models/user/<model>; remote paths include host/org/repo.
-  const model = modelNamespace({ parts });
+  const model = parts.slice(0, modelDepth).join('/');
   return await request({
     name: rootKey,
     mode: 'shared',
@@ -111,15 +109,11 @@ export async function withOpfsFileLease<T>({ path, mode, availability, signal, r
 export async function withOpfsModelDeletion<T>({ modelPath, run }: {
   modelPath: string; run: () => Promise<T>;
 }): Promise<T> {
-  const parts = canonicalParts({ path: modelPath });
-  const depth = parts[1] === 'user' || parts[1] === 'local' ? 3 : 4;
-  if (parts.length !== depth) {
+  const { parts, modelDepth } = canonicalParts({ path: modelPath });
+  if (parts.length !== modelDepth) {
     throw new Error('Model deletion requires its complete model directory path');
   }
-  const model = modelNamespace({ parts });
-  if (model !== parts.join('/')) {
-    throw new Error('Model deletion requires its model directory path');
-  }
+  const model = parts.join('/');
   if (!supportsOpfsCoordination()) {
     return await run();
   }
@@ -141,7 +135,7 @@ export async function readCompletedOpfsSnapshot({ path, lease }: {
   path: string; lease: OpfsFileLease;
 }): Promise<File | undefined> {
   assertOpfsFileLease({ lease, path, mode: 'shared' });
-  const parts = canonicalParts({ path });
+  const { parts } = canonicalParts({ path });
   const name = parts.pop();
   if (name === undefined) {
     throw new Error('Missing model filename');

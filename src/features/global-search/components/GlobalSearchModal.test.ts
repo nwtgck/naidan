@@ -7,7 +7,7 @@ import { computed, ref, nextTick } from 'vue';
 import { setupScrollToMock } from '@/utils/utils.test-support';
 import { useChatNavigation } from '@/composables/chat/ui/useChatNavigation';
 import { useCurrentChatState } from '@/composables/chat/ui/useCurrentChatState';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { FlatSearchResultItem } from '@/features/global-search/types';
 
 enableAutoUnmount(afterEach);
@@ -118,7 +118,7 @@ vi.mock('../../../composables/useSettings', () => ({
   }),
 }));
 
-vi.mock('../../../00-storage/service', () => ({
+vi.mock('../../../storage/service', () => ({
   storageService: {
     loadChat: vi.fn().mockResolvedValue(null),
     loadChatContent: vi.fn().mockResolvedValue(null),

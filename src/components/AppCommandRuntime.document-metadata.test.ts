@@ -30,7 +30,7 @@ const createNewChat = vi.fn(async () => {
 vi.mock('@/components/MainAppSurface.vue', () => ({ default: defineComponent({ setup: () => () => h(RouterView) }) }));
 vi.mock('@/components/AppAuxiliaryUi.vue', () => ({ __esModule: true, __isTeleport: false, default: { template: '<div />' } }));
 vi.mock('@/composables/useSettings', () => ({ useSettings: () => settingsStore }));
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     getSidebarStructure: async () => sidebarItems.value,

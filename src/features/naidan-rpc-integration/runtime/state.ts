@@ -1,8 +1,8 @@
 import { nanoid } from 'nanoid';
 import type { createRpcStopControl } from './stop-control';
 import type { Settings } from '@/01-models/types';
-import { naidanRpcStorage } from '@/00-storage/service/naidan-rpc';
-import { storageService } from '@/00-storage/service';
+import { naidanRpcStorage } from '@/storage/service/naidan-rpc';
+import { storageService } from '@/storage/service';
 import { NaidanPeerManager } from './manager';
 import { createRpcIdentityLoader } from './identity';
 import { acquireRpcOwner } from './owner';

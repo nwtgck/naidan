@@ -90,7 +90,7 @@ export async function startVolumeAccessExtensionScan({ volumeId, access }: {
   case 'native':
     return startVolumeExtensionScan({ volumeId, handle: access.handle });
   case 'managed': {
-    const { storageService } = await import('@/00-storage/service');
+    const { storageService } = await import('@/storage/service');
     const { createRemoteDirectoryHandle } = await import('@/utils/remote-directory-handle');
     const connection = await storageService.createManagedVolumeAccess({ reference: access.reference, readOnly: true });
     try {

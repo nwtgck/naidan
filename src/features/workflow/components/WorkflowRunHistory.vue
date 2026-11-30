@@ -4,17 +4,17 @@ import { useRouter, RouterLink } from 'vue-router';
 import { HistoryIcon, CopyIcon, FolderOpenIcon, DownloadIcon, RefreshCwIcon, Trash2Icon, ArrowLeftIcon, AlertTriangleIcon } from 'lucide-vue-next';
 import type { WorkflowRunId } from '@/01-models/ids';
 import { idToRaw } from '@/01-models/ids';
-import { storageService } from '@/00-storage/service';
-import { createWorkflowRunStore, type WorkflowRunSnapshot, type WorkflowRunActivity } from '@/00-storage/service/workflow-run';
-import { formatWorkflowDefinition } from '@/00-storage/service/workflow-json';
+import { storageService } from '@/storage/service';
+import { createWorkflowRunStore, type WorkflowRunSnapshot, type WorkflowRunActivity } from '@/storage/service/workflow-run';
+import { formatWorkflowDefinition } from '@/storage/service/workflow-json';
 import { useConfirm } from '@/composables/useConfirm';
-import { getOPFSTmpManager } from '@/logic/opfs-tmp-manager';
+import { getOPFSTmpManager } from '@/storage/service/opfs-tmp-manager';
 import { useFileExplorerModal } from '@/features/file-explorer/composables/useFileExplorerModal';
 import { downloadFile } from '@/utils/stream-download';
 import { ensureStrings, lazyStrings } from '@/strings';
 import { useWorkflowWorkspace } from '@/features/workflow/composables/use-workflow-workspace';
 import { workflowRunPath } from '@/features/workflow/logic/locations';
-import { openWorkflowHistoryResults } from '@/features/workflow/logic/history-results';
+import { openWorkflowHistoryResults } from '@/storage/service/workflow-history-results';
 import { zipWorkflowFolder, clearWorkflowStagingDirectory } from '@/features/workflow/logic/files';
 import { flatWorkflowSteps } from '@/features/workflow/logic/editor';
 import { workflowStepLabel } from '@/features/workflow/logic/forms';
@@ -98,7 +98,7 @@ async function load(): Promise<void> {
     if (id === undefined) {
       await workspace.refreshRuns();
     } else {
-      const store = createWorkflowRunStore({ storageType: storageService.getCurrentType() });
+      const store = await createWorkflowRunStore({ storageType: storageService.getCurrentType() });
       const loaded = await store.load({ id });
       if (request !== token) {
         return;
@@ -164,7 +164,11 @@ async function removeRecord(): Promise<void> {
     if (!await showConfirm({ message: await ensureStrings.workflow__delete_run_history(), confirmButtonVariant: 'danger' }) || token !== request) {
       return;
     }
-    await createWorkflowRunStore({ storageType: storageService.getCurrentType() }).remove({ previous: selected });
+    const store = await createWorkflowRunStore({ storageType: storageService.getCurrentType() });
+    if (token !== request) {
+      return;
+    }
+    await store.remove({ previous: selected });
     await workspace.refreshRuns();
     if (token === request) {
       await router.push('/workflows/runs');
@@ -189,7 +193,11 @@ async function markInterrupted(): Promise<void> {
     if (token !== request || !await showConfirm({ message, confirmButtonVariant: 'danger' }) || token !== request) {
       return;
     }
-    const updated = await createWorkflowRunStore({ storageType: storageService.getCurrentType() }).interrupt({ previous: selected });
+    const store = await createWorkflowRunStore({ storageType: storageService.getCurrentType() });
+    if (token !== request) {
+      return;
+    }
+    const updated = await store.interrupt({ previous: selected });
     if (token === request) {
       snapshot.value = updated;
       activity.value = 'finished';

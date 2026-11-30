@@ -2,7 +2,7 @@ import { Blob as NodeBlob } from 'node:buffer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { LlamaCppWorkerClient } from '@/features/llama-cpp-browser/worker/types';
 import type { LlamaCppBrowserService } from '@/features/llama-cpp-browser/service-contract';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { temporaryModelFiles } from '@/logic/temporary-model-files';
 import { llamaCppBrowserService as service } from '@/features/llama-cpp-browser/index-hosted';
 import { createReadOnlyResources as create } from './resources-hosted';

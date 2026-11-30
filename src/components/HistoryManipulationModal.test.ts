@@ -1,11 +1,11 @@
-import { createChatContentWrite, readChatContentWrite } from '@/00-storage/service/chat-content-binding';
+import { createChatContentWrite, readChatContentWrite } from '@/storage/service/chat-content-binding';
 import { toChatId, toMessageId, toAttachmentId, toBinaryObjectId, toToolCallId } from '@/01-models/ids';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { copyMessageWithoutReplies } from '@/logic/copy-message-node';
 import HistoryManipulationModal from './HistoryManipulationModal.vue';
 import { useCurrentChatState } from '@/composables/chat/ui/useCurrentChatState';
-import { ChatContentBindingChangedError, storageService } from '@/00-storage/service';
+import { ChatContentBindingChangedError, storageService } from '@/storage/service';
 import { computed, nextTick, ref } from 'vue';
 import { commitFullHistoryManipulationForChat } from '@/composables/chat/chat-scoped/chat-history-flow';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';

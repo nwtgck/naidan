@@ -1,14 +1,14 @@
 // @vitest-environment node
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { hostModelHandles, type HostModelDirectoryHandle } from '@/00-storage/service/host-model-handles';
+import { hostModelHandles, type HostModelDirectoryHandle } from '@/storage/service/host-model-handles';
 import { toHostModelDirectoryId } from '@/01-models/ids';
 import { MemoryDirectory, MemoryFile } from '@/features/stable-diffusion-cpp-browser/test-utils/storage.test-support';
 import { saveImageCatalogFile } from './catalog-file-download';
 import type { ImageDownloadDestination } from './catalog-download';
 import type { CatalogFetch } from '@/features/stable-diffusion-cpp-browser/download-worker/fetch-types';
 
-vi.mock('@/00-storage/service/host-model-handles', () => ({ hostModelHandles: { get: vi.fn() } }));
+vi.mock('@/storage/service/host-model-handles', () => ({ hostModelHandles: { get: vi.fn() } }));
 
 afterEach(() => {
   vi.restoreAllMocks();

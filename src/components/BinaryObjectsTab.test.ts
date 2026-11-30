@@ -3,7 +3,7 @@ import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { mount, flushPromises } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import BinaryObjectsTab from './BinaryObjectsTab.vue';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { BinaryObject } from '@/01-models/types';
 import { idToRaw, toBinaryObjectId } from '@/01-models/ids';
 
@@ -13,7 +13,7 @@ beforeEach(async () => {
 
 // --- Mocks ---
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     listBinaryObjects: vi.fn(),
     getFile: vi.fn(),

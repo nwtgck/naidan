@@ -14,7 +14,7 @@ const state = vi.hoisted(() => ({
   apply: vi.fn(),
   chat: undefined as Chat | undefined,
 }));
-vi.mock('@/00-storage/service', () => ({ storageService: { captureSettingsStorage: () => () => true } }));
+vi.mock('@/storage/service', () => ({ storageService: { captureSettingsStorage: () => () => true } }));
 vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: { value: {} } }) }));
 vi.mock('@/composables/chat/global/chat-core-singletons', () => ({
   getLiveChatById: () => state.chat,

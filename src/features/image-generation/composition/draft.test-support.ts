@@ -1,4 +1,4 @@
-import { generationRunFixture } from '@/00-storage/service/image-generation/index.test-support';
+import { generationRunFixture } from '@/storage/service/image-generation/index.test-support';
 import { toImageGenerationSessionId } from '@/01-models/ids';
 import type { ImageGenerationDraft } from '@/features/image-generation/generation-draft';
 

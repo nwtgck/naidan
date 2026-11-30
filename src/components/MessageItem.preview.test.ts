@@ -3,7 +3,7 @@ import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { mount as baseMount, flushPromises } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import MessageItem from './MessageItem.vue';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { MessageNode } from '@/01-models/types';
 import { toAttachmentId, toBinaryObjectId, toMessageId, toChatId } from '@/01-models/ids';
 
@@ -30,7 +30,7 @@ const mount: any = (component: unknown, options?: Record<string, unknown>) => {
 
 // --- Mocks ---
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     getFile: vi.fn(),

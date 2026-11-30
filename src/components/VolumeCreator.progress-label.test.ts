@@ -3,7 +3,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { registerStringBoundary, TEST_ONLY as stringsRuntime } from '@/strings/runtime';
 import VolumeCreator from './VolumeCreator.vue';
 
-vi.mock('@/00-storage/service', () => ({ storageService: {} }));
+vi.mock('@/storage/service', () => ({ storageService: {} }));
 vi.mock('@/utils/opfs-detection', () => ({ checkOPFSSupport: async () => true, checkFileSystemAccessSupport: () => true }));
 vi.mock('@/composables/useToast', () => ({ useToast: () => ({ addToast: vi.fn() }) }));
 

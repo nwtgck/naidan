@@ -1,4 +1,4 @@
-import type { StorageService } from '@/00-storage/service';
+import type { StorageService } from '@/storage/service';
 import { z } from 'zod';
 import type { LmProvider } from '@/01-models/lm';
 import type { Tool } from '@/01-models/tool';
@@ -7,7 +7,7 @@ import { createChatGenerationStream } from '@/logic/create-chat-generation-strea
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { flushPromises } from '@vue/test-utils';
 import { useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction } from './useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction.test-support';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { reactive, nextTick, computed } from 'vue';
 import type { Chat, SidebarItem, Hierarchy } from '@/01-models/types';
 import { useGlobalEvents } from './useGlobalEvents';
@@ -17,7 +17,7 @@ import { toChatId, toToolCallId } from '@/01-models/ids';
 const mockRootItems: SidebarItem[] = [];
 let mockHierarchy: Hierarchy = { items: [] };
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     getModelLaunch: vi.fn<StorageService['getModelLaunch']>().mockReturnValue(undefined),

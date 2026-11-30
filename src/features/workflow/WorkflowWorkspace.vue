@@ -2,8 +2,8 @@
 import { computed, ref, watch, onBeforeUnmount } from 'vue';
 import { RouterView, useRoute, useRouter, onBeforeRouteUpdate } from 'vue-router';
 import { ArrowLeftIcon, RefreshCwIcon } from 'lucide-vue-next';
-import { createWorkflowDocumentStore } from '@/00-storage/service/workflow-document';
-import { storageService } from '@/00-storage/service';
+import { createWorkflowDocumentStore } from '@/storage/service/workflow-document';
+import { storageService } from '@/storage/service';
 import { lazyStrings } from '@/strings';
 import { useWorkflowWorkspace } from './composables/use-workflow-workspace';
 import { workflowLocation, workflowDocumentPath } from './logic/locations';
@@ -62,7 +62,7 @@ async function loadLocation(): Promise<void> {
     if (request !== token) {
       return;
     }
-    const snapshot = await createWorkflowDocumentStore({ storageType: storageService.getCurrentType() }).load({ id: target.id });
+    const snapshot = await (await createWorkflowDocumentStore({ storageType: storageService.getCurrentType() })).load({ id: target.id });
     // A slow deep-link load must not replace a later route or a newly selected document.
     if (request === token) {
       workspace.adoptDocument({ snapshot });

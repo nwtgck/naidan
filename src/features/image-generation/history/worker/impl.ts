@@ -1,4 +1,4 @@
-import { queryImageGenerationHistory } from '@/00-storage/service/image-generation-history';
+import { queryImageGenerationHistory } from '@/storage/service/image-generation-history';
 import { idToRaw } from '@/01-models/ids';
 import { historyQuerySchema, type ImageHistoryWorker } from './types';
 

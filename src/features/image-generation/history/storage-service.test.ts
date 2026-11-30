@@ -7,10 +7,10 @@ import { idToRaw } from '@/01-models/ids';
 const mocks = vi.hoisted(() => ({ commit: vi.fn() }));
 vi.mock('@/composables/useGlobalEvents', () => ({ useGlobalEvents: () => ({ addInfoEvent() {}, addErrorEvent() {} }) }));
 vi.mock('@/utils/opfs-detection', () => ({ checkOPFSSupport: async () => true }));
-vi.mock('@/00-storage/service/image-generation-history', () => ({ saveImageGenerationRecord: mocks.commit, captureImageGenerationHistoryTarget: async () => ({}) }));
-import { StorageService } from '@/00-storage/service';
-import { OPFSStorageProvider } from '@/00-storage/service/opfs-storage';
-import { MemoryStorageProvider } from '@/00-storage/service/memory-storage';
+vi.mock('@/storage/service/image-generation-history', () => ({ saveImageGenerationRecord: mocks.commit, captureImageGenerationHistoryTarget: async () => ({}) }));
+import { StorageService } from '@/storage/service';
+import { OPFSStorageProvider } from '@/storage/service/opfs-storage';
+import { MemoryStorageProvider } from '@/storage/service/memory-storage';
 
 const images = new Map<string, { blob: Blob, name: string }>();
 

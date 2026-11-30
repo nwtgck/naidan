@@ -1,13 +1,13 @@
 import { openChatLocalModelInput } from './chat-local-model-input.test-support';
-import { createChatContentWrite, readChatContentWrite, chatContentFingerprint, type ChatContentModelBinding } from '@/00-storage/service/chat-content-binding';
+import { createChatContentWrite, readChatContentWrite, chatContentFingerprint, type ChatContentModelBinding } from '@/storage/service/chat-content-binding';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { reactive, shallowRef, type Ref } from 'vue';
-import type { StorageService } from '@/00-storage/service';
+import type { StorageService } from '@/storage/service';
 import { idToRaw, toChatGroupId, toChatId, toMessageId } from '@/01-models/ids';
 import type { Chat, ChatContent, Settings, SidebarItem } from '@/01-models/types';
 import { DEFAULT_SETTINGS } from '@/01-models/types';
 import { registerLocalRepositoryLifetime } from '@/features/llama-cpp-browser/local-repository-lifetime';
-import { rememberSavedLocalModelReference, TEST_ONLY as referenceTest } from '@/00-storage/service/local-model-references';
+import { rememberSavedLocalModelReference, TEST_ONLY as referenceTest } from '@/storage/service/local-model-references';
 
 type ChangeListener = Parameters<StorageService['subscribeToChanges']>[0]['listener'];
 const state = vi.hoisted(() => ({
@@ -45,8 +45,8 @@ vi.mock('@/composables/useSettings', () => ({
     },
   }),
 }));
-vi.mock('@/00-storage/service', async () => ({
-  ChatContentBindingChangedError: (await import('@/00-storage/service/chat-content-binding')).ChatContentBindingChangedError,
+vi.mock('@/storage/service', async () => ({
+  ChatContentBindingChangedError: (await import('@/storage/service/chat-content-binding')).ChatContentBindingChangedError,
   storageService: {
     captureSettingsStorage: () => () => true,
     createChatContentWrite: state.captureWrite,

@@ -4,8 +4,7 @@ import { CheckIcon, FilePlus2Icon, PlusIcon, XIcon } from 'lucide-vue-next';
 import ActionButton from '@/components/ActionButton.vue';
 import { lazyStrings } from '@/strings';
 import type { ModelGraphRegistration } from '@/01-models/model-graph-registry';
-import { modelGraphSourceDigest } from '@/01-models/model-graph-registry';
-import { parseModelGraphDefinitions } from '@/features/llama-cpp-browser/model-graph/definition';
+import { describeImportedModelGraphDefinitions } from '@/features/llama-cpp-browser/model-graph/registry';
 
 const props = defineProps<{ input: string; disabled: boolean; registrations: readonly ModelGraphRegistration[] }>();
 const emit = defineEmits<{ 'update:input': [input: string]; register: [selection: { input: string; source: string | undefined }]; error: [message: string]; readingChanged: [reading: boolean] }>();
@@ -33,7 +32,7 @@ watch(() => props.input, input => {
   timer = setTimeout(() => {
     try {
       if (input.trim()) {
-        parsed.value = parseModelGraphDefinitions({ input }).map(({ source, definition }) => ({ source, digest: modelGraphSourceDigest({ source }), name: definition.name, architecture: definition.applicability.architecture }));
+        parsed.value = describeImportedModelGraphDefinitions({ input });
       }
     } catch (cause) {
       error.value = cause instanceof Error ? cause.message : String(cause);

@@ -4,7 +4,7 @@ import { ref, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useSettings } from '@/composables/useSettings';
 import { useChatLifecycle } from '@/composables/chat/ui/useChatLifecycle';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { checkOPFSSupport } from '@/utils/opfs-detection';
 import { computedAsync } from '@vueuse/core';
 import {
@@ -152,7 +152,7 @@ async function handleStorageChange({ targetType }: { targetType: 'local' | 'opfs
       patch: { storageType: targetType },
       modelRefresh: 'await',
     });
-    emit('update:storageType', targetType);
+    emit('update:storageType', storageService.getCurrentType());
   } catch (err) {
     console.error('Failed to migrate storage:', err);
     await showConfirm({

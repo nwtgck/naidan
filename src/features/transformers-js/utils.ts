@@ -1,4 +1,4 @@
-import { OPFS_MODELS_DIR } from '@/constants';
+import { opfsModelPath, opfsModelRelativeParts } from '@/storage/service/model-files';
 import { createOpfsStagingFileName } from './runtime/opfs-staging-file';
 import { assertOpfsFileLease, withOpfsFileLease, type OpfsFileLease } from './runtime/opfs-access';
 
@@ -7,6 +7,16 @@ import { assertOpfsFileLease, withOpfsFileLease, type OpfsFileLease } from './ru
  */
 export interface FileSystemFileHandleWithWritable extends FileSystemFileHandle {
   createWritable(options?: { keepExistingData?: boolean }): Promise<FileSystemWritableFileStream>,
+}
+
+function localModelPath({ parts }: { parts: readonly string[] }): string | null {
+  const relative = opfsModelRelativeParts({ parts });
+  if (relative === undefined && parts[0] !== 'user' && parts[0] !== 'local') {
+    return null;
+  }
+  const model = relative ?? parts;
+  const start = model[0] === 'user' || model[0] === 'local' ? 1 : 0;
+  return opfsModelPath({ directory: 'user', relativePath: model.slice(start).join('/') });
 }
 
 /**
@@ -22,58 +32,13 @@ export function urlToPath({ url }: { url: string }): string | null {
                           parsed.hostname === '127.0.0.1';
 
     if (isLocalOrigin) {
-      const first = pathParts[0];
-      if (first === 'user' || first === 'local' || first === OPFS_MODELS_DIR) {
-        let startIndex = 0;
-        switch (first) {
-        case OPFS_MODELS_DIR:
-          startIndex++;
-          break;
-        case 'user':
-        case 'local':
-          break;
-        default: {
-          const _ex: never = first;
-          throw new Error(`Unhandled path part: ${_ex}`);
-        }
-        }
-        if (pathParts[startIndex] === 'user' || pathParts[startIndex] === 'local') {
-          startIndex++;
-        }
-
-        const cleanParts = pathParts.slice(startIndex);
-        const resolved = `${OPFS_MODELS_DIR}/user/${cleanParts.join('/')}`;
-        return resolved;
-      }
-      return null;
+      return localModelPath({ parts: pathParts });
     }
 
-    const resolved = `${OPFS_MODELS_DIR}/${parsed.hostname}/${pathParts.join('/')}`;
+    const resolved = opfsModelPath({ directory: 'models', relativePath: `${parsed.hostname}/${pathParts.join('/')}` });
     return resolved;
   } catch {
-    const parts = url.split('/').filter(p => !!p);
-    const first = parts[0];
-    if (first === 'user' || first === 'local' || first === OPFS_MODELS_DIR) {
-      let startIndex = 0;
-      switch (first) {
-      case OPFS_MODELS_DIR:
-        startIndex++;
-        break;
-      case 'user':
-      case 'local':
-        break;
-      default: {
-        const _ex: never = first;
-        throw new Error(`Unhandled path part: ${_ex}`);
-      }
-      }
-      if (parts[startIndex] === 'user' || parts[startIndex] === 'local') {
-        startIndex++;
-      }
-      const resolved = `${OPFS_MODELS_DIR}/user/${parts.slice(startIndex).join('/')}`;
-      return resolved;
-    }
-    return null;
+    return localModelPath({ parts: url.split('/').filter(p => !!p) });
   }
 }
 

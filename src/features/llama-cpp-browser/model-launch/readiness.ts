@@ -1,4 +1,4 @@
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import type { Chat, Endpoint } from '@/01-models/types';
 import type { ModelLaunchTarget } from '@/01-models/llama-cpp-browser-model-launch';
 import type { DownloadDestination } from '@/01-models/download';

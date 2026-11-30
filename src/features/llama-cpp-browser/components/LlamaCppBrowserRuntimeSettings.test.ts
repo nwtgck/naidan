@@ -24,7 +24,7 @@ const initialized = ref(true);
 vi.mock('@/composables/useSettings', () => ({
   useSettings: () => ({ settings, initialized, captureExperimentalStorage: host.capture, updateExperimentalForStorage: host.update }),
 }));
-vi.mock('@/00-storage/service', () => ({ storageService: { loadSettings: async () => settings.value } }));
+vi.mock('@/storage/service', () => ({ storageService: { loadSettings: async () => settings.value } }));
 vi.mock('@/features/llama-cpp-browser', () => ({
   llamaCppBrowserService: {
     getProfileState: () => ({ status: 'idle' }),

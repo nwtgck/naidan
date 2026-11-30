@@ -29,7 +29,7 @@ describe('model graph startup dependency boundary', () => {
         lib: { entry: path.join(root, entry), formats: ['es'] },
         // Storage has its own graph, but may not hide a parser directly
         // imported by the request boundary under test.
-        rolldownOptions: { external: ['@/00-storage/service'] },
+        rolldownOptions: { external: ['@/storage/service'] },
       },
     });
     const outputs = Array.isArray(result) ? result : [result];

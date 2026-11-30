@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest';
 import { useSampleChat } from './useSampleChat';
 import { useChatBootstrap } from '@/composables/chat/ui/useChatBootstrap';
-import { storageService, type StorageService } from '@/00-storage/service';
-import { createChatContentWrite, snapshotChatContent } from '@/00-storage/service/chat-content-binding';
+import { storageService, type StorageService } from '@/storage/service';
+import { createChatContentWrite, snapshotChatContent } from '@/storage/service/chat-content-binding';
 import sampleContent from '@/assets/sample-showcase.md?raw';
 import { idToRaw } from '@/01-models/ids';
 
@@ -11,7 +11,7 @@ vi.mock('@/composables/chat/ui/useChatBootstrap', () => ({
   useChatBootstrap: vi.fn(),
 }));
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     init: vi.fn(),
     subscribeToChanges: vi.fn().mockReturnValue(() => {}),

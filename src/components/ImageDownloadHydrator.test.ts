@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { StorageService } from '@/00-storage/service';
+import type { StorageService } from '@/storage/service';
 import { toBinaryObjectId } from '@/01-models/ids';
 import { downloadBlob } from '@/utils/stream-download';
 import { embedMetadataInPng } from '@/utils/image-metadata';

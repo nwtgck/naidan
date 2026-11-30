@@ -7,7 +7,7 @@ import { copyImportedChatHistory } from '@/logic/imported-chat-history';
 import { BUILTIN_TOOL_KEYS, createDefaultToolConfigForBuiltinToolKey } from '@/features/tools/tool-config';
 import { cloneEndpoint } from '@/01-models/endpoint';
 import type { Chat, ChatMessage, Endpoint, LmParameters, ChatContent, Hierarchy, HierarchyChatGroupNode, SystemPrompt } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { getEffectiveToolConfigsForChat, useChatTools } from '@/features/tools/composables/useChatTools';
 import { useToast } from '@/composables/useToast';
 import { isLmToolEnabledInToolConfigs } from '@/features/tools/tool-config';

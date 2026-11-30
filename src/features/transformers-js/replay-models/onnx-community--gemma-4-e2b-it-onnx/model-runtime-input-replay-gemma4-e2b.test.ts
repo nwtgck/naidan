@@ -1,6 +1,6 @@
 import { toToolCallId, toMessageId, toChatId } from '@/01-models/ids';
 import type { AssistantMessageNode, UserMessageNode, ToolMessageNode, ChatContent } from '@/01-models/types';
-import { MemoryStorageProvider } from '@/00-storage/service/memory-storage';
+import { MemoryStorageProvider } from '@/storage/service/memory-storage';
 import { buildChatGenerationMessages } from '@/logic/build-chat-generation-messages';
 import { prepareInferenceRequest } from '@/features/transformers-js/message-projection';
 import parsedMetadata from './model-parsed-metadata.evidence.json';

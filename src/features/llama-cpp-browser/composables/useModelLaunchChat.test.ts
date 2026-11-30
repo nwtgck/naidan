@@ -1,4 +1,4 @@
-import type { ModelBindingSnapshot } from '@/00-storage/service/model-binding';
+import type { ModelBindingSnapshot } from '@/storage/service/model-binding';
 import { formatHuggingFaceModelId } from '@/01-models/llama-cpp-browser-model-id';
 import { isModelLaunchTargetReady } from '@/features/llama-cpp-browser/model-launch/readiness';
 import type { ChatModelLaunch } from '@/01-models/llama-cpp-browser-model-launch';
@@ -17,7 +17,7 @@ import type { DownloadSelection } from '@/features/llama-cpp-browser/hugging-fac
 import { useModelLaunchChat } from './useModelLaunchChat';
 import { rememberLaunchCatalog, resolveModelLaunchTarget, targetForChoice, TEST_ONLY } from '@/features/llama-cpp-browser/model-launch/target';
 import type { RepositoryCatalog } from '@/features/llama-cpp-browser/hugging-face/catalog';
-import type { ModelLaunchChatRequest } from '@/00-storage/service/model-launch';
+import type { ModelLaunchChatRequest } from '@/storage/service/model-launch';
 import { provideDocumentMetadata } from '@/composables/useDocumentMetadata';
 import LlamaCppBrowserModelLaunchEntry from '@/features/llama-cpp-browser/components/LlamaCppBrowserModelLaunchEntry.vue';
 import { useModelLaunchCoordinator } from './useModelLaunchCoordinator';
@@ -25,7 +25,7 @@ import { TEST_ONLY as entryTestOnly } from '@/features/llama-cpp-browser/model-l
 import { readModelLaunchSession, rememberModelLaunchSession, TEST_ONLY as sessionTestOnly } from '@/features/llama-cpp-browser/model-launch/session';
 import { isModelLaunchPrepared, TEST_ONLY as preparationTestOnly } from '@/features/llama-cpp-browser/model-launch/preparation';
 import type { ObservedLegacyModelDownload } from '@/features/llama-cpp-browser/model-launch/restore';
-import type { HostModelDirectoryHandle } from '@/00-storage/service/host-model-handles';
+import type { HostModelDirectoryHandle } from '@/storage/service/host-model-handles';
 const settings = ref<Settings>({ ...DEFAULT_SETTINGS, storageType: 'memory', endpoint: { type: 'openai', url: '' } });
 let queue: ReturnType<typeof createDownloadQueue>;
 const download = vi.fn();
@@ -97,8 +97,8 @@ vi.mock('../hugging-face/storage', () => ({
 vi.mock('../model-launch/readiness', async importOriginal => ({ ...await importOriginal<typeof import('@/features/llama-cpp-browser/model-launch/readiness')>(), isModelLaunchTargetReady: vi.fn(async ({ target }) => installed.has(target.modelId)) }));
 vi.mock('../hugging-face/metadata-session', () => ({ getMetadataSession: () => ({ inspect }) }));
 vi.mock('../model-launch/restore', () => ({ observeLegacyModelDownload: (args: unknown) => observe(args) }));
-vi.mock('@/00-storage/service', async () => ({
-  areModelBindingSnapshotsEqual: (await import('@/00-storage/service/model-binding')).areModelBindingSnapshotsEqual,
+vi.mock('@/storage/service', async () => ({
+  areModelBindingSnapshotsEqual: (await import('@/storage/service/model-binding')).areModelBindingSnapshotsEqual,
   storageService: {
     getModelLaunch: () => launchEnabled ? activeLaunch : undefined,
     prepareModelLaunchChat: (args: { request: ModelLaunchChatRequest }) => prepare(args),

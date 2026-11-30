@@ -102,14 +102,17 @@ function classifyPath({ rootDir, filePath }) {
   if (firstSegment === '01-models') {
     return '01-models';
   }
-  if (relativePath === '00-storage/service' || relativePath.startsWith('00-storage/service/')) {
+  if (relativePath === 'storage/service' || relativePath.startsWith('storage/service/')) {
     return 'storage-service';
   }
-  if (relativePath === '00-storage/mapper' || relativePath.startsWith('00-storage/mapper/')) {
+  if (relativePath === '00-format/mapper' || relativePath.startsWith('00-format/mapper/')) {
     return 'storage-mapper';
   }
-  if (relativePath === '00-storage/00-dto' || relativePath.startsWith('00-storage/00-dto/')) {
+  if (relativePath === '00-format/00-dto' || relativePath.startsWith('00-format/00-dto/')) {
     return 'storage-dto';
+  }
+  if (firstSegment === '00-format') {
+    return 'storage-format';
   }
   if (['features', 'components', 'composables', 'logic', 'pages'].includes(firstSegment)) {
     return 'application';
@@ -180,7 +183,7 @@ const developmentMetaReadExports = [
 ];
 const developmentMetaSettingOwners = new Set([
   '01-models/types.ts',
-  '00-storage/mapper/mappers.ts',
+  '00-format/mapper/mappers.ts',
   `${developmentMetaAdapter}.ts`,
 ]);
 const cspMessageTypeConsumers = new Set([
@@ -309,7 +312,7 @@ function isForbiddenCspDependency({ rootDir, sourcePath, targetPath, node }) {
   }
   if (((sourceCore && !isDirectoryReference({ relativePath: target, directory: 'logic/csp-message-hints' }))
     || (sourceNative && !isDirectoryReference({ relativePath: target, directory: developmentMetaDirectory })))
-    && ['application', 'storage-service', 'storage-mapper', 'storage-dto'].includes(classifyPath({ rootDir, filePath: targetPath }))) {
+    && ['application', 'storage-service', 'storage-mapper', 'storage-dto', 'storage-format'].includes(classifyPath({ rootDir, filePath: targetPath }))) {
     return true;
   }
   if (isDirectoryReference({ relativePath: target, directory: 'utils/csp' })) {
@@ -498,17 +501,31 @@ function isForbiddenWeshCommandDependency({ sourceOwner, targetOwner }) {
   return true;
 }
 
-function isForbiddenDependency({ sourceCategory, targetCategory }) {
-  if (sourceCategory === 'application') {
-    return targetCategory === 'storage-mapper' || targetCategory === 'storage-dto';
+const storageFormatImportAllowlist = [
+  '00-format/',
+  'storage/',
+  'features/data-deletion/logic/data-deletion.ts',
+  'features/import-export/backup-layout.ts',
+  'features/import-export/service.ts',
+  'features/import-export/service-parts.test.ts',
+  'features/import-export/service.test.ts',
+  'features/wesh/naidan-sysfs/',
+];
+
+function canImportStorageFormat({ rootDir, sourcePath }) {
+  const source = normalizePath({ filePath: path.relative(rootDir, sourcePath) });
+  return storageFormatImportAllowlist.some(entry => entry.endsWith('/') ? source.startsWith(entry) : source === entry);
+}
+
+function isForbiddenDependency({ sourceCategory, targetCategory, rootDir, sourcePath }) {
+  if (['storage-format', 'storage-dto', 'storage-mapper'].includes(targetCategory)) {
+    return !canImportStorageFormat({ rootDir, sourcePath }) || (sourceCategory === 'storage-dto' && targetCategory === 'storage-mapper');
   }
 
   if (sourceCategory === '01-models') {
     return [
       'application',
       'storage-service',
-      'storage-mapper',
-      'storage-dto',
       'strings',
     ].includes(targetCategory);
   }
@@ -525,11 +542,14 @@ function isForbiddenDependency({ sourceCategory, targetCategory }) {
     ].includes(targetCategory);
   }
 
+  if (sourceCategory === 'storage-format') {
+    return targetCategory === 'application' || targetCategory === 'storage-service' || targetCategory === 'strings';
+  }
+
   if (sourceCategory === 'storage-dto') {
     return [
       'application',
       'storage-service',
-      'storage-mapper',
       'strings',
     ].includes(targetCategory);
   }
@@ -539,8 +559,6 @@ function isForbiddenDependency({ sourceCategory, targetCategory }) {
       'application',
       '01-models',
       'storage-service',
-      'storage-mapper',
-      'storage-dto',
       'strings',
     ].includes(targetCategory);
   }
@@ -550,8 +568,6 @@ function isForbiddenDependency({ sourceCategory, targetCategory }) {
       'application',
       '01-models',
       'storage-service',
-      'storage-mapper',
-      'storage-dto',
       'strings',
     ].includes(targetCategory);
   }
@@ -648,7 +664,7 @@ function createImportPathReporter({ context }) {
 
     const sourceCategory = classifyPath({ rootDir: resolved.rootDir, filePath: resolved.sourcePath });
     const targetCategory = classifyPath({ rootDir: resolved.rootDir, filePath: resolved.targetPath });
-    if (!isForbiddenDependency({ sourceCategory, targetCategory })) {
+    if (!isForbiddenDependency({ sourceCategory, targetCategory, rootDir: resolved.rootDir, sourcePath: resolved.sourcePath })) {
       return;
     }
 

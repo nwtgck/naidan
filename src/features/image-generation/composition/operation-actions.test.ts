@@ -5,7 +5,7 @@ import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import ImageGenerationOperationActions from '@/features/image-generation/components/ImageGenerationOperationActions.vue';
 const mocks = vi.hoisted(() => ({ confirm: vi.fn(), capture: vi.fn(), recover: vi.fn(), archive: vi.fn(), download: vi.fn() }));
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ showConfirm: mocks.confirm }) }));
-vi.mock('@/00-storage/service', () => ({ storageService: { captureImageGenerationResults: mocks.capture } }));
+vi.mock('@/storage/service', () => ({ storageService: { captureImageGenerationResults: mocks.capture } }));
 vi.mock('../session/operation-recovery', () => ({ recoverImageGenerationOperation: mocks.recover }));
 vi.mock('../session/export', () => ({ createImageGenerationResultsArchive: mocks.archive }));
 vi.mock('@/utils/stream-download', () => ({ downloadReadableStream: mocks.download }));

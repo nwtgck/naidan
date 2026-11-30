@@ -1,4 +1,4 @@
-import { OPFS_MODELS_DIR } from '@/constants';
+import { openOpfsModelRepository } from '@/storage/service/model-files';
 import type {
   ModelSupportInvestigationCacheFile,
   ModelSupportInvestigationCacheFileProvenance,
@@ -39,11 +39,7 @@ async function openCachedFile({
   normalizedModelId: string,
   cachePath: string,
 }): Promise<File> {
-  let directory = await storageRoot.getDirectoryHandle(OPFS_MODELS_DIR, { create: false });
-  directory = await directory.getDirectoryHandle("huggingface.co", { create: false });
-  for (const part of normalizedModelId.split("/")) {
-    directory = await directory.getDirectoryHandle(part, { create: false });
-  }
+  let directory = await openOpfsModelRepository({ root: storageRoot, repository: normalizedModelId, create: false });
   const parts = cachePath.split("/");
   const fileName = parts.pop();
   if (fileName === undefined) {

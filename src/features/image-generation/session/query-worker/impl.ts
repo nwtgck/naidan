@@ -1,4 +1,4 @@
-import { readImageGenerationSessionIndex } from '@/00-storage/service/image-generation';
+import { readImageGenerationSessionIndex } from '@/storage/service/image-generation';
 import { selectImageGenerationAssets } from '@/features/image-generation/session/asset-query';
 import { generationQueryRequestSchema, generationResultToWire, type ImageGenerationQueryResult, type ImageGenerationQueryWorker } from './types';
 

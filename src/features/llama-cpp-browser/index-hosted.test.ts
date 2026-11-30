@@ -12,7 +12,7 @@ import type { LlamaCppWorkerClient } from './worker/types';
 import { LlamaCppBrowserError, type GenerationResult } from './types';
 import type { LlamaCppPerformanceScope, LlamaCppBrowserService } from './service-contract';
 import { DEFAULT_SETTINGS } from '@/01-models/types';
-import type { storageService } from '@/00-storage/service';
+import type { storageService } from '@/storage/service';
 import type { ProfileCapabilities } from './runtime/profile-capabilities';
 import type { DeletionPlan } from './runtime/deletion-plan';
 const worker = vi.hoisted(() => ({ live: vi.fn<LlamaCppWorkerClient['live']>(), interruptLive: vi.fn<LlamaCppWorkerClient['interruptLive']>(), releaseRuntime: vi.fn<LlamaCppWorkerClient['releaseRuntime']>(), prepareModel: vi.fn<LlamaCppWorkerClient['prepareModel']>(), generateAudio: vi.fn<LlamaCppWorkerClient['generateAudio']>(), subscribeDisposed: vi.fn<LlamaCppWorkerClient['subscribeDisposed']>(), probeProfiles: vi.fn<LlamaCppWorkerClient['probeProfiles']>(), listModelEntries: vi.fn<LlamaCppWorkerClient['listModelEntries']>(), importModel: vi.fn<LlamaCppWorkerClient['importModel']>(), removeModel: vi.fn<LlamaCppWorkerClient['removeModel']>(), generate: vi.fn<LlamaCppWorkerClient['generate']>(), canReuse: vi.fn(() => true), dispose: vi.fn() }));
@@ -33,7 +33,7 @@ beforeEach(async () => {
   vi.resetAllMocks();
   mutationLock.mockImplementation(async ({ operation }: { operation: () => Promise<unknown> }) => operation());
   vi.mocked(resolveModel).mockImplementation(async ({ modelId }) => createResolvedModelForTest({ modelId, relativePath: 'model.gguf' }));
-  storage = (await import('@/00-storage/service')).storageService;
+  storage = (await import('@/storage/service')).storageService;
   vi.spyOn(storage, 'loadSettings').mockResolvedValue(null);
   worker.subscribeDisposed.mockReturnValue(() => {});
   worker.probeProfiles.mockResolvedValue({

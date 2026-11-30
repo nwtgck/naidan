@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { WorkflowDefinition, WorkflowStep, WorkflowValue, WorkflowExecutionLimits } from '@/01-models/workflow';
-import { parseWorkflowDefinition, formatWorkflowDefinition, applyWorkflowStepJson } from '@/00-storage/service/workflow-json';
+import { parseWorkflowDefinition, formatWorkflowDefinition, applyWorkflowStepJson } from '@/storage/service/workflow-json';
 import { runtimeFixture, baseStep, valueStep, literal, reference, stepId } from './workflow.test-support';
 import { validateWorkflow, copyWorkflowSteps } from './definition';
 import { analyzeWorkflowTypes } from './value-types';

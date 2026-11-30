@@ -1,3 +1,5 @@
+import type { BinaryMigrationChunkDto, StorageSnapshot, ProviderMigrationChunkDto } from '@/storage/service/migration-chunk';
+import { buildChatGroup } from '@/storage/service/sidebar-items';
 import { ensureStrings } from '@/strings';
 import { generateId } from '@/01-models/id';
 import type {
@@ -9,15 +11,14 @@ import type {
   PreviewChat,
   ImportFieldStrategy,
 } from './types';
-// eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Replace the DTO dependency with the storage service API.
 import {
-  ChatGroupSchemaDto,
-  ChatMetaSchemaDto,
-  ChatContentSchemaDto,
-  SettingsSchemaDto,
-  HierarchySchemaDto,
+  ChatGroupDtoSchema,
+  ChatMetaDtoSchema,
+  ChatMetaIndexDtoSchema,
+  ChatContentDtoSchema,
+  SettingsDtoSchema,
+  HierarchyDtoSchema,
   type ChatMetaDto,
-  type MigrationChunkDto,
   type SettingsDto,
   type ChatDto,
   type MessageNodeDto,
@@ -26,21 +27,21 @@ import {
   type ChatGroupDto,
   type BinaryObjectDto,
   type BinaryShardIndexDto,
-  BinaryShardIndexSchemaDto,
-} from '@/00-storage/00-dto/dto';
-// eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Replace the mapper dependency with the storage service API.
+  BinaryShardIndexDtoSchema,
+} from '@/00-format/00-dto/dto';
 import {
   settingsToDomain,
-  chatGroupToDomain,
+  chatGroupConfigurationToDomain,
   chatMetaToDomain,
   hierarchyToDomain,
   chatToDomain,
   chatToDto,
   messageNodeToDomain,
   messageNodeToDto,
-} from '@/00-storage/mapper/mappers';
+} from '@/00-format/mapper/mappers';
 import { useGlobalEvents } from '@/composables/useGlobalEvents';
-import type { ChatSummary, Settings, ChatGroup, Hierarchy, HierarchyNode, StorageSnapshot, Chat } from '@/01-models/types';
+import type { ChatSummary, Settings, ChatGroup, Hierarchy, HierarchyNode, Chat } from '@/01-models/types';
+import { DEFAULT_SETTINGS, DEFAULT_SETTINGS_ENDPOINT } from '@/01-models/types';
 import { idToRaw, toChatGroupId, toChatId } from '@/01-models/ids';
 import type { AttachmentId, BinaryObjectId, ChatGroupId, ChatId, MessageId, ProviderProfileId } from '@/01-models/ids';
 import { GeneratedImageBlockSchema, IMAGE_BLOCK_LANG } from '@/utils/image-generation';
@@ -48,8 +49,10 @@ import { createWebZipCompressionCodec, StreamingZipWriter } from '@/utils/zip-st
 import { createAbortableByteStream } from '@/utils/abortable-byte-stream';
 import { createTextExportStream } from '@/utils/text-export-stream';
 import { createMemoryZipCentralDirectoryStore, createReadableZipOutput } from '@/utils/zip-stream/memory';
-import { openIndexedZipArchive, type IndexedZipArchive } from './zip-archive';
+import { openIndexedZipArchive, type IndexedZipArchive, type IndexedZipFile } from './zip-archive';
 import { cloneEndpoint } from '@/01-models/endpoint';
+import type { BackupBinary, BackupRestoreData, BackupSource, BuildBackupAppendSnapshot, StorageBackupAccess } from '@/storage/service/backup-types';
+import { backupDirectoryPath, backupFilePath, listBackupSections, readBackupArchiveFile, readBackupBinaryEntries, readBackupContents, readBackupEntries } from './backup-archive';
 
 // Helper to format date YYYY-MM-DD
 function formatDate({ date }: { date: Date }): string {
@@ -193,6 +196,42 @@ function normalizeChatDtoTree({ chatDto }: { chatDto: ChatDto }): ChatDto {
     };
   }
   return chatToDto({ domain: chatToDomain({ dto: chatDto }) });
+}
+
+async function readBackupJson({ file, maxBytes }: { file: IndexedZipFile, maxBytes: number | undefined }): Promise<unknown> {
+  const text = await file.readTextLimited({ maxBytes: maxBytes ?? file.uncompressedSize });
+  try {
+    return JSON.parse(text);
+  } catch {
+    // A syntax error can quote input containing a saved credential.
+    throw new Error(`Invalid JSON in backup file: ${file.name}`);
+  }
+}
+
+function checkBackupId({ id, record }: { id: string, record: string }): void {
+  if (id === '' || id === '.' || id === '..' || id.includes('/') || id.includes('\\') || id.includes('\0')) {
+    throw new Error(`Invalid backup ID in ${record}`);
+  }
+}
+
+function assembleRestoreStructure({ metasDto, groupsDto, hierarchyDto, settingsDto }: {
+  metasDto: ChatMetaDto[], groupsDto: ChatGroupDto[], hierarchyDto: HierarchyDto, settingsDto: SettingsDto | undefined,
+}): StorageSnapshot['structure'] {
+  const chatMetas = metasDto.map(dto => chatMetaToDomain({ dto }));
+  const hierarchy = hierarchyToDomain({ dto: hierarchyDto });
+  const chatGroups = groupsDto.map(dto => buildChatGroup({ configuration: chatGroupConfigurationToDomain({ dto }), hierarchy, chatMetas }));
+  return {
+    settings: settingsDto === undefined ? {
+      titleGeneration: { endpoint: 'same_scope', model: 'same_scope', lmParameters: { temperature: undefined, topP: undefined, maxCompletionTokens: undefined, presencePenalty: undefined, frequencyPenalty: undefined, stop: undefined, reasoning: { effort: undefined } } },
+      providerProfiles: [],
+      mounts: [],
+      storageType: 'local',
+      endpoint: { type: 'openai', url: '' },
+    } : settingsToDomain({ dto: settingsDto }),
+    hierarchy,
+    chatMetas,
+    chatGroups,
+  };
 }
 
 function getCurrentThreadMessageDtos({ chatDto }: { chatDto: ChatDto }): MessageNodeDto[] {
@@ -479,10 +518,12 @@ export class ImportExportService {
   private globalEvents = useGlobalEvents();
 
   private storage: IImportExportStorage;
+  private backup: StorageBackupAccess | undefined;
 
   // Accept a subset of IStorageProvider that handles the necessary persistence
-  constructor({ storage }: { storage: IImportExportStorage }) {
+  constructor({ storage, backup }: { storage: IImportExportStorage, backup?: StorageBackupAccess }) {
     this.storage = storage;
+    this.backup = backup;
   }
 
   /**
@@ -503,7 +544,7 @@ export class ImportExportService {
     let midSegment = '';
     if (fileNameSegment) {
       /* eslint-disable no-control-regex */
-      const sanitized = fileNameSegment.replace(/[/?%*:|"<>\x00-\x1F]/g, '_').trim();
+      const sanitized = fileNameSegment.replace(/[\\/?%*:|"<>\x00-\x1F]/g, '_').trim();
       /* eslint-enable no-control-regex */
       if (sanitized) {
         midSegment = `-${truncateByByteLength({ str: sanitized, maxBytes: availableBytes })}`;
@@ -513,9 +554,11 @@ export class ImportExportService {
     const finalBaseName = `${prefix}${midSegment}-${dateStr}`;
     const filename = `${finalBaseName}.zip`;
     const rootPath = `${finalBaseName}/`;
-    const snapshot = await this.storage.dumpWithoutLock();
-    // eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Replace the mapper dependency with the storage service API.
-    const { settingsToDto, hierarchyToDto, chatGroupToDto, chatMetaToDto } = await import('@/00-storage/mapper/mappers');
+    const backup = this.backup;
+    const scopedSnapshot = backup === undefined ? await this.storage.dumpWithoutLock() : undefined;
+    const { hierarchyToDto, chatGroupToDto, chatMetaToDto } = await import('@/00-format/mapper/mappers');
+
+    const { settingsText } = await import('@/00-format/core-records');
     const output = createReadableZipOutput({ highWaterMarkBytes: 512 * 1024 });
     const abort = new AbortController();
     const stream = createAbortableByteStream({
@@ -588,157 +631,182 @@ export class ImportExportService {
 
     const produceZip = async (): Promise<void> => {
       try {
-        await ensureDirectory({ path: rootPath });
-        await addTextFile({
-          path: `${rootPath}export-manifest.json`,
-          text: JSON.stringify({ app_version: __APP_VERSION__, exportedAt: Date.now() }, null, 2),
-        });
-        await addTextFile({
-          path: `${rootPath}settings.json`,
-          text: JSON.stringify(SettingsSchemaDto.parse(settingsToDto({ domain: snapshot.structure.settings })), undefined, 2),
-        });
-
-        if (excludeFlags.chat) {
-          const filteredHierarchy: Hierarchy = {
-            ...snapshot.structure.hierarchy,
-            items: snapshot.structure.hierarchy.items
-              .filter((item): item is Extract<HierarchyNode, { type: 'chat_group' }> => item.type === 'chat_group')
-              .map(item => ({ ...item, chat_ids: [] })),
-          };
-          await addTextFile({
-            path: `${rootPath}hierarchy.json`,
-            text: JSON.stringify(hierarchyToDto({ domain: filteredHierarchy }), null, 2),
-          });
-        } else {
-          await addTextFile({
-            path: `${rootPath}hierarchy.json`,
-            text: JSON.stringify(hierarchyToDto({ domain: snapshot.structure.hierarchy }), null, 2),
-          });
-        }
-
-        for (const group of snapshot.structure.chatGroups) {
-          await addTextFile({
-            path: `${rootPath}chat-groups/${idToRaw({ id: group.id })}.json`,
-            text: JSON.stringify(ChatGroupSchemaDto.parse(chatGroupToDto({ domain: group })), undefined, 2),
-          });
-        }
-
-        if (!excludeFlags.chat) {
-          const metasDto = snapshot.structure.chatMetas.map(domain => chatMetaToDto({ domain }));
-          await addTextFile({
-            path: `${rootPath}chat-metas.json`,
-            text: JSON.stringify({ entries: metasDto.map(dto => ChatMetaSchemaDto.parse(dto)) }, undefined, 2),
-          });
-        }
-
-        const shardIndices = new Map<string, BinaryShardIndexDto>();
-        const currentThreadBinaryObjectIds = new Set<string>();
-        const pendingBinaryObjects: Array<Extract<MigrationChunkDto, { type: 'binary_object' }>> = [];
-        const getShard = ({ id }: { id: string }) => id.slice(-2).toLowerCase();
-
-        const createBlobStream = ({ blob }: { blob: Blob }): ReadableStream<Uint8Array> => {
-          if (typeof blob.stream === 'function') {
-            return blob.stream();
-          }
-
-          let offset = 0;
-          return new ReadableStream<Uint8Array>({
-            async pull(controller) {
-              if (offset === blob.size) {
-                controller.close();
-                return;
-              }
-              const end = Math.min(offset + 256 * 1024, blob.size);
-              const bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
-              offset = end;
-              controller.enqueue(bytes);
-            },
-          }, { highWaterMark: 0 });
-        };
-
-        const addBinaryObjectToZip = async ({
-          chunk,
-        }: {
-          chunk: Extract<MigrationChunkDto, { type: 'binary_object' }>,
-        }): Promise<void> => {
-          const shard = getShard({ id: chunk.id });
-          const fileName = `${chunk.id}.bin`;
-          const shardPath = `${rootPath}binary-objects/${shard}/`;
-          await addFile({ path: `${shardPath}${fileName}`, stream: createBlobStream({ blob: chunk.blob }) });
-          await addEmptyFile({ path: `${shardPath}.${fileName}.complete` });
-
-          let index = shardIndices.get(shard);
-          if (index === undefined) {
-            index = { objects: {} };
-            shardIndices.set(shard, index);
-          }
-          index.objects[chunk.id] = {
-            id: chunk.id,
-            mimeType: chunk.mimeType,
-            size: chunk.size,
-            createdAt: chunk.createdAt,
-            name: chunk.name,
-          };
-        };
-
-        for await (const chunk of snapshot.contentStream) {
+        const writeZip = async ({ snapshot }: { snapshot: BackupSource }): Promise<void> => {
           abort.signal.throwIfAborted();
-          switch (chunk.type) {
-          case 'chat': {
-            if (excludeFlags.chat) {
-              break;
+          await ensureDirectory({ path: rootPath });
+          await addTextFile({
+            path: `${rootPath}export-manifest.json`,
+            text: JSON.stringify({ app_version: __APP_VERSION__, exportedAt: Date.now() }, null, 2),
+          });
+          await addTextFile({
+            path: `${rootPath}settings.json`,
+            text: settingsText({ settings: snapshot.structure.settings }),
+          });
+
+          if (excludeFlags.chat) {
+            const filteredHierarchy: Hierarchy = {
+              ...snapshot.structure.hierarchy,
+              items: snapshot.structure.hierarchy.items
+                .filter((item): item is Extract<HierarchyNode, { type: 'chat_group' }> => item.type === 'chat_group')
+                .map(item => ({ ...item, chat_ids: [] })),
+            };
+            await addTextFile({
+              path: `${rootPath}hierarchy.json`,
+              text: JSON.stringify(hierarchyToDto({ domain: filteredHierarchy }), null, 2),
+            });
+          } else {
+            await addTextFile({
+              path: `${rootPath}hierarchy.json`,
+              text: JSON.stringify(hierarchyToDto({ domain: snapshot.structure.hierarchy }), null, 2),
+            });
+          }
+
+          for (const group of snapshot.structure.chatGroups) {
+            await addTextFile({
+              path: `${rootPath}chat-groups/${idToRaw({ id: group.id })}.json`,
+              text: JSON.stringify(ChatGroupDtoSchema.parse(chatGroupToDto({ domain: group })), undefined, 2),
+            });
+          }
+
+          if (!excludeFlags.chat) {
+            const metasDto = snapshot.structure.chatMetas.map(domain => chatMetaToDto({ domain }));
+            await addTextFile({
+              path: `${rootPath}chat-metas.json`,
+              text: JSON.stringify({ entries: metasDto.map(dto => ChatMetaDtoSchema.parse(dto)) }, undefined, 2),
+            });
+          }
+
+          const shardIndices = new Map<string, BinaryShardIndexDto>();
+          const currentThreadBinaryObjectIds = new Set<string>();
+          const pendingBinaryObjects: BinaryMigrationChunkDto[] = [];
+          const getShard = ({ id }: { id: string }) => id.slice(-2).toLowerCase();
+
+          const createBlobStream = ({ blob }: { blob: Blob }): ReadableStream<Uint8Array> => {
+            if (typeof blob.stream === 'function') {
+              return blob.stream();
             }
-            if (excludeFlags.chatHistory) {
-              const currentThreadExport = createCurrentThreadChatDto({ chatDto: chunk.data });
-              for (const binaryObjectId of currentThreadExport.binaryObjectIds) {
-                currentThreadBinaryObjectIds.add(binaryObjectId);
+
+            let offset = 0;
+            return new ReadableStream<Uint8Array>({
+              async pull(controller) {
+                if (offset === blob.size) {
+                  controller.close();
+                  return;
+                }
+                const end = Math.min(offset + 256 * 1024, blob.size);
+                const bytes = new Uint8Array(await blob.slice(offset, end).arrayBuffer());
+                offset = end;
+                controller.enqueue(bytes);
+              },
+            }, { highWaterMark: 0 });
+          };
+
+          const addBinaryObjectToZip = async ({
+            chunk,
+          }: {
+          chunk: BinaryMigrationChunkDto,
+        }): Promise<void> => {
+            const shard = getShard({ id: chunk.id });
+            const fileName = `${chunk.id}.bin`;
+            const shardPath = `${rootPath}binary-objects/${shard}/`;
+            await addFile({ path: `${shardPath}${fileName}`, stream: createBlobStream({ blob: chunk.blob }) });
+            await addEmptyFile({ path: `${shardPath}.${fileName}.complete` });
+
+            let index = shardIndices.get(shard);
+            if (index === undefined) {
+              index = { objects: {} };
+              shardIndices.set(shard, index);
+            }
+            Object.defineProperty(index.objects, chunk.id, {
+              value: { id: chunk.id, mimeType: chunk.mimeType, size: chunk.size, createdAt: chunk.createdAt, name: chunk.name },
+              enumerable: true,
+            });
+          };
+
+          for await (const chunk of snapshot.contentStream) {
+            abort.signal.throwIfAborted();
+            switch (chunk.type) {
+            case 'chat': {
+              if (excludeFlags.chat) {
+                break;
+              }
+              if (excludeFlags.chatHistory) {
+                const currentThreadExport = createCurrentThreadChatDto({ chatDto: chunk.data });
+                for (const binaryObjectId of currentThreadExport.binaryObjectIds) {
+                  currentThreadBinaryObjectIds.add(binaryObjectId);
+                }
+                await addTextFile({
+                  path: `${rootPath}chat-contents/${chunk.data.id}.json`,
+                  text: JSON.stringify(currentThreadExport.chatDto, undefined, 2),
+                });
+                break;
               }
               await addTextFile({
                 path: `${rootPath}chat-contents/${chunk.data.id}.json`,
-                text: JSON.stringify(currentThreadExport.chatDto, undefined, 2),
+                text: JSON.stringify(normalizeChatDtoTree({ chatDto: chunk.data }), undefined, 2),
               });
               break;
             }
-            await addTextFile({
-              path: `${rootPath}chat-contents/${chunk.data.id}.json`,
-              text: JSON.stringify(normalizeChatDtoTree({ chatDto: chunk.data }), undefined, 2),
-            });
-            break;
-          }
-          case 'binary_object':
-            if (excludeFlags.binaryObject) {
+            case 'binary_object': {
+              const requiredBy = chunk.requiredBy;
+              switch (requiredBy) {
+              case 'imageGeneration':
+                await addBinaryObjectToZip({ chunk });
+                break;
+              case undefined:
+                if (excludeFlags.binaryObject) {
+                  break;
+                }
+                if (excludeFlags.chatHistory) {
+                  pendingBinaryObjects.push(chunk);
+                  break;
+                }
+                await addBinaryObjectToZip({ chunk });
+                break;
+              default: {
+                const _ex: never = requiredBy;
+                throw new Error(`Unknown binary dependency: ${_ex}`);
+              }
+              }
               break;
             }
-            if (excludeFlags.chatHistory) {
-              pendingBinaryObjects.push(chunk);
+            case 'backup_registry':
+              await addTextFile({ path: backupFilePath({ rootPath, section: chunk.section }), text: chunk.text });
               break;
+            case 'backup_directory':
+              await ensureDirectory({ path: backupDirectoryPath({ rootPath, section: chunk.section }) + chunk.path.join('/') });
+              break;
+            case 'backup_file':
+              await addFile({ path: backupDirectoryPath({ rootPath, section: chunk.section }) + chunk.path.join('/'), stream: createBlobStream({ blob: chunk.blob }) });
+              break;
+            default: {
+              const _ex: never = chunk;
+              throw new Error(`Unknown chunk type: ${_ex}`);
             }
-            await addBinaryObjectToZip({ chunk });
-            break;
-          default: {
-            const _ex: never = chunk;
-            throw new Error(`Unknown chunk type: ${_ex}`);
-          }
-          }
-        }
-
-        if (excludeFlags.chatHistory && !excludeFlags.binaryObject) {
-          for (const chunk of pendingBinaryObjects) {
-            if (currentThreadBinaryObjectIds.has(chunk.id)) {
-              await addBinaryObjectToZip({ chunk });
             }
           }
-        }
 
-        if (!excludeFlags.binaryObject) {
+          if (excludeFlags.chatHistory && !excludeFlags.binaryObject) {
+            for (const chunk of pendingBinaryObjects) {
+              if (currentThreadBinaryObjectIds.has(chunk.id)) {
+                await addBinaryObjectToZip({ chunk });
+              }
+            }
+          }
+
           for (const [shard, index] of shardIndices.entries()) {
             await addTextFile({
               path: `${rootPath}binary-objects/${shard}/index.json`,
               text: JSON.stringify(index, null, 2),
             });
           }
-        }
+        };
 
+        if (scopedSnapshot !== undefined) {
+          await writeZip({ snapshot: scopedSnapshot });
+        } else if (backup !== undefined) {
+          await backup.withBackupSource({ consume: ({ source }) => writeZip({ snapshot: source }) });
+        }
         await writer.finalize();
         await output.close();
       } catch (error: unknown) {
@@ -779,7 +847,7 @@ export class ImportExportService {
       if (settingsFile) {
         stats.hasSettings = true;
         try {
-          const result = SettingsSchemaDto.safeParse(JSON.parse(await settingsFile.readText()));
+          const result = SettingsDtoSchema.safeParse(JSON.parse(await settingsFile.readText()));
           if (result.success) {
             stats.providerProfilesCount = result.data.providerProfiles?.length ?? 0;
             previewSettings = settingsToDomain({ dto: result.data });
@@ -802,7 +870,7 @@ export class ImportExportService {
           continue;
         }
         try {
-          const result = ChatGroupSchemaDto.safeParse(JSON.parse(await zip.file({ name: filename })!.readText()));
+          const result = ChatGroupDtoSchema.safeParse(JSON.parse(await zip.file({ name: filename })!.readText()));
           if (result.success) {
             const dto = result.data;
             stats.chatGroupsCount++;
@@ -819,7 +887,7 @@ export class ImportExportService {
           const metasJson = JSON.parse(metasContent) as { entries: unknown[] };
           if (metasJson.entries && Array.isArray(metasJson.entries)) {
             for (const meta of metasJson.entries) {
-              const result = ChatMetaSchemaDto.safeParse(meta);
+              const result = ChatMetaDtoSchema.safeParse(meta);
               if (result.success) {
                 const dto = result.data;
                 stats.chatsCount++;
@@ -849,7 +917,7 @@ export class ImportExportService {
       const hierarchyFile = zip.file({ name: rootPath + 'hierarchy.json' });
       if (hierarchyFile) {
         try {
-          const hDto = HierarchySchemaDto.parse(JSON.parse(await hierarchyFile.readText()));
+          const hDto = HierarchyDtoSchema.parse(JSON.parse(await hierarchyFile.readText()));
           hDto.items.forEach((node, nodeIdx) => {
             switch (node.type) {
             case 'chat': {
@@ -899,7 +967,8 @@ export class ImportExportService {
         } catch (e) { /* Ignore */ }
       }
 
-      return { appVersion, exportedAt, items, stats, previewSettings };
+      const backupSections = listBackupSections({ contents: readBackupContents({ zip, rootPath }) });
+      return { appVersion, exportedAt, items, stats, previewSettings, ...(backupSections.length === 0 ? {} : { backupSections }) };
     } finally {
       await zip.close();
     }
@@ -936,7 +1005,7 @@ export class ImportExportService {
       return;
     }
     try {
-      SettingsSchemaDto.safeParse(JSON.parse(await settingsFile.readText()));
+      SettingsDtoSchema.safeParse(JSON.parse(await settingsFile.readText()));
     } catch (error) {
       // Retained RPC values cannot be silently skipped by a destructive import.
       // Keep the legacy policy for unrelated malformed settings unchanged.
@@ -951,6 +1020,22 @@ export class ImportExportService {
     try {
       const rootPath = this.findRootPath({ zip });
 
+      const backup = this.backup;
+      if (backup !== undefined) {
+        const { data } = await this.readBackupArchive({ zip, rootPath });
+        switch (config.data.mode) {
+        case 'replace': await backup.verifyBackupRestore({ data });
+          break;
+        case 'append': await backup.verifyBackupAppend({ data });
+          break;
+        default: {
+          const exhaustive: never = config.data.mode;
+          throw new Error(String(exhaustive));
+        }
+        }
+        return;
+      }
+
       let snapshot: StorageSnapshot;
       await this.preflightRetainedRpcSettings({ zip, rootPath });
       const mode = config.data.mode;
@@ -959,7 +1044,7 @@ export class ImportExportService {
         snapshot = await this.createRestoreSnapshot({ zip, rootPath });
         break;
       case 'append':
-        snapshot = await this.createAppendSnapshot({ zip, rootPath, config });
+        ({ snapshot } = await this.createAppendSnapshot({ zip, rootPath, config }));
         break;
       default: {
         const _ex: never = mode;
@@ -980,6 +1065,35 @@ export class ImportExportService {
     const zip = await this.loadZip({ blob: zipFile });
     try {
       const rootPath = this.findRootPath({ zip });
+      const backup = this.backup;
+      if (backup !== undefined) {
+        const { snapshot, data, settingsDto } = await this.readBackupArchive({ zip, rootPath });
+        switch (config.data.mode) {
+        case 'replace': await backup.replaceBackup({ snapshot, data });
+          break;
+        case 'append':
+          await backup.appendBackup({
+            data,
+            buildSnapshot: async ({ settings, hierarchy, storageType, imageBinaryIds }) => this.createAppendSnapshot({
+              zip,
+              rootPath,
+              config,
+              destination: {
+                settings: await this.backupAppendSettings({ current: settings, incoming: settingsDto, config, storageType }),
+                hierarchy,
+                imageBinaryIds,
+                chatBinaryIds: data.chatBinaryIds,
+              },
+            }),
+          });
+          break;
+        default: {
+          const exhaustive: never = config.data.mode;
+          throw new Error(String(exhaustive));
+        }
+        }
+        return;
+      }
       const settingsFile = zip.file({ name: rootPath + 'settings.json' });
       await this.preflightRetainedRpcSettings({ zip, rootPath });
 
@@ -989,7 +1103,7 @@ export class ImportExportService {
       const inspection = await (async () => {
         switch (mode) {
         case 'replace': return this.createRestoreSnapshot({ zip, rootPath });
-        case 'append': return this.createAppendSnapshot({ zip, rootPath, config });
+        case 'append': return (await this.createAppendSnapshot({ zip, rootPath, config })).snapshot;
         default: {
           const _ex: never = mode;
           throw new Error(`Unhandled import mode: ${_ex}`);
@@ -1003,9 +1117,9 @@ export class ImportExportService {
         await this.storage.clearAll();
         if (settingsFile) {
           try {
-            const result = SettingsSchemaDto.safeParse(JSON.parse(await settingsFile.readText()));
+            const result = SettingsDtoSchema.safeParse(JSON.parse(await settingsFile.readText()));
             if (result.success) {
-              await this.applySettingsImport({ zipSettings: result.data, strategies: config.settings });
+              await this.applySettingsImport({ zipSettings: result.data, strategies: config.settings, mode });
             }
           } catch (error) {
             // Preserve the existing policy for unrelated legacy corruption.
@@ -1018,15 +1132,15 @@ export class ImportExportService {
       case 'append': {
         if (settingsFile) {
           try {
-            const result = SettingsSchemaDto.safeParse(JSON.parse(await settingsFile.readText()));
+            const result = SettingsDtoSchema.safeParse(JSON.parse(await settingsFile.readText()));
             if (result.success) {
-              await this.applySettingsImport({ zipSettings: result.data, strategies: config.settings });
+              await this.applySettingsImport({ zipSettings: result.data, strategies: config.settings, mode });
             }
           } catch (error) {
             // Preserve the existing policy for unrelated legacy corruption.
           }
         }
-        const appendSnapshot = await this.createAppendSnapshot({ zip, rootPath, config });
+        const { snapshot: appendSnapshot } = await this.createAppendSnapshot({ zip, rootPath, config });
         await this.storage.restore({ snapshot: appendSnapshot });
         break;
       }
@@ -1038,6 +1152,150 @@ export class ImportExportService {
     } finally {
       await zip.close();
     }
+  }
+
+  private async readBackupArchive({ zip, rootPath }: { zip: IndexedZipArchive, rootPath: string }): Promise<{
+    snapshot: StorageSnapshot, data: BackupRestoreData, settingsDto: SettingsDto | undefined,
+  }> {
+    // Naidan archives are flat or wrapped in one directory. A deeper manifest
+    // could be part of a saved Volume instead of a backup of the application.
+    if (rootPath.slice(0, -1).includes('/')) {
+      throw new Error('Expected export-manifest.json at the backup root or in one wrapper directory');
+    }
+    const manifest = readBackupArchiveFile({ zip, archivePath: rootPath + 'export-manifest.json' });
+    if (manifest === undefined) {
+      throw new Error('Missing export-manifest.json');
+    }
+    const manifestJson = await readBackupJson({ file: manifest, maxBytes: 1024 * 1024 });
+    if (manifestJson === null || typeof manifestJson !== 'object' || Array.isArray(manifestJson)) {
+      throw new Error(`Expected a backup manifest object: ${manifest.name}`);
+    }
+
+    const hierarchyFile = readBackupArchiveFile({ zip, archivePath: rootPath + 'hierarchy.json' });
+    const hierarchyDto = hierarchyFile === undefined
+      ? { items: [] }
+      : HierarchyDtoSchema.parse(await readBackupJson({ file: hierarchyFile, maxBytes: undefined }));
+    const settingsFile = readBackupArchiveFile({ zip, archivePath: rootPath + 'settings.json' });
+    const settingsDto = settingsFile === undefined
+      ? undefined
+      : SettingsDtoSchema.parse(await readBackupJson({ file: settingsFile, maxBytes: undefined }));
+
+    const metasFile = readBackupArchiveFile({ zip, archivePath: rootPath + 'chat-metas.json' });
+    const metasDto = metasFile === undefined
+      ? []
+      : ChatMetaIndexDtoSchema.parse(await readBackupJson({ file: metasFile, maxBytes: undefined })).entries;
+    const metaIds = new Set<string>();
+    for (const { id } of metasDto) {
+      checkBackupId({ id, record: 'chat-metas.json' });
+      if (metaIds.has(id)) {
+        throw new Error(`Duplicate backup chat ID: ${id}`);
+      }
+      metaIds.add(id);
+    }
+
+    const groupsDto: ChatGroupDto[] = [];
+    for (const { path, file } of readBackupEntries({ zip, archivePath: rootPath + 'chat-groups/' }) ?? []) {
+      if (file.isDirectory || path.length !== 1 || !path[0]?.endsWith('.json')) {
+        throw new Error(`Invalid backup chat group path: ${file.name}`);
+      }
+      const group = ChatGroupDtoSchema.parse(await readBackupJson({ file, maxBytes: undefined }));
+      checkBackupId({ id: group.id, record: file.name });
+      if (path[0] !== group.id + '.json') {
+        throw new Error(`Backup chat group ID does not match its file: ${file.name}`);
+      }
+      groupsDto.push(group);
+    }
+
+    const chatFiles = new Map<string, IndexedZipFile>();
+    for (const { path, file } of readBackupEntries({ zip, archivePath: rootPath + 'chat-contents/' }) ?? []) {
+      const name = path[0];
+      if (file.isDirectory || path.length !== 1 || name === undefined || !name.endsWith('.json')) {
+        throw new Error(`Invalid backup chat content path: ${file.name}`);
+      }
+      const id = name.slice(0, -5);
+      if (!metaIds.has(id)) {
+        throw new Error(`Missing backup chat metadata for ${file.name}`);
+      }
+      chatFiles.set(id, file);
+    }
+
+    const contents = readBackupContents({ zip, rootPath });
+    const binaryEntries = readBackupBinaryEntries({ zip, rootPath });
+    const indices = new Map<string, BinaryShardIndexDto>();
+    for (const { path, file } of binaryEntries) {
+      if (path.at(-1) !== 'index.json') {
+        continue;
+      }
+      const shard = path[0];
+      if (file.isDirectory || path.length !== 2 || shard === undefined) {
+        throw new Error(`Invalid backup binary index path: ${file.name}`);
+      }
+      const index = BinaryShardIndexDtoSchema.parse(await readBackupJson({ file, maxBytes: 32 * 1024 * 1024 }));
+      for (const [id, object] of Object.entries(index.objects)) {
+        checkBackupId({ id, record: file.name });
+        if (object.id !== id || id.slice(-2).toLowerCase() !== shard) {
+          throw new Error(`Binary backup metadata does not match its shard: ${file.name}`);
+        }
+      }
+      indices.set(shard, index);
+    }
+
+    const binaries = new Map<string, BackupBinary>();
+    for (const { path, file } of binaryEntries) {
+      const name = path.at(-1);
+      if (name === undefined || !name.endsWith('.bin')) {
+        continue;
+      }
+      const shard = path[0];
+      if (file.isDirectory || path.length !== 2 || shard === undefined) {
+        throw new Error(`Invalid backup binary data path: ${file.name}`);
+      }
+      const id = name.slice(0, -4);
+      const objects = indices.get(shard)?.objects;
+      const meta = objects !== undefined && Object.hasOwn(objects, id) ? objects[id] : undefined;
+      if (meta === undefined || meta.size !== file.uncompressedSize) {
+        throw new Error(`Binary backup metadata does not match its file: ${name}`);
+      }
+      binaries.set(id, { id, name: meta.name ?? 'file', mimeType: meta.mimeType, size: meta.size, createdAt: meta.createdAt, openStream: file.openStream });
+    }
+    for (const { objects } of indices.values()) {
+      for (const id of Object.keys(objects)) {
+        if (!binaries.has(id)) {
+          throw new Error(`Missing backup binary object: ${id}`);
+        }
+      }
+    }
+
+    async function* readChats(): AsyncGenerator<Extract<ProviderMigrationChunkDto, { type: 'chat' }>> {
+      for (const meta of metasDto) {
+        const file = chatFiles.get(meta.id);
+        if (file === undefined) {
+          continue;
+        }
+        const raw = await readBackupJson({ file, maxBytes: undefined });
+        if (raw !== null && typeof raw === 'object' && 'id' in raw && raw.id !== meta.id) {
+          throw new Error(`Backup chat ID does not match its content file: ${file.name}`);
+        }
+        const content = ChatContentDtoSchema.parse(raw);
+        yield { type: 'chat', data: normalizeChatDtoTree({ chatDto: { ...meta, ...content, experimental: meta.experimental, currentLeafId: content.currentLeafId ?? meta.currentLeafId, messages: undefined } }) };
+      }
+    }
+
+    const chatBinaryIds = new Set<string>();
+    for await (const { data } of readChats()) {
+      const nodes = [...(data.root?.items ?? [])];
+      for (let node = nodes.pop(); node !== undefined; node = nodes.pop()) {
+        addMessageBinaryObjectIds({ node, binaryObjectIds: chatBinaryIds });
+        for (const reply of node.replies.items) {
+          nodes.push(reply);
+        }
+      }
+    }
+    return {
+      snapshot: { structure: assembleRestoreStructure({ metasDto, groupsDto, hierarchyDto, settingsDto }), contentStream: readChats() },
+      data: { contents, binaries, chatBinaryIds },
+      settingsDto,
+    };
   }
 
   private async loadZip({ blob }: { blob: Blob }): Promise<IndexedZipArchive> {
@@ -1054,71 +1312,138 @@ export class ImportExportService {
   }
 
   private findRootPath({ zip }: { zip: IndexedZipArchive }): string {
-    const manifestPath = zip.fileNames.find(path => path.endsWith('export-manifest.json'));
-    if (!manifestPath) {
+    const manifests = zip.fileNames
+      .filter(path => path === 'export-manifest.json' || path.endsWith('/export-manifest.json'))
+      .map(path => ({ path, depth: path.split('/').length }))
+      .sort((left, right) => left.depth - right.depth);
+    const manifest = manifests[0];
+    if (manifest === undefined) {
       throw new Error('Missing export-manifest.json');
     }
+    if (manifests[1]?.depth === manifest.depth) {
+      throw new Error('Multiple backup manifests at the same directory depth');
+    }
 
-    const lastSlash = manifestPath.lastIndexOf('/');
-    return lastSlash !== -1 ? manifestPath.substring(0, lastSlash + 1) : '';
+    return manifest.path.slice(0, manifest.path.lastIndexOf('/') + 1);
   }
 
-  private async applySettingsImport({ zipSettings, strategies }: { zipSettings: SettingsDto, strategies: ImportConfig['settings'] }) {
+  private async applySettingsImport({ zipSettings, strategies, mode }: {
+    zipSettings: SettingsDto, strategies: ImportConfig['settings'], mode: ImportConfig['data']['mode'],
+  }) {
     await this.storage.updateSettings({
-      updater: ({ current: currentSettings }) => {
-        const newSettingsDomain = settingsToDomain({ dto: zipSettings });
-        const finalSettings: Settings = currentSettings ? { ...currentSettings } : { ...newSettingsDomain };
-
-        const applyField = <K extends keyof Settings>({ strategy, newValue, targetKey }: { strategy: ImportFieldStrategy, newValue: Settings[K], targetKey: K }) => {
-          if (strategy === 'replace' && newValue !== undefined) {
-            finalSettings[targetKey] = newValue;
-          }
-        };
-
-        applyField({
-          strategy: strategies.endpoint,
-          newValue: cloneEndpoint({ endpoint: newSettingsDomain.endpoint }),
-          targetKey: 'endpoint',
-        });
-        applyField({ strategy: strategies.model, newValue: newSettingsDomain.defaultModelId, targetKey: 'defaultModelId' });
-        applyField({ strategy: strategies.titleModel, newValue: newSettingsDomain.titleGeneration, targetKey: 'titleGeneration' });
-        applyField({ strategy: strategies.systemPrompt, newValue: newSettingsDomain.systemPrompt, targetKey: 'systemPrompt' });
-        applyField({ strategy: strategies.lmParameters, newValue: newSettingsDomain.lmParameters, targetKey: 'lmParameters' });
-
-        // Always merge UI flags if present in the import
-        if (newSettingsDomain.heavyContentAlertDismissed !== undefined) {
-          finalSettings.heavyContentAlertDismissed = newSettingsDomain.heavyContentAlertDismissed;
-        }
-
-        switch (strategies.providerProfiles) {
-        case 'replace':
-          finalSettings.providerProfiles = newSettingsDomain.providerProfiles;
-          break;
-        case 'append': {
-          const appended = newSettingsDomain.providerProfiles.map(profile => ({
-            ...profile,
-            id: generateId<ProviderProfileId>(),
-            endpoint: cloneEndpoint({ endpoint: profile.endpoint }),
-          }));
-          finalSettings.providerProfiles = [...finalSettings.providerProfiles, ...appended];
-          break;
-        }
-        case 'none':
-          break;
-        default: {
-          const _ex: never = strategies.providerProfiles;
-          throw new Error(`Unhandled providerProfiles strategy: ${_ex}`);
-        }
-        }
-        return finalSettings;
-      },
+      updater: ({ current }) => this.applySettingsStrategies({ zipSettings, strategies, mode, currentSettings: current, initial: current === null }),
     });
+  }
+
+  private applySettingsStrategies({ zipSettings, strategies, mode, currentSettings, initial }: {
+    zipSettings: SettingsDto, strategies: ImportConfig['settings'], mode: ImportConfig['data']['mode'],
+    currentSettings: Settings | null, initial: boolean,
+  }): Settings {
+    const newSettingsDomain = settingsToDomain({ dto: zipSettings });
+    const current: Settings = currentSettings ?? { ...DEFAULT_SETTINGS, endpoint: DEFAULT_SETTINGS_ENDPOINT, storageType: newSettingsDomain.storageType };
+    const finalSettings: Settings = initial ? {
+      ...newSettingsDomain,
+      endpoint: current.endpoint,
+      defaultModelId: current.defaultModelId,
+      titleGeneration: current.titleGeneration,
+      systemPrompt: current.systemPrompt,
+      lmParameters: current.lmParameters,
+      providerProfiles: current.providerProfiles,
+    } : { ...current };
+    if (mode === 'append' && currentSettings === null && finalSettings.experimental !== undefined) {
+      const { volume: _volume, weshTool: _weshTool, ...experimental } = finalSettings.experimental;
+      finalSettings.experimental = experimental;
+    }
+
+    const applyField = <K extends keyof Settings>({ strategy, newValue, targetKey }: { strategy: ImportFieldStrategy, newValue: Settings[K], targetKey: K }) => {
+      switch (strategy) {
+      case 'none': return;
+      case 'initial':
+        if (!initial) {
+          return;
+        }
+        break;
+      case 'replace': break;
+      default: {
+        const exhaustive: never = strategy;
+        throw new Error(String(exhaustive));
+      }
+      }
+      if (newValue !== undefined) {
+        finalSettings[targetKey] = newValue;
+      }
+    };
+
+    applyField({
+      strategy: strategies.endpoint,
+      newValue: cloneEndpoint({ endpoint: newSettingsDomain.endpoint }),
+      targetKey: 'endpoint',
+    });
+    applyField({ strategy: strategies.model, newValue: newSettingsDomain.defaultModelId, targetKey: 'defaultModelId' });
+    applyField({ strategy: strategies.titleModel, newValue: newSettingsDomain.titleGeneration, targetKey: 'titleGeneration' });
+    applyField({ strategy: strategies.systemPrompt, newValue: newSettingsDomain.systemPrompt, targetKey: 'systemPrompt' });
+    applyField({ strategy: strategies.lmParameters, newValue: newSettingsDomain.lmParameters, targetKey: 'lmParameters' });
+
+    // Always merge UI flags if present in the import
+    if (newSettingsDomain.heavyContentAlertDismissed !== undefined) {
+      finalSettings.heavyContentAlertDismissed = newSettingsDomain.heavyContentAlertDismissed;
+    }
+
+    switch (strategies.providerProfiles) {
+    case 'replace':
+      finalSettings.providerProfiles = newSettingsDomain.providerProfiles;
+      break;
+    case 'append': {
+      if (initial) {
+        finalSettings.providerProfiles = newSettingsDomain.providerProfiles;
+        break;
+      }
+      const appended = newSettingsDomain.providerProfiles.map(profile => ({
+        ...profile,
+        id: generateId<ProviderProfileId>(),
+        endpoint: cloneEndpoint({ endpoint: profile.endpoint }),
+      }));
+      finalSettings.providerProfiles = [...finalSettings.providerProfiles, ...appended];
+      break;
+    }
+    case 'none':
+      break;
+    default: {
+      const _ex: never = strategies.providerProfiles;
+      throw new Error(`Unhandled providerProfiles strategy: ${_ex}`);
+    }
+    }
+    return finalSettings;
+  }
+
+  private async backupAppendSettings({ current, incoming, config, storageType }: {
+    current: Settings | null, incoming: SettingsDto | undefined, config: ImportConfig, storageType: Settings['storageType'],
+  }): Promise<Settings> {
+    const defaults: Settings = { ...DEFAULT_SETTINGS, endpoint: DEFAULT_SETTINGS_ENDPOINT, storageType };
+    if (incoming === undefined) {
+      return current ?? defaults;
+    }
+
+    // First-run initialization can save the defaults before any user edit.
+    // Treat that as an unused settings record so Append can restore it as fully
+    // as Replace, while keeping the actual provider of this browser.
+    const { settingsText } = await import('@/00-format/core-records');
+    const initial = current === null || (current.experimental?.unreadable === undefined
+      && settingsText({ settings: current }) === settingsText({ settings: defaults }));
+    const updated = this.applySettingsStrategies({
+      zipSettings: incoming,
+      strategies: config.settings,
+      mode: 'append',
+      currentSettings: current ?? defaults,
+      initial,
+    });
+    return { ...updated, storageType, heavyContentAlertDismissed: initial ? updated.heavyContentAlertDismissed : current?.heavyContentAlertDismissed };
   }
 
   private async createRestoreSnapshot({ zip, rootPath }: { zip: IndexedZipArchive, rootPath: string }): Promise<StorageSnapshot> {
     const hierarchyFile = zip.file({ name: rootPath + 'hierarchy.json' });
     const hierarchyDto: HierarchyDto = hierarchyFile
-      ? HierarchySchemaDto.parse(JSON.parse(await hierarchyFile.readText()))
+      ? HierarchyDtoSchema.parse(JSON.parse(await hierarchyFile.readText()))
       : { items: [] };
 
     const metasFile = zip.file({ name: rootPath + 'chat-metas.json' });
@@ -1128,7 +1453,7 @@ export class ImportExportService {
         const json = JSON.parse(await metasFile.readText());
         if (json.entries) {
           for (const m of json.entries) {
-            const res = ChatMetaSchemaDto.safeParse(m);
+            const res = ChatMetaDtoSchema.safeParse(m);
             if (res.success) {
               metasDto.push(res.data);
             }
@@ -1144,7 +1469,7 @@ export class ImportExportService {
     for (const filename of zip.fileNames) {
       if (filename.startsWith(groupsPrefix) && !filename.endsWith('/') && filename !== groupsPrefix) {
         try {
-          const result = ChatGroupSchemaDto.safeParse(JSON.parse(await zip.file({ name: filename })!.readText()));
+          const result = ChatGroupDtoSchema.safeParse(JSON.parse(await zip.file({ name: filename })!.readText()));
           if (result.success) {
             groupsDto.push(result.data);
           }
@@ -1155,7 +1480,7 @@ export class ImportExportService {
     }
 
     const settingsFile = zip.file({ name: rootPath + 'settings.json' });
-    const settingsDto = settingsFile ? SettingsSchemaDto.parse(JSON.parse(await settingsFile.readText())) : null;
+    const settingsDto = settingsFile ? SettingsDtoSchema.parse(JSON.parse(await settingsFile.readText())) : undefined;
 
     // Load all shard indices from the ZIP
     const binPrefix = rootPath + 'binary-objects/';
@@ -1163,7 +1488,7 @@ export class ImportExportService {
     for (const filename of zip.fileNames) {
       if (filename.startsWith(binPrefix) && filename.endsWith('index.json')) {
         try {
-          const shardIndex = BinaryShardIndexSchemaDto.parse(JSON.parse(await zip.file({ name: filename })!.readText()));
+          const shardIndex = BinaryShardIndexDtoSchema.parse(JSON.parse(await zip.file({ name: filename })!.readText()));
           for (const [id, object] of Object.entries(shardIndex.objects)) {
             unifiedBinIndex.set(id, object);
           }
@@ -1171,16 +1496,12 @@ export class ImportExportService {
       }
     }
 
-    const chatMetas = metasDto.map(dto => chatMetaToDomain({ dto }));
-    const hierarchy = hierarchyToDomain({ dto: hierarchyDto });
-    const chatGroups = groupsDto.map(dto => chatGroupToDomain({ dto, hierarchy, chatMetas }));
-
-    const contentStream = async function* (): AsyncGenerator<MigrationChunkDto> {
+    const contentStream = async function* (): AsyncGenerator<ProviderMigrationChunkDto> {
       for (const meta of metasDto) {
         const contentFile = zip.file({ name: `${rootPath}chat-contents/${meta.id}.json` });
         if (contentFile) {
           try {
-            const content = ChatContentSchemaDto.parse(JSON.parse(await contentFile.readText()));
+            const content = ChatContentDtoSchema.parse(JSON.parse(await contentFile.readText()));
             yield { type: 'chat' as const, data: normalizeChatDtoTree({ chatDto: { ...meta, ...content, experimental: meta.experimental, currentLeafId: content.currentLeafId ?? meta.currentLeafId, messages: undefined } }) };
           } catch (error) {
             throw new Error(`Cannot restore chat content: ${meta.id}`, { cause: error });
@@ -1213,23 +1534,15 @@ export class ImportExportService {
     };
 
     return {
-      structure: {
-        settings: settingsDto ? settingsToDomain({ dto: settingsDto }) : {
-          titleGeneration: { endpoint: 'same_scope', model: 'same_scope', lmParameters: { temperature: undefined, topP: undefined, maxCompletionTokens: undefined, presencePenalty: undefined, frequencyPenalty: undefined, stop: undefined, reasoning: { effort: undefined } } },
-          providerProfiles: [],
-          mounts: [],
-          storageType: 'local',
-          endpoint: { type: 'openai', url: '' },
-        } satisfies Settings,
-        hierarchy,
-        chatMetas,
-        chatGroups,
-      },
+      structure: assembleRestoreStructure({ metasDto, groupsDto, hierarchyDto, settingsDto }),
       contentStream: contentStream(),
     };
   }
 
-  private async createAppendSnapshot({ zip, rootPath, config }: { zip: IndexedZipArchive, rootPath: string, config: ImportConfig }): Promise<StorageSnapshot> {
+  private async createAppendSnapshot({ zip, rootPath, config, destination }: {
+    zip: IndexedZipArchive, rootPath: string, config: ImportConfig,
+    destination?: { settings: Settings, hierarchy: Hierarchy, imageBinaryIds: ReadonlySet<string>, chatBinaryIds: ReadonlySet<string> },
+  }): ReturnType<BuildBackupAppendSnapshot> {
     const groupIdMap = new Map<string, string>();
     const chatIdMap = new Map<string, string>();
 
@@ -1239,7 +1552,7 @@ export class ImportExportService {
     for (const filename of zip.fileNames) {
       if (filename.startsWith(groupsPrefix) && !filename.endsWith('/') && filename !== groupsPrefix) {
         try {
-          const result = ChatGroupSchemaDto.safeParse(JSON.parse(await zip.file({ name: filename })!.readText()));
+          const result = ChatGroupDtoSchema.safeParse(JSON.parse(await zip.file({ name: filename })!.readText()));
           if (result.success) {
             const dto = result.data;
             const newId = idToRaw({ id: generateId<ChatGroupId>() });
@@ -1263,7 +1576,7 @@ export class ImportExportService {
       try {
         const json = JSON.parse(await metasFile.readText());
         for (const meta of (json.entries || [])) {
-          const res = ChatMetaSchemaDto.safeParse(meta);
+          const res = ChatMetaDtoSchema.safeParse(meta);
           if (res.success) {
             const dto = res.data;
             const originalId = dto.id;
@@ -1303,7 +1616,7 @@ export class ImportExportService {
         continue;
       }
       try {
-        const content = ChatContentSchemaDto.parse(JSON.parse(await contentFile.readText()));
+        const content = ChatContentDtoSchema.parse(JSON.parse(await contentFile.readText()));
         const visit = ({ node }: { node: MessageNodeDto }): void => {
           if (messageIds.has(node.id) && messageIds.get(node.id) === undefined) {
             messageIds.set(node.id, idToRaw({ id: generateId<MessageId>() }));
@@ -1317,12 +1630,12 @@ export class ImportExportService {
     }
 
     // 3. Hierarchy
-    const currentHierarchy = await this.storage.loadHierarchy() || { items: [] };
+    const currentHierarchy = destination?.hierarchy ?? await this.storage.loadHierarchy() ?? { items: [] };
     const hierarchyFile = zip.file({ name: rootPath + 'hierarchy.json' });
     let importedHierarchyItems: HierarchyNode[] = [];
     if (hierarchyFile) {
       try {
-        const hDto = HierarchySchemaDto.parse(JSON.parse(await hierarchyFile.readText()));
+        const hDto = HierarchyDtoSchema.parse(JSON.parse(await hierarchyFile.readText()));
         importedHierarchyItems = hDto.items.map(node => {
           switch (node.type) {
           case 'chat':
@@ -1359,16 +1672,39 @@ export class ImportExportService {
       }
       return chatMetaToDomain({ dto });
     });
-    const chatGroups = importedGroupsDto.map(dto => chatGroupToDomain({ dto, hierarchy: mergedHierarchy, chatMetas }));
+    const chatGroups = importedGroupsDto.map(dto => buildChatGroup({ configuration: chatGroupConfigurationToDomain({ dto }), hierarchy: mergedHierarchy, chatMetas }));
 
-    const contentStream = async function* (): AsyncGenerator<MigrationChunkDto> {
+    // Chat references and archived binary records share one mapping. Image
+    // workspace records retain their binary IDs across a backup append.
+    const binaryRemapMap = new Map<string, string>();
+    function remapBinary({ id }: { id: string }): string {
+      if (destination?.imageBinaryIds.has(id)) {
+        return id;
+      }
+      const existing = binaryRemapMap.get(id);
+      if (existing !== undefined) {
+        return existing;
+      }
+      const mapped = idToRaw({ id: generateId<BinaryObjectId>() });
+      binaryRemapMap.set(id, mapped);
+      return mapped;
+    }
+    function binaryIdForArchiveObject({ id }: { id: string }): string {
+      if (destination?.chatBinaryIds.has(id) || destination?.imageBinaryIds.has(id)) {
+        return remapBinary({ id });
+      }
+      // Unreferenced objects need a new ID only once, when they are added.
+      return binaryRemapMap.get(id) ?? idToRaw({ id: generateId<BinaryObjectId>() });
+    }
+
+    const contentStream = async function* (): AsyncGenerator<ProviderMigrationChunkDto> {
       // 1. Unified metadata lookup for append remapping
       const binPrefix = rootPath + 'binary-objects/';
       const unifiedBinIndex = new Map<string, BinaryObjectDto>();
-      for (const filename of zip.fileNames) {
+      for (const filename of destination === undefined ? zip.fileNames : []) {
         if (filename.startsWith(binPrefix) && filename.endsWith('index.json')) {
           try {
-            const shardIndex = BinaryShardIndexSchemaDto.parse(JSON.parse(await zip.file({ name: filename })!.readText()));
+            const shardIndex = BinaryShardIndexDtoSchema.parse(JSON.parse(await zip.file({ name: filename })!.readText()));
             for (const [id, object] of Object.entries(shardIndex.objects)) {
               unifiedBinIndex.set(id, object);
             }
@@ -1376,20 +1712,17 @@ export class ImportExportService {
         }
       }
 
-      // Map to track which original binaryObjectId has been remapped to which new one
-      const binaryRemapMap = new Map<string, string>();
-
       for (const { dto: meta, originalId } of importedMetas) {
         const contentFile = zip.file({ name: `${rootPath}chat-contents/${originalId}.json` });
         if (contentFile) {
           try {
-            const content = ChatContentSchemaDto.parse(JSON.parse(await contentFile.readText()));
+            const content = ChatContentDtoSchema.parse(JSON.parse(await contentFile.readText()));
             const dto = normalizeChatDtoTree({
               chatDto: {
                 ...meta,
                 ...content,
                 experimental: meta.experimental,
-                // ChatContentSchemaDto materializes missing currentLeafId as undefined.
+                // ChatContentDtoSchema materializes missing currentLeafId as undefined.
                 currentLeafId: content.currentLeafId ?? meta.currentLeafId,
                 messages: undefined,
               },
@@ -1406,14 +1739,6 @@ export class ImportExportService {
               if (node.parts === undefined) {
                 throw new Error('Expected normalized imported message.');
               }
-              const remapBinary = ({ id }: { id: string }): string => {
-                let mapped = binaryRemapMap.get(id);
-                if (mapped === undefined) {
-                  mapped = idToRaw({ id: generateId<BinaryObjectId>() });
-                  binaryRemapMap.set(id, mapped);
-                }
-                return mapped;
-              };
               for (const part of node.parts) {
                 switch (part.type) {
                 case 'attachment':
@@ -1484,19 +1809,20 @@ export class ImportExportService {
         }
       }
 
-      // Yield binary objects from shards using the remapped IDs
-      for (const filename of zip.fileNames) {
+      // A binary listed in the archive is an importable object in its own right.
+      // Reuse any ID assigned while rewriting references and assign fresh IDs
+      // to the remaining objects so they can be added without replacing files.
+      for (const filename of destination === undefined ? zip.fileNames : []) {
         if (filename.startsWith(binPrefix) && filename.endsWith('.bin') && !filename.includes('/.')) {
           const parts = filename.substring(binPrefix.length).split('/');
           if (parts.length === 2) {
-            const oldBinaryId = parts[1]!.replace('.bin', '');
-            const newBinaryId = binaryRemapMap.get(oldBinaryId);
+            const oldBinaryId = parts[1]!.slice(0, -4);
             const meta = unifiedBinIndex.get(oldBinaryId);
-            if (newBinaryId && meta) {
+            if (meta) {
               const blob = await zip.file({ name: filename })!.readBlob();
               yield {
                 type: 'binary_object' as const,
-                id: newBinaryId,
+                id: binaryIdForArchiveObject({ id: oldBinaryId }),
                 name: meta.name ?? 'file',
                 mimeType: meta.mimeType,
                 size: meta.size,
@@ -1509,21 +1835,25 @@ export class ImportExportService {
       }
     };
 
-    const settings = await this.storage.loadSettings();
+    const settings = destination?.settings ?? await this.storage.loadSettings();
     return {
-      structure: {
-        settings: settings || {
-          titleGeneration: { endpoint: 'same_scope', model: 'same_scope', lmParameters: { temperature: undefined, topP: undefined, maxCompletionTokens: undefined, presencePenalty: undefined, frequencyPenalty: undefined, stop: undefined, reasoning: { effort: undefined } } },
-          providerProfiles: [],
-          mounts: [],
-          storageType: 'local',
-          endpoint: { type: 'openai', url: '' },
-        } satisfies Settings,
-        hierarchy: mergedHierarchy,
-        chatMetas,
-        chatGroups,
+      snapshot: {
+        structure: {
+          settings: settings || {
+            titleGeneration: { endpoint: 'same_scope', model: 'same_scope', lmParameters: { temperature: undefined, topP: undefined, maxCompletionTokens: undefined, presencePenalty: undefined, frequencyPenalty: undefined, stop: undefined, reasoning: { effort: undefined } } },
+            providerProfiles: [],
+            mounts: [],
+            storageType: 'local',
+            endpoint: { type: 'openai', url: '' },
+          } satisfies Settings,
+          hierarchy: mergedHierarchy,
+          chatMetas,
+          chatGroups,
+        },
+        contentStream: contentStream(),
       },
-      contentStream: contentStream(),
+      remapBinary: binaryIdForArchiveObject,
+      remapChat: ({ id }) => chatIdMap.get(id),
     };
   }
 }

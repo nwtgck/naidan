@@ -1,4 +1,4 @@
-import { OPFS_MODELS_DIR } from '@/constants';
+import { openOpfsModelRevisionsDirectory } from '@/storage/service/model-files';
 import { normalizeTransformersJsProductionModelId } from '@/features/transformers-js/production-routing';
 import { isModelWeightFileName } from '@/features/transformers-js/runtime/configure-hosted-runtime';
 import { isOpfsStagingFileName } from '@/features/transformers-js/runtime/opfs-staging-file';
@@ -55,12 +55,7 @@ async function getResolveDirectory({
   normalizedModelId: string;
 }): Promise<FileSystemDirectoryHandle | undefined> {
   try {
-    let directory = await storageRoot.getDirectoryHandle(OPFS_MODELS_DIR, { create: false });
-    directory = await directory.getDirectoryHandle('huggingface.co', { create: false });
-    for (const part of normalizedModelId.split('/')) {
-      directory = await directory.getDirectoryHandle(part, { create: false });
-    }
-    return await directory.getDirectoryHandle('resolve', { create: false });
+    return await openOpfsModelRevisionsDirectory({ root: storageRoot, repository: normalizedModelId, create: false });
   } catch (error) {
     if (isNotFoundError({ error })) {
       return undefined;

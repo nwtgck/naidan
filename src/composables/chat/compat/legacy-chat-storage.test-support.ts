@@ -1,10 +1,10 @@
 import { Secret } from '@/utils/secret';
 import { vi } from 'vitest';
 import { toRaw } from 'vue';
-import type { StorageService } from '@/00-storage/service';
+import type { StorageService } from '@/storage/service';
 import type { Chat, ChatContent, ChatMeta, Settings } from '@/01-models/types';
 import type { ChatId } from '@/01-models/ids';
-import { createChatContentWrite, snapshotChatContent } from '@/00-storage/service/chat-content-binding';
+import { createChatContentWrite, snapshotChatContent } from '@/storage/service/chat-content-binding';
 
 type Fixture = { metadata: Map<ChatId, ChatMeta>, contents: Map<ChatId, ChatContent> };
 const fixtures = new WeakMap<StorageService, Fixture>();

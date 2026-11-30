@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ref } from 'vue';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { toChatId } from '@/01-models/ids';
 import { EMPTY_LM_PARAMETERS, type Chat, type Settings } from '@/01-models/types';
 import { resolveChatSettings } from '@/logic/chat-settings-resolver';
@@ -11,7 +11,7 @@ const mocks = vi.hoisted(() => ({
   updateHierarchy: vi.fn(),
   loadData: vi.fn(),
 }));
-vi.mock('@/00-storage/service', () => ({ storageService: { updateChatGroup: mocks.updateChatGroup, updateHierarchy: mocks.updateHierarchy } }));
+vi.mock('@/storage/service', () => ({ storageService: { updateChatGroup: mocks.updateChatGroup, updateHierarchy: mocks.updateHierarchy } }));
 vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: ref({}) }) }));
 vi.mock('./useCurrentChatState', () => ({ useCurrentChatState: () => ({ chatGroups: ref([]) }) }));
 vi.mock('./useChatLifecycle', () => ({ useChatLifecycle: () => ({}) }));

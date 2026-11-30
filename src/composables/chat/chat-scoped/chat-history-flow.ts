@@ -1,10 +1,10 @@
-import type { ChatContentWrite } from '@/00-storage/service';
+import type { ChatContentWrite } from '@/storage/service';
 import { ensureStrings } from '@/strings';
 import { reactive, toRaw } from 'vue';
 import type { AssistantMessageNode, Attachment, Chat, Hierarchy, HierarchyChatGroupNode, HierarchyNode, LmParameters, MessageNode, SystemPrompt } from '@/01-models/types';
 import { copyMessageWithoutReplies } from '@/logic/copy-message-node';
 import { cloneLmParameters } from '@/utils/lm-parameters';
-import { ChatContentBindingChangedError, storageService } from '@/00-storage/service';
+import { ChatContentBindingChangedError, storageService } from '@/storage/service';
 import {
   createBranchFromMessages,
   findDeepestLeaf,

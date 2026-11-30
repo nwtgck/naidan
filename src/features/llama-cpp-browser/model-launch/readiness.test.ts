@@ -16,7 +16,7 @@ let preparationState: 'loading' | 'ready' | 'failed' = 'ready';
 vi.mock('../hugging-face/storage', () => ({ installedSelection: (args: unknown) => installed(args) }));
 vi.mock('../model-recovery/availability', () => ({ inspectLocalModel: (args: unknown) => inspectLocal(args) }));
 vi.mock('@/features/llama-cpp-browser/composables/local-model-launch-session', () => ({ assertLocalModelLaunchReady: vi.fn() }));
-vi.mock('@/00-storage/service', () => ({ storageService: { getModelLaunch: () => getLaunch(), loadChatMeta: async () => meta, loadChatGroup: async () => chatGroup, loadSettings: async () => null } }));
+vi.mock('@/storage/service', () => ({ storageService: { getModelLaunch: () => getLaunch(), loadChatMeta: async () => meta, loadChatGroup: async () => chatGroup, loadSettings: async () => null } }));
 const target: ModelLaunchTarget = { selection: { repository: 'owner/Model', revision: 'a'.repeat(40), files: [{ path: 'model.gguf', size: 256 }] }, mainFilePath: 'model.gguf', modelId: 'hf.co/owner/Model:model' };
 
 function launchChat(): Chat {

@@ -4,7 +4,7 @@ import { toProviderProfileId } from '@/01-models/ids';
 import { toChatId, toMessageId, toBinaryObjectId, toToolCallId, toAttachmentId } from '@/01-models/ids';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { generateChatShareURL } from './chat-url-share';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { EMPTY_LM_PARAMETERS, type Chat, type Settings } from '@/01-models/types';
 
 import JSZip from 'jszip';
@@ -15,7 +15,7 @@ installSecretEqualityTester();
 // Define global constants that Vite normally provides
 (global as any).__APP_VERSION__ = '0.0.0-test';
 
-vi.mock('../../00-storage/service', () => ({
+vi.mock('../../storage/service', () => ({
   storageService: {
     loadChat: vi.fn(),
     loadSettings: vi.fn(),

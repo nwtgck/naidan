@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import JSZip from 'jszip';
-import { OPFSStorageProvider } from '@/00-storage/service/opfs-storage';
-import { storageService } from '@/00-storage/service';
+import { OPFSStorageProvider } from '@/storage/service/opfs-storage';
+import { storageService } from '@/storage/service';
 import { toBinaryObjectId, toChatId, toMessageId } from '@/01-models/ids';
 import type { Chat } from '@/01-models/types';
 import { MockFileSystemDirectoryHandle } from '@/features/wesh/mocks/InMemoryFileSystem';
@@ -39,7 +39,7 @@ async function createFixture() {
   vi.stubGlobal('navigator', { storage: { getDirectory: async () => root } });
   await storageService.init({ type: 'opfs' });
   expect(storageService.getCurrentType()).toBe('opfs');
-  const provider = new OPFSStorageProvider();
+  const provider = await OPFSStorageProvider.create();
   await provider.init();
   const chat: Chat = {
     id: toChatId({ raw: 'saved-chat' }),

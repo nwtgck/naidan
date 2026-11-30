@@ -1,4 +1,4 @@
-import { sameLocalModelBinding } from '@/00-storage/service/local-model-references';
+import { sameLocalModelBinding } from '@/storage/service/local-model-references';
 import { computed, onScopeDispose, watch, type ComputedRef } from 'vue';
 import type { Chat, Endpoint } from '@/01-models/types';
 import { useAppEntry } from '@/composables/useAppEntry';

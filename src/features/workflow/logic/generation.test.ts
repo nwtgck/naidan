@@ -4,7 +4,7 @@ import type { WorkflowGenerationInput } from './runtime';
 import { generateWorkflowText } from './generation';
 import { createOutputStoreFixture } from './output-store.test-support';
 import { baseStep } from './workflow.test-support';
-import { parseWorkflowModelConfiguration } from '@/00-storage/service/workflow-json';
+import { parseWorkflowModelConfiguration } from '@/storage/service/workflow-json';
 import { runtimeMessageValues, readText, releaseValues, WORKFLOW_INPUT_LIMIT } from './values';
 
 function fixture() {

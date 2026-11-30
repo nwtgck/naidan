@@ -9,12 +9,12 @@ import { mapFileExplorerModalOptionsToRootDescriptor } from '@/features/file-exp
 import { createFileExplorerWorker } from '@/features/file-explorer/worker/impl';
 import { connectFileExplorerRemoteMounts } from '@/features/file-explorer/worker/remote-mounts';
 import { MockFileSystemDirectoryHandle } from '@/features/wesh/mocks/InMemoryFileSystem';
-import { storageService } from '@/00-storage/service';
-import { hostModelHandles } from '@/00-storage/service/host-model-handles';
+import { storageService } from '@/storage/service';
+import { hostModelHandles } from '@/storage/service/host-model-handles';
 import { toHostModelDirectoryId } from '@/01-models/ids';
 
 const storage = vi.hoisted(() => ({ current: true }));
-vi.mock('@/00-storage/service', () => ({
+vi.mock('@/storage/service', () => ({
   storageService: {
     captureSettingsStorage: () => () => storage.current,
     subscribeToChanges: () => () => {},

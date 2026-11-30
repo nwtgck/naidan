@@ -95,20 +95,15 @@ src/components/**
 src/composables/**
 src/logic/**
 src/01-models/**
-src/00-storage/service/**
+src/storage/service/**
 src/strings/**
 src/constants.ts
 src/utils/**
 ```
 
-Features must not depend directly on:
-
-```text
-src/00-storage/00-dto/**
-src/00-storage/mapper/**
-```
-
-Use a purpose-specific public Storage service API instead of exposing persisted formats.
+Use a purpose-specific public Storage service API to access persisted data.
+The direct format consumers for transfer and inspection are listed by the
+dependency rule described in `src/AGENTS.md`.
 
 ---
 

@@ -6,7 +6,7 @@ import {
   SortAscIcon, SortDescIcon,
 } from 'lucide-vue-next';
 import type { MessageNode, BinaryObject } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { useBinaryActions } from '@/composables/useBinaryActions';
 import { useImagePreview, type BinaryObjectPreviewItem } from '@/composables/useImagePreview';
 import { useGlobalEvents } from '@/composables/useGlobalEvents';

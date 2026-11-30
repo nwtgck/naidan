@@ -4,7 +4,7 @@ import type { ChatContent, AssistantMessageNode, ToolMessageNode, UserMessageNod
 import type { LmProvider, ChatGenerationItem } from '@/01-models/lm';
 import type { Tool } from '@/01-models/tool';
 import { toChatId, toMessageId, toToolCallId } from '@/01-models/ids';
-import { MemoryStorageProvider } from '@/00-storage/service/memory-storage';
+import { MemoryStorageProvider } from '@/storage/service/memory-storage';
 import { consumeChatGeneration } from './consume-chat-generation';
 import { executeChatToolCalls } from './execute-chat-tool-calls';
 import { buildChatGenerationMessages } from './build-chat-generation-messages';

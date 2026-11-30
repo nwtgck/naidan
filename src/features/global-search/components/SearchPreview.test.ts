@@ -3,10 +3,10 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { mount } from '@vue/test-utils';
 import SearchPreview from './SearchPreview.vue';
 import { ref } from 'vue';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 
-vi.mock('../../../00-storage/service', () => ({
+vi.mock('../../../storage/service', () => ({
   storageService: {
     loadChatContent: vi.fn(),
   },

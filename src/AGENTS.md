@@ -15,8 +15,11 @@ Do not introduce conceptual layers or directory names that do not exist in the r
 ## Primary Directories
 
 ```text
-src/00-storage/
-  Persistence formats, mapping, and storage implementations
+src/00-format/
+  Persisted formats, compatibility conversions, and migration definitions
+
+src/storage/
+  Persistence operations and browser storage implementations
 
 src/01-models/
   Thin Naidan-wide concepts, types, IDs, schemas, and closely attached helpers
@@ -89,20 +92,17 @@ Application code may depend on:
 
 ```text
 src/01-models/**
-src/00-storage/service/**
+src/storage/service/**
 src/strings/**
 src/constants.ts
 src/utils/**
 ```
 
-Application code must not depend directly on:
-
-```text
-src/00-storage/00-dto/**
-src/00-storage/mapper/**
-```
-
-Use the public API under `src/00-storage/service/**` when application code needs persistence behavior.
+Use the public API under `src/storage/service/**` for persistence operations.
+The dependency rule lists direct `src/00-format/**` consumers. Outside the format
+and Storage, the exceptions are the ZIP codec and its tests, the Data Deletion
+target inventory, and Naidan Sysfs under `src/features/wesh/naidan-sysfs/`.
+Keep direct references in those places specific to transfer or inspection.
 
 Type-only imports, dynamic imports, test mocks, worker URLs, and other static module references count as dependencies.
 

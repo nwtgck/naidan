@@ -4,7 +4,7 @@ import { openLiveWesh } from './wesh';
 import { shellCall } from './controller.test-support';
 
 const mocks = vi.hoisted(() => ({ resolve: vi.fn(), mount: vi.fn(), client: vi.fn(), tool: vi.fn(), format: vi.fn() }));
-vi.mock('@/00-storage/service', () => ({ storageService: { resolveVolumeAccess: mocks.resolve } }));
+vi.mock('@/storage/service', () => ({ storageService: { resolveVolumeAccess: mocks.resolve } }));
 vi.mock('@/features/wesh/volume-mount', () => ({ volumeAccessToWeshMount: mocks.mount }));
 vi.mock('@/features/wesh/worker/client', () => ({ createFileProtocolCompatibleWeshWorkerClient: mocks.client }));
 vi.mock('@/features/tools/wesh', () => ({ createWeshTool: mocks.tool }));

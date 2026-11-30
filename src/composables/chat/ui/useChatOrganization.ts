@@ -4,7 +4,7 @@ import { generateId } from '@/01-models/id';
 import type { ChatGroupId, ChatId } from '@/01-models/ids';
 import { cloneToolConfigs } from '@/features/tools/tool-config';
 import type { ChatGroup, HierarchyChatGroupNode, HierarchyNode } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { useSettings } from '@/composables/useSettings';
 import {
   currentChatGroupRef,

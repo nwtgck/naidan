@@ -1,3 +1,4 @@
+import { isProtectedOpfsFileEditTarget } from '@/storage/service/opfs-file-edit';
 import { serveByteStream, byteStreamPortSchema } from '@/utils/byte-stream-port';
 
 import { createValidatedMessagePort, workerTransfer, type WorkerServerApi } from '@/utils/worker-transport';
@@ -1061,9 +1062,7 @@ function isProtectedFileEditTarget({ session, path }: {
 }): boolean {
   return session.kind === 'native-directory'
     && session.rootSource === 'opfs-root'
-    && (path === '/naidan-storage/settings.json'
-      || path === '/naidan-storage/hierarchy.json'
-      || path === '/naidan-storage/migration-state.json');
+    && isProtectedOpfsFileEditTarget({ path });
 }
 
 async function isReadOnlyFileViewPath({ session, path }: {

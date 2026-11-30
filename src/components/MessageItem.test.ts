@@ -38,7 +38,7 @@ vi.mock('../composables/useSettings', () => ({
   useSettings: vi.fn(),
 }));
 
-vi.mock('../00-storage/service', () => ({
+vi.mock('../storage/service', () => ({
   storageService: {
     subscribeLocalModelPromotions: vi.fn(() => () => {}),
     getFile: vi.fn().mockResolvedValue(null),
@@ -598,7 +598,7 @@ describe('MessageItem Attachment Rendering', () => {
 
   it('renders persisted attachments by fetching from storage', async () => {
     // Mock storageService
-    const { storageService } = await import('@/00-storage/service');
+    const { storageService } = await import('@/storage/service');
     vi.spyOn(storageService, 'getFile').mockResolvedValue(new Blob([''], { type: 'image/png' }));
 
     const message = createMessageWithAttachments([{

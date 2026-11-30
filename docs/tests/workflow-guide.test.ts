@@ -96,7 +96,7 @@ describe('Workflow guide', () => {
       optimizeDeps: { noDiscovery: true, include: [] },
     });
     await using _cleanup = { [Symbol.asyncDispose]: () => server.close() };
-    const parser: unknown = await server.ssrLoadModule('/src/00-storage/service/workflow-json.ts');
+    const parser: unknown = await server.ssrLoadModule('/src/storage/service/workflow-json.ts');
     const validator: unknown = await server.ssrLoadModule('/src/features/workflow/logic/definition.ts');
     if (typeof parser !== 'object' || parser === null
       || !('parseWorkflowDefinition' in parser) || typeof parser.parseWorkflowDefinition !== 'function'

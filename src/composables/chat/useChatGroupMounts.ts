@@ -1,5 +1,5 @@
 import type { Mount } from '@/01-models/types';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import {
   currentChatGroupRef,
   rootItems,

@@ -7,7 +7,7 @@ import { scanImageRepositories, type ModelInventory } from './logic/model-candid
 import { ggufFixture, zImageTensors } from './test-utils/weights.test-support';
 
 const mocks = vi.hoisted(() => ({ refresh: vi.fn(), download: vi.fn(), inspect: vi.fn(), change: vi.fn(), stopDownload: vi.fn() }));
-vi.mock('@/00-storage/service/host-model-handles', () => ({
+vi.mock('@/storage/service/host-model-handles', () => ({
   hostModelHandles: {
     get: vi.fn(async () => ({ name: 'weights', isSameEntry: async () => true })),
   },

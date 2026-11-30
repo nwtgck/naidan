@@ -5,7 +5,7 @@ import { createMemoryHistory, createRouter } from 'vue-router';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { toWorkflowId } from '@/01-models/ids';
 import type { WorkflowDefinition } from '@/01-models/workflow';
-import type { WorkflowDocumentListing } from '@/00-storage/service/workflow-document';
+import type { WorkflowDocumentListing } from '@/storage/service/workflow-document';
 import type { WorkflowWorkspace } from '@/features/workflow/composables/use-workflow-workspace';
 import WorkflowSidebar from './WorkflowSidebar.vue';
 import WorkflowSidebarActions from './WorkflowSidebarActions.vue';

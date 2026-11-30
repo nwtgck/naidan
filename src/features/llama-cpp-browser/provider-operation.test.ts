@@ -28,7 +28,7 @@ beforeEach(async () => {
   vi.mocked(resolveModel).mockImplementation(async ({ modelId }) => createResolvedModelForTest({ modelId, relativePath: 'model.gguf' }));
   await ensureAllStringsForTest({ locale: 'en' });
   worker.canReuse.mockReturnValue(true);
-  const { storageService } = await import('@/00-storage/service');
+  const { storageService } = await import('@/storage/service');
   vi.spyOn(storageService, 'loadSettings').mockResolvedValue(null);
   worker.subscribeDisposed.mockReturnValue(() => {});
   worker.probeProfiles.mockResolvedValue({ recommended: 'cpu-wasm32', profiles: [{ profile: 'cpu-wasm32', status: 'available' }, { profile: 'webgpu-wasm64-jspi', status: 'available' }] });
@@ -217,7 +217,7 @@ describe('llama.cpp public generation across the real owned service lane', () =>
 });
 
 it('preserves common generated parts and the next native request through real memory storage', async () => {
-  const { MemoryStorageProvider } = await import('@/00-storage/service/memory-storage');
+  const { MemoryStorageProvider } = await import('@/storage/service/memory-storage');
   const { toChatId, toMessageId } = await import('@/01-models/ids');
   const { buildChatGenerationMessages } = await import('@/logic/build-chat-generation-messages');
   const { prepareLlamaCppRequest } = await import('./message-projection');

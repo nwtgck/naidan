@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { MemoryStorageProvider } from '@/00-storage/service/memory-storage';
-import { roundTripChatContentPersistenceSerialization } from '@/00-storage/service/chat-content-serialization';
+import { MemoryStorageProvider } from '@/storage/service/memory-storage';
+import { roundTripChatContentPersistenceSerialization } from '@/storage/service/chat-content-serialization';
 import type { LmProvider } from '@/01-models/lm';
 import type { AssistantMessageNode, ChatContent, ToolMessageNode, UserMessageNode } from '@/01-models/types';
 import type { TextOrBinaryObject, ToolExecutionResult } from '@/01-models/tool';

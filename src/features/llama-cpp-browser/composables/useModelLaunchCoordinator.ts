@@ -2,7 +2,7 @@ import { onScopeDispose, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useSettings } from '@/composables/useSettings';
 import { useAppEntry, type ModelLaunchAppContext } from '@/composables/useAppEntry';
-import { storageService } from '@/00-storage/service';
+import { storageService } from '@/storage/service';
 import { loadData, registerLiveInstance } from '@/composables/chat/global/chat-core-singletons';
 import type { Chat } from '@/01-models/types';
 import { idToRaw, toChatId } from '@/01-models/ids';

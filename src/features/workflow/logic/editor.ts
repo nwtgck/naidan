@@ -6,7 +6,7 @@ import { generateId } from '@/01-models/id';
 import { childWorkflowSteps, copyWorkflowSteps } from './definition';
 import { defaultWorkflowAudioParameters } from './audio-input';
 import { defaultWorkflowImageParameters } from './image-input';
-import { formatWorkflowDefinition } from '@/00-storage/service/workflow-json';
+import { formatWorkflowDefinition } from '@/storage/service/workflow-json';
 
 export type WorkflowDropTarget = { parentId: WorkflowStepId | undefined, branch: 'root' | 'body' | 'then' | 'else', index: number };
 

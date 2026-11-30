@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
-import { createLazyVolumeTestHarness } from '@/00-storage/service/lazy-volumes.test-support';
+import { createLazyVolumeTestHarness } from '@/storage/service/lazy-volumes.test-support';
 import { WeshVFS } from './vfs';
 import type { WeshFileHandle } from './types';
 

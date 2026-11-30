@@ -1,10 +1,10 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { unregisterHostModelDirectory } from './host-model-directories';
-import { hostModelHandles } from '@/00-storage/service/host-model-handles';
+import { hostModelHandles } from '@/storage/service/host-model-handles';
 import { toHostModelDirectoryId } from '@/01-models/ids';
 
-vi.mock('@/00-storage/service/host-model-handles', () => ({ hostModelHandles: { delete: vi.fn() } }));
+vi.mock('@/storage/service/host-model-handles', () => ({ hostModelHandles: { delete: vi.fn() } }));
 const id = toHostModelDirectoryId({ raw: 'root-1' });
 
 beforeEach(() => {
