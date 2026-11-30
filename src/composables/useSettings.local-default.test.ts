@@ -9,7 +9,7 @@ import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { storageService } from '@/storage/service';
 
 installSecretEqualityTester();
-const mocks = vi.hoisted(() => ({ update: vi.fn(), updateForStorage: vi.fn(), load: vi.fn<() => Promise<Settings | null>>(), listModels: vi.fn(async () => ['local-model']), loadProvider: vi.fn(), scheduleIdleTask: vi.fn(() => ({ cancel: vi.fn() })), stored: undefined as Settings | undefined, storageGeneration: 0 }));
+const mocks = vi.hoisted(() => ({ update: vi.fn(), updateForStorage: vi.fn(), load: vi.fn<() => Promise<Settings | null>>(), listModelIds: vi.fn(async () => ['local-model']), loadProvider: vi.fn(), scheduleIdleTask: vi.fn(() => ({ cancel: vi.fn() })), stored: undefined as Settings | undefined, storageGeneration: 0 }));
 vi.mock('@/storage/service', () => ({
   storageService: {
     init: vi.fn(async () => {}),
@@ -50,7 +50,7 @@ beforeEach(async () => {
     await mocks.update({ updater });
     return 'saved';
   });
-  mocks.loadProvider.mockResolvedValue({ listModels: mocks.listModels });
+  mocks.loadProvider.mockResolvedValue({ listModelIds: mocks.listModelIds });
   await ensureAllStringsForTest({ locale: 'en' });
 });
 

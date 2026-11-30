@@ -43,7 +43,7 @@ describe('generation, execution, and persisted model history', () => {
           { type: 'result', result: { type: 'finished', next: 'user' } },
         ],
       })),
-      listModels: async () => ['fixture'],
+      listModelIds: async () => ['fixture'],
     };
     const declarations = [{ name: 'double', description: 'Double', parameters: { type: 'object', properties: { n: { type: 'number' } } } }];
     const generate = ({ node }: { node: AssistantMessageNode }) => consumeChatGeneration({

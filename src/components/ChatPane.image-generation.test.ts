@@ -22,8 +22,8 @@ const mockChatStore = {
   streaming: ref(new Set()),
   generatingTitle: ref(false),
   activeMessages: mockActiveMessages,
-  fetchingModels: ref(false),
-  availableModels: ref(['m1', 'x/z-image-turbo:v1']),
+  fetchingModelIds: ref(false),
+  availableModelIds: ref(['m1', 'x/z-image-turbo:v1']),
   resolvedSettings: ref({ endpoint: { type: 'ollama', url: 'http://localhost' }, modelId: 'm1', sources: {} }),
   inheritedSettings: ref({ endpoint: { type: 'ollama', url: 'http://localhost' }, sources: {} }),
   isProcessing: vi.fn(() => false),
@@ -43,8 +43,8 @@ const mockChatStore = {
   imagePersistAsMap: ref({}),
   updateResolution: vi.fn(),
   setImageModel: vi.fn(),
-  getSelectedImageModel: vi.fn(() => 'x/z-image-turbo:v1'),
-  getSortedImageModels: vi.fn(() => ['x/z-image-turbo:v1']),
+  getSelectedImageModelId: vi.fn(() => 'x/z-image-turbo:v1'),
+  getSortedImageModelIds: vi.fn(() => ['x/z-image-turbo:v1']),
   sendImageRequest: vi.fn().mockResolvedValue(true),
   sendMessage: vi.fn().mockResolvedValue(true),
   fetchAvailableModels: vi.fn(),
@@ -125,11 +125,11 @@ vi.mock('../composables/useChatDisplayFlow', () => ({
 
 vi.mock('../composables/chat/useChatModels', () => ({
   useChatModels: () => ({
-    availableModels: mockChatStore.availableModels,
-    fetchingModels: computed(() => false),
-    fetchForChat: vi.fn(),
-    fetchForGlobalEndpoint: vi.fn(),
-    fetchForEndpoint: vi.fn(),
+    availableModelIds: mockChatStore.availableModelIds,
+    fetchingModelIds: computed(() => false),
+    fetchModelIdsForChat: vi.fn(),
+    fetchModelIdsForGlobalEndpoint: vi.fn(),
+    fetchModelIdsForEndpoint: vi.fn(),
   }),
 }));
 
@@ -159,9 +159,9 @@ vi.mock('../composables/chat/chat-scoped/useChatGeneration', () => ({
 
 vi.mock('../composables/chat/chat-scoped/useChatModelSelection', () => ({
   useChatModelSelection: () => ({
-    availableModels: mockChatStore.availableModels,
-    fetchingModels: computed(() => false),
-    fetchModels: vi.fn(),
+    availableModelIds: mockChatStore.availableModelIds,
+    fetchingModelIds: computed(() => false),
+    fetchModelIds: vi.fn(),
     updateModel: mockChatStore.updateChatModel,
   }),
 }));
@@ -176,14 +176,14 @@ vi.mock('../composables/chat/useChatImageProgress', () => ({
 
 vi.mock('../composables/chat/useChatImageGeneration', () => ({
   useChatImageGeneration: () => ({
-    availableModels: mockChatStore.availableModels,
+    availableModelIds: mockChatStore.availableModelIds,
     isImageMode: computed(() => mockIsImageMode.value),
     resolution: computed(() => ({ width: 512, height: 512 })),
     count: computed(() => mockChatStore.getCount()),
     persistAs: computed(() => 'original'),
     steps: computed(() => undefined),
     seed: computed(() => 'browser_random'),
-    selectedImageModel: computed(() => 'x/z-image-turbo:v1'),
+    selectedImageModelId: computed(() => 'x/z-image-turbo:v1'),
     toggleImageMode: () => mockChatStore.toggleImageMode(),
     updateResolution: vi.fn(),
     updateCount: vi.fn(),

@@ -1,9 +1,9 @@
 import type { Endpoint } from '@/01-models/types';
 import type { ChatId } from '@/01-models/ids';
 import {
-  fetchModelsForChat,
-  fetchModelsForEndpoint,
-  fetchModelsForGlobalEndpoint,
+  fetchModelIdsForChat,
+  fetchModelIdsForEndpoint,
+  fetchModelIdsForGlobalEndpoint,
 } from '@/composables/chat/chat-model-fetch';
 export {
   resolveChatEndpointForChat,
@@ -13,37 +13,37 @@ export {
 // Compatibility wrapper for legacy chat-scoped flow imports.
 // Keep model-fetch behavior in chat-model-fetch.ts.
 
-export async function fetchAvailableModelsForChat({
+export async function fetchAvailableModelIdsForChat({
   chatId,
   errorSource,
 }: {
   chatId: ChatId,
   errorSource: string,
 }): Promise<string[]> {
-  return await fetchModelsForChat({
+  return await fetchModelIdsForChat({
     chatId,
     errorSource,
   });
 }
 
-export async function fetchAvailableModelsForGlobalEndpoint({
+export async function fetchAvailableModelIdsForGlobalEndpoint({
   errorSource,
 }: {
   errorSource: string,
 }): Promise<string[]> {
-  return await fetchModelsForGlobalEndpoint({
+  return await fetchModelIdsForGlobalEndpoint({
     errorSource,
   });
 }
 
-export async function fetchAvailableModelsForEndpoint({
+export async function fetchAvailableModelIdsForEndpoint({
   endpoint,
   errorSource,
 }: {
   endpoint: Endpoint,
   errorSource: string,
 }): Promise<string[]> {
-  return await fetchModelsForEndpoint({
+  return await fetchModelIdsForEndpoint({
     endpoint,
     errorSource,
   });

@@ -35,7 +35,7 @@ describe('local model provider', () => {
   it.each(['hf.co/owner/Chat-GGUF:Q4', 'host/MyModels/owner/Chat-GGUF:Q4', 'temp/Chat:Q4'])('lists and submits the same public modelId: %s', async modelId => {
     service.listModelEntries.mockResolvedValue([{ modelId, size: 100, importedAt: 1 }]);
     const provider = new LlamaCppBrowserProvider();
-    const modelIds = await provider.listModels({ signal: undefined });
+    const modelIds = await provider.listModelIds({ signal: undefined });
     expect(modelIds).toEqual([modelId]);
     await read({ request: { ...chatRequest(), model: modelIds[0]! } });
     expect(service.generate.mock.calls[0]?.[0].input.modelId).toBe(modelId);
@@ -66,7 +66,7 @@ describe('local model provider', () => {
 
   it('maps model identity and text messages without normalizing away content', async () => {
     service.listModelEntries.mockResolvedValue([{ modelId: 'user/local-GGUF', size: 100, importedAt: 1 }]);
-    expect(await new LlamaCppBrowserProvider().listModels({ signal: undefined })).toEqual(['user/local-GGUF']);
+    expect(await new LlamaCppBrowserProvider().listModelIds({ signal: undefined })).toEqual(['user/local-GGUF']);
     const request = chatRequest();
     request.model = 'user/local-GGUF';
     request.messages = [{ id: toMessageId({ raw: 's' }), role: 'system', parts: [{ type: 'text', text: 'rules', completeness: 'complete' }] },

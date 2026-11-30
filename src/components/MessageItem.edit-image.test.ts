@@ -67,7 +67,7 @@ describe('MessageItem Edit Image Generation', () => {
     ImageGenerationSettings: {
       name: 'ImageGenerationSettings',
       template: '<div data-testid="mock-image-settings"></div>',
-      props: ['canGenerateImage', 'isProcessing', 'isImageMode', 'selectedWidth', 'selectedHeight', 'selectedCount', 'selectedPersistAs', 'availableImageModels', 'selectedImageModel', 'showHeader'],
+      props: ['canGenerateImage', 'isProcessing', 'isImageMode', 'selectedWidth', 'selectedHeight', 'selectedCount', 'selectedPersistAs', 'availableImageModelIds', 'selectedImageModelId', 'showHeader'],
     },
   };
 
@@ -92,7 +92,7 @@ describe('MessageItem Edit Image Generation', () => {
         endpoint: undefined,
         message,
         canGenerateImage: true,
-        availableImageModels: ['x/z-image-turbo:v1', 'x/other-model:v1'],
+        availableImageModelIds: ['x/z-image-turbo:v1', 'x/other-model:v1'],
       },
       global: { stubs },
     });
@@ -110,7 +110,7 @@ describe('MessageItem Edit Image Generation', () => {
     expect(settings.props('selectedWidth')).toBe(1024);
     expect(settings.props('selectedCount')).toBe(3);
     expect(settings.props('selectedPersistAs')).toBe('webp');
-    expect(settings.props('selectedImageModel')).toBe('x/z-image-turbo:v1');
+    expect(settings.props('selectedImageModelId')).toBe('x/z-image-turbo:v1');
 
     // Panel should be embedded in the edit mode container
     expect(wrapper.find('[data-testid="embedded-experimental-tools"]').exists()).toBe(true);
@@ -131,7 +131,7 @@ describe('MessageItem Edit Image Generation', () => {
         endpoint: undefined,
         message,
         canGenerateImage: true,
-        availableImageModels: ['x/z-image-turbo:v1'],
+        availableImageModelIds: ['x/z-image-turbo:v1'],
       },
       global: { stubs },
     });
@@ -171,7 +171,7 @@ describe('MessageItem Edit Image Generation', () => {
         endpoint: undefined,
         message,
         canGenerateImage: true,
-        availableImageModels: ['x/z-image-turbo:v1'],
+        availableImageModelIds: ['x/z-image-turbo:v1'],
       },
       global: { stubs },
     });
@@ -211,7 +211,7 @@ describe('MessageItem Edit Image Generation', () => {
         endpoint: undefined,
         message,
         canGenerateImage: true,
-        availableImageModels: ['x/z-image-turbo:v1'],
+        availableImageModelIds: ['x/z-image-turbo:v1'],
       },
       global: { stubs },
     });

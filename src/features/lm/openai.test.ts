@@ -144,7 +144,7 @@ data: [DONE]
       expect(errorCount.value).toBe(1);
     });
 
-    it('should validate listModels response with Zod', async () => {
+    it('should validate listModelIds response with Zod', async () => {
       await startServer((_req, res) => {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
@@ -156,7 +156,7 @@ data: [DONE]
       });
 
       const provider = new OpenAIProvider({ endpoint: baseUrl });
-      const models = await provider.listModels({ signal: undefined });
+      const models = await provider.listModelIds({ signal: undefined });
       expect(models).toEqual(['gpt-4', 'gpt-3.5-turbo']);
     });
 
@@ -179,28 +179,28 @@ data: [DONE]
       expect(capturedRequests[0]!.headers['authorization']).toBe('Bearer test-token');
     });
 
-    it('should handle listModels API error with JSON message', async () => {
+    it('should handle listModelIds API error with JSON message', async () => {
       await startServer((_req, res) => {
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: { message: 'Internal Server Error' } }));
       });
 
       const provider = new OpenAIProvider({ endpoint: baseUrl });
-      await expect(provider.listModels({ signal: undefined })).rejects.toThrow(/Internal Server Error/);
+      await expect(provider.listModelIds({ signal: undefined })).rejects.toThrow(/Internal Server Error/);
       expect(errorCount.value).toBe(1);
     });
 
-    it('should fail listModels if data is missing from response', async () => {
+    it('should fail listModelIds if data is missing from response', async () => {
       await startServer((_req, res) => {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ not_data: [] }));
       });
 
       const provider = new OpenAIProvider({ endpoint: baseUrl });
-      await expect(provider.listModels({ signal: undefined })).rejects.toThrow();
+      await expect(provider.listModelIds({ signal: undefined })).rejects.toThrow();
     });
 
-    it('should handle various HTTP error status codes correctly in listModels', async () => {
+    it('should handle various HTTP error status codes correctly in listModelIds', async () => {
       const errorCodes = [401, 429, 500];
       for (const code of errorCodes) {
         clearEvents();
@@ -210,7 +210,7 @@ data: [DONE]
         });
 
         const provider = new OpenAIProvider({ endpoint: baseUrl });
-        await expect(provider.listModels({ signal: undefined })).rejects.toThrow(new RegExp(`${code}`));
+        await expect(provider.listModelIds({ signal: undefined })).rejects.toThrow(new RegExp(`${code}`));
 
         expect(capturedRequests[0]!.url).toBe('/models');
 

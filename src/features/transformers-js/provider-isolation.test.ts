@@ -104,8 +104,8 @@ describe('Explicit hosted Provider service ownership', () => {
     expect(second.load).toHaveBeenCalledOnce();
     expect(first.generate).toHaveBeenCalledTimes(2);
     expect(second.generate).toHaveBeenCalledOnce();
-    expect(await firstProvider.listModels({ signal: undefined })).toEqual(['fixture/first']);
-    expect(await secondProvider.listModels({ signal: undefined })).toEqual(['fixture/second']);
+    expect(await firstProvider.listModelIds({ signal: undefined })).toEqual(['fixture/first']);
+    expect(await secondProvider.listModelIds({ signal: undefined })).toEqual(['fixture/second']);
     expectOrdinaryServiceUntouched();
   });
 

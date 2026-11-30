@@ -156,7 +156,7 @@ const chatGroups = useChatGroups();
 const chatTitle = useChatTitle();
 const chatMetadata = useChatMetadata();
 const chatLifecycle = useChatLifecycle();
-const { getSortedImageModels, isImageMode: isChatImageMode } = useImageGeneration();
+const { getSortedImageModelIds, isImageMode: isChatImageMode } = useImageGeneration();
 const props = defineProps<{
   chatId: ChatId,
   autoSendPrompt?: string,
@@ -329,10 +329,10 @@ const firefoxWebGpuWarning = useFirefoxWebGpuWarning({
 });
 const inheritedSettings = chatPaneState.inheritedSettings;
 const availableChatGroups = chatPaneState.chatGroups;
-const availableModels = chatModels.availableModels;
-const fetchingModels = chatModels.fetchingModels;
-const titleDialogModels = ref<string[]>([]);
-const titleDialogFetchingModels = ref(false);
+const availableModelIds = chatModels.availableModelIds;
+const fetchingModelIds = chatModels.fetchingModelIds;
+const titleDialogModelIds = ref<string[]>([]);
+const isFetchingTitleDialogModelIds = ref(false);
 const isProcessing = computed(() => isChatProcessing({ chatId: props.chatId }));
 const {
   chatFlow,
@@ -373,8 +373,8 @@ const {
   playNeuralSyncEffect,
 } = chatAreaSession;
 
-const availableImageModels = computed(() => {
-  return getSortedImageModels({ availableModels: availableModels.value });
+const availableImageModelIds = computed(() => {
+  return getSortedImageModelIds({ availableModelIds: availableModelIds.value });
 });
 
 const chatAreaNaidanSysfsAccessScope = computed(() => {
@@ -1105,9 +1105,9 @@ const canGenerateImage = computed(() => {
   if (!isOllama) {
     return false;
   }
-  return availableImageModels.value.length > 0;
+  return availableImageModelIds.value.length > 0;
 });
-const hasImageModel = computed(() => availableImageModels.value.length > 0);
+const hasImageModel = computed(() => availableImageModelIds.value.length > 0);
 
 const resolvedEndpointType = computed(() => {
   const endpoint = resolvedSettings.value?.endpoint;
@@ -1347,26 +1347,26 @@ const activeTitleEndpoint = computed<Endpoint | undefined>(() => {
     : titleGeneration.endpoint;
 });
 
-const titleDialogAvailableModels = computed(() => {
+const titleDialogAvailableModelIds = computed(() => {
   const titleEndpoint = activeTitleEndpoint.value;
   const generationEndpoint = resolvedSettings.value?.endpoint;
   if (titleEndpoint === undefined || generationEndpoint === undefined) {
-    return availableModels.value;
+    return availableModelIds.value;
   }
   return areEndpointsEqual({ left: titleEndpoint, right: generationEndpoint })
-    ? availableModels.value
-    : titleDialogModels.value;
+    ? availableModelIds.value
+    : titleDialogModelIds.value;
 });
 
 const titleDialogFetching = computed(() => {
   const titleEndpoint = activeTitleEndpoint.value;
   const generationEndpoint = resolvedSettings.value?.endpoint;
   if (titleEndpoint === undefined || generationEndpoint === undefined) {
-    return fetchingModels.value;
+    return fetchingModelIds.value;
   }
   return areEndpointsEqual({ left: titleEndpoint, right: generationEndpoint })
-    ? fetchingModels.value
-    : titleDialogFetchingModels.value;
+    ? fetchingModelIds.value
+    : isFetchingTitleDialogModelIds.value;
 });
 
 function emptyTitleLmParameters(): LmParameters {
@@ -1666,7 +1666,7 @@ function getChatSiblings({ messageId }: { messageId: MessageId }) {
   })];
 }
 
-async function fetchTitleDialogModels(): Promise<void> {
+async function fetchTitleDialogModelIds(): Promise<void> {
   const chatValue = chat.value;
   if (!chatValue) {
     return;
@@ -1674,25 +1674,25 @@ async function fetchTitleDialogModels(): Promise<void> {
   const titleEndpoint = activeTitleEndpoint.value;
   const generationEndpoint = resolvedSettings.value?.endpoint;
   if (titleEndpoint === undefined || generationEndpoint === undefined || areEndpointsEqual({ left: titleEndpoint, right: generationEndpoint })) {
-    await chatModels.fetchForChat({ chatId: chatValue.id });
+    await chatModels.fetchModelIdsForChat({ chatId: chatValue.id });
     return;
   }
 
   if (!isConfiguredEndpoint({ endpoint: titleEndpoint })) {
-    titleDialogModels.value = [];
+    titleDialogModelIds.value = [];
     return;
   }
 
   const endpoint = cloneEndpoint({ endpoint: titleEndpoint });
-  titleDialogFetchingModels.value = true;
+  isFetchingTitleDialogModelIds.value = true;
   try {
-    const models = await chatModels.fetchForEndpoint({ endpoint });
+    const modelIds = await chatModels.fetchModelIdsForEndpoint({ endpoint });
     if (activeTitleEndpoint.value === undefined || !areEndpointsEqual({ left: endpoint, right: activeTitleEndpoint.value })) {
       return;
     }
-    titleDialogModels.value = models;
+    titleDialogModelIds.value = modelIds;
   } finally {
-    titleDialogFetchingModels.value = false;
+    isFetchingTitleDialogModelIds.value = false;
   }
 }
 
@@ -1702,7 +1702,7 @@ watch(
     if (!isOpen) {
       return;
     }
-    void fetchTitleDialogModels();
+    void fetchTitleDialogModelIds();
   },
 );
 
@@ -1945,15 +1945,15 @@ watch(
     <ChatTitleDialog
       :is-open="showTitleDialog"
       :title="chat?.title ?? null"
-      :available-models="titleDialogAvailableModels"
+      :available-model-ids="titleDialogAvailableModelIds"
       :selected-title-model="activeTitleModelId"
       :endpoint="activeTitleEndpoint"
       :model-endpoint-type="(activeTitleEndpoint ?? resolvedSettings?.endpoint)?.type"
-      :refresh-models="fetchTitleDialogModels"
+      :refresh-models="fetchTitleDialogModelIds"
       :title-model-source="activeTitleModelSource"
       :generated-titles="generatedTitleHistory"
       :generating-title="isGeneratingTitle"
-      :fetching-models="titleDialogFetching"
+      :fetching-model-ids="titleDialogFetching"
       @close="showTitleDialog = false"
       @save-title="title => handleSaveTitle({ title })"
       @generate-title="modelId => handleGenerateTitle({ modelId })"
@@ -2078,7 +2078,7 @@ watch(
                       :is-processing="isChatStreaming"
                       :is-generating="isChatStreaming && subItem.node.id === chat?.currentLeafId"
                       :is-thinking-active="isThinkingActive({ item: subItem })"
-                      :available-image-models="availableImageModels"
+                      :available-image-model-ids="availableImageModelIds"
                       :endpoint-type="resolvedEndpointType"
                       :endpoint="resolvedSettings?.endpoint"
                       :flow="subItem.flow"
@@ -2115,7 +2115,7 @@ watch(
                 :is-processing="isChatStreaming"
                 :is-generating="isChatStreaming && flowItem.node.id === chat?.currentLeafId"
                 :is-thinking-active="isThinkingActive({ item: flowItem })"
-                :available-image-models="availableImageModels"
+                :available-image-model-ids="availableImageModelIds"
                 :endpoint-type="resolvedEndpointType"
                 :endpoint="resolvedSettings?.endpoint"
                 :flow="flowItem.flow"
@@ -2247,7 +2247,7 @@ watch(
       :text-submission-action="chatTextSubmissionAction"
       :can-generate-image="canGenerateImage"
       :has-image-model="hasImageModel"
-      :available-image-models="availableImageModels"
+      :available-image-model-ids="availableImageModelIds"
       :auto-send-prompt="autoSendPrompt"
       @auto-sent="emit('auto-sent')"
       @sent="clearTargetMessageQuery"

@@ -26,7 +26,7 @@ function changeConnection({ target }: { target: WorkflowModelConfiguration }): v
   }
 }
 
-const models = ref<string[]>([]), loading = ref(false), failed = ref(false);
+const modelIds = ref<string[]>([]), loading = ref(false), failed = ref(false);
 const selectorRevision = ref(0);
 const usesSavedModels = computed(() => {
   const type = props.value.endpoint.type;
@@ -36,7 +36,7 @@ const usesSavedModels = computed(() => {
   default: throw new Error(String(type satisfies never));
   }
 });
-const modelOptions = computed<ModelSelectorItem[]>(() => models.value.map(id => ({
+const modelOptions = computed<ModelSelectorItem[]>(() => modelIds.value.map(id => ({
   id,
   label: id,
   description: undefined,
@@ -57,7 +57,7 @@ watch(() => cloneEndpoint({ endpoint: props.value.endpoint }), (endpoint, previo
   }
   controller?.abort();
   controller = undefined;
-  models.value = [];
+  modelIds.value = [];
   loading.value = false;
   failed.value = false;
   selectorRevision.value++;
@@ -115,9 +115,9 @@ async function refresh(): Promise<void> {
     if (!current()) {
       return;
     }
-    const found = await provider.listModels({ signal: request.signal });
+    const foundModelIds = await provider.listModelIds({ signal: request.signal });
     if (current()) {
-      models.value = naturalSort({ values: [...new Set(found.filter(id => id.trim()))] });
+      modelIds.value = naturalSort({ values: [...new Set(foundModelIds.filter(id => id.trim()))] });
     }
   } catch {
     if (current()) {
@@ -132,7 +132,7 @@ async function refresh(): Promise<void> {
 }
 
 function opened({ open }: { open: boolean }): void {
-  if (open && !models.value.length && !loading.value && !failed.value) {
+  if (open && !modelIds.value.length && !loading.value && !failed.value) {
     void refresh();
   }
 }

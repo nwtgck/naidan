@@ -48,7 +48,7 @@ vi.mock('../features/lm/openai', () => ({
   OpenAIProvider: vi.fn().mockImplementation(function() {
     return {
       chat: mockOpenAIChat,
-      listModels: vi.fn().mockResolvedValue(['gpt']),
+      listModelIds: vi.fn().mockResolvedValue(['gpt']),
     };
   }),
 }));

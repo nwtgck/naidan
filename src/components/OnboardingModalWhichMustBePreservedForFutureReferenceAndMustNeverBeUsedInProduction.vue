@@ -231,7 +231,7 @@ watch(
       listener: () => {
         const state = transformersJsService.getState();
         if (state.activeModelId) {
-          selectedModel.value = state.activeModelId;
+          selectedModelId.value = state.activeModelId;
         }
       },
     });
@@ -262,7 +262,7 @@ watch(
         try {
           await transformersJsService.loadDownloadedModel({ modelId: target });
           if (!cancelled) {
-            selectedModel.value = target;
+            selectedModelId.value = target;
           }
         } catch (error) {
           if (!cancelled) {
@@ -283,15 +283,15 @@ const customUrl = ref(getDefaultCustomUrl());
 const customHeaders = ref<[string, string][]>(onboardingDraft.value?.headers ? JSON.parse(JSON.stringify(onboardingDraft.value.headers)) : []);
 const isTesting = ref(false);
 const error = ref<string | null>(null);
-const availableModels = ref<string[]>(onboardingDraft.value?.models ? JSON.parse(JSON.stringify(onboardingDraft.value.models)) : []);
-const modelOptions = computed<ModelSelectorItem[]>(() => naturalSort({ values: availableModels.value }).map(id => ({
+const availableModelIds = ref<string[]>(onboardingDraft.value?.modelIds ? JSON.parse(JSON.stringify(onboardingDraft.value.modelIds)) : []);
+const modelOptions = computed<ModelSelectorItem[]>(() => naturalSort({ values: availableModelIds.value }).map(id => ({
   id,
   label: id,
   description: undefined,
   availability: isLlamaCppBrowser.value ? 'local' : 'remote',
 })));
 const localRuntimeReady = ref(false);
-const selectedModel = ref(onboardingDraft.value?.selectedModel || '');
+const selectedModelId = ref(onboardingDraft.value?.selectedModelId || '');
 let abortController: AbortController | null = null;
 
 watch(effectiveType, (type, _previous, onCleanup) => {
@@ -317,15 +317,15 @@ function acceptLocalModels({ models }: { models: LocalModel[] }): void {
   if (!isLlamaCppBrowser.value) {
     return;
   }
-  availableModels.value = models.map(model => model.modelId);
-  if (!availableModels.value.includes(selectedModel.value)) {
-    selectedModel.value = availableModels.value[0] ?? '';
+  availableModelIds.value = models.map(model => model.modelId);
+  if (!availableModelIds.value.includes(selectedModelId.value)) {
+    selectedModelId.value = availableModelIds.value[0] ?? '';
   }
 }
 
 function selectLocalModel({ modelId }: { modelId: string }): void {
-  if (isLlamaCppBrowser.value && availableModels.value.includes(modelId)) {
-    selectedModel.value = modelId;
+  if (isLlamaCppBrowser.value && availableModelIds.value.includes(modelId)) {
+    selectedModelId.value = modelId;
   }
 }
 
@@ -349,7 +349,7 @@ function removeHeader({ index }: { index: number }) {
 
 function handleModelLoaded({ modelId }: { modelId: string }) {
   if (isTransformersJs.value) {
-    selectedModel.value = modelId;
+    selectedModelId.value = modelId;
   }
 }
 
@@ -358,15 +358,15 @@ function selectEndpointType({ type }: { type: EndpointType }): void {
   abortController = null;
   isTesting.value = false;
   selectedType.value = type;
-  availableModels.value = [];
-  selectedModel.value = '';
+  availableModelIds.value = [];
+  selectedModelId.value = '';
   error.value = null;
 }
 
 function selectBrowserProvidedLm(): void {
   selectEndpointType({ type: 'browser_provided_lm' });
-  availableModels.value = [BROWSER_PROVIDED_LM_MODEL_ID];
-  selectedModel.value = BROWSER_PROVIDED_LM_MODEL_ID;
+  availableModelIds.value = [BROWSER_PROVIDED_LM_MODEL_ID];
+  selectedModelId.value = BROWSER_PROVIDED_LM_MODEL_ID;
 }
 
 const isValidUrl = computed(() => !isHttpEndpointType.value || !!getNormalizedUrl());
@@ -524,15 +524,15 @@ async function handleConnect() {
       fakeLmDebugModeStatus: settings.value.experimental?.fakeLm ?? 'disabled',
     });
     currentAbortController.signal.throwIfAborted();
-    const models = await provider.listModels({ signal: currentAbortController.signal });
+    const modelIds = await provider.listModelIds({ signal: currentAbortController.signal });
     currentAbortController.signal.throwIfAborted();
 
-    if (models.length === 0) {
+    if (modelIds.length === 0) {
       throw new Error(await ensureStrings.SHARED__no_models_found_at_this_endpoint());
     }
 
-    availableModels.value = models;
-    selectedModel.value = models[0] || '';
+    availableModelIds.value = modelIds;
+    selectedModelId.value = modelIds[0] || '';
     if (url) {
       customUrl.value = url;
     } // Update UI with normalized URL
@@ -555,8 +555,8 @@ async function handleClose() {
       url: customUrl.value,
       type: effectiveType.value,
       headers: customHeaders.value,
-      models: availableModels.value,
-      selectedModel: selectedModel.value,
+      modelIds: availableModelIds.value,
+      selectedModelId: selectedModelId.value,
     },
   });
   setIsOnboardingDismissed({ dismissed: true });
@@ -602,15 +602,15 @@ async function handleFinish() {
       case 'openai':
       case 'ollama':
         return {
-          defaultModelId: selectedModel.value || undefined,
-          titleGeneration: selectedModel.value === ''
+          defaultModelId: selectedModelId.value || undefined,
+          titleGeneration: selectedModelId.value === ''
             ? retargetTitleGenerationToSameScope({ source: settings.value.titleGeneration, model: 'same_scope' })
-            : retargetTitleGenerationToSameScope({ source: settings.value.titleGeneration, model: { id: selectedModel.value } }),
+            : retargetTitleGenerationToSameScope({ source: settings.value.titleGeneration, model: { id: selectedModelId.value } }),
         };
       case 'llama_cpp_browser':
       case 'transformers_js':
         return {
-          defaultModelId: selectedModel.value || undefined,
+          defaultModelId: selectedModelId.value || undefined,
           titleGeneration: retargetTitleGenerationToSameScope({ source: settings.value.titleGeneration, model: 'same_scope' }),
         };
       case 'browser_provided_lm':
@@ -671,7 +671,7 @@ defineExpose({
     TEST_ONLY: {
       selectedType,
       effectiveType,
-      availableModels,
+      availableModelIds,
       handleConnect,
     },
   }) || {}),
@@ -773,14 +773,14 @@ defineExpose({
 
                 <TransformersJsManager v-if="isTransformersJs" @model-loaded="modelId => handleModelLoaded({ modelId })" />
                 <LlamaCppBrowserManager v-else presentation="embedded" :model-preset="modelPreset" :default-model="{ endpoint: settings.endpoint, modelId: settings.defaultModelId }" :apply-default-model="applyLocalDefaultModel" @runtime-ready="localRuntimeReady = $event" @models-changed="acceptLocalModels({ models: $event })" @model-selected="selectLocalModel({ modelId: $event })" />
-                <div v-if="isLlamaCppBrowser && availableModels.length" tw-class="space-y-2">
+                <div v-if="isLlamaCppBrowser && availableModelIds.length" tw-class="space-y-2">
                   <label tw-class="block text-xs font-semibold text-gray-500 dark:text-gray-400">{{ lazyStrings.OnboardingModal__default_model() }}</label>
                   <ModelSelector
                     popup-presentation="inline"
-                    :model-value="selectedModel || undefined"
+                    :model-value="selectedModelId || undefined"
                     :models="modelOptions"
                     :placeholder="lazyStrings.OnboardingModal__select_a_model()"
-                    @update:model-value="selectedModel = $event ?? ''"
+                    @update:model-value="selectedModelId = $event ?? ''"
                     @refresh="refreshLocalModels({ signal: undefined })"
                   />
                 </div>
@@ -789,7 +789,7 @@ defineExpose({
               </div>
             </template>
 
-            <template v-else-if="availableModels.length === 0 || (isBrowserProvidedLm && promptApiRuntimeState.status !== 'ready')">
+            <template v-else-if="availableModelIds.length === 0 || (isBrowserProvidedLm && promptApiRuntimeState.status !== 'ready')">
 
               <!-- Step 1: Configuration -->
 
@@ -956,11 +956,11 @@ defineExpose({
                   </label>
                   <ModelSelector
                     popup-presentation="inline"
-                    :model-value="selectedModel || undefined"
+                    :model-value="selectedModelId || undefined"
                     :models="modelOptions"
                     :loading="isTesting"
                     :disabled="isBrowserProvidedLm"
-                    @update:model-value="selectedModel = $event ?? ''"
+                    @update:model-value="selectedModelId = $event ?? ''"
                     @refresh="handleConnect"
                     :placeholder="lazyStrings.OnboardingModal__select_a_model()"
                   />
@@ -972,7 +972,7 @@ defineExpose({
 
                 <div tw-class="flex gap-2">
                   <button
-                    @click="availableModels = []"
+                    @click="availableModelIds = []"
                     tw-class="px-4 py-3.5 md:px-5 md:py-4 border border-gray-200 dark:border-gray-700 text-gray-600 dark:text-gray-400 font-bold rounded-xl hover:bg-gray-50 dark:hover:bg-gray-800 transition-all flex items-center gap-2 text-sm"
                   >
                     <ArrowLeftIcon tw-class="w-5 h-5" />
@@ -1021,7 +1021,7 @@ defineExpose({
           <button
             @click="handleFinish"
             data-testid="onboarding-local-start"
-            :disabled="!selectedModel || !isEndpointAvailable || (isLlamaCppBrowser && !localRuntimeReady)"
+            :disabled="!selectedModelId || !isEndpointAvailable || (isLlamaCppBrowser && !localRuntimeReady)"
             :tw-class="['ml-auto shrink-0 px-8 py-3 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold rounded-xl shadow-lg transition-all flex items-center justify-center gap-2 text-sm md:text-base', isLlamaCppBrowser ? 'bg-blue-600 hover:bg-blue-700 shadow-blue-500/30' : 'bg-purple-600 hover:bg-purple-700 shadow-purple-500/30']"
           >
             <PlayIcon tw-class="w-4 h-4 fill-current" />

@@ -54,13 +54,13 @@ vi.mock('./useSettings', () => ({
 vi.mock('../features/lm/openai', () => ({
   OpenAIProvider: class {
     chat = vi.fn();
-    listModels = mockListModels;
+    listModelIds = mockListModels;
   },
 }));
 
 vi.mock('../features/lm/ollama', () => ({
   OllamaProvider: class {
-    async listModels() {
+    async listModelIds() {
       return [];
     }
   },
@@ -76,26 +76,26 @@ describe('useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBe
     });
 
     const chatStore = useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction();
-    chatStore.availableModels.value = [];
+    chatStore.availableModelIds.value = [];
     chatStore.TEST_ONLY.__testOnlySetCurrentChat({ chat: null });
     chatStore.TEST_ONLY.__testOnlySetCurrentChatGroup({ group: null });
     chatStore.TEST_ONLY.clearLiveChatRegistry();
     chatStore.TEST_ONLY.clearActiveTaskCounts();
   });
 
-  it('shares availableModels across useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction callers', async () => {
+  it('shares availableModelIds across useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction callers', async () => {
     const storeA = useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction();
     const storeB = useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction();
 
-    expect(storeA.availableModels).toBe(storeB.availableModels);
+    expect(storeA.availableModelIds).toBe(storeB.availableModelIds);
 
     await storeA.fetchAvailableModels({
       chatId: undefined,
       customEndpoint: undefined,
     });
 
-    expect(storeA.availableModels.value).toEqual(['gpt-4.1', 'o4-mini']);
-    expect(storeB.availableModels.value).toEqual(['gpt-4.1', 'o4-mini']);
+    expect(storeA.availableModelIds.value).toEqual(['gpt-4.1', 'o4-mini']);
+    expect(storeB.availableModelIds.value).toEqual(['gpt-4.1', 'o4-mini']);
   });
 
   it('shares the createNewChat guard across useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction callers', async () => {

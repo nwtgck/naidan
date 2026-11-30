@@ -69,7 +69,7 @@ const mockLmChat = vi.fn<LmProvider['chat']>();
 vi.mock('../features/lm/openai', () => {
   class MockOpenAI {
     chat = mockLmChat;
-    listModels = mockListModels;
+    listModelIds = mockListModels;
   }
   return {
     OpenAIProvider: MockOpenAI,
@@ -118,7 +118,7 @@ describe('useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBe
 
   it('should request connection settings and preserve an existing legacy draft if modelId is missing', async () => {
     mockSettings.value.endpoint = { type: 'openai', url: 'http://localhost:11434' };
-    const legacyDraft = { url: 'https://legacy.example.invalid', type: 'ollama' as const, models: ['legacy-only-model'], selectedModel: 'legacy-only-model' };
+    const legacyDraft = { url: 'https://legacy.example.invalid', type: 'ollama' as const, modelIds: ['legacy-only-model'], selectedModelId: 'legacy-only-model' };
     mockOnboardingDraft.value = structuredClone(legacyDraft);
     __testOnlySetCurrentChat({
       chat: reactive({

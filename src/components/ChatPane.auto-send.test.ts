@@ -64,8 +64,8 @@ vi.mock('../composables/useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemoved
     editMessage: vi.fn(),
     switchVersion: vi.fn(),
     abortChat: vi.fn(),
-    availableModels: mockAvailableModels,
-    fetchingModels: mockFetchingModels,
+    availableModelIds: mockAvailableModels,
+    fetchingModelIds: mockFetchingModels,
     generatingTitle: ref(false),
     fetchAvailableModels: mockFetchAvailableModels,
     generateChatTitle: vi.fn(),
@@ -88,8 +88,8 @@ vi.mock('../composables/useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemoved
     getSeed: vi.fn(() => 'browser_random'),
     updateSeed: vi.fn(),
     setImageModel: vi.fn(),
-    getSelectedImageModel: vi.fn(),
-    getSortedImageModels: vi.fn(() => []),
+    getSelectedImageModelId: vi.fn(),
+    getSortedImageModelIds: vi.fn(() => []),
     imageModeMap: ref({}),
     imageResolutionMap: ref({}),
     imageCountMap: ref({}),
@@ -193,11 +193,11 @@ vi.mock('../composables/chat/useChatConversation', () => ({
 
 vi.mock('../composables/chat/useChatModels', () => ({
   useChatModels: () => ({
-    availableModels: mockAvailableModels,
-    fetchingModels: computed(() => mockFetchingModels.value),
-    fetchForChat: () => mockFetchAvailableModels(),
-    fetchForGlobalEndpoint: vi.fn(),
-    fetchForEndpoint: vi.fn(),
+    availableModelIds: mockAvailableModels,
+    fetchingModelIds: computed(() => mockFetchingModels.value),
+    fetchModelIdsForChat: () => mockFetchAvailableModels(),
+    fetchModelIdsForGlobalEndpoint: vi.fn(),
+    fetchModelIdsForEndpoint: vi.fn(),
   }),
 }));
 
@@ -244,23 +244,23 @@ vi.mock('../composables/chat/chat-scoped/useChatGeneration', () => ({
 
 vi.mock('../composables/chat/chat-scoped/useChatModelSelection', () => ({
   useChatModelSelection: () => ({
-    availableModels: mockAvailableModels,
-    fetchingModels: computed(() => mockFetchingModels.value),
-    fetchModels: () => mockFetchAvailableModels(),
+    availableModelIds: mockAvailableModels,
+    fetchingModelIds: computed(() => mockFetchingModels.value),
+    fetchModelIds: () => mockFetchAvailableModels(),
     updateModel: vi.fn(),
   }),
 }));
 
 vi.mock('../composables/chat/useChatImageGeneration', () => ({
   useChatImageGeneration: () => ({
-    availableModels: mockAvailableModels,
+    availableModelIds: mockAvailableModels,
     isImageMode: computed(() => false),
     resolution: computed(() => ({ width: 512, height: 512 })),
     count: computed(() => 1),
     persistAs: computed(() => 'original'),
     steps: computed(() => undefined),
     seed: computed(() => 'browser_random'),
-    selectedImageModel: computed(() => undefined),
+    selectedImageModelId: computed(() => undefined),
     toggleImageMode: vi.fn(),
     updateResolution: vi.fn(),
     updateCount: vi.fn(),
@@ -283,9 +283,9 @@ vi.mock('../composables/chat/useChatImageProgress', () => ({
 vi.mock('../composables/useSettings', () => ({
   useSettings: () => ({
     settings: ref({ endpoint: { type: 'openai', url: 'http://localhost' }, defaultModelId: 'global-default-model' }),
-    availableModels: mockAvailableModels,
-    isFetchingModels: mockFetchingModels,
-    fetchModels: mockFetchAvailableModels,
+    availableModelIds: mockAvailableModels,
+    isFetchingModelIds: mockFetchingModels,
+    fetchModelIds: mockFetchAvailableModels,
   }),
 }));
 

@@ -112,7 +112,7 @@ vi.mock('../features/lm/openai', () => ({
   OpenAIProvider: function() {
     return {
       chat: mockLmChat,
-      listModels: vi.fn().mockResolvedValue(['model-1', 'chat-model', 'group-model', 'group-special-model', 'global-model']),
+      listModelIds: vi.fn().mockResolvedValue(['model-1', 'chat-model', 'group-model', 'group-special-model', 'global-model']),
     };
   },
 }));
@@ -121,7 +121,7 @@ vi.mock('../features/lm/ollama', () => ({
   OllamaProvider: function() {
     return {
       chat: mockLmChat,
-      listModels: vi.fn().mockResolvedValue(['model-1', 'chat-model', 'group-model', 'group-special-model', 'global-model']),
+      listModelIds: vi.fn().mockResolvedValue(['model-1', 'chat-model', 'group-model', 'group-special-model', 'global-model']),
     };
   },
 }));

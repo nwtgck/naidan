@@ -71,7 +71,7 @@ describe('OnboardingModal.vue', () => {
     },
   };
   const mockIsOnboardingDismissed = ref(false);
-  const mockOnboardingDraft = ref<{ url: string, type: EndpointType, headers: [string, string][], models: string[], selectedModel: string } | null>(null);
+  const mockOnboardingDraft = ref<{ url: string, type: EndpointType, headers: [string, string][], modelIds: string[], selectedModelId: string } | null>(null);
   const listModelsMock = vi.fn();
 
   beforeEach(() => {
@@ -90,9 +90,9 @@ describe('OnboardingModal.vue', () => {
       initialized: { value: true },
       isOnboardingDismissed: mockIsOnboardingDismissed,
       onboardingDraft: mockOnboardingDraft,
-      availableModels: ref([]),
-      isFetchingModels: ref(false),
-      fetchModels: vi.fn(),
+      availableModelIds: ref([]),
+      isFetchingModelIds: ref(false),
+      fetchModelIds: vi.fn(),
       setIsOnboardingDismissed: ({ dismissed }: { dismissed: boolean }) => {
         mockIsOnboardingDismissed.value = dismissed;
       },
@@ -113,13 +113,13 @@ describe('OnboardingModal.vue', () => {
     listModelsMock.mockResolvedValue(['model-1']);
 
     (openaiModule.OpenAIProvider as unknown as Mock).mockImplementation(function() {
-      return { listModels: listModelsMock };
+      return { listModelIds: listModelsMock };
     });
     (ollamaModule.OllamaProvider as unknown as Mock).mockImplementation(function() {
-      return { listModels: listModelsMock };
+      return { listModelIds: listModelsMock };
     });
     (TransformersJsProvider as unknown as Mock).mockImplementation(function() {
-      return { listModels: listModelsMock };
+      return { listModelIds: listModelsMock };
     });
   });
 
@@ -223,8 +223,8 @@ describe('OnboardingModal.vue', () => {
       url: '',
       type: 'browser_provided_lm',
       headers: [],
-      models: [BROWSER_PROVIDED_LM_MODEL_ID],
-      selectedModel: BROWSER_PROVIDED_LM_MODEL_ID,
+      modelIds: [BROWSER_PROVIDED_LM_MODEL_ID],
+      selectedModelId: BROWSER_PROVIDED_LM_MODEL_ID,
     };
     const wrapper = mount(OnboardingModal);
 
@@ -245,7 +245,7 @@ describe('OnboardingModal.vue', () => {
       availability: vi.fn().mockResolvedValue('available'),
       create: vi.fn(),
     }));
-    let resolveOldModels: ((models: string[]) => void) | undefined;
+    let resolveOldModels: ((modelIds: string[]) => void) | undefined;
     listModelsMock.mockReturnValueOnce(new Promise<string[]>((resolve) => {
       resolveOldModels = resolve;
     }));
@@ -259,7 +259,7 @@ describe('OnboardingModal.vue', () => {
     resolveOldModels?.(['old-http-model']);
     await flushPromises();
 
-    expect((wrapper.vm as any).selectedModel).toBe(BROWSER_PROVIDED_LM_MODEL_ID);
+    expect((wrapper.vm as any).selectedModelId).toBe(BROWSER_PROVIDED_LM_MODEL_ID);
     wrapper.unmount();
   });
 
@@ -272,8 +272,8 @@ describe('OnboardingModal.vue', () => {
       url: '',
       type: 'browser_provided_lm',
       headers: [],
-      models: [BROWSER_PROVIDED_LM_MODEL_ID],
-      selectedModel: BROWSER_PROVIDED_LM_MODEL_ID,
+      modelIds: [BROWSER_PROVIDED_LM_MODEL_ID],
+      selectedModelId: BROWSER_PROVIDED_LM_MODEL_ID,
     };
     const wrapper = mount(OnboardingModal);
     await flushPromises();
@@ -361,13 +361,13 @@ describe('OnboardingModal.vue', () => {
     // 4. Verify draft has normalized URL and selected model
     expect(mockOnboardingDraft.value).toEqual(expect.objectContaining({
       url: 'http://api.openai.com', // Normalized URL
-      selectedModel: 'model-y', // Selected model
+      selectedModelId: 'model-y', // Selected model
     }));
   });
 
   it.each(['openai', 'ollama', 'llama_cpp_browser', 'transformers_js', 'browser_provided_lm'] as const)('keeps the new-user title default off through %s onboarding', async type => {
     mockSettings.value.titleGeneration = DEFAULT_SETTINGS.titleGeneration;
-    mockOnboardingDraft.value = { url: 'https://example.test', type, headers: [], models: ['model-1'], selectedModel: 'model-1' };
+    mockOnboardingDraft.value = { url: 'https://example.test', type, headers: [], modelIds: ['model-1'], selectedModelId: 'model-1' };
     vi.stubGlobal('LanguageModel', Object.assign(function LanguageModel() {}, {
       availability: vi.fn().mockResolvedValue('available'),
       create: vi.fn(),
@@ -407,7 +407,7 @@ describe('OnboardingModal.vue', () => {
 
   it.each([undefined, 'high'] as const)('preserves a saved title thinking preference %s through onboarding', async effort => {
     mockSettings.value.titleGeneration = { endpoint: 'same_scope', model: 'same_scope', lmParameters: { ...EMPTY_LM_PARAMETERS, reasoning: { effort } } };
-    mockOnboardingDraft.value = { url: 'https://example.test', type: 'openai', headers: [], models: ['model-1'], selectedModel: 'model-1' };
+    mockOnboardingDraft.value = { url: 'https://example.test', type: 'openai', headers: [], modelIds: ['model-1'], selectedModelId: 'model-1' };
     const wrapper = mount(OnboardingModal);
     await flushPromises();
     await wrapper.get('[data-testid="onboarding-finish-button"]').trigger('click');
@@ -507,8 +507,8 @@ describe('OnboardingModal.vue', () => {
       url: 'http://restored-url:11434',
       type: 'ollama',
       headers: [],
-      models: ['model-a', 'model-b'],
-      selectedModel: 'model-b',
+      modelIds: ['model-a', 'model-b'],
+      selectedModelId: 'model-b',
     };
 
     const wrapper = mount(OnboardingModal);
@@ -552,8 +552,8 @@ describe('OnboardingModal.vue', () => {
       url: 'http://api.openai.com',
       type: 'ollama',
       headers: [],
-      models: ['model-1'],
-      selectedModel: 'model-1',
+      modelIds: ['model-1'],
+      selectedModelId: 'model-1',
     };
     const wrapper = mount(OnboardingModal);
 
@@ -628,8 +628,8 @@ describe('OnboardingModal.vue', () => {
       url: 'http://localhost:11434',
       type: 'ollama',
       headers: [],
-      models: ['model-10', 'model-2', 'model-1'],
-      selectedModel: 'model-1',
+      modelIds: ['model-10', 'model-2', 'model-1'],
+      selectedModelId: 'model-1',
     };
 
     const wrapper = mount(OnboardingModal);
@@ -678,7 +678,7 @@ describe('OnboardingModal.vue', () => {
     it('switches to Ollama type on manual localhost input but does NOT auto-connect', async () => {
       vi.mocked(detectOllama).mockResolvedValue(true);
       const wrapper = mount(OnboardingModal);
-      const { effectiveType, availableModels } = (wrapper.vm as any).TEST_ONLY;
+      const { effectiveType, availableModelIds } = (wrapper.vm as any).TEST_ONLY;
 
       // Simulate user typing localhost URL
       await wrapper.find('input').setValue('http://localhost:11434');
@@ -688,7 +688,7 @@ describe('OnboardingModal.vue', () => {
 
       expect(effectiveType.value).toBe('ollama');
       // Ensure we are still in Step 1 (models list is empty)
-      expect(availableModels.value.length).toBe(0);
+      expect(availableModelIds.value.length).toBe(0);
       expect(listModelsMock).not.toHaveBeenCalled();
     });
 

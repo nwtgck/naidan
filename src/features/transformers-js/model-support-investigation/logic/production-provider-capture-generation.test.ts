@@ -48,7 +48,7 @@ function fixture({ chat }: { chat: LmProvider['chat'] }) {
       throw new Error('Must use the owned production operation');
     },
     runChatOperation: operation,
-    listModels: async () => [],
+    listModelIds: async () => [],
   };
   return { provider, calls, operation };
 }

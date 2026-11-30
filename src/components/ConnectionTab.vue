@@ -50,8 +50,8 @@ import { hasLmParameterOverrides } from '@/utils/lm-parameters';
 
 const props = defineProps<{
   modelValue: Settings,
-  availableModels: readonly string[],
-  isFetchingModels: boolean,
+  availableModelIds: readonly string[],
+  isFetchingModelIds: boolean,
   hasUnsavedChanges: boolean,
 }>();
 
@@ -62,11 +62,11 @@ const emit = defineEmits<{
   (e: 'goToTransformersJs'): void,
 }>();
 
-const sortedModels = computed(() => naturalSort({ values: Array.isArray(props.availableModels) ? props.availableModels : [] }));
+const sortedModelIds = computed(() => naturalSort({ values: Array.isArray(props.availableModelIds) ? props.availableModelIds : [] }));
 const titleEndpointModelList = shallowRef<{ endpoint: Endpoint, ids: readonly string[] }>();
-const isFetchingTitleEndpointModels = ref(false);
+const isFetchingTitleEndpointModelIds = ref(false);
 
-const { save, fetchModels: fetchModelsGlobal, updateProviderProfiles } = useSettings();
+const { save, fetchModelIds: fetchGlobalModelIds, updateProviderProfiles } = useSettings();
 const { showConfirm } = useConfirm();
 const { showPrompt } = usePrompt();
 const { addToast } = useToast();
@@ -86,7 +86,7 @@ const defaultModelIds = computed(() => {
   if (fetched !== undefined) {
     return areEndpointsEqual({ left: fetched.endpoint, right: form.value.endpoint }) ? fetched.ids : [];
   }
-  return areEndpointsEqual({ left: initialModelEndpoint, right: form.value.endpoint }) ? sortedModels.value : [];
+  return areEndpointsEqual({ left: initialModelEndpoint, right: form.value.endpoint }) ? sortedModelIds.value : [];
 });
 let latestDefaultModelRequest = 0;
 
@@ -482,8 +482,8 @@ const globalTitleModelIds = computed(() => {
 });
 const globalTitleModelAllowClear = computed(() => globalTitleEndpointUsesSameScope.value);
 const globalTitleModelLoading = computed(() => globalTitleEndpointUsesSameScope.value
-  ? props.isFetchingModels
-  : isFetchingTitleEndpointModels.value);
+  ? props.isFetchingModelIds
+  : isFetchingTitleEndpointModelIds.value);
 
 const globalTitleModelId = computed(() => {
   const titleGeneration = currentSettingsTitleGeneration();
@@ -648,9 +648,9 @@ function setGlobalTitleModelId({ modelId }: { modelId: string | undefined }): vo
   });
 }
 
-async function fetchTitleEndpointModels(): Promise<void> {
+async function fetchTitleEndpointModelIds(): Promise<void> {
   if (globalTitleEndpointUsesSameScope.value) {
-    await fetchModels();
+    await refreshConnectionModelIds();
     return;
   }
   const endpoint = cloneEndpoint({ endpoint: globalEffectiveTitleEndpoint.value });
@@ -658,26 +658,26 @@ async function fetchTitleEndpointModels(): Promise<void> {
     return;
   }
 
-  isFetchingTitleEndpointModels.value = true;
+  isFetchingTitleEndpointModelIds.value = true;
   error.value = null;
   try {
-    const models = await fetchModelsGlobal({ overrides: endpoint });
+    const modelIds = await fetchGlobalModelIds({ overrides: endpoint });
     if (!areEndpointsEqual({ left: endpoint, right: globalEffectiveTitleEndpoint.value })) {
       return;
     }
-    if (models.length === 0 && endpoint.type !== 'transformers_js' && endpoint.type !== 'llama_cpp_browser') {
+    if (modelIds.length === 0 && endpoint.type !== 'transformers_js' && endpoint.type !== 'llama_cpp_browser') {
       throw new Error(await ensureStrings.SHARED__no_models_found_at_this_endpoint());
     }
-    titleEndpointModelList.value = { endpoint, ids: models };
+    titleEndpointModelList.value = { endpoint, ids: modelIds };
     const titleGeneration = currentSettingsTitleGeneration();
     if (titleGeneration === 'disabled' || titleGeneration.endpoint === 'same_scope') {
       return;
     }
-    if (!models.includes(titleGeneration.model.id) && models[0] !== undefined) {
+    if (!modelIds.includes(titleGeneration.model.id) && modelIds[0] !== undefined) {
       setFormTitleGeneration({
         titleGeneration: {
           endpoint: cloneEndpoint({ endpoint: titleGeneration.endpoint }),
-          model: { id: models[0] },
+          model: { id: modelIds[0] },
         },
       });
     }
@@ -686,7 +686,7 @@ async function fetchTitleEndpointModels(): Promise<void> {
       ? caught.message
       : await ensureStrings.SHARED__connection_failed_check_url_or_provider();
   } finally {
-    isFetchingTitleEndpointModels.value = false;
+    isFetchingTitleEndpointModelIds.value = false;
   }
 }
 
@@ -769,7 +769,7 @@ function applyPreset({ preset }: { preset: typeof ENDPOINT_PRESETS[number] }) {
   resetModelsWhenEndpointNamespaceChanges({ previousEndpoint, nextEndpoint: form.value.endpoint });
 }
 
-async function fetchModels() {
+async function refreshConnectionModelIds() {
   const requestedEndpoint = cloneEndpoint({ endpoint: form.value.endpoint });
   if (isHttpEndpoint(requestedEndpoint) && requestedEndpoint.url === '') {
     return;
@@ -779,14 +779,14 @@ async function fetchModels() {
   error.value = null;
   try {
     // Trigger global fetch with current form values (may be unsaved)
-    const models = await fetchModelsGlobal({ overrides: requestedEndpoint });
+    const modelIds = await fetchGlobalModelIds({ overrides: requestedEndpoint });
     if (request !== latestDefaultModelRequest || !areEndpointsEqual({ left: requestedEndpoint, right: form.value.endpoint })) {
       return;
     }
 
-    draftModelList.value = { endpoint: requestedEndpoint, ids: models };
+    draftModelList.value = { endpoint: requestedEndpoint, ids: modelIds };
 
-    if (models.length === 0 && form.value.endpoint.type !== 'transformers_js' && form.value.endpoint.type !== 'llama_cpp_browser') {
+    if (modelIds.length === 0 && form.value.endpoint.type !== 'transformers_js' && form.value.endpoint.type !== 'llama_cpp_browser') {
       throw new Error(await ensureStrings.SHARED__no_models_found_at_this_endpoint());
     }
 
@@ -811,7 +811,7 @@ async function fetchModels() {
       }
     })();
     if (shouldValidateModelSelection) {
-      if (updatedForm.defaultModelId && !models.includes(updatedForm.defaultModelId)) {
+      if (updatedForm.defaultModelId && !modelIds.includes(updatedForm.defaultModelId)) {
         updatedForm.defaultModelId = '';
         changed = true;
       }
@@ -820,7 +820,7 @@ async function fetchModels() {
         titleGeneration !== 'disabled'
         && titleGeneration.endpoint === 'same_scope'
         && titleGeneration.model !== 'same_scope'
-        && !models.includes(titleGeneration.model.id)
+        && !modelIds.includes(titleGeneration.model.id)
       ) {
         updatedForm.titleGeneration = { ...titleGeneration, model: 'same_scope' };
         changed = true;
@@ -849,7 +849,7 @@ async function fetchModels() {
 watch([globalTitleEndpointUrl, globalTitleEndpointSelectValue], ([url, endpointType]) => {
   if (globalTitleGenerationEnabled.value && !globalTitleEndpointUsesSameScope.value) {
     if ((endpointType === 'transformers_js' || endpointType === 'llama_cpp_browser') || endpointType === 'browser_provided_lm' || (url && (url.includes('localhost') || url.includes('127.0.0.1')))) {
-      void fetchTitleEndpointModels();
+      void fetchTitleEndpointModelIds();
     }
   }
 });
@@ -942,7 +942,7 @@ watch([endpointUrl, endpointType], ([url, type]) => {
     || type === 'browser_provided_lm'
     || (url && (url.includes('localhost') || url.includes('127.0.0.1')))
   ) {
-    fetchModels();
+    refreshConnectionModelIds();
   }
 });
 
@@ -1041,7 +1041,7 @@ function changeMainEndpoint({ value }: { value: string }): void {
 }
 
 defineExpose({
-  fetchModels,
+  refreshConnectionModelIds,
   ...((__BUILD_MODE_IS_TEST__ && {
     TEST_ONLY: {
       // Export internal state and logic used only for testing here. Do not reference these in production logic.
@@ -1078,12 +1078,12 @@ defineExpose({
                 :model-value="form.defaultModelId"
                 :model-ids="defaultModelIds"
                 :endpoint-type="endpointType"
-                :loading="isFetchingModels"
+                :loading="isFetchingModelIds"
                 :disabled="endpointType === 'browser_provided_lm'"
                 :placeholder="lazyStrings.ConnectionTab__none()"
                 allow-clear
                 :clear-label="lazyStrings.ConnectionTab__none()"
-                :refresh-models="fetchModels"
+                :refresh-models="refreshConnectionModelIds"
                 :select-model="setDefaultModelId"
                 data-testid="setting-model-select"
               />
@@ -1100,7 +1100,7 @@ defineExpose({
               <div>
                 <div tw-class="mb-2 flex min-h-8 items-center justify-between gap-3">
                   <label :for="`${settingsId}-url`" class="connection-field-label">{{ lazyStrings.ConnectionTab__endpoint_url() }}</label>
-                  <button type="button" class="connection-text-button" tw-class="inline-flex min-h-8 shrink-0 items-center gap-1.5 disabled:cursor-wait disabled:opacity-50" :disabled="isFetchingModels" :title="lazyStrings.ConnectionTab__check_connection()" @click="fetchModels" data-testid="setting-check-connection"><span tw-class="grid h-3.5 w-3.5 place-items-center"><Loader2Icon v-if="isFetchingModels" tw-class="h-3.5 w-3.5 animate-spin" /><CheckIcon v-else-if="connectionSuccess" tw-class="h-3.5 w-3.5 text-green-600 dark:text-green-400" /><ActivityIcon v-else tw-class="h-3.5 w-3.5" /></span>{{ lazyStrings.ConnectionTab__check_connection() }}</button>
+                  <button type="button" class="connection-text-button" tw-class="inline-flex min-h-8 shrink-0 items-center gap-1.5 disabled:cursor-wait disabled:opacity-50" :disabled="isFetchingModelIds" :title="lazyStrings.ConnectionTab__check_connection()" @click="refreshConnectionModelIds" data-testid="setting-check-connection"><span tw-class="grid h-3.5 w-3.5 place-items-center"><Loader2Icon v-if="isFetchingModelIds" tw-class="h-3.5 w-3.5 animate-spin" /><CheckIcon v-else-if="connectionSuccess" tw-class="h-3.5 w-3.5 text-green-600 dark:text-green-400" /><ActivityIcon v-else tw-class="h-3.5 w-3.5" /></span>{{ lazyStrings.ConnectionTab__check_connection() }}</button>
                 </div>
                 <span v-if="connectionSuccess" role="status" tw-class="sr-only" data-testid="setting-connection-success">{{ lazyStrings.ConnectionTab__connected() }}</span>
                 <input :id="`${settingsId}-url`" v-model="endpointUrl" class="connection-input" type="url" :placeholder="endpointUrlPlaceholder({ endpointType })" spellcheck="false" data-testid="setting-url-input" />
@@ -1147,7 +1147,7 @@ defineExpose({
                       :placeholder="globalTitleEndpointUsesSameScope ? lazyStrings.ConnectionTab__conversation_model() : undefined"
                       :allow-clear="globalTitleModelAllowClear"
                       :clear-label="lazyStrings.ConnectionTab__conversation_model()"
-                      :refresh-models="fetchTitleEndpointModels"
+                      :refresh-models="fetchTitleEndpointModelIds"
                       :select-model="setGlobalTitleModelId"
                       data-testid="setting-title-model-select"
                     />

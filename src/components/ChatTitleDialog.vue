@@ -12,12 +12,12 @@ let rememberedDetailVisibility: 'hidden' | 'visible' = 'hidden';
 const props = defineProps<{
   isOpen: boolean,
   title: string | null,
-  availableModels: readonly string[],
+  availableModelIds: readonly string[],
   selectedTitleModel: string | undefined,
   titleModelSource: 'chat' | 'chat_group' | 'global',
   generatedTitles: readonly string[],
   generatingTitle: boolean,
-  fetchingModels: boolean,
+  fetchingModelIds: boolean,
   endpoint: Endpoint | undefined,
   modelEndpointType: Endpoint['type'] | undefined,
   refreshModels: () => Promise<void>,
@@ -261,9 +261,9 @@ defineExpose({
                     surface="settings"
                     model-selection="available"
                     :model-value="selectedTitleModelDraft"
-                    :model-ids="availableModels"
+                    :model-ids="availableModelIds"
                     :endpoint-type="modelEndpointType"
-                    :loading="fetchingModels"
+                    :loading="fetchingModelIds"
                     allow-clear
                     :clear-label="lazyStrings.ChatTitleDialog__use_chat_model()"
                     :placeholder="lazyStrings.ChatTitleDialog__use_chat_model()"

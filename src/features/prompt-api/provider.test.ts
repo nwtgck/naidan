@@ -246,7 +246,7 @@ describe('PromptApiProvider', () => {
 
   it('returns one stable logical model ID without checking availability', async () => {
     const provider = new PromptApiProvider();
-    await expect(provider.listModels({ signal: undefined })).resolves.toEqual([
+    await expect(provider.listModelIds({ signal: undefined })).resolves.toEqual([
       BROWSER_PROVIDED_LM_MODEL_ID,
     ]);
   });

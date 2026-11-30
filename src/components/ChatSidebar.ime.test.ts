@@ -101,8 +101,8 @@ vi.mock('../composables/chat/useChatMetadata', () => ({
 vi.mock('../composables/useSettings', () => ({
   useSettings: () => ({
     settings: ref(mockSettings),
-    availableModels: ref([]),
-    isFetchingModels: ref(false),
+    availableModelIds: ref([]),
+    isFetchingModelIds: ref(false),
     save: vi.fn(),
   }),
 }));

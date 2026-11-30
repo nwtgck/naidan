@@ -41,14 +41,14 @@ const mockListModels = vi.fn().mockResolvedValue(['gpt-4']);
 
 vi.mock('../features/lm/openai', () => ({
   OpenAIProvider: class {
-    listModels = mockListModels;
+    listModelIds = mockListModels;
     chat = mockChat;
   },
 }));
 
 vi.mock('../features/lm/ollama', () => ({
   OllamaProvider: class {
-    listModels = mockListModels;
+    listModelIds = mockListModels;
     chat = mockChat;
   },
 }));

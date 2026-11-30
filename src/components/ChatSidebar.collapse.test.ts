@@ -111,8 +111,8 @@ vi.mock('../composables/chat/ui/useSidebarStructure', () => ({
 vi.mock('../composables/useSettings', () => ({
   useSettings: () => ({
     settings: ref({ endpoint: { type: 'openai', url: 'http://localhost' } }),
-    availableModels: ref([]),
-    isFetchingModels: ref(false),
+    availableModelIds: ref([]),
+    isFetchingModelIds: ref(false),
     save: vi.fn(),
     updateGlobalModel: vi.fn(),
   }),

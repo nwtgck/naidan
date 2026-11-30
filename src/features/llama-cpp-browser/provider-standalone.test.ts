@@ -20,7 +20,7 @@ describe('standalone llama.cpp generation facade', () => {
     const provider = new LlamaCppBrowserProvider();
     const readBinaryObject = vi.fn();
     using fetcher = vi.spyOn(globalThis, 'fetch');
-    expect(await provider.listModels({ signal: undefined })).toEqual([]);
+    expect(await provider.listModelIds({ signal: undefined })).toEqual([]);
     const { text, result } = await collectChatGeneration({ items: provider.chat({ ...chatRequest(), readBinaryObject }), abortController: new AbortController() });
     expect(text).toBe('answer');
     expect(result).toEqual({ type: 'finished', next: 'user' });

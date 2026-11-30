@@ -10,7 +10,7 @@ class HostedLlamaCppBrowserProvider implements LmProvider {
     this.service = service;
   }
 
-  async listModels({ signal }: { signal: AbortSignal | undefined }): Promise<string[]> {
+  async listModelIds({ signal }: { signal: AbortSignal | undefined }): Promise<string[]> {
     return (await this.service.listModelEntries({ signal })).map(model => model.modelId);
   }
 

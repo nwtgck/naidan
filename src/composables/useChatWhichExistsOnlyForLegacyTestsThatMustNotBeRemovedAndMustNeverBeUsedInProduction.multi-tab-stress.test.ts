@@ -100,13 +100,13 @@ vi.mock('./useToast', () => ({ useToast: () => ({ addToast: vi.fn() }) }));
 const mockLmChat = vi.fn();
 vi.mock('../features/lm/openai', () => ({
   OpenAIProvider: function() {
-    return { chat: (...args: any[]) => mockLmChat(...args), listModels: vi.fn().mockResolvedValue(['gpt-4']) };
+    return { chat: (...args: any[]) => mockLmChat(...args), listModelIds: vi.fn().mockResolvedValue(['gpt-4']) };
   },
 }));
 
 vi.mock('../features/lm/ollama', () => ({
   OllamaProvider: function() {
-    return { chat: vi.fn(), listModels: vi.fn() };
+    return { chat: vi.fn(), listModelIds: vi.fn() };
   },
 }));
 

@@ -98,7 +98,7 @@ vi.mock('../features/lm/openai', () => ({
         return { type: 'finished', next: 'user' };
       },
     }));
-    listModels = vi.fn().mockResolvedValue(['test-model']);
+    listModelIds = vi.fn().mockResolvedValue(['test-model']);
   },
 }));
 
@@ -111,7 +111,7 @@ vi.mock('../features/lm/ollama', () => ({
         return { type: 'finished', next: 'user' };
       },
     }));
-    listModels = vi.fn().mockResolvedValue(['test-model']);
+    listModelIds = vi.fn().mockResolvedValue(['test-model']);
   },
 }));
 

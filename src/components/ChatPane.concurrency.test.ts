@@ -58,7 +58,7 @@ vi.mock('../composables/useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemoved
     generateChatTitle: vi.fn(),
     abortTitleGeneration: vi.fn(),
     activeMessages: mockActiveMessages,
-    fetchingModels: ref(false),
+    fetchingModelIds: ref(false),
     fetchAvailableModels: vi.fn(),
     getSiblings: vi.fn().mockReturnValue([]),
     saveChat: vi.fn(),
@@ -66,7 +66,7 @@ vi.mock('../composables/useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemoved
     chatGroups: mockChatGroups,
     resolvedSettings: mockResolvedSettings,
     inheritedSettings: mockInheritedSettings,
-    availableModels: ref([]),
+    availableModelIds: ref([]),
     isTaskRunning: vi.fn((id: string) => mockActiveGenerations.has(id)),
     isProcessing: vi.fn((id: string) => mockActiveGenerations.has(id)),
     abortChat: vi.fn(),
@@ -83,8 +83,8 @@ vi.mock('../composables/useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemoved
     getSeed: vi.fn(() => 'browser_random'),
     updateSeed: vi.fn(),
     setImageModel: vi.fn(),
-    getSelectedImageModel: vi.fn(),
-    getSortedImageModels: vi.fn(() => []),
+    getSelectedImageModelId: vi.fn(),
+    getSortedImageModelIds: vi.fn(() => []),
     imageModeMap: ref({}),
     imageResolutionMap: ref({}),
     imageCountMap: ref({}),
@@ -173,11 +173,11 @@ vi.mock('../composables/chat/useChatConversation', () => ({
 
 vi.mock('../composables/chat/useChatModels', () => ({
   useChatModels: () => ({
-    availableModels: ref([]),
-    fetchingModels: computed(() => false),
-    fetchForChat: vi.fn(),
-    fetchForGlobalEndpoint: vi.fn(),
-    fetchForEndpoint: vi.fn(),
+    availableModelIds: ref([]),
+    fetchingModelIds: computed(() => false),
+    fetchModelIdsForChat: vi.fn(),
+    fetchModelIdsForGlobalEndpoint: vi.fn(),
+    fetchModelIdsForEndpoint: vi.fn(),
   }),
 }));
 
@@ -224,23 +224,23 @@ vi.mock('../composables/chat/chat-scoped/useChatGeneration', () => ({
 
 vi.mock('../composables/chat/chat-scoped/useChatModelSelection', () => ({
   useChatModelSelection: () => ({
-    availableModels: ref([]),
-    fetchingModels: computed(() => false),
-    fetchModels: vi.fn(),
+    availableModelIds: ref([]),
+    fetchingModelIds: computed(() => false),
+    fetchModelIds: vi.fn(),
     updateModel: vi.fn(),
   }),
 }));
 
 vi.mock('../composables/chat/useChatImageGeneration', () => ({
   useChatImageGeneration: () => ({
-    availableModels: ref([]),
+    availableModelIds: ref([]),
     isImageMode: computed(() => false),
     resolution: computed(() => ({ width: 512, height: 512 })),
     count: computed(() => 1),
     persistAs: computed(() => 'original'),
     steps: computed(() => undefined),
     seed: computed(() => 'browser_random'),
-    selectedImageModel: computed(() => undefined),
+    selectedImageModelId: computed(() => undefined),
     toggleImageMode: vi.fn(),
     updateResolution: vi.fn(),
     updateCount: vi.fn(),
@@ -331,7 +331,7 @@ describe('ChatPane Concurrency Button State', () => {
       activeGenerations: mockActiveGenerations,
       generatingTitle: ref(false),
       activeMessages: computed(() => []),
-      fetchingModels: ref(false),
+      fetchingModelIds: ref(false),
       fetchAvailableModels: vi.fn(),
       getSiblings: vi.fn().mockReturnValue([]),
       sendMessage: mockSendMessage, // The spy
@@ -343,7 +343,7 @@ describe('ChatPane Concurrency Button State', () => {
       abortChat: vi.fn(),
       resolvedSettings: ref({ endpoint: { type: 'openai', url: 'http://localhost' }, modelId: 'm1', sources: { endpoint: 'global', modelId: 'global' } }),
       inheritedSettings: ref({ endpoint: { type: 'openai', url: 'http://localhost' }, modelId: 'm1', sources: { endpoint: 'global', modelId: 'global' } }),
-      availableModels: ref([]),
+      availableModelIds: ref([]),
       isImageMode: vi.fn(() => false),
       toggleImageMode: vi.fn(),
       getResolution: vi.fn(() => ({ width: 512, height: 512 })),
@@ -357,8 +357,8 @@ describe('ChatPane Concurrency Button State', () => {
       getSeed: vi.fn(() => 'browser_random'),
       updateSeed: vi.fn(),
       setImageModel: vi.fn(),
-      getSelectedImageModel: vi.fn(),
-      getSortedImageModels: vi.fn(() => []),
+      getSelectedImageModelId: vi.fn(),
+      getSortedImageModelIds: vi.fn(() => []),
       imageModeMap: ref({}),
       imageResolutionMap: ref({}),
       imageCountMap: ref({}),

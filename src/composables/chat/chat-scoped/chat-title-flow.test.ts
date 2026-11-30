@@ -16,7 +16,7 @@ const { chatRequest } = vi.hoisted(() => ({ chatRequest: vi.fn<LmProvider['chat'
 const settings = ref<Settings>({ ...DEFAULT_SETTINGS, storageType: 'memory', endpoint: { type: 'openai', url: 'https://example.test' }, defaultModelId: 'model' });
 vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings }) }));
 vi.mock('@/features/lm/providerFactory', () => ({
-  loadLmProvider: async (): Promise<LmProvider> => ({ chat: chatRequest, listModels: async () => ['model'] }),
+  loadLmProvider: async (): Promise<LmProvider> => ({ chat: chatRequest, listModelIds: async () => ['model'] }),
 }));
 
 // Deliberately ignores abort, as a remote server or native runtime may do. The

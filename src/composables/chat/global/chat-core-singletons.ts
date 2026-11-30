@@ -20,7 +20,7 @@ export const chatRuntimeStore = createChatRuntimeStore();
 observeAutoTitleForeground({ isBusy: () => chatRuntimeStore.hasForegroundTasks() });
 export const contextCompactRuntime = createContextCompactRuntime();
 export const chatVolatileState = createChatVolatileState();
-export const availableModels = ref<string[]>([]);
+export const availableModelIds = ref<string[]>([]);
 export const creatingChat = ref(false);
 
 export function isTaskRunning({
@@ -135,7 +135,7 @@ export const chatRuntimeFacade = createChatRuntimeFacade({
 });
 export const streaming = chatRuntimeFacade.streaming;
 export const generatingTitle = chatRuntimeFacade.generatingTitle;
-export const fetchingModels = chatRuntimeFacade.fetchingModels;
+export const fetchingModelIds = chatRuntimeFacade.fetchingModelIds;
 export const contextCompactProgress = chatRuntimeFacade.contextCompactProgress;
 export const isGeneratingTitle = chatRuntimeFacade.isGeneratingTitle;
 export { chatTmpDirectories, clearChatTmpDirectories, deleteChatTmpDirectory, ensureChatTmpDirectory, getChatTmpDirectory };

@@ -47,7 +47,7 @@ import { useToast } from '@/composables/useToast';
 import { useApproval } from '@/features/tools/composables/useApproval';
 import { useChoices } from '@/features/tools/composables/useChoices';
 import {
-  availableModels,
+  availableModelIds,
   chatRuntimeStore,
   chatVolatileState,
   currentChatGroupRef,
@@ -73,7 +73,7 @@ import {
   handleImageGenerationForChat,
 } from '@/composables/chat/chat-scoped/chat-image-flow';
 import {
-  fetchAvailableModelsForChat,
+  fetchAvailableModelIdsForChat,
 } from '@/composables/chat/chat-scoped/chat-model-flow';
 import {
   useChatNavigation,
@@ -119,31 +119,31 @@ function resolveGenerationModel({
   endpointType,
   assistantModelId,
   resolvedModelId,
-  availableModels,
+  availableModelIds,
 }: {
   endpointType: EndpointType | undefined,
   assistantModelId: string | undefined,
   resolvedModelId: string,
-  availableModels: readonly string[],
+  availableModelIds: readonly string[],
 }): string {
-  const preferredModel = assistantModelId || resolvedModelId;
+  const preferredModelId = assistantModelId || resolvedModelId;
   // Local file identities need not be present in the human-readable model list.
   // Missing local files are an error, not permission to use another model.
   switch (endpointType) {
-  case 'naidan_rpc': case 'llama_cpp_browser': return preferredModel;
+  case 'naidan_rpc': case 'llama_cpp_browser': return preferredModelId;
   case 'openai': case 'ollama': case 'transformers_js': case 'browser_provided_lm': case undefined: break;
   default: {
     const exhaustive: never = endpointType;
     throw new Error(String(exhaustive));
   }
   }
-  if (!preferredModel || availableModels.length === 0) {
-    return preferredModel;
+  if (!preferredModelId || availableModelIds.length === 0) {
+    return preferredModelId;
   }
-  if (availableModels.includes(preferredModel)) {
-    return preferredModel;
+  if (availableModelIds.includes(preferredModelId)) {
+    return preferredModelId;
   }
-  return availableModels[0] ?? '';
+  return availableModelIds[0] ?? '';
 }
 
 export async function sendMessageForChat({
@@ -286,8 +286,8 @@ async function sendMessageWithBindingOperation({ targetChat, content, parentId, 
       }
     })();
     const usesBrowserProvidedLm = isBrowserProvidedLmEndpoint({ endpoint });
-    const models = hasReachableEndpoint
-      ? await fetchAvailableModelsForChat({
+    const modelIds = hasReachableEndpoint
+      ? await fetchAvailableModelIdsForChat({
         chatId: mutableChat.id,
         errorSource: 'chat-generation-flow:resolve-models',
       })
@@ -297,7 +297,7 @@ async function sendMessageWithBindingOperation({ targetChat, content, parentId, 
       endpointType: type,
       assistantModelId: mutableChat.modelId,
       resolvedModelId: resolved.modelId,
-      availableModels: models,
+      availableModelIds: modelIds,
     });
 
     if (!hasReachableEndpoint || !resolvedModel) {
@@ -329,7 +329,7 @@ async function sendMessageWithBindingOperation({ targetChat, content, parentId, 
     const imageGeneration = useImageGeneration();
     const imageModeEnabled = imageGeneration.isImageMode({ chatId: mutableChat.id });
     const imageModel = imageModeEnabled
-      ? imageGeneration.getSelectedImageModel({ chatId: mutableChat.id, availableModels: availableModels.value })
+      ? imageGeneration.getSelectedImageModelId({ chatId: mutableChat.id, availableModelIds: availableModelIds.value })
       : undefined;
     const resolution = imageGeneration.getResolution({ chatId: mutableChat.id });
     const count = imageGeneration.getCount({ chatId: mutableChat.id });
@@ -608,7 +608,7 @@ async function generateResponseWithContentWrite({ bindingOperation, chat, assist
     // change affects the next turn, not persistence of this answer.
     const resolved = target ?? resolveGenerationSettings({ chat: mutableChat });
     const usesBrowserProvidedLm = isBrowserProvidedLmEndpoint({ endpoint: resolved.endpoint });
-    const availableGenerationModels = target === undefined ? await fetchAvailableModelsForChat({
+    const availableGenerationModelIds = target === undefined ? await fetchAvailableModelIdsForChat({
       chatId: mutableChat.id,
       errorSource: 'chat-generation-flow:resolve-regeneration-model',
     }) : [];
@@ -617,7 +617,7 @@ async function generateResponseWithContentWrite({ bindingOperation, chat, assist
       endpointType: getSupportedEndpointType({ endpoint: resolved.endpoint }),
       assistantModelId: assistantNode.modelId,
       resolvedModelId: resolved.modelId,
-      availableModels: availableGenerationModels,
+      availableModelIds: availableGenerationModelIds,
     });
     bindingOperation.captureModelSource({ endpoint: resolved.endpoint, modelId: resolvedModel });
     bindingGeneration = beginChatModelBindingGeneration({ chatId: mutableChat.id, endpoint: resolved.endpoint, modelId: resolvedModel });
@@ -1305,7 +1305,7 @@ async function handleImageGenerationWithDefaults({
     persistAs,
     images,
     model,
-    availableModels: availableModels.value,
+    availableModelIds: availableModelIds.value,
     endpointUrl: resolved.endpoint.url,
     endpointHttpHeaders: resolved.endpoint.httpHeaders
       ? [...resolved.endpoint.httpHeaders]

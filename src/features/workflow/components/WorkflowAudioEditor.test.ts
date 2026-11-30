@@ -17,7 +17,7 @@ import type { WorkflowStep } from '@/01-models/workflow';
 const mocks = vi.hoisted(() => ({ list: vi.fn(), inspect: vi.fn() }));
 vi.mock('@/features/llama-cpp-browser', () => ({ llamaCppBrowserService: { listModelEntries: mocks.list } }));
 vi.mock('@/features/audio-generation/model-detection', async importOriginal => ({ ...await importOriginal<typeof import('@/features/audio-generation/model-detection')>(), inspectStoredAudioModel: mocks.inspect }));
-vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: ref({}), availableModels: ref([]), isFetchingModels: ref(false), fetchModels: vi.fn() }) }));
+vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: ref({}), availableModelIds: ref([]), isFetchingModelIds: ref(false), fetchModelIds: vi.fn() }) }));
 
 beforeEach(async () => {
   await ensureAllStringsForTest({ locale: 'en' });

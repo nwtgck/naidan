@@ -3,7 +3,7 @@ import type { Chat, Endpoint, Settings } from '@/01-models/types';
 import { toChatId } from '@/01-models/ids';
 
 const mocks = vi.hoisted(() => ({
-  availableModels: { value: [] as string[] },
+  availableModelIds: { value: [] as string[] },
   currentChatRef: { value: undefined as Chat | undefined },
   endpoint: { value: { type: 'llama_cpp_browser' } as Endpoint },
   settings: {
@@ -15,12 +15,12 @@ const mocks = vi.hoisted(() => ({
       mounts: [],
     } as Settings,
   },
-  listModels: vi.fn<() => Promise<string[]>>(),
+  listModelIds: vi.fn<() => Promise<string[]>>(),
   triggerCurrentChat: vi.fn(),
 }));
 
 vi.mock('@/composables/chat/global/chat-core-singletons', () => ({
-  availableModels: mocks.availableModels,
+  availableModelIds: mocks.availableModelIds,
   chatRuntimeStore: { startTask: vi.fn(), finishTask: vi.fn() },
   currentChatRef: mocks.currentChatRef,
   getLiveChatById: () => mocks.currentChatRef.value,
@@ -32,14 +32,14 @@ vi.mock('@/composables/chat/chat-model-helpers', () => ({
   resolveChatEndpointForChat: () => mocks.endpoint.value,
   resolveGlobalEndpoint: ({ settings }: { settings: Settings }) => settings.endpoint,
 }));
-vi.mock('@/features/lm/providerFactory', () => ({ loadLmProvider: async () => ({ listModels: mocks.listModels }) }));
+vi.mock('@/features/lm/providerFactory', () => ({ loadLmProvider: async () => ({ listModelIds: mocks.listModelIds }) }));
 vi.mock('@/composables/useGlobalEvents', () => ({ useGlobalEvents: () => ({ addErrorEvent: vi.fn() }) }));
 
-import { fetchModelsForChat } from './chat-model-fetch';
+import { fetchModelIdsForChat } from './chat-model-fetch';
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mocks.availableModels.value = [];
+  mocks.availableModelIds.value = [];
   mocks.endpoint.value = { type: 'llama_cpp_browser' };
   mocks.currentChatRef.value = {
     id: toChatId({ raw: 'host-chat' }),
@@ -64,13 +64,13 @@ describe('linked host model selection survives temporary unavailability', () => 
       throw new Error('Expected chat fixture');
     }
     chat.modelId = selected;
-    mocks.listModels.mockResolvedValue(listed);
+    mocks.listModelIds.mockResolvedValue(listed);
 
-    expect(await fetchModelsForChat({ chatId: chat.id, errorSource: 'test' })).toEqual(listed);
+    expect(await fetchModelIdsForChat({ chatId: chat.id, errorSource: 'test' })).toEqual(listed);
 
     expect(chat.modelId).toBe(selected);
     expect(chat.updatedAt).toBe(123);
-    expect(mocks.availableModels.value).toEqual(listed);
+    expect(mocks.availableModelIds.value).toEqual(listed);
     expect(mocks.triggerCurrentChat).not.toHaveBeenCalled();
   });
 
@@ -82,8 +82,8 @@ describe('linked host model selection survives temporary unavailability', () => 
     const selected = 'host/Models/owner/repo:repo-Q4_K_M.gguf';
     chat.modelId = selected;
     mocks.endpoint.value = { type: 'naidan_rpc', registrationId: undefined };
-    mocks.listModels.mockResolvedValue(['host/Models/owner/repo:Q4_K_M']);
-    await fetchModelsForChat({ chatId: chat.id, errorSource: 'test' });
+    mocks.listModelIds.mockResolvedValue(['host/Models/owner/repo:Q4_K_M']);
+    await fetchModelIdsForChat({ chatId: chat.id, errorSource: 'test' });
     expect(chat.modelId).toBe(selected);
     expect(chat.updatedAt).toBe(123);
     expect(mocks.triggerCurrentChat).not.toHaveBeenCalled();
@@ -96,9 +96,9 @@ describe('linked host model selection survives temporary unavailability', () => 
     }
     chat.modelId = 'host/root-a/owner/repo:model.gguf';
     mocks.endpoint.value = { type: 'openai', url: 'https://example.invalid/v1' };
-    mocks.listModels.mockResolvedValue([]);
+    mocks.listModelIds.mockResolvedValue([]);
 
-    await fetchModelsForChat({ chatId: chat.id, errorSource: 'test' });
+    await fetchModelIdsForChat({ chatId: chat.id, errorSource: 'test' });
 
     expect(chat.modelId).toBe('');
     expect(mocks.triggerCurrentChat).toHaveBeenCalledExactlyOnceWith({ chatId: chat.id });
@@ -109,8 +109,8 @@ it.each<Endpoint>([{ type: 'llama_cpp_browser' }, { type: 'naidan_rpc', registra
   const chat = mocks.currentChatRef.value!;
   chat.modelId = 'temp/Models';
   mocks.endpoint.value = endpoint;
-  mocks.listModels.mockResolvedValue([]);
-  await fetchModelsForChat({ chatId: chat.id, errorSource: 'test' });
+  mocks.listModelIds.mockResolvedValue([]);
+  await fetchModelIdsForChat({ chatId: chat.id, errorSource: 'test' });
   expect(chat.modelId).toBe('temp/Models');
   expect(chat.updatedAt).toBe(123);
   expect(mocks.triggerCurrentChat).not.toHaveBeenCalled();

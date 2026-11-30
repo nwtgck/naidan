@@ -8,7 +8,7 @@ import type { ChatRuntimeStore } from './chat-runtime-store';
 export type ChatRuntimeFacade = {
   streaming: ComputedRef<boolean>,
   generatingTitle: ComputedRef<boolean>,
-  fetchingModels: ComputedRef<boolean>,
+  fetchingModelIds: ComputedRef<boolean>,
   contextCompactProgress: ComputedRef<ContextCompactProgress>,
 
   isGeneratingTitle({
@@ -86,7 +86,7 @@ export function createChatRuntimeFacade({
     });
   });
 
-  const fetchingModels = computed(() => {
+  const fetchingModelIds = computed(() => {
     if (runtimeStore.getTaskCount({ key: { kind: 'fetch', chatId: undefined } }) > 0) {
       return true;
     }
@@ -134,7 +134,7 @@ export function createChatRuntimeFacade({
   return {
     streaming,
     generatingTitle,
-    fetchingModels,
+    fetchingModelIds,
     contextCompactProgress,
     isGeneratingTitle,
     isTaskRunning,

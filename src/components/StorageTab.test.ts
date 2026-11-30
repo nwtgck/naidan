@@ -25,13 +25,13 @@ vi.mock('@/features/import-export/url-logic', () => ({
 const mockListModels = vi.fn().mockResolvedValue(['model-1']);
 vi.mock('../features/lm/openai', () => ({
   OpenAIProvider: class {
-    listModels = mockListModels;
+    listModelIds = mockListModels;
   },
 }));
 
 vi.mock('../features/lm/ollama', () => ({
   OllamaProvider: class {
-    listModels = mockListModels;
+    listModelIds = mockListModels;
   },
 }));
 
@@ -42,11 +42,11 @@ vi.mock('../composables/useSettings', () => ({
   useSettings: vi.fn(() => ({
     settings: ref<Settings>({ ...DEFAULT_SETTINGS, storageType: 'local', endpoint: { type: 'openai', url: '' } }),
     mounts: [],
-    availableModels: ref(['model-a', 'model-b']),
-    isFetchingModels: ref(false),
+    availableModelIds: ref(['model-a', 'model-b']),
+    isFetchingModelIds: ref(false),
     save: mockSave,
     updateProviderProfiles: mockUpdateProviderProfiles,
-    fetchModels: vi.fn().mockResolvedValue([]),
+    fetchModelIds: vi.fn().mockResolvedValue([]),
   })),
 }));
 
@@ -219,11 +219,11 @@ describe('StorageTab.vue Tests', () => {
 
     vi.mocked(useSettings).mockReturnValue({
       settings: ref<Settings>(clonePlainData({ value: mockSettings })),
-      availableModels: ref([]),
-      isFetchingModels: ref(false),
+      availableModelIds: ref([]),
+      isFetchingModelIds: ref(false),
       save: mockSave,
       updateProviderProfiles: vi.fn(),
-      fetchModels: vi.fn().mockResolvedValue([]),
+      fetchModelIds: vi.fn().mockResolvedValue([]),
     } as any);
   });
 
@@ -244,11 +244,11 @@ describe('StorageTab.vue Tests', () => {
       vi.mocked(useSettings).mockReturnValue({
         settings: ref({ ...mockSettings, storageType: 'local' }),
         mounts: [],
-        availableModels: ref([]),
-        isFetchingModels: ref(false),
+        availableModelIds: ref([]),
+        isFetchingModelIds: ref(false),
         save: mockSave,
         updateProviderProfiles: vi.fn(),
-        fetchModels: vi.fn().mockResolvedValue([]),
+        fetchModelIds: vi.fn().mockResolvedValue([]),
       } as any);
 
       const wrapper = mount(SettingsModal, {
@@ -282,11 +282,11 @@ describe('StorageTab.vue Tests', () => {
       const settingsAsOpfs = { ...mockSettings, storageType: 'opfs' as const };
       vi.mocked(useSettings).mockReturnValue({
         settings: ref(settingsAsOpfs),
-        availableModels: ref([]),
-        isFetchingModels: ref(false),
+        availableModelIds: ref([]),
+        isFetchingModelIds: ref(false),
         save: mockSave,
         updateProviderProfiles: vi.fn(),
-        fetchModels: vi.fn().mockResolvedValue([]),
+        fetchModelIds: vi.fn().mockResolvedValue([]),
       } as any);
 
       const wrapper = mount(SettingsModal, {
@@ -582,14 +582,14 @@ describe('StorageTab.vue Tests', () => {
         initialized: { value: true } as any,
         isOnboardingDismissed: { value: true } as any,
         onboardingDraft: { value: null } as any,
-        availableModels: { value: [] } as any,
-        isFetchingModels: ref(false),
+        availableModelIds: { value: [] } as any,
+        isFetchingModelIds: ref(false),
         globalSearchScope: { value: 'title_only' } as any,
         globalSearchRoleFilter: { value: 'all' } as any,
         searchPreviewMode: { value: 'always' } as any,
         searchContextSize: { value: 2 } as any,
         init: vi.fn(),
-        fetchModels: vi.fn().mockResolvedValue([]),
+        fetchModelIds: vi.fn().mockResolvedValue([]),
         updateGlobalModel: vi.fn(),
         updateGlobalReasoningEffort: vi.fn<ReturnType<typeof useSettings>['updateGlobalReasoningEffort']>(),
         commitGlobalModelConnection: vi.fn<ReturnType<typeof useSettings>['commitGlobalModelConnection']>().mockResolvedValue('applied'),

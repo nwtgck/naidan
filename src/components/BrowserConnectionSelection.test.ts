@@ -29,7 +29,7 @@ vi.mock('@/features/prompt-api/runtime', async () => {
   return { promptApiRuntimeState: mocks.runtimeState, preparePromptApi: mocks.prepare };
 });
 vi.mock('@/composables/useSettings', () => ({
-  useSettings: () => ({ settings: { value: { experimental: { fakeLm: 'disabled' } } }, availableModels: { value: ['global-only'] }, isFetchingModels: { value: false }, fetchModels: mocks.globalFetch }),
+  useSettings: () => ({ settings: { value: { experimental: { fakeLm: 'disabled' } } }, availableModelIds: { value: ['global-only'] }, isFetchingModelIds: { value: false }, fetchModelIds: mocks.globalFetch }),
 }));
 vi.mock('@/composables/useCspMessageHintsOnly', () => ({
   useCspMessageHintsOnly: ({ target }: { target: Readonly<Ref<CspHintTarget | undefined>> }) => {
@@ -43,7 +43,7 @@ vi.mock('@/composables/useCspMessageHintsOnly', () => ({
 enableAutoUnmount(afterEach);
 
 beforeEach(async () => {
-  mocks.loadLmProvider.mockReset().mockResolvedValue({ listModels: vi.fn().mockResolvedValue(['model-b', 'model-a']) });
+  mocks.loadLmProvider.mockReset().mockResolvedValue({ listModelIds: vi.fn().mockResolvedValue(['model-b', 'model-a']) });
   mocks.globalFetch.mockReset();
   mocks.getLanguageModel.mockReset().mockReturnValue({});
   mocks.availability.mockReset().mockResolvedValue('available');
@@ -157,8 +157,8 @@ describe('browser model connection selection', () => {
   });
 
   it('shows only the error supplement after a request failure and restores the URL-adjacent hint for other states', async () => {
-    const listModels = vi.fn().mockRejectedValue(new Error('provider failed'));
-    mocks.loadLmProvider.mockResolvedValue({ listModels });
+    const listModelIds = vi.fn().mockRejectedValue(new Error('provider failed'));
+    mocks.loadLmProvider.mockResolvedValue({ listModelIds });
     const apply = vi.fn().mockResolvedValue(undefined);
     const wrapper = mount(BrowserConnectionSelection, {
       attachTo: document.body,
@@ -188,9 +188,9 @@ describe('browser model connection selection', () => {
     expect(wrapper.findAll('[data-testid="connection-csp-probe"]').map(hint => hint.attributes('data-presentation'))).toEqual(['error']);
     expect(wrapper.get('[data-testid="connection-csp-probe"]').attributes('data-activity')).toBe('model-list');
     expect(wrapper.get('[data-testid="connection-model-list-error"]').element.nextElementSibling).toBe(wrapper.get('[data-testid="connection-csp-probe"]').element);
-    expect(listModels).toHaveBeenCalledTimes(1);
+    expect(listModelIds).toHaveBeenCalledTimes(1);
 
-    listModels.mockResolvedValue([]);
+    listModelIds.mockResolvedValue([]);
     await wrapper.get('[data-testid="connection-fetch-models"]').trigger('click');
     await flushPromises();
     expect(wrapper.find('[data-testid="connection-model-list-error"]').exists()).toBe(true);
@@ -201,7 +201,7 @@ describe('browser model connection selection', () => {
     await wrapper.get('[data-testid="connection-fetch-models"]').trigger('click');
     await flushPromises();
     expect(wrapper.findAll('[data-testid="connection-csp-probe"]').map(hint => hint.attributes('data-presentation'))).toEqual(['compact']);
-    expect(listModels).toHaveBeenCalledTimes(2);
+    expect(listModelIds).toHaveBeenCalledTimes(2);
     expect(mocks.globalFetch).not.toHaveBeenCalled();
     expect(apply).not.toHaveBeenCalled();
   });

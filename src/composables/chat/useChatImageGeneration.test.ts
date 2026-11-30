@@ -41,7 +41,7 @@ const {
 }));
 
 vi.mock('@/composables/chat/global/chat-core-singletons', () => ({
-  availableModels: mockAvailableModels,
+  availableModelIds: mockAvailableModels,
 }));
 
 vi.mock('@/composables/useImageGeneration', () => ({
@@ -59,7 +59,7 @@ vi.mock('@/composables/useImageGeneration', () => ({
     getSeed: mockGetSeed,
     updateSeed: mockUpdateSeed,
     setImageModel: mockSetImageModel,
-    getSelectedImageModel: mockGetSelectedImageModel,
+    getSelectedImageModelId: mockGetSelectedImageModel,
   }),
 }));
 
@@ -106,10 +106,10 @@ describe('useChatImageGeneration', () => {
     expect(chatImageGeneration.persistAs.value).toBe('png');
     expect(chatImageGeneration.steps.value).toBe(30);
     expect(chatImageGeneration.seed.value).toBe(99);
-    expect(chatImageGeneration.selectedImageModel.value).toBe('model-b');
+    expect(chatImageGeneration.selectedImageModelId.value).toBe('model-b');
     expect(mockGetSelectedImageModel).toHaveBeenCalledWith({
       chatId: toChatId({ raw: 'chat-1' }),
-      availableModels: ['model-a', 'model-b'],
+      availableModelIds: ['model-a', 'model-b'],
     });
 
     chatImageGeneration.toggleImageMode();
@@ -155,7 +155,7 @@ describe('useChatImageGeneration', () => {
       seed: 42,
       persistAs: 'png',
       attachments: [],
-      availableModels: ['model-a', 'model-b'],
+      availableModelIds: ['model-a', 'model-b'],
       sendMessage: expect.any(Function),
     });
   });

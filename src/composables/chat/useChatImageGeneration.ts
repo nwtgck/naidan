@@ -1,21 +1,21 @@
 import { computed, type ComputedRef, type Ref } from 'vue';
 import type { Attachment, LmParameters } from '@/01-models/types';
 import type { ChatId } from '@/01-models/ids';
-import { availableModels } from '@/composables/chat/global/chat-core-singletons';
+import { availableModelIds } from '@/composables/chat/global/chat-core-singletons';
 import { useImageGeneration } from '@/composables/useImageGeneration';
 import type { ImageRequestParams } from '@/utils/image-generation';
 import { sendImageRequestForChat } from '@/composables/chat/chat-scoped/chat-image-flow';
 import { sendMessageForChat } from '@/composables/chat/chat-scoped/chat-generation-flow';
 
 export type ChatImageGenerationAdapter = {
-  availableModels: Ref<string[]>,
+  availableModelIds: Ref<string[]>,
   isImageMode: ComputedRef<boolean>,
   resolution: ComputedRef<{ width: number, height: number }>,
   count: ComputedRef<number>,
   persistAs: ComputedRef<ImageRequestParams['persistAs']>,
   steps: ComputedRef<number | undefined>,
   seed: ComputedRef<number | 'browser_random' | undefined>,
-  selectedImageModel: ComputedRef<string | undefined>,
+  selectedImageModelId: ComputedRef<string | undefined>,
 
   toggleImageMode(): void,
 
@@ -93,10 +93,10 @@ export function useChatImageGeneration({
   const persistAs = computed(() => imageGeneration.getPersistAs({ chatId: chatId.value }));
   const steps = computed(() => imageGeneration.getSteps({ chatId: chatId.value }));
   const seed = computed(() => imageGeneration.getSeed({ chatId: chatId.value }));
-  const selectedImageModel = computed(() => {
-    return imageGeneration.getSelectedImageModel({
+  const selectedImageModelId = computed(() => {
+    return imageGeneration.getSelectedImageModelId({
       chatId: chatId.value,
-      availableModels: availableModels.value,
+      availableModelIds: availableModelIds.value,
     });
   });
 
@@ -185,7 +185,7 @@ export function useChatImageGeneration({
       seed,
       persistAs,
       attachments,
-      availableModels: availableModels.value,
+      availableModelIds: availableModelIds.value,
       sendMessage: ({ content, parentId, attachments }) => sendMessageForChat({
         chatId: id,
         content,
@@ -197,14 +197,14 @@ export function useChatImageGeneration({
   }
 
   return {
-    availableModels,
+    availableModelIds,
     isImageMode,
     resolution,
     count,
     persistAs,
     steps,
     seed,
-    selectedImageModel,
+    selectedImageModelId,
     toggleImageMode,
     updateResolution,
     updateCount,

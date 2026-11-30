@@ -100,7 +100,7 @@ const props = defineProps<{
   textSubmissionAction?: ChatTextSubmissionAction,
   canGenerateImage: boolean,
   hasImageModel: boolean,
-  availableImageModels: string[],
+  availableImageModelIds: string[],
   isAnimatingHeight: boolean,
 }>();
 
@@ -144,10 +144,10 @@ const chatMounts = useChatMounts();
 const chatMetadata = useChatMetadata();
 const chat = computed(() => props.chat);
 const chatGroup = computed(() => props.chatGroup);
-const fetchingModels = chatModels.fetchingModels;
+const fetchingModelIds = chatModels.fetchingModelIds;
 const canGenerateImage = computed(() => props.canGenerateImage);
 const hasImageModel = computed(() => props.hasImageModel);
-const availableImageModels = computed(() => props.availableImageModels);
+const availableImageModelIds = computed(() => props.availableImageModelIds);
 
 const isAnimatingHeight = computed({
   get: () => props.isAnimatingHeight,
@@ -318,26 +318,26 @@ const inheritedReasoningSource = computed(() => ({
   description: undefined,
 }));
 
-const selectedImageModel = computed(() => {
-  return chatMedia.selectedImageModel.value;
+const selectedImageModelId = computed(() => {
+  return chatMedia.selectedImageModelId.value;
 });
 
 function handleUpdateImageModel({ modelId }: { modelId: string }) {
   chatMedia.setImageModel({ modelId });
 }
 
-async function fetchModels() {
+async function fetchModelIds() {
   if (!isAppInteractionEnabled({ interaction: appInteraction.value })) {
     return;
   }
-  await chatModels.fetchForChat({
+  await chatModels.fetchModelIdsForChat({
     chatId: props.chatId,
   });
 }
 
 async function refreshLocalModelInventory(): Promise<void> {
   if (!disposed && usesSavedModels.value) {
-    await fetchModels();
+    await fetchModelIds();
   }
 }
 
@@ -345,7 +345,7 @@ async function refreshLocalModelInventory(): Promise<void> {
 // server. Other connections keep their existing discovery triggers.
 watch(modelInventoryEndpoint, endpoint => {
   switch (endpoint?.type) {
-  case 'llama_cpp_browser': void fetchModels();
+  case 'llama_cpp_browser': void fetchModelIds();
     break;
   case 'openai': case 'ollama': case 'naidan_rpc': case 'transformers_js':
   case 'browser_provided_lm': case 'unsupported_experimental_endpoint': case undefined: break;
@@ -358,7 +358,7 @@ function toggleImageMode() {
 }
 
 const sortedAvailableModels = computed<ModelSelectorItem[]>(() => {
-  const ids = chatModels.availableModels.value;
+  const ids = chatModels.availableModelIds.value;
   const visible = usesSavedModels.value
     ? ids.filter(modelId => !hasTemporaryModelPathPrefix({ path: modelId }))
     : ids;
@@ -1329,7 +1329,7 @@ watch(
      * the interaction guard below prevents delayed UI work after onboarding
      * reopens or the active chat changes.
      */
-    void fetchModels();
+    void fetchModelIds();
 
     await nextTick();
     if (!isInteractiveChatCurrent({ chatValue })) {
@@ -1667,8 +1667,8 @@ defineExpose({
               :selected-steps="currentSteps"
               :selected-seed="currentSeed"
               :selected-persist-as="currentPersistAs"
-              :available-image-models="availableImageModels"
-              :selected-image-model="selectedImageModel"
+              :available-image-model-ids="availableImageModelIds"
+              :selected-image-model-id="selectedImageModelId"
               @toggle-image-mode="toggleImageMode"
               @update:resolution="(width, height) => updateResolution({ width, height })"
               @update:count="updateCount({ count: $event })"
@@ -1705,15 +1705,15 @@ defineExpose({
               :panels="hasLocalModelPanels ? $slots['model-files'] ? browserModelPanelsWithFiles : browserModelPanels : undefined"
               :inherited-model="inheritedModelPresentation"
               :clear-label="lazyStrings.formatSettingsSourceLabel__none()"
-              :loading="fetchingModels"
+              :loading="fetchingModelIds"
               allow-clear
-              @refresh="fetchModels"
+              @refresh="fetchModelIds"
               @update:open="updatePopupState({ popup: 'model', open: $event })"
               data-testid="model-override-select"
             >
               <template #panel="{ panel, active, close, popupTarget }">
                 <div v-if="panel === 'files'" data-testid="model-selector-sources" tw-class="py-3">
-                  <slot name="model-files" :close="close" :refresh-inventory="refreshLocalModelInventory" :available-model-ids="chatModels.availableModels.value" />
+                  <slot name="model-files" :close="close" :refresh-inventory="refreshLocalModelInventory" :available-model-ids="chatModels.availableModelIds.value" />
                 </div>
                 <RepositoryModelPicker
                   v-else

@@ -35,13 +35,13 @@ beforeEach(async () => {
 const mockListModels = vi.fn().mockResolvedValue(['model-1']);
 vi.mock('../features/lm/openai', () => ({
   OpenAIProvider: class {
-    listModels = mockListModels;
+    listModelIds = mockListModels;
   },
 }));
 
 vi.mock('../features/lm/ollama', () => ({
   OllamaProvider: class {
-    listModels = mockListModels;
+    listModelIds = mockListModels;
   },
 }));
 
@@ -50,8 +50,8 @@ vi.mock('../composables/useSettings', () => ({
   useSettings: vi.fn(() => ({
     settings: ref({ storageType: 'local', providerProfiles: [] }),
     mounts: [],
-    availableModels: ref(['model-a', 'model-b']),
-    isFetchingModels: ref(false),
+    availableModelIds: ref(['model-a', 'model-b']),
+    isFetchingModelIds: ref(false),
     save: vi.fn().mockImplementation(async ({ patch }) => {
       const currentType = storageService.getCurrentType();
       if (patch.storageType && patch.storageType !== currentType) {
@@ -59,7 +59,7 @@ vi.mock('../composables/useSettings', () => ({
       }
     }),
     updateProviderProfiles: vi.fn(),
-    fetchModels: vi.fn(async ({ overrides }) => {
+    fetchModelIds: vi.fn(async ({ overrides }) => {
       if (overrides) {
         return overrides.type === 'transformers_js'
           ? []
@@ -231,8 +231,8 @@ describe('SettingsModal.vue (Tabbed Interface)', () => {
 
     (useSettings as unknown as Mock).mockReturnValue({
       settings: ref(JSON.parse(JSON.stringify(mockSettings))),
-      availableModels: ref([]),
-      isFetchingModels: ref(false),
+      availableModelIds: ref([]),
+      isFetchingModelIds: ref(false),
       save: mockSave.mockImplementation(async ({ patch }) => {
         const currentType = storageService.getCurrentType();
         if (patch.storageType && patch.storageType !== currentType) {
@@ -240,7 +240,7 @@ describe('SettingsModal.vue (Tabbed Interface)', () => {
         }
       }),
       updateProviderProfiles: vi.fn(),
-      fetchModels: vi.fn(async ({ overrides }) => {
+      fetchModelIds: vi.fn(async ({ overrides }) => {
         if (overrides) {
           return overrides.type === 'transformers_js'
             ? []
@@ -488,10 +488,10 @@ describe('SettingsModal.vue (Tabbed Interface)', () => {
       const isFetching = ref(false);
       (useSettings as unknown as Mock).mockReturnValue({
         settings: ref(JSON.parse(JSON.stringify(mockSettings))),
-        availableModels: ref([]),
-        isFetchingModels: isFetching,
+        availableModelIds: ref([]),
+        isFetchingModelIds: isFetching,
         save: mockSave,
-        fetchModels: vi.fn(async ({ overrides }) => {
+        fetchModelIds: vi.fn(async ({ overrides }) => {
           if (overrides) {
             return overrides.type === 'transformers_js'
               ? []
@@ -563,7 +563,7 @@ describe('SettingsModal.vue (Tabbed Interface)', () => {
       const connectionTab = wrapper.findComponent(ConnectionTab);
       const vm = connectionTab.vm as any;
       // Trigger fetch logic manually to bypass service mock complexities
-      await vm.fetchModels();
+      await vm.refreshConnectionModelIds();
       await flushPromises();
       await nextTick();
 
@@ -928,7 +928,7 @@ describe('SettingsModal.vue (Tabbed Interface)', () => {
     vm.form.titleGeneration = { endpoint: 'same_scope', model: { id: 'old-title-model' } };
     await nextTick();
 
-    // Mock fetchModels to return a new list that doesn't include the old models
+    // Mock fetchModelIds to return a new list that doesn't include the old models
     mockListModels.mockResolvedValue(['new-model']);
 
     const urlInput = wrapper.find('[data-testid="setting-url-input"]');
@@ -949,7 +949,7 @@ describe('SettingsModal.vue (Tabbed Interface)', () => {
     vm.form.titleGeneration = { endpoint: 'same_scope', model: { id: 'kept-title-model' } };
     await nextTick();
 
-    // Mock fetchModels to return a list that INCLUDES the kept models
+    // Mock fetchModelIds to return a list that INCLUDES the kept models
     mockListModels.mockResolvedValue(['kept-model', 'kept-title-model', 'other-model']);
 
     const checkBtn = wrapper.find('[data-testid="setting-check-connection"]');
@@ -1015,11 +1015,11 @@ describe('SettingsModal.vue (Tabbed Interface)', () => {
   it('passes a naturally sorted list of models to ConnectionTab', async () => {
     (useSettings as unknown as Mock).mockReturnValue({
       settings: ref(JSON.parse(JSON.stringify(mockSettings))),
-      availableModels: ref(['model-10', 'model-2', 'model-1']),
-      isFetchingModels: ref(false),
+      availableModelIds: ref(['model-10', 'model-2', 'model-1']),
+      isFetchingModelIds: ref(false),
       save: mockSave,
       updateProviderProfiles: vi.fn(),
-      fetchModels: vi.fn(async ({ overrides }) => {
+      fetchModelIds: vi.fn(async ({ overrides }) => {
         if (overrides) {
           return overrides.type === 'transformers_js'
             ? []
@@ -1036,7 +1036,7 @@ describe('SettingsModal.vue (Tabbed Interface)', () => {
     await flushPromises();
 
     const connectionTab = wrapper.findComponent(ConnectionTab);
-    expect(connectionTab.props('availableModels')).toEqual(['model-1', 'model-2', 'model-10']);
+    expect(connectionTab.props('availableModelIds')).toEqual(['model-1', 'model-2', 'model-10']);
   });
 
   it('forwards the app-level model support investigation request from the developer tab', async () => {
@@ -1182,11 +1182,11 @@ describe('SettingsModal.vue (Tabbed Interface)', () => {
       };
       (useSettings as unknown as Mock).mockReturnValue({
         settings: ref(customSettings),
-        availableModels: ref([]),
-        isFetchingModels: ref(false),
+        availableModelIds: ref([]),
+        isFetchingModelIds: ref(false),
         save: mockSave,
         updateProviderProfiles: vi.fn(),
-        fetchModels: vi.fn(async ({ overrides }) => {
+        fetchModelIds: vi.fn(async ({ overrides }) => {
           if (overrides) {
             return overrides.type === 'transformers_js'
               ? []
@@ -1268,11 +1268,11 @@ describe('SettingsModal.vue (Tabbed Interface)', () => {
       };
       (useSettings as unknown as Mock).mockReturnValue({
         settings: ref({ ...mockSettings, providerProfiles: [mockProviderProfile] }),
-        availableModels: ref([]),
-        isFetchingModels: ref(false),
+        availableModelIds: ref([]),
+        isFetchingModelIds: ref(false),
         save: mockSave,
         updateProviderProfiles: vi.fn(),
-        fetchModels: vi.fn(async ({ overrides }) => {
+        fetchModelIds: vi.fn(async ({ overrides }) => {
           if (overrides) {
             return overrides.type === 'transformers_js'
               ? []
@@ -1314,11 +1314,11 @@ describe('SettingsModal.vue (Tabbed Interface)', () => {
       // We need useSettings to return the profile in the initial state so form.value has it
       (useSettings as unknown as Mock).mockReturnValue({
         settings: ref({ ...mockSettings, providerProfiles: [mockProviderProfile] }),
-        availableModels: ref([]),
-        isFetchingModels: ref(false),
+        availableModelIds: ref([]),
+        isFetchingModelIds: ref(false),
         save: mockSave,
         updateProviderProfiles: vi.fn(),
-        fetchModels: vi.fn(async ({ overrides }) => {
+        fetchModelIds: vi.fn(async ({ overrides }) => {
           if (overrides) {
             return overrides.type === 'transformers_js'
               ? []
@@ -1357,11 +1357,11 @@ describe('SettingsModal.vue (Tabbed Interface)', () => {
     it('shows empty state when no profiles exist', async () => {
       (useSettings as unknown as Mock).mockReturnValue({
         settings: ref({ ...mockSettings, providerProfiles: [] }),
-        availableModels: ref([]),
-        isFetchingModels: ref(false),
+        availableModelIds: ref([]),
+        isFetchingModelIds: ref(false),
         save: mockSave,
         updateProviderProfiles: vi.fn(),
-        fetchModels: vi.fn(async ({ overrides }) => {
+        fetchModelIds: vi.fn(async ({ overrides }) => {
           if (overrides) {
             return overrides.type === 'transformers_js'
               ? []
@@ -1492,10 +1492,10 @@ describe('SettingsModal.vue (Tabbed Interface)', () => {
 
       (useSettings as unknown as Mock).mockReturnValue({
         settings: ref({ ...mockSettings, providerProfiles: [mockProfile] }),
-        availableModels: ref([]),
-        isFetchingModels: ref(false),
+        availableModelIds: ref([]),
+        isFetchingModelIds: ref(false),
         save: mockSave,
-        fetchModels: vi.fn(async ({ overrides }) => {
+        fetchModelIds: vi.fn(async ({ overrides }) => {
           if (overrides) {
             return overrides.type === 'transformers_js'
               ? []

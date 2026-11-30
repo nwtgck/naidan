@@ -36,9 +36,9 @@ vi.mock('@/composables/useSettings', async importOriginal => {
     useSettings: () => ({
       // The real catalog also consumes shared settings for its download target.
       ...actual.useSettings(),
-      availableModels: ref<string[]>([]),
-      isFetchingModels: ref(false),
-      fetchModels: vi.fn<ReturnType<typeof actual.useSettings>['fetchModels']>(),
+      availableModelIds: ref<string[]>([]),
+      isFetchingModelIds: ref(false),
+      fetchModelIds: vi.fn<ReturnType<typeof actual.useSettings>['fetchModelIds']>(),
     }),
   };
 });

@@ -22,7 +22,7 @@ import { baseStep, valueStep, literal, reference } from '@/features/workflow/log
 const requests = vi.hoisted(() => ({ load: vi.fn() }));
 vi.mock('@/features/lm/providerFactory', () => ({ loadLmProvider: requests.load }));
 const settings = ref({ experimental: undefined });
-vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings, availableModels: ref([]), isFetchingModels: ref(false), fetchModels: vi.fn() }) }));
+vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings, availableModelIds: ref([]), isFetchingModelIds: ref(false), fetchModelIds: vi.fn() }) }));
 
 beforeEach(async () => {
   await ensureAllStringsForTest({ locale: 'en' });
@@ -155,8 +155,8 @@ describe('Discoverable Workflow editing', () => {
 
 describe('Existing model selector integration', () => {
   it('only loads candidates after an explicit open, and still allows direct IDs', async () => {
-    const listModels = vi.fn(async () => ['model-10', 'model-2', 'model-2']);
-    requests.load.mockResolvedValue({ listModels });
+    const listModelIds = vi.fn(async () => ['model-10', 'model-2', 'model-2']);
+    requests.load.mockResolvedValue({ listModelIds });
     const wrapper = mount(WorkflowModelEditor, { props: { value: { endpoint: { type: 'llama_cpp_browser' }, modelId: '', lmParameters: undefined }, disabled: false, showParameters: true } });
     using mounted = {
       wrapper,
@@ -167,7 +167,7 @@ describe('Existing model selector integration', () => {
     expect(requests.load).not.toHaveBeenCalled();
     await mounted.wrapper.get('[data-testid="workflow-model-selector"] [data-testid="model-selector-trigger"]').trigger('click');
     await flushPromises();
-    expect(listModels).toHaveBeenCalledOnce();
+    expect(listModelIds).toHaveBeenCalledOnce();
     const selector = mounted.wrapper.getComponent(ModelSelector);
     expect(selector.props('models').map(({ id, availability }) => [id, availability])).toEqual([['model-2', 'local'], ['model-10', 'local']]);
     // Saving a model choice recreates the endpoint object in the workflow definition.
@@ -180,8 +180,8 @@ describe('Existing model selector integration', () => {
 
   it('ignores a candidate response from a connection replaced while discovery was pending', async () => {
     const old = Promise.withResolvers<string[]>();
-    const listModels = vi.fn(() => old.promise);
-    requests.load.mockResolvedValue({ listModels });
+    const listModelIds = vi.fn(() => old.promise);
+    requests.load.mockResolvedValue({ listModelIds });
     const wrapper = mount(WorkflowModelEditor, { props: { value: { endpoint: { type: 'ollama', url: 'http://localhost:11434' }, modelId: 'a', lmParameters: undefined }, disabled: false, showParameters: false } });
     using mounted = {
       wrapper,
@@ -216,7 +216,7 @@ describe('Workflow connection review presentation', () => {
     expect(review).not.toHaveBeenCalled();
     await mounted.wrapper.setProps({ value: { ...value, modelId: 'imported' } });
     expect(review).not.toHaveBeenCalled();
-    requests.load.mockResolvedValue({ listModels: async () => ['candidate'] });
+    requests.load.mockResolvedValue({ listModelIds: async () => ['candidate'] });
     await mounted.wrapper.get('[data-testid="workflow-model-selector"] [data-testid="model-selector-trigger"]').trigger('click');
     await flushPromises();
     expect(review).not.toHaveBeenCalled();

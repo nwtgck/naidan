@@ -3,7 +3,7 @@ import type { Chat, Endpoint, Settings } from '@/01-models/types';
 import { toChatId } from '@/01-models/ids';
 
 const mocks = vi.hoisted(() => ({
-  availableModels: { value: [] as string[] },
+  availableModelIds: { value: [] as string[] },
   currentChatRef: { value: null as Chat | null },
   endpoint: { value: { type: 'openai', url: 'http://old.example/v1' } as Endpoint },
   settings: {
@@ -15,12 +15,12 @@ const mocks = vi.hoisted(() => ({
       mounts: [],
     } as Settings,
   },
-  listModels: vi.fn(),
+  listModelIds: vi.fn(),
   triggerCurrentChat: vi.fn(),
 }));
 
 vi.mock('@/composables/chat/global/chat-core-singletons', () => ({
-  availableModels: mocks.availableModels,
+  availableModelIds: mocks.availableModelIds,
   chatRuntimeStore: {
     startTask: vi.fn(),
     finishTask: vi.fn(),
@@ -44,7 +44,7 @@ vi.mock('@/composables/chat/chat-model-helpers', () => ({
 
 vi.mock('@/features/lm/providerFactory', () => ({
   loadLmProvider: async () => ({
-    listModels: mocks.listModels,
+    listModelIds: mocks.listModelIds,
   }),
 }));
 
@@ -52,12 +52,12 @@ vi.mock('@/composables/useGlobalEvents', () => ({
   useGlobalEvents: () => ({ addErrorEvent: vi.fn() }),
 }));
 
-import { fetchModelsForChat, fetchModelsForGlobalEndpoint } from './chat-model-fetch';
+import { fetchModelIdsForChat, fetchModelIdsForGlobalEndpoint } from './chat-model-fetch';
 
 describe('chat model fetch endpoint races', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.availableModels.value = [];
+    mocks.availableModelIds.value = [];
     mocks.endpoint.value = { type: 'openai', url: 'http://old.example/v1' };
     mocks.settings.value.endpoint = { type: 'openai', url: 'http://global.example/v1' };
     mocks.currentChatRef.value = {
@@ -81,10 +81,10 @@ describe('chat model fetch endpoint races', () => {
     mocks.endpoint.value = endpoint;
     const chat = mocks.currentChatRef.value!;
     chat.modelId = selected;
-    mocks.listModels.mockResolvedValue(listed);
-    await fetchModelsForChat({ chatId: chat.id, errorSource: 'test' });
+    mocks.listModelIds.mockResolvedValue(listed);
+    await fetchModelIdsForChat({ chatId: chat.id, errorSource: 'test' });
     expect(chat.modelId).toBe(expected);
-    expect(mocks.availableModels.value).toEqual(listed);
+    expect(mocks.availableModelIds.value).toEqual(listed);
     if (selected === expected) {
       expect(mocks.triggerCurrentChat).not.toHaveBeenCalled();
     } else {
@@ -94,11 +94,11 @@ describe('chat model fetch endpoint races', () => {
 
   it('does not publish a global model list fetched for an endpoint that is no longer active', async () => {
     let resolveModels: ((models: string[]) => void) | undefined;
-    mocks.listModels.mockReturnValue(new Promise<string[]>((resolve) => {
+    mocks.listModelIds.mockReturnValue(new Promise<string[]>((resolve) => {
       resolveModels = resolve;
     }));
 
-    const fetchPromise = fetchModelsForGlobalEndpoint({
+    const fetchPromise = fetchModelIdsForGlobalEndpoint({
       errorSource: 'test',
     });
 
@@ -106,16 +106,16 @@ describe('chat model fetch endpoint races', () => {
     resolveModels?.(['old-global-model']);
     await fetchPromise;
 
-    expect(mocks.availableModels.value).toEqual([]);
+    expect(mocks.availableModelIds.value).toEqual([]);
   });
 
   it('does not apply a model list fetched for an endpoint that is no longer active', async () => {
     let resolveModels: ((models: string[]) => void) | undefined;
-    mocks.listModels.mockReturnValue(new Promise<string[]>((resolve) => {
+    mocks.listModelIds.mockReturnValue(new Promise<string[]>((resolve) => {
       resolveModels = resolve;
     }));
 
-    const fetchPromise = fetchModelsForChat({
+    const fetchPromise = fetchModelIdsForChat({
       chatId: toChatId({ raw: 'chat-1' }),
       errorSource: 'test',
     });
@@ -128,7 +128,7 @@ describe('chat model fetch endpoint races', () => {
     await fetchPromise;
 
     expect(mocks.currentChatRef.value?.modelId).toBe('browser-provided-language-model');
-    expect(mocks.availableModels.value).toEqual([]);
+    expect(mocks.availableModelIds.value).toEqual([]);
     expect(mocks.triggerCurrentChat).not.toHaveBeenCalled();
   });
 });

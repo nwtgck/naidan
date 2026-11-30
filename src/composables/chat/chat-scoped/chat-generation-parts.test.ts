@@ -35,14 +35,14 @@ const state = vi.hoisted(() => ({
   endpointType: 'openai' as 'openai' | 'llama_cpp_browser',
   inspectModel: vi.fn(),
   openSettings: vi.fn(),
-  fetchModels: vi.fn(async () => ['m']),
+  fetchModelIds: vi.fn(async () => ['m']),
   setOnboardingDraft: vi.fn(),
   synchronizeBinding: vi.fn(),
   localPreparation: vi.fn(),
   saveAttachment: vi.fn(),
 }));
 vi.mock('@/composables/chat/global/chat-core-singletons', () => ({
-  availableModels: { value: ['m'] },
+  availableModelIds: { value: ['m'] },
   currentChatGroupRef: { value: null },
   currentChatRef: state.current,
   rootItems: { value: [] },
@@ -76,7 +76,7 @@ vi.mock('@/composables/chat/global/chat-core-singletons', () => ({
 vi.mock('@/features/llama-cpp-browser/model-recovery/availability', () => ({ inspectLocalModel: state.inspectModel }));
 vi.mock('@/features/lm/providerFactory', () => ({ loadLmProvider: state.loadProvider }));
 vi.mock('@/features/llama-cpp-browser/composables/local-model-launch-session', () => ({ assertLocalModelLaunchReady: state.localPreparation }));
-vi.mock('@/composables/chat/chat-scoped/chat-model-flow', () => ({ fetchAvailableModelsForChat: state.fetchModels }));
+vi.mock('@/composables/chat/chat-scoped/chat-model-flow', () => ({ fetchAvailableModelIdsForChat: state.fetchModelIds }));
 vi.mock('@/composables/chat/chat-scoped/chat-title-flow', () => ({ generateChatTitleForChat: state.title }));
 vi.mock('@/composables/chat/chat-scoped/chat-processing-abort', () => ({ abortProcessingForChat: vi.fn() }));
 vi.mock('@/composables/chat/chat-scoped/chat-image-flow', () => ({ handleImageGenerationForChat: vi.fn() }));
@@ -122,7 +122,7 @@ describe('chat generation flow with message parts', () => {
     state.autoTitle = false;
     state.configured = true;
     state.resolvedModelId = 'm';
-    state.fetchModels.mockResolvedValue(['m']);
+    state.fetchModelIds.mockResolvedValue(['m']);
     state.endpointType = 'openai';
     state.inspectModel.mockResolvedValue('available');
     state.synchronizeBinding.mockResolvedValue('synchronized');
@@ -173,7 +173,7 @@ describe('chat generation flow with message parts', () => {
     void cleanup;
     expect(await sendMessageToTargetChat({ targetChat: chat, content: 'keep draft', parentId: undefined, attachments: undefined, lmParameters: undefined })).toBe(false);
     await expect(run({ chat, assistant })).rejects.toThrow('The chat model binding changed before its content could be saved');
-    expect(state.fetchModels).not.toHaveBeenCalled();
+    expect(state.fetchModelIds).not.toHaveBeenCalled();
     expect(state.save).not.toHaveBeenCalled();
   });
 
@@ -223,7 +223,7 @@ describe('chat generation flow with message parts', () => {
     const started = Promise.withResolvers<void>();
     const finish = Promise.withResolvers<void>();
     state.provider = {
-      listModels: async () => ['m'],
+      listModelIds: async () => ['m'],
       chat: ({ signal }) => createChatGenerationStream({
         signal,
         run: async ({ writer }) => {
@@ -251,7 +251,7 @@ describe('chat generation flow with message parts', () => {
     const fixture = createChat();
     const finish = Promise.withResolvers<void>();
     state.provider = {
-      listModels: async () => ['m'],
+      listModelIds: async () => ['m'],
       chat: ({ signal }) => createChatGenerationStream({
         signal,
         run: async ({ writer }) => {
@@ -283,7 +283,7 @@ describe('chat generation flow with message parts', () => {
     const originalRoot = fixture.chat.root.items.length;
     expect(await sendMessageToTargetChat({ targetChat: fixture.chat, content: 'keep this draft', parentId: undefined, attachments: undefined, lmParameters: undefined })).toBe(false);
     expect(state.openSettings).toHaveBeenCalledExactlyOnceWith({ tab: 'connection', opener: undefined });
-    expect(state.fetchModels).not.toHaveBeenCalled();
+    expect(state.fetchModelIds).not.toHaveBeenCalled();
     expect(state.setOnboardingDraft).not.toHaveBeenCalled();
     expect(fixture.chat.root.items).toHaveLength(originalRoot);
     expect(state.save).not.toHaveBeenCalled();
@@ -297,17 +297,17 @@ describe('chat generation flow with message parts', () => {
   it('requests connection settings after one model lookup without creating a legacy draft when no model is selected', async () => {
     const fixture = createChat();
     state.resolvedModelId = '';
-    state.fetchModels.mockResolvedValue([]);
+    state.fetchModelIds.mockResolvedValue([]);
     const originalRoot = fixture.chat.root.items.length;
     expect(await sendMessageToTargetChat({ targetChat: fixture.chat, content: 'keep this draft', parentId: undefined, attachments: undefined, lmParameters: undefined })).toBe(false);
-    expect(state.fetchModels).toHaveBeenCalledExactlyOnceWith({ chatId: fixture.chat.id, errorSource: 'chat-generation-flow:resolve-models' });
+    expect(state.fetchModelIds).toHaveBeenCalledExactlyOnceWith({ chatId: fixture.chat.id, errorSource: 'chat-generation-flow:resolve-models' });
     expect(state.openSettings).toHaveBeenCalledExactlyOnceWith({ tab: 'connection', opener: undefined });
     expect(state.setOnboardingDraft).not.toHaveBeenCalled();
     expect(fixture.chat.root.items).toHaveLength(originalRoot);
     expect(state.save).not.toHaveBeenCalled();
     state.resolvedModelId = 'm';
     await Promise.resolve();
-    expect(state.fetchModels).toHaveBeenCalledOnce();
+    expect(state.fetchModelIds).toHaveBeenCalledOnce();
     expect(state.save).not.toHaveBeenCalled();
   });
 
@@ -321,7 +321,7 @@ describe('chat generation flow with message parts', () => {
       }
     });
     state.provider = {
-      listModels: async () => ['m'],
+      listModelIds: async () => ['m'],
       chat: ({ messages, signal }) => {
         expect(messages.map(message => message.role)).toEqual(['user']);
         return createChatGenerationStream({
@@ -358,7 +358,7 @@ describe('chat generation flow with message parts', () => {
     state.tools = [{ name: 'f', description: '', parametersSchema: z.object({}), execute: async () => ({ status: 'success', content: 'done' }) }];
     const { toToolCallId } = await import('@/01-models/ids');
     state.provider = {
-      listModels: async () => ['m'],
+      listModelIds: async () => ['m'],
       chat: ({ debug, signal }) => createChatGenerationStream({
         signal,
         run: async ({ writer }) => {
@@ -379,7 +379,7 @@ describe('chat generation flow with message parts', () => {
   it('consumes structured reasoning and literal tags into the reserved new assistant', async () => {
     const fixture = createChat();
     state.provider = {
-      listModels: async () => ['m'],
+      listModelIds: async () => ['m'],
       chat: vi.fn<LmProvider['chat']>(({ messages, signal }) => {
         expect(messages.map(m => m.role)).toEqual(['user']);
         return createChatGenerationStream({
@@ -408,7 +408,7 @@ describe('chat generation flow with message parts', () => {
     state.tools = [{ name: 'f', description: 'f', parametersSchema: z.object({ n: z.number().default(1) }), execute }];
     let rounds = 0;
     state.provider = {
-      listModels: async () => ['m'],
+      listModelIds: async () => ['m'],
       chat: ({ messages, signal }) => {
         inputs.push(messages.map(m => m.role));
         return createChatGenerationStream({
@@ -441,7 +441,7 @@ describe('chat generation flow with message parts', () => {
   it('records cancellation and does not close an open literal tag or append Aborted', async () => {
     const fixture = createChat();
     state.provider = {
-      listModels: async () => ['m'],
+      listModelIds: async () => ['m'],
       chat: ({ signal }) => createChatGenerationStream({
         signal,
         run: async ({ writer }) => {
@@ -460,7 +460,7 @@ describe('chat generation flow with message parts', () => {
   it('retains received content and records the model failure without changing the text', async () => {
     const fixture = createChat();
     state.provider = {
-      listModels: async () => ['m'],
+      listModelIds: async () => ['m'],
       chat: ({ signal }) => createChatGenerationStream({
         signal,
         run: async ({ writer }) => {
@@ -481,7 +481,7 @@ describe('chat generation flow with message parts', () => {
     state.title.mockRejectedValue(new Error('title failed'));
     using _consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     state.provider = {
-      listModels: async () => ['m'],
+      listModelIds: async () => ['m'],
       chat: ({ signal }) => createChatGenerationStream({
         signal,
         run: async ({ writer }) => {
@@ -525,7 +525,7 @@ describe('chat generation ownership and failure boundaries', () => {
     state.save.mockResolvedValueOnce(undefined).mockRejectedValue(failure);
     using _consoleError = vi.spyOn(console, 'error').mockImplementation(() => {});
     state.provider = {
-      listModels: async () => ['m'],
+      listModelIds: async () => ['m'],
       chat: ({ signal }) => createChatGenerationStream({
         signal,
         run: async ({ writer }) => {
@@ -561,7 +561,7 @@ describe('chat generation ownership and failure boundaries', () => {
         return { type: 'finished', next: 'tool_results' };
       },
     }));
-    state.provider = { listModels: async () => ['m'], chat };
+    state.provider = { listModelIds: async () => ['m'], chat };
     await run(fixture);
     const tool = fixture.assistant.replies.items[0]!;
     expect(tool.parts[0]).toMatchObject({ result: { status: 'success', content: { text: 'observed success' } } });
@@ -651,7 +651,7 @@ describe('regeneration after tool results', () => {
         },
       });
     });
-    state.provider = { listModels: async () => ['m'], chat };
+    state.provider = { listModelIds: async () => ['m'], chat };
     await run(fixture);
     expect(chat).toHaveBeenCalledTimes(2);
     expect(execute).toHaveBeenCalledOnce();
@@ -716,7 +716,7 @@ describe('regeneration after tool results', () => {
         return { type: 'finished', next: 'user' };
       },
     }));
-    state.provider = { listModels: async () => ['m'], chat };
+    state.provider = { listModelIds: async () => ['m'], chat };
     await regenerateMessageForChat({ chatId: fixture.chat.id, failedMessageId: fixture.stopped.id });
     await vi.waitUntil(() => !state.active.has(fixture.chat.id));
     expect(chat).toHaveBeenCalledOnce();
@@ -738,7 +738,7 @@ describe('regeneration after tool results', () => {
     const fixture = createToolRetryFixture({ results: [{ toolCallId: toToolCallId({ raw: 'call' }), status: 'success', content: { type: 'text', text: 'done' } }] });
     const before = JSON.stringify(fixture.stopped);
     state.provider = {
-      listModels: async () => ['m'],
+      listModelIds: async () => ['m'],
       chat: ({ signal }) => createChatGenerationStream({
         signal,
         run: async ({ writer }) => {
@@ -768,7 +768,7 @@ describe('regeneration after tool results', () => {
     const fixture = createToolRetryFixture({ results });
     const before = JSON.stringify(fixture.chat);
     const chat = vi.fn<LmProvider['chat']>();
-    state.provider = { listModels: async () => ['m'], chat };
+    state.provider = { listModelIds: async () => ['m'], chat };
     await regenerateMessageForChat({ chatId: fixture.chat.id, failedMessageId: fixture.stopped.id });
     expect(chat).not.toHaveBeenCalled();
     expect(state.save).not.toHaveBeenCalled();
@@ -785,7 +785,7 @@ describe('regeneration after tool results', () => {
   ] satisfies { preference: NonNullable<Settings['experimental']>['generationSpeed'], mode: string }[])('injects global timing preferences at the generation boundary: %j', async ({ preference, mode }) => {
     state.generationSpeed = preference;
     state.provider = {
-      listModels: async () => ['m'],
+      listModelIds: async () => ['m'],
       chat: ({ signal }) => createChatGenerationStream({
         signal,
         run: async ({ writer }) => {

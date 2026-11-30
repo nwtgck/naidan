@@ -66,8 +66,8 @@ vi.mock('../composables/chat/chat-activity-queries', () => ({
 vi.mock('../composables/useSettings', () => ({
   useSettings: () => ({
     settings: ref({ endpoint: { type: 'openai', url: 'http://localhost' } }),
-    availableModels: ref([]),
-    isFetchingModels: ref(false),
+    availableModelIds: ref([]),
+    isFetchingModelIds: ref(false),
   }),
 }));
 

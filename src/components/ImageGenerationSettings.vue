@@ -19,8 +19,8 @@ const props = defineProps<{
   selectedSteps: number | undefined,
   selectedSeed: number | 'browser_random' | undefined,
   selectedPersistAs: 'original' | 'webp' | 'jpeg' | 'png',
-  availableImageModels: string[],
-  selectedImageModel: string | undefined,
+  availableImageModelIds: string[],
+  selectedImageModelId: string | undefined,
 }>();
 
 const emit = defineEmits<{
@@ -44,7 +44,7 @@ const resolutions = [
 
 const counts = [1, 5, 10, 50];
 const imageModelInputId = useId();
-const imageModels = computed<ModelSelectorItem[]>(() => props.availableImageModels.map(id => ({
+const imageModels = computed<ModelSelectorItem[]>(() => props.availableImageModelIds.map(id => ({
   id,
   label: id,
   description: undefined,
@@ -144,14 +144,14 @@ defineExpose({
 
   <div v-if="isImageMode" tw-class="border-t dark:border-gray-700 mt-1">
     <!-- Model Selector -->
-    <div v-if="availableImageModels.length > 0" tw-class="px-3 py-2 border-b dark:border-gray-700">
+    <div v-if="availableImageModelIds.length > 0" tw-class="px-3 py-2 border-b dark:border-gray-700">
       <label :for="imageModelInputId" tw-class="mb-2 block text-[9px] font-bold uppercase tracking-wider text-gray-400">{{ lazyStrings.ImageGenerationSettings__image_model() }}</label>
       <ModelSelector
         :input-id="imageModelInputId"
         surface="settings"
         popup-presentation="inline"
         refresh-visibility="hidden"
-        :model-value="selectedImageModel"
+        :model-value="selectedImageModelId"
         @update:model-value="val => val && handleModelUpdate({ modelId: val })"
         :models="imageModels"
         :placeholder="lazyStrings.ImageGenerationSettings__select_image_model()"

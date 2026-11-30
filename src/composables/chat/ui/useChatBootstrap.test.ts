@@ -38,11 +38,11 @@ vi.mock('@/composables/chat/global/chat-core-singletons', () => ({
 
 vi.mock('@/composables/chat/useChatModels', () => ({
   useChatModels: () => ({
-    availableModels: { value: [] },
-    fetchingModels: { value: false },
-    fetchForChat: mockFetchForChat,
-    fetchForGlobalEndpoint: vi.fn(),
-    fetchForEndpoint: vi.fn(),
+    availableModelIds: { value: [] },
+    fetchingModelIds: { value: false },
+    fetchModelIdsForChat: mockFetchForChat,
+    fetchModelIdsForGlobalEndpoint: vi.fn(),
+    fetchModelIdsForEndpoint: vi.fn(),
     TEST_ONLY: {},
   }),
 }));

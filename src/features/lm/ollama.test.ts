@@ -454,7 +454,7 @@ describe('OllamaProvider Integration Tests', () => {
       expect(errorCount.value).toBe(1);
     });
 
-    it('should handle listModels correctly', async () => {
+    it('should handle listModelIds correctly', async () => {
       await startServer((_req, res) => {
         res.writeHead(200);
         res.end(JSON.stringify({
@@ -466,7 +466,7 @@ describe('OllamaProvider Integration Tests', () => {
       });
 
       const provider = new OllamaProvider({ endpoint: baseUrl });
-      const models = await provider.listModels({ signal: undefined });
+      const models = await provider.listModelIds({ signal: undefined });
       expect(models).toEqual(['llama3:latest', 'mistral:latest']);
     });
 
@@ -484,7 +484,7 @@ describe('OllamaProvider Integration Tests', () => {
       await runProviderConversationForTest({ provider, messages: [], model: 'm', onChunk: () => {} });
       expect(capturedRequests[0]!.headers['x-test']).toBe('Ollama');
 
-      await provider.listModels({ signal: undefined });
+      await provider.listModelIds({ signal: undefined });
       expect(capturedRequests[1]!.headers['x-test']).toBe('Ollama');
 
       await provider.generateImage({
@@ -501,28 +501,28 @@ describe('OllamaProvider Integration Tests', () => {
       expect(capturedRequests[2]!.headers['x-test']).toBe('Ollama');
     });
 
-    it('should handle listModels API error with JSON message', async () => {
+    it('should handle listModelIds API error with JSON message', async () => {
       await startServer((_req, res) => {
         res.writeHead(500);
         res.end(JSON.stringify({ error: 'Ollama crashed' }));
       });
 
       const provider = new OllamaProvider({ endpoint: baseUrl });
-      await expect(provider.listModels({ signal: undefined })).rejects.toThrow(/Ollama crashed/);
+      await expect(provider.listModelIds({ signal: undefined })).rejects.toThrow(/Ollama crashed/);
       expect(errorCount.value).toBe(1);
     });
 
-    it('should fail listModels if models field is missing in Ollama response', async () => {
+    it('should fail listModelIds if models field is missing in Ollama response', async () => {
       await startServer((_req, res) => {
         res.writeHead(200);
         res.end(JSON.stringify({ not_models: [] }));
       });
 
       const provider = new OllamaProvider({ endpoint: baseUrl });
-      await expect(provider.listModels({ signal: undefined })).rejects.toThrow();
+      await expect(provider.listModelIds({ signal: undefined })).rejects.toThrow();
     });
 
-    it('should handle various HTTP error status codes correctly in listModels', async () => {
+    it('should handle various HTTP error status codes correctly in listModelIds', async () => {
       const errorCodes = [401, 404, 500];
       for (const code of errorCodes) {
         clearEvents();
@@ -532,7 +532,7 @@ describe('OllamaProvider Integration Tests', () => {
         });
 
         const provider = new OllamaProvider({ endpoint: baseUrl });
-        await expect(provider.listModels({ signal: undefined })).rejects.toThrow(new RegExp(`${code}`));
+        await expect(provider.listModelIds({ signal: undefined })).rejects.toThrow(new RegExp(`${code}`));
 
         expect(capturedRequests[0]!.url).toBe('/api/tags');
 
@@ -606,7 +606,7 @@ describe('OllamaProvider Integration Tests', () => {
       expect(capturedRequests[1]!.body.options.stop).toEqual(['QED']);
     });
 
-    it('should respect AbortSignal in listModels', async () => {
+    it('should respect AbortSignal in listModelIds', async () => {
       await startServer((_req, res) => {
         // Delayed response
         setTimeout(() => {
@@ -617,7 +617,7 @@ describe('OllamaProvider Integration Tests', () => {
 
       const controller = new AbortController();
       const provider = new OllamaProvider({ endpoint: baseUrl });
-      const promise = provider.listModels({ signal: controller.signal });
+      const promise = provider.listModelIds({ signal: controller.signal });
       controller.abort();
       await expect(promise).rejects.toThrow();
     });
@@ -636,7 +636,7 @@ describe('OllamaProvider Integration Tests', () => {
       vi.stubGlobal('fetch', fetchMock);
 
       const provider = new OllamaProvider({ endpoint: 'http://any.local' });
-      await expect(provider.listModels({ signal: undefined })).rejects.toThrow(/OLLAMA_ORIGINS='\*'/);
+      await expect(provider.listModelIds({ signal: undefined })).rejects.toThrow(/OLLAMA_ORIGINS='\*'/);
 
       Object.defineProperty(global, 'location', { value: originalLocation });
       vi.unstubAllGlobals();

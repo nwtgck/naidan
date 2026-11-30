@@ -8,7 +8,7 @@ import { loadLmProvider } from '@/features/lm/providerFactory';
 import { useGlobalEvents } from '@/composables/useGlobalEvents';
 import { useSettings } from '@/composables/useSettings';
 import {
-  availableModels,
+  availableModelIds,
   chatRuntimeStore,
   currentChatRef,
   getLiveChatById,
@@ -21,7 +21,7 @@ import {
   resolveGlobalEndpoint,
 } from '@/composables/chat/chat-model-helpers';
 
-export async function fetchModelsForChat({
+export async function fetchModelIdsForChat({
   chatId,
   errorSource,
 }: {
@@ -41,7 +41,7 @@ export async function fetchModelsForChat({
       chatGroups: collectChatGroups({ items: rootItems.value }),
       settings: settings.value,
     });
-    const models = await fetchModelsForEndpoint({
+    const modelIds = await fetchModelIdsForEndpoint({
       endpoint,
       errorSource,
     });
@@ -57,14 +57,14 @@ export async function fetchModelsForChat({
       && currentChatRef.value !== null
       && toRaw(currentChatRef.value).id === mutableChat.id
     ) {
-      availableModels.value = models;
+      availableModelIds.value = modelIds;
     }
 
     if (
       endpointIsCurrent
       && isSupportedEndpoint(endpoint)
       && mutableChat.modelId
-      && !models.includes(mutableChat.modelId)
+      && !modelIds.includes(mutableChat.modelId)
       && !preservesUnlistedModel({ endpoint, modelId: mutableChat.modelId })
     ) {
       let replacement = '';
@@ -74,7 +74,7 @@ export async function fetchModelsForChat({
         // the public selection name. Resolve only its exact listed directory.
         if (/^.+\.gguf$/i.test(mutableChat.modelId)) {
           const directory = `${mutableChat.modelId.slice(0, -5)}-GGUF`;
-          if (models.includes(directory)) {
+          if (modelIds.includes(directory)) {
             replacement = directory;
           }
         }
@@ -91,13 +91,13 @@ export async function fetchModelsForChat({
       triggerCurrentChat({ chatId: mutableChat.id });
     }
 
-    return models;
+    return modelIds;
   } finally {
     chatRuntimeStore.finishTask({ key: { kind: 'fetch', chatId: mutableChat.id } });
   }
 }
 
-export async function fetchModelsForGlobalEndpoint({
+export async function fetchModelIdsForGlobalEndpoint({
   errorSource,
 }: {
   errorSource: string,
@@ -108,7 +108,7 @@ export async function fetchModelsForGlobalEndpoint({
     const endpoint = resolveGlobalEndpoint({
       settings: settings.value,
     });
-    const models = await fetchModelsForEndpoint({
+    const modelIds = await fetchModelIdsForEndpoint({
       endpoint,
       errorSource,
     });
@@ -116,15 +116,15 @@ export async function fetchModelsForGlobalEndpoint({
       settings: settings.value,
     });
     if (areEndpointsEqual({ left: endpoint, right: currentEndpoint })) {
-      availableModels.value = models;
+      availableModelIds.value = modelIds;
     }
-    return models;
+    return modelIds;
   } finally {
     chatRuntimeStore.finishTask({ key: { kind: 'fetch', chatId: undefined } });
   }
 }
 
-export async function fetchModelsForEndpoint({
+export async function fetchModelIdsForEndpoint({
   endpoint,
   errorSource,
 }: {
@@ -142,8 +142,8 @@ export async function fetchModelsForEndpoint({
 
   try {
     const provider = await loadProviderForEndpoint({ endpoint });
-    const models = await provider.listModels({ signal: undefined });
-    return Array.isArray(models) ? models : [];
+    const modelIds = await provider.listModelIds({ signal: undefined });
+    return Array.isArray(modelIds) ? modelIds : [];
   } catch (error) {
     addErrorEvent({
       source: errorSource,

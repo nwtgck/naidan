@@ -105,9 +105,9 @@ describe('Transformers.js Onboarding Integration', () => {
       initialized: { value: true },
       isOnboardingDismissed: mockIsOnboardingDismissed,
       onboardingDraft: mockOnboardingDraft,
-      availableModels: ref([]),
-      isFetchingModels: ref(false),
-      fetchModels: vi.fn(),
+      availableModelIds: ref([]),
+      isFetchingModelIds: ref(false),
+      fetchModelIds: vi.fn(),
       setIsOnboardingDismissed: ({ dismissed }: { dismissed: boolean }) => {
         mockIsOnboardingDismissed.value = dismissed;
       },
@@ -256,7 +256,7 @@ describe('Transformers.js Onboarding Integration', () => {
     expect(transformersJsService.loadDownloadedModel).toHaveBeenCalledWith({ modelId: 'new-model' });
   });
 
-  it('updates selectedModel when TransformersJsManager emits model-loaded', async () => {
+  it('updates selectedModelId when TransformersJsManager emits model-loaded', async () => {
     const wrapper = mountModal();
     await flushPromises();
 

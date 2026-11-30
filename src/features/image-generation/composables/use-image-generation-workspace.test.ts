@@ -1555,9 +1555,9 @@ describe('read-only translation controls', () => {
   it('persists workspace defaults and independent session model overrides without changing global connection settings', async () => {
     const fixture = await ready();
     await fixture.view.newSession({ preserveDraft: true });
-    const { settings, availableModels } = useSettings();
+    const { settings, availableModelIds } = useSettings();
     const endpoint = settings.value.endpoint, modelId = settings.value.defaultModelId;
-    const globalModels = [...availableModels.value];
+    const globalModels = [...availableModelIds.value];
     const surface = mount(ImageGenerationTranslationSettings, {
       props: { workspace: fixture.view, scope: 'workspace' },
       attachTo: document.body,
@@ -1589,7 +1589,7 @@ describe('read-only translation controls', () => {
     const metadata = trigger.get('[data-testid="model-selector-trigger-metadata"]');
     expect(metadata.element.previousElementSibling?.textContent).toBe('session-model');
     expect(metadata.text()).toBe('provider');
-    translationMocks.provider.mockResolvedValue({ listModels: vi.fn(async () => ['provider/private-model']) });
+    translationMocks.provider.mockResolvedValue({ listModelIds: vi.fn(async () => ['provider/private-model']) });
     await trigger.trigger('click');
     const list = picker.get('[data-testid="model-selector-dropdown"]');
     await list.get('[data-testid="model-selector-refresh"]').trigger('click');
@@ -1609,7 +1609,7 @@ describe('read-only translation controls', () => {
     await flushPromises();
     expect(fixture.view.currentSession.value?.translation).toBeUndefined();
     expect(fixture.view.catalog.value?.preferences.translation?.modelId).toBe('workspace-model');
-    expect(availableModels.value).toEqual(globalModels);
+    expect(availableModelIds.value).toEqual(globalModels);
     expect(settings.value.endpoint).toEqual(endpoint);
     expect(settings.value.defaultModelId).toBe(modelId);
   });

@@ -102,7 +102,7 @@ vi.mock('../features/lm/openai', () => ({
   OpenAIProvider: class {
     constructor() {}
 
-    listModels = mockListModels;
+    listModelIds = mockListModels;
   },
 }));
 
@@ -110,7 +110,7 @@ vi.mock('../features/lm/ollama', () => ({
   OllamaProvider: class {
     constructor() {}
 
-    listModels = mockListModels;
+    listModelIds = mockListModels;
   },
 }));
 
@@ -781,7 +781,7 @@ describe('useSettings Initialization and Bootstrap', () => {
     expect(settings.value.storageType).toBe('local');
   });
 
-  describe('fetchModels', () => {
+  describe('fetchModelIds', () => {
     it('should use saved settings when no overrides are provided', async () => {
       mocks.loadSettings.mockResolvedValue({
         ...DEFAULT_SETTINGS,
@@ -789,11 +789,11 @@ describe('useSettings Initialization and Bootstrap', () => {
         endpoint: { type: 'openai', url: 'http://saved-url' },
       });
 
-      const { init, fetchModels } = useSettings();
+      const { init, fetchModelIds } = useSettings();
       await init({ storageTypeOverride: undefined, dataZipBase64: undefined, modelRefresh: 'background' });
       mockListModels.mockClear();
 
-      await fetchModels({});
+      await fetchModelIds({});
 
       expect(mockListModels).toHaveBeenCalledWith({});
     });
@@ -805,14 +805,14 @@ describe('useSettings Initialization and Bootstrap', () => {
         endpoint: { type: 'openai', url: 'http://saved-url' },
       });
 
-      const { init, fetchModels } = useSettings();
+      const { init, fetchModelIds } = useSettings();
       await init({ storageTypeOverride: undefined, dataZipBase64: undefined, modelRefresh: 'background' });
       await vi.waitFor(() => {
         expect(mockListModels).toHaveBeenCalledOnce();
       });
       mockListModels.mockClear();
 
-      await fetchModels({
+      await fetchModelIds({
         overrides: {
           url: 'http://override-url',
           type: 'ollama',
@@ -838,18 +838,18 @@ describe('useSettings Initialization and Bootstrap', () => {
         .mockReturnValueOnce(secondModels);
 
       const {
-        fetchModels,
-        availableModels,
-        isFetchingModels,
+        fetchModelIds,
+        availableModelIds,
+        isFetchingModelIds,
       } = useSettings();
-      const firstRequest = fetchModels({
+      const firstRequest = fetchModelIds({
         overrides: {
           url: 'http://old-endpoint',
           type: 'openai',
           httpHeaders: undefined,
         },
       });
-      const secondRequest = fetchModels({
+      const secondRequest = fetchModelIds({
         overrides: {
           url: 'http://new-endpoint',
           type: 'openai',
@@ -857,16 +857,16 @@ describe('useSettings Initialization and Bootstrap', () => {
         },
       });
 
-      expect(isFetchingModels.value).toBe(true);
+      expect(isFetchingModelIds.value).toBe(true);
       resolveSecond(['new-model']);
       await secondRequest;
-      expect(availableModels.value).toEqual(['new-model']);
-      expect(isFetchingModels.value).toBe(true);
+      expect(availableModelIds.value).toEqual(['new-model']);
+      expect(isFetchingModelIds.value).toBe(true);
 
       resolveFirst(['old-model']);
       await firstRequest;
-      expect(availableModels.value).toEqual(['new-model']);
-      expect(isFetchingModels.value).toBe(false);
+      expect(availableModelIds.value).toEqual(['new-model']);
+      expect(isFetchingModelIds.value).toBe(false);
     });
   });
 

@@ -45,11 +45,10 @@ export const ImageResponseParamsSchema = z.object({
 export type ImageResponseParams = z.infer<typeof ImageResponseParamsSchema>;
 
 /**
- * Finds all image generation models from a list of available models.
- * Currently looks for any model starting with 'x/z-image-turbo:'.
+ * Filters endpoint model IDs to the families supported by chat image generation.
  */
-export function getImageGenerationModels({ models }: { models: string[] }): string[] {
-  return models.filter(m => m.startsWith('x/z-image-turbo:') || m.startsWith('x/flux2-klein:'));
+export function filterImageGenerationModelIds({ modelIds }: { modelIds: string[] }): string[] {
+  return modelIds.filter(modelId => modelId.startsWith('x/z-image-turbo:') || modelId.startsWith('x/flux2-klein:'));
 }
 
 /**

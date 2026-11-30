@@ -114,10 +114,10 @@ vi.mock('../composables/useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemoved
     chatGroups: mockChatGroups,
     resolvedSettings: mockResolvedSettings,
     inheritedSettings: mockInheritedSettings,
-    availableModels: ref([]),
+    availableModelIds: ref([]),
     activeMessages: mockActiveMessages,
     getSiblings: vi.fn().mockReturnValue([]),
-    getSortedImageModels: vi.fn(() => []),
+    getSortedImageModelIds: vi.fn(() => []),
     abortChat: vi.fn(),
     isImageMode: vi.fn(() => false),
     toggleImageMode: vi.fn(),
@@ -132,12 +132,12 @@ vi.mock('../composables/useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemoved
     getPersistAs: vi.fn(() => 'original'),
     updatePersistAs: vi.fn(),
     setImageModel: vi.fn(),
-    getSelectedImageModel: vi.fn(),
+    getSelectedImageModelId: vi.fn(),
     generateChatTitle: vi.fn(),
     abortTitleGeneration: vi.fn(),
     generatingTitle: ref(false),
     fetchAvailableModels: vi.fn(),
-    fetchingModels: ref(false),
+    fetchingModelIds: ref(false),
     getReasoningEffort: vi.fn(),
     updateReasoningEffort: vi.fn(),
     updateChatSettings: vi.fn(),
@@ -229,11 +229,11 @@ vi.mock('../composables/chat/useChatConversation', () => ({
 
 vi.mock('../composables/chat/useChatModels', () => ({
   useChatModels: () => ({
-    availableModels: mockAvailableModels,
-    fetchingModels: computed(() => mockFetchingModels.value),
-    fetchForChat: vi.fn(),
-    fetchForGlobalEndpoint: vi.fn(),
-    fetchForEndpoint: vi.fn(),
+    availableModelIds: mockAvailableModels,
+    fetchingModelIds: computed(() => mockFetchingModels.value),
+    fetchModelIdsForChat: vi.fn(),
+    fetchModelIdsForGlobalEndpoint: vi.fn(),
+    fetchModelIdsForEndpoint: vi.fn(),
   }),
 }));
 
@@ -264,23 +264,23 @@ vi.mock('../composables/chat/chat-scoped/useChatGeneration', () => ({
 
 vi.mock('../composables/chat/chat-scoped/useChatModelSelection', () => ({
   useChatModelSelection: () => ({
-    availableModels: mockAvailableModels,
-    fetchingModels: computed(() => mockFetchingModels.value),
-    fetchModels: vi.fn().mockResolvedValue([]),
+    availableModelIds: mockAvailableModels,
+    fetchingModelIds: computed(() => mockFetchingModels.value),
+    fetchModelIds: vi.fn().mockResolvedValue([]),
     updateModel: vi.fn(),
   }),
 }));
 
 vi.mock('../composables/chat/useChatImageGeneration', () => ({
   useChatImageGeneration: () => ({
-    availableModels: mockAvailableModels,
+    availableModelIds: mockAvailableModels,
     isImageMode: computed(() => false),
     resolution: computed(() => ({ width: 512, height: 512 })),
     count: computed(() => 1),
     persistAs: computed(() => 'original'),
     steps: computed(() => undefined),
     seed: computed(() => 'browser_random'),
-    selectedImageModel: computed(() => undefined),
+    selectedImageModelId: computed(() => undefined),
     toggleImageMode: vi.fn(),
     updateResolution: vi.fn(),
     updateCount: vi.fn(),
@@ -319,7 +319,7 @@ vi.mock('../composables/useChatWeshTerminalSessions', () => ({
 vi.mock('../composables/useSettings', () => ({
   useSettings: () => ({
     settings: ref({ endpoint: { type: 'transformers_js' } }),
-    availableModels: mockAvailableModels,
+    availableModelIds: mockAvailableModels,
   }),
 }));
 

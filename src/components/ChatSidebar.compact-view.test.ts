@@ -123,8 +123,8 @@ vi.mock('../composables/chat/ui/useChatOrganization', () => ({
 vi.mock('../composables/useSettings', () => ({
   useSettings: () => ({
     settings: ref(mockSettings),
-    availableModels: mockAvailableModels,
-    isFetchingModels: mockIsFetchingModels,
+    availableModelIds: mockAvailableModels,
+    isFetchingModelIds: mockIsFetchingModels,
     save: vi.fn(),
     updateGlobalModel: vi.fn(),
   }),

@@ -19,7 +19,7 @@ export function useModelConnectionSelection({ active, type, url, headers, getFak
   headers: Readonly<Ref<[name: string, value: Secret<string>][]>>,
   getFakeLmDebugModeStatus(): FakeLmDebugModeStatus,
 }) {
-  const models = ref<string[]>([]);
+  const modelIds = ref<string[]>([]);
   const modelId = ref<string>();
   const state = ref<ModelListState>({ status: 'idle' });
   const endpoint = computed(() => {
@@ -85,13 +85,13 @@ export function useModelConnectionSelection({ active, type, url, headers, getFak
       if (!isCurrent({ controller })) {
         return;
       }
-      const found = await provider.listModels({ signal: controller.signal });
+      const foundModelIds = await provider.listModelIds({ signal: controller.signal });
       if (!isCurrent({ controller })) {
         return;
       }
-      models.value = naturalSort({ values: [...new Set(found.filter(id => id.trim().length > 0))] });
-      if (modelId.value === undefined || !models.value.includes(modelId.value)) {
-        modelId.value = models.value[0];
+      modelIds.value = naturalSort({ values: [...new Set(foundModelIds.filter(id => id.trim().length > 0))] });
+      if (modelId.value === undefined || !modelIds.value.includes(modelId.value)) {
+        modelId.value = modelIds.value[0];
       }
       state.value = { status: 'ready' };
     } catch {
@@ -108,7 +108,7 @@ export function useModelConnectionSelection({ active, type, url, headers, getFak
 
   watch([endpoint, active], () => {
     cancel();
-    models.value = [];
+    modelIds.value = [];
     modelId.value = undefined;
     state.value = { status: 'idle' };
     const target = endpoint.value;
@@ -128,7 +128,7 @@ export function useModelConnectionSelection({ active, type, url, headers, getFak
 
   return {
     endpoint,
-    models,
+    modelIds,
     modelId,
     state,
     refresh,

@@ -29,7 +29,7 @@ const { mockFetchModels, mockSave, mockShowPrompt } = vi.hoisted(() => ({
 vi.mock('@/composables/useSettings', () => ({
   useSettings: () => ({
     save: mockSave,
-    fetchModels: mockFetchModels,
+    fetchModelIds: mockFetchModels,
     updateProviderProfiles: vi.fn(),
   }),
 }));
@@ -122,8 +122,8 @@ describe('ConnectionTab Ollama management integration', () => {
     const wrapper = mount(ConnectionTab, {
       props: {
         modelValue: createSettings({ endpointType: 'ollama' }),
-        availableModels: [],
-        isFetchingModels: false,
+        availableModelIds: [],
+        isFetchingModelIds: false,
         hasUnsavedChanges: false,
       },
       global: { stubs: globalStubs },
@@ -142,8 +142,8 @@ describe('ConnectionTab Ollama management integration', () => {
     const wrapper = mount(ConnectionTab, {
       props: {
         modelValue: createSettings({ endpointType: 'openai' }),
-        availableModels: [],
-        isFetchingModels: false,
+        availableModelIds: [],
+        isFetchingModelIds: false,
         hasUnsavedChanges: false,
       },
       global: { stubs: globalStubs },
@@ -158,8 +158,8 @@ describe('ConnectionTab Ollama management integration', () => {
     const wrapper = mount(ConnectionTab, {
       props: {
         modelValue: createSettings({ endpointType: 'openai' }),
-        availableModels: [],
-        isFetchingModels: false,
+        availableModelIds: [],
+        isFetchingModelIds: false,
         hasUnsavedChanges: false,
       },
       global: { stubs: globalStubs },
@@ -183,8 +183,8 @@ describe('ConnectionTab Ollama management integration', () => {
     const wrapper = mount(ConnectionTab, {
       props: {
         modelValue: settings,
-        availableModels: [BROWSER_PROVIDED_LM_MODEL_ID],
-        isFetchingModels: false,
+        availableModelIds: [BROWSER_PROVIDED_LM_MODEL_ID],
+        isFetchingModelIds: false,
         hasUnsavedChanges: false,
       },
       global: { stubs: globalStubs },
@@ -215,8 +215,8 @@ describe('ConnectionTab Ollama management integration', () => {
     const wrapper = mount(ConnectionTab, {
       props: {
         modelValue: settings,
-        availableModels: [],
-        isFetchingModels: false,
+        availableModelIds: [],
+        isFetchingModelIds: false,
         hasUnsavedChanges: false,
       },
       global: { stubs: globalStubs },
@@ -247,8 +247,8 @@ describe('ConnectionTab Ollama management integration', () => {
     const wrapper = mount(ConnectionTab, {
       props: {
         modelValue: settings,
-        availableModels: [BROWSER_PROVIDED_LM_MODEL_ID],
-        isFetchingModels: false,
+        availableModelIds: [BROWSER_PROVIDED_LM_MODEL_ID],
+        isFetchingModelIds: false,
         hasUnsavedChanges: false,
       },
       global: { stubs: globalStubs },
@@ -276,8 +276,8 @@ describe('ConnectionTab Ollama management integration', () => {
     const wrapper = mount(ConnectionTab, {
       props: {
         modelValue: settings,
-        availableModels: ['browser-provided-language-model'],
-        isFetchingModels: false,
+        availableModelIds: ['browser-provided-language-model'],
+        isFetchingModelIds: false,
         hasUnsavedChanges: false,
       },
       global: { stubs: globalStubs },
@@ -308,8 +308,8 @@ describe('ConnectionTab Ollama management integration', () => {
     const wrapper = mount(ConnectionTab, {
       props: {
         modelValue: settings,
-        availableModels: [],
-        isFetchingModels: false,
+        availableModelIds: [],
+        isFetchingModelIds: false,
         hasUnsavedChanges: false,
       },
       global: { stubs: globalStubs },
@@ -343,7 +343,7 @@ describe('ConnectionTab Ollama management integration', () => {
 
   it.each([false, true])('propagates standalone=%s to both chat and title endpoint choices without hiding features', async standalone => {
     vi.stubGlobal('__BUILD_MODE_IS_STANDALONE__', standalone);
-    const wrapper = mount(ConnectionTab, { props: { modelValue: createSettings({ endpointType: 'ollama' }), availableModels: [], isFetchingModels: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
+    const wrapper = mount(ConnectionTab, { props: { modelValue: createSettings({ endpointType: 'ollama' }), availableModelIds: [], isFetchingModelIds: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
     using _cleanupResource = {
       [Symbol.dispose]() {
         wrapper.unmount();
@@ -372,7 +372,7 @@ describe('ConnectionTab Ollama management integration', () => {
 describe('Naidan RPC endpoint availability', () => {
   it('offers RPC for global chat and title only while the feature is enabled', async () => {
     const settings = createSettings({ endpointType: 'ollama' });
-    const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModels: [], isFetchingModels: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
+    const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModelIds: [], isFetchingModelIds: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
     using _cleanupResource = {
       [Symbol.dispose]() {
         wrapper.unmount();
@@ -394,7 +394,7 @@ describe('Naidan RPC endpoint availability', () => {
       throw new Error('Expected title settings');
     }
     settings.titleGeneration.endpoint = { type: 'naidan_rpc', registrationId: undefined };
-    const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModels: [], isFetchingModels: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
+    const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModelIds: [], isFetchingModelIds: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
     using _cleanupResource = {
       [Symbol.dispose]() {
         wrapper.unmount();
@@ -418,7 +418,7 @@ describe('ConnectionTab controlled settings contracts', () => {
     mockFetchModels.mockResolvedValue(['draft-model']);
     const wrapper = mount(ConnectionTab, {
       attachTo: document.body,
-      props: { modelValue: settings, availableModels: ['original-model'], isFetchingModels: false, hasUnsavedChanges: true },
+      props: { modelValue: settings, availableModelIds: ['original-model'], isFetchingModelIds: false, hasUnsavedChanges: true },
       global: { stubs: globalStubs },
     });
     using cleanup = { [Symbol.dispose]: () => wrapper.unmount() };
@@ -457,7 +457,7 @@ describe('ConnectionTab controlled settings contracts', () => {
     mockFetchModels.mockResolvedValue([selectedModelId]);
     const wrapper = mount(ConnectionTab, {
       attachTo: document.body,
-      props: { modelValue: settings, availableModels: [selectedModelId], isFetchingModels: false, hasUnsavedChanges: false },
+      props: { modelValue: settings, availableModelIds: [selectedModelId], isFetchingModelIds: false, hasUnsavedChanges: false },
       global: { stubs: globalStubs },
     });
     using cleanup = { [Symbol.dispose]: () => wrapper.unmount() };
@@ -479,7 +479,7 @@ describe('ConnectionTab controlled settings contracts', () => {
 
   it('keeps headers and disclosures in the draft until the explicit global save action', async () => {
     const settings = createSettings({ endpointType: 'openai' });
-    const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModels: [], isFetchingModels: false, hasUnsavedChanges: true }, global: { stubs: globalStubs } });
+    const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModelIds: [], isFetchingModelIds: false, hasUnsavedChanges: true }, global: { stubs: globalStubs } });
     using _cleanupResource = {
       [Symbol.dispose]() {
         wrapper.unmount();
@@ -508,7 +508,7 @@ describe('ConnectionTab controlled settings contracts', () => {
   it('uses a dynamic conversation reference for title defaults and keeps explicit same-valued choices distinct', async () => {
     const settings = createSettings({ endpointType: 'llama_cpp_browser' });
     settings.defaultModelId = 'owner/global-draft-model';
-    const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModels: [], isFetchingModels: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
+    const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModelIds: [], isFetchingModelIds: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
     using _cleanupResource = {
       [Symbol.dispose]() {
         wrapper.unmount();
@@ -535,7 +535,7 @@ describe('ConnectionTab controlled settings contracts', () => {
   it('disables title controls while off and re-enables with the existing same-scope defaults', async () => {
     const settings = createSettings({ endpointType: 'openai' });
     settings.titleGeneration = { endpoint: { type: 'openai', url: 'https://title.example' }, model: { id: 'title-model' }, lmParameters: { ...EMPTY_LM_PARAMETERS, reasoning: { effort: 'high' } } };
-    const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModels: [], isFetchingModels: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
+    const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModelIds: [], isFetchingModelIds: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
     using _cleanupResource = {
       [Symbol.dispose]() {
         wrapper.unmount();
@@ -559,7 +559,7 @@ describe('ConnectionTab controlled settings contracts', () => {
     mockFetchModels.mockResolvedValue(['current-title', 'new-title']);
     const wrapper = mount(ConnectionTab, {
       attachTo: document.body,
-      props: { modelValue: settings, availableModels: ['chat-only'], isFetchingModels: false, hasUnsavedChanges: false },
+      props: { modelValue: settings, availableModelIds: ['chat-only'], isFetchingModelIds: false, hasUnsavedChanges: false },
       global: { stubs: globalStubs },
     });
     using _cleanupResource = { [Symbol.dispose]: () => wrapper.unmount() };
@@ -594,7 +594,7 @@ describe('ConnectionTab controlled settings contracts', () => {
     const titleParameters = { ...EMPTY_LM_PARAMETERS, reasoning: { effort: 'high' as const }, temperature: 0.2 };
     settings.titleGeneration = status === 'disabled' ? 'disabled' : { endpoint: 'same_scope', model: 'same_scope', lmParameters: titleParameters };
     settings.providerProfiles = [{ id: toProviderProfileId({ raw: 'saved-profile' }), name: 'Saved snapshot', endpoint: { type: 'openai', url: 'https://profile.example', httpHeaders: [['X-Profile', Secret.from({ value: 'secret' })]] }, defaultModelId: 'profile-model', titleModelId: 'profile-title', systemPrompt: 'Profile prompt', lmParameters: { ...EMPTY_LM_PARAMETERS, reasoning: { effort: 'low' } } }];
-    const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModels: [], isFetchingModels: false, hasUnsavedChanges: false }, global: { stubs: { ...globalStubs, SettingsSelect: false } } });
+    const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModelIds: [], isFetchingModelIds: false, hasUnsavedChanges: false }, global: { stubs: { ...globalStubs, SettingsSelect: false } } });
     using _cleanupResource = {
       [Symbol.dispose]() {
         wrapper.unmount();
@@ -612,7 +612,7 @@ describe('ConnectionTab controlled settings contracts', () => {
   it.each(['', 'https://remote.example'])('shows the HTTP auto-check hint for URL %s without starting a request', async url => {
     const settings = createSettings({ endpointType: 'openai' });
     settings.endpoint = { type: 'openai', url, httpHeaders: [] };
-    const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModels: [], isFetchingModels: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
+    const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModelIds: [], isFetchingModelIds: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
     using _cleanupResource = {
       [Symbol.dispose]() {
         wrapper.unmount();
@@ -627,7 +627,7 @@ describe('ConnectionTab controlled settings contracts', () => {
 
 it('closes real title popups on OFF and disclosure collapse without fetching or saving', async () => {
   const settings = createSettings({ endpointType: 'openai' });
-  const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModels: ['owner/model'], isFetchingModels: false, hasUnsavedChanges: false }, global: { stubs: { ...globalStubs, SettingsSelect: false } } });
+  const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModelIds: ['owner/model'], isFetchingModelIds: false, hasUnsavedChanges: false }, global: { stubs: { ...globalStubs, SettingsSelect: false } } });
   using _cleanupResource = {
     [Symbol.dispose]() {
       wrapper.unmount();
@@ -660,7 +660,7 @@ it('preserves RPC registrations and independent title drafts when reselecting th
   settings.endpoint = { type: 'naidan_rpc', registrationId: toNaidanRpcRegistrationId({ raw: 'main-rpc' }) };
   settings.titleGeneration = { endpoint: { type: 'naidan_rpc', registrationId: toNaidanRpcRegistrationId({ raw: 'title-rpc' }) }, model: { id: 'title-model' }, lmParameters: EMPTY_LM_PARAMETERS };
   const original = JSON.stringify(settings);
-  const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModels: [], isFetchingModels: false, hasUnsavedChanges: false }, global: { stubs: { ...globalStubs, SettingsSelect: false } } });
+  const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModelIds: [], isFetchingModelIds: false, hasUnsavedChanges: false }, global: { stubs: { ...globalStubs, SettingsSelect: false } } });
   using _cleanupResource = {
     [Symbol.dispose]() {
       wrapper.unmount();
@@ -691,7 +691,7 @@ it('edits main reasoning in the parent draft while preserving other parameters a
   settings.lmParameters = { ...EMPTY_LM_PARAMETERS, temperature: 0.6, topP: 0.8, stop: ['END'], reasoning: { effort: 'low' } };
   settings.titleGeneration = { endpoint: 'same_scope', model: 'same_scope', lmParameters: { ...EMPTY_LM_PARAMETERS, temperature: 0.2, reasoning: { effort: 'medium' } } };
   const titleBefore = structuredClone(settings.titleGeneration);
-  const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModels: [], isFetchingModels: false, hasUnsavedChanges: true }, global: { stubs: globalStubs } });
+  const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModelIds: [], isFetchingModelIds: false, hasUnsavedChanges: true }, global: { stubs: globalStubs } });
   using _cleanupResource = {
     [Symbol.dispose]() {
       wrapper.unmount();
@@ -710,7 +710,7 @@ it('edits main reasoning in the parent draft while preserving other parameters a
 it('shows and disables main reasoning for a browser-provided model', async () => {
   const settings = createSettings({ endpointType: 'browser_provided_lm' });
   settings.lmParameters = { ...EMPTY_LM_PARAMETERS, reasoning: { effort: 'low' } };
-  const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModels: [BROWSER_PROVIDED_LM_MODEL_ID], isFetchingModels: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
+  const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModelIds: [BROWSER_PROVIDED_LM_MODEL_ID], isFetchingModelIds: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
   using _cleanupResource = {
     [Symbol.dispose]() {
       wrapper.unmount();
@@ -726,7 +726,7 @@ it('shows and disables main reasoning for a browser-provided model', async () =>
 
 it('keeps unspecified main parameters untouched when the selected default effort is reselected', async () => {
   const settings = createSettings({ endpointType: 'openai' });
-  const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModels: [], isFetchingModels: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
+  const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModelIds: [], isFetchingModelIds: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
   using _cleanupResource = {
     [Symbol.dispose]() {
       wrapper.unmount();
@@ -745,7 +745,7 @@ it.each([
   const settings = createSettings({ endpointType });
   settings.endpoint = { type: endpointType, url: 'https://main.example' };
   settings.titleGeneration = { endpoint: { type: endpointType, url: 'https://title.example' }, model: { id: 'title-model' }, lmParameters: EMPTY_LM_PARAMETERS };
-  const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModels: [], isFetchingModels: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
+  const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModelIds: [], isFetchingModelIds: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
   using _cleanupResource = {
     [Symbol.dispose]() {
       wrapper.unmount();
@@ -762,7 +762,7 @@ it.each([
 it('keeps helpful provider details and existing availability reasons in the main and title choices', async () => {
   const settings = createSettings({ endpointType: 'openai' });
   settings.experimental = { naidanRpc: 'enabled' };
-  const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModels: [], isFetchingModels: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
+  const wrapper = mount(ConnectionTab, { props: { modelValue: settings, availableModelIds: [], isFetchingModelIds: false, hasUnsavedChanges: false }, global: { stubs: globalStubs } });
   using _cleanupResource = {
     [Symbol.dispose]() {
       wrapper.unmount();
@@ -785,7 +785,7 @@ it('uses the resolved in-browser name when suggesting a new profile name without
   const settings = createSettings({ endpointType: 'llama_cpp_browser' });
   settings.defaultModelId = 'chat.gguf';
   const wrapper = mount(ConnectionTab, {
-    props: { modelValue: settings, availableModels: [], isFetchingModels: false, hasUnsavedChanges: false },
+    props: { modelValue: settings, availableModelIds: [], isFetchingModelIds: false, hasUnsavedChanges: false },
     global: { stubs: globalStubs },
   });
   using _cleanup = {

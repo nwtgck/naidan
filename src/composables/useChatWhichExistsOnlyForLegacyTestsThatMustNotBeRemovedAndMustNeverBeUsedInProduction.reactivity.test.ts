@@ -54,7 +54,7 @@ vi.mock('../features/lm/openai', () => {
         return { type: 'finished', next: 'user' };
       },
     }));
-    listModels = vi.fn().mockResolvedValue([]);
+    listModelIds = vi.fn().mockResolvedValue([]);
   }
   return {
     OpenAIProvider: MockOpenAI,

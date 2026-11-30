@@ -9,7 +9,7 @@ import { useImageGeneration } from '@/composables/useImageGeneration';
 import { useChatDisplayFlow } from '@/composables/useChatDisplayFlow';
 import { createChatCurrentBridge } from '@/composables/chat/chat-current-bridge';
 import {
-  availableModels as sharedAvailableModels,
+  availableModelIds as sharedAvailableModels,
   chatRuntimeStore,
   chatDataStore,
   chatTmpDirectories,
@@ -19,7 +19,7 @@ import {
   currentChatGroupRef as _currentChatGroup,
   currentChatRef as _currentChat,
   ensureChatTmpDirectory,
-  fetchingModels,
+  fetchingModelIds,
   generatingTitle,
   getContextCompactProgress,
   getChatTmpDirectory,
@@ -344,7 +344,7 @@ export function useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustN
     }).value;
   }
 
-  const availableModels = sharedAvailableModels;
+  const availableModelIds = sharedAvailableModels;
 
   async function fetchAvailableModels({
     chatId,
@@ -381,7 +381,7 @@ export function useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustN
         }
         }
       })();
-      return await chatModelsOwner.fetchForEndpoint({
+      return await chatModelsOwner.fetchModelIdsForEndpoint({
         endpoint,
       });
     }
@@ -389,15 +389,15 @@ export function useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustN
     if (chatId === undefined) {
       const currentChatId = chatCurrentBridge.getCurrentChatId();
       if (currentChatId !== null) {
-        return await chatModelsOwner.fetchForChat({
+        return await chatModelsOwner.fetchModelIdsForChat({
           chatId: currentChatId,
         });
       }
 
-      return await chatModelsOwner.fetchForGlobalEndpoint();
+      return await chatModelsOwner.fetchModelIdsForGlobalEndpoint();
     }
 
-    return await chatModelsOwner.fetchForChat({
+    return await chatModelsOwner.fetchModelIdsForChat({
       chatId: toChatId({ raw: chatId }),
     });
   }
@@ -416,8 +416,8 @@ export function useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustN
     getPersistAs,
     updatePersistAs,
     setImageModel,
-    getSelectedImageModel,
-    getSortedImageModels,
+    getSelectedImageModelId,
+    getSortedImageModelIds,
     imageModeMap,
     imageResolutionMap,
     imageCountMap,
@@ -490,7 +490,7 @@ export function useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustN
       persistAs,
       images,
       model,
-      availableModels: availableModels.value,
+      availableModelIds: availableModelIds.value,
       endpointUrl: endpoint.url,
       endpointHttpHeaders: endpoint.httpHeaders?.map(([name, value]) => [name, value]),
       storageType: settings.value.storageType,
@@ -553,7 +553,7 @@ export function useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustN
       seed,
       persistAs,
       attachments,
-      availableModels: availableModels.value,
+      availableModelIds: availableModelIds.value,
       sendMessage: ({ content, parentId, attachments }) => {
         return sendMessageForChat({
           chatId: chatId,
@@ -1092,8 +1092,8 @@ export function useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustN
     allMessages,
     streaming,
     generatingTitle,
-    availableModels,
-    fetchingModels,
+    availableModelIds,
+    fetchingModelIds,
     imageModeMap,
     imageResolutionMap,
     imageCountMap,
@@ -1113,8 +1113,8 @@ export function useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustN
     getPersistAs,
     updatePersistAs,
     setImageModel,
-    getSelectedImageModel,
-    getSortedImageModels,
+    getSelectedImageModelId,
+    getSortedImageModelIds,
     getReasoningEffort,
     updateReasoningEffort,
     loadChats: loadData,

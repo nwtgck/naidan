@@ -71,7 +71,7 @@ vi.mock('../features/lm/openai', () => ({
   OpenAIProvider: function() {
     return {
       chat: mockLmChat,
-      listModels: vi.fn().mockResolvedValue(['gpt-4']),
+      listModelIds: vi.fn().mockResolvedValue(['gpt-4']),
     };
   },
 }));
@@ -80,7 +80,7 @@ vi.mock('../features/lm/ollama', () => ({
   OllamaProvider: function() {
     return {
       chat: vi.fn(),
-      listModels: vi.fn().mockResolvedValue(['gpt-4']),
+      listModelIds: vi.fn().mockResolvedValue(['gpt-4']),
     };
   },
 }));

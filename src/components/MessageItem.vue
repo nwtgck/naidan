@@ -62,7 +62,7 @@ const props = withDefaults(defineProps<{
   isProcessing?: boolean,
   isGenerating?: boolean,
   isThinkingActive?: boolean,
-  availableImageModels?: string[],
+  availableImageModelIds?: string[],
   endpointType?: EndpointType,
   endpoint: Endpoint | undefined,
   flow?: FlowMetadata,
@@ -782,8 +782,8 @@ defineExpose({
               :selected-steps="editImageParams.steps"
               :selected-seed="editImageParams.seed"
               :selected-persist-as="editImageParams.persistAs"
-              :available-image-models="availableImageModels ?? []"
-              :selected-image-model="editImageParams.model"
+              :available-image-model-ids="availableImageModelIds ?? []"
+              :selected-image-model-id="editImageParams.model"
               @toggle-image-mode="editImageMode = !editImageMode"
               @update:resolution="(w, h) => { editImageParams.width = w; editImageParams.height = h; }"
               @update:count="c => editImageParams.count = c"

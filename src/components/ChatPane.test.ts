@@ -325,8 +325,8 @@ vi.mock('../composables/useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemoved
     editMessage: vi.fn(),
     switchVersion: vi.fn(),
     abortChat: mockAbortChat,
-    availableModels: mockAvailableModels,
-    fetchingModels: mockFetchingModels,
+    availableModelIds: mockAvailableModels,
+    fetchingModelIds: mockFetchingModels,
     generatingTitle: mockGeneratingTitle,
     fetchAvailableModels: mockFetchAvailableModels,
     generateChatTitle: mockGenerateChatTitle,
@@ -354,8 +354,8 @@ vi.mock('../composables/useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemoved
     getPersistAs: vi.fn(() => 'original'),
     updatePersistAs: vi.fn(),
     setImageModel: vi.fn(),
-    getSelectedImageModel: vi.fn(),
-    getSortedImageModels: vi.fn(() => []),
+    getSelectedImageModelId: vi.fn(),
+    getSortedImageModelIds: vi.fn(() => []),
     imageModeMap: ref({}),
     imageResolutionMap: ref({}),
     imageCountMap: ref({}),
@@ -675,15 +675,15 @@ vi.mock('../composables/chat/useChatMetadata', () => ({
 
 vi.mock('../composables/chat/useChatModels', () => ({
   useChatModels: () => ({
-    availableModels: mockAvailableModels,
-    fetchingModels: computed(() => mockFetchingModels.value),
-    fetchForChat: ({ chatId }: { chatId: string }) =>
+    availableModelIds: mockAvailableModels,
+    fetchingModelIds: computed(() => mockFetchingModels.value),
+    fetchModelIdsForChat: ({ chatId }: { chatId: string }) =>
       mockFetchAvailableModels({
         chatId,
         customEndpoint: undefined,
       }),
-    fetchForGlobalEndpoint: vi.fn(),
-    fetchForEndpoint: mockFetchModelsForEndpoint,
+    fetchModelIdsForGlobalEndpoint: vi.fn(),
+    fetchModelIdsForEndpoint: mockFetchModelsForEndpoint,
   }),
 }));
 
@@ -704,14 +704,14 @@ vi.mock('../composables/chat/useChatMounts', () => ({
 
 vi.mock('../composables/chat/useChatImageGeneration', () => ({
   useChatImageGeneration: () => ({
-    availableModels: mockAvailableModels,
+    availableModelIds: mockAvailableModels,
     isImageMode: computed(() => false),
     resolution: computed(() => ({ width: 512, height: 512 })),
     count: computed(() => 1),
     persistAs: computed(() => 'original'),
     steps: computed(() => undefined),
     seed: computed(() => 'browser_random'),
-    selectedImageModel: computed(() => undefined),
+    selectedImageModelId: computed(() => undefined),
     toggleImageMode: vi.fn(),
     updateResolution: vi.fn(),
     updateCount: vi.fn(),
@@ -805,9 +805,9 @@ vi.mock('../composables/useChatWeshTerminalSessions', () => ({
 vi.mock('../composables/useSettings', () => ({
   useSettings: () => ({
     settings: mockSettings,
-    availableModels: mockAvailableModels,
-    isFetchingModels: mockFetchingModels,
-    fetchModels: mockFetchAvailableModels,
+    availableModelIds: mockAvailableModels,
+    isFetchingModelIds: mockFetchingModels,
+    fetchModelIds: mockFetchAvailableModels,
     save: mockSaveSettings,
     setIsOnboardingDismissed: mockSetIsOnboardingDismissed,
     setFakeLmDebugModeStatus: mockSetFakeLmDebugModeStatus,

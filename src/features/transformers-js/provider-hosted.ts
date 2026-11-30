@@ -77,7 +77,7 @@ class HostedTransformersJsProvider implements LmProvider {
     }
   }
 
-  async listModels({ signal: _signal }: { signal: AbortSignal | undefined }): Promise<string[]> {
+  async listModelIds({ signal: _signal }: { signal: AbortSignal | undefined }): Promise<string[]> {
     try {
       const models = await this.service.listCachedModels();
       return models.filter(model => model.isComplete).map(model => model.id);

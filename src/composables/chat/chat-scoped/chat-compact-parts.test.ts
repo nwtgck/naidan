@@ -49,7 +49,7 @@ vi.mock('@/logic/context-compact', async importOriginal => {
         state.request = request;
         return state.generate!();
       },
-      listModels: vi.fn(),
+      listModelIds: vi.fn(),
     }),
   };
 });

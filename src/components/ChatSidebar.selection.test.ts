@@ -105,8 +105,8 @@ vi.mock('../composables/useLayout', () => ({
 vi.mock('../composables/useSettings', () => ({
   useSettings: () => ({
     settings: ref({ endpoint: { type: 'openai', url: 'http://localhost' } }),
-    availableModels: ref([]),
-    isFetchingModels: ref(false),
+    availableModelIds: ref([]),
+    isFetchingModelIds: ref(false),
     updateGlobalModel: vi.fn(),
   }),
 }));

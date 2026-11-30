@@ -20,7 +20,7 @@ describe('turn-level optional telemetry', () => {
     let invocation = 0;
     const onChange = vi.fn();
     const provider: LmProvider = {
-      listModels: async () => ['model'],
+      listModelIds: async () => ['model'],
       async *chat({ onGenerationMetrics }) {
         invocation++;
         const before = onChange.mock.calls.length;
@@ -77,7 +77,7 @@ describe('turn-level optional telemetry', () => {
   it('does not let a throwing telemetry consumer affect a successful answer', async () => {
     const result = await generateChatTurn({
       provider: {
-        listModels: async () => [],
+        listModelIds: async () => [],
         async *chat() {
           yield { type: 'result', result: { type: 'finished', next: 'user' } };
         },

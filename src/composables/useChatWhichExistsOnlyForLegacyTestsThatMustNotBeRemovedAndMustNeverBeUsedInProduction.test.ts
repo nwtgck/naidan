@@ -91,7 +91,7 @@ vi.mock('../features/lm/openai', () => {
     OpenAIProvider: function() {
       return {
         chat: mockLmChat,
-        listModels: vi.fn().mockResolvedValue(['gpt-4']),
+        listModelIds: vi.fn().mockResolvedValue(['gpt-4']),
       };
     },
   };
@@ -102,7 +102,7 @@ vi.mock('../features/lm/ollama', () => {
     OllamaProvider: function() {
       return {
         chat: mockLmChat,
-        listModels: vi.fn().mockResolvedValue(['gpt-4']),
+        listModelIds: vi.fn().mockResolvedValue(['gpt-4']),
       };
     },
   };
@@ -1272,41 +1272,41 @@ describe('useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBe
     expect(chatStore.generatingTitle.value).toBe(false);
   });
 
-  it('should show fetchingModels as true for global fetch or current chat fetch', async () => {
+  it('should show fetchingModelIds as true for global fetch or current chat fetch', async () => {
     const { fetchAvailableModels, TEST_ONLY: { __testOnlySetCurrentChat, clearActiveTaskCounts } } = useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction();
     clearActiveTaskCounts();
 
     const chatA = reactive({ id: 'chat-A', root: { items: [] } }) as any;
     const chatB = reactive({ id: 'chat-B', root: { items: [] } }) as any;
 
-    // Mock OpenAIProvider.listModels to be slow
+    // Mock OpenAIProvider.listModelIds to be slow
     const listModelsMock = vi.fn().mockImplementation(async () => {
       await new Promise(resolve => setTimeout(resolve, 50));
       return ['model1'];
     });
-    vi.mocked(OpenAIProvider as any).prototype.listModels = listModelsMock;
+    vi.mocked(OpenAIProvider as any).prototype.listModelIds = listModelsMock;
 
     // 1. Global fetch
     const promiseGlobal = fetchAvailableModels({ chatId: undefined, customEndpoint: undefined });
-    expect(chatStore.fetchingModels.value).toBe(true);
+    expect(chatStore.fetchingModelIds.value).toBe(true);
     await promiseGlobal;
-    expect(chatStore.fetchingModels.value).toBe(false);
+    expect(chatStore.fetchingModelIds.value).toBe(false);
 
     // 2. Chat-specific fetch
     __testOnlySetCurrentChat({ chat: chatA });
     const promiseA = fetchAvailableModels({ chatId: chatA.id });
-    expect(chatStore.fetchingModels.value).toBe(true);
+    expect(chatStore.fetchingModelIds.value).toBe(true);
 
     // Switch to Chat B
     __testOnlySetCurrentChat({ chat: chatB });
-    expect(chatStore.fetchingModels.value).toBe(false);
+    expect(chatStore.fetchingModelIds.value).toBe(false);
 
     // Switch back to Chat A
     __testOnlySetCurrentChat({ chat: chatA });
-    expect(chatStore.fetchingModels.value).toBe(true);
+    expect(chatStore.fetchingModelIds.value).toBe(true);
 
     await promiseA;
-    expect(chatStore.fetchingModels.value).toBe(false);
+    expect(chatStore.fetchingModelIds.value).toBe(false);
   });
 
   it('should update the title even if it is already set when generateChatTitle is called', async () => {
@@ -1488,7 +1488,7 @@ describe('useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBe
 
     // Mock provider to return a different model
     const mockListModels = vi.fn().mockResolvedValue(['new-model']);
-    vi.mocked(OpenAIProvider as any).prototype.listModels = mockListModels;
+    vi.mocked(OpenAIProvider as any).prototype.listModelIds = mockListModels;
 
     await fetchAvailableModels({ chatId: 'chat-1' });
     await flushPromises();

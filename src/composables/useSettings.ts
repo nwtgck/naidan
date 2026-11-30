@@ -109,11 +109,11 @@ watch(() => ({ endpoint: cloneEndpoint({ endpoint: _settings.value.endpoint }), 
 
 const _initialized = ref(false);
 const _isOnboardingDismissed = ref(false);
-const _onboardingDraft = ref<{ url: string, type: EndpointType, headers?: [string, string][], models: string[], selectedModel: string } | null>(null);
-const availableModels = ref<string[]>([]);
-const isFetchingModels = ref(false);
+const _onboardingDraft = ref<{ url: string, type: EndpointType, headers?: [string, string][], modelIds: string[], selectedModelId: string } | null>(null);
+const availableModelIds = ref<string[]>([]);
+const isFetchingModelIds = ref(false);
 // Entry views can read settings without authorizing their saved connection.
-// Explicit fetchModels requests remain scoped to the requested endpoint.
+// Explicit fetchModelIds requests remain scoped to the requested endpoint.
 const automaticModelRefresh = ref<'background' | 'deferred'>('background');
 let initialModelRefreshStarted = false;
 let pendingModelRefresh = false;
@@ -162,9 +162,9 @@ interface UseSettingsApi {
   synchronizeModelBindingSettings({ isCurrent }: { isCurrent: () => boolean }): Promise<'synchronized' | 'changed'>,
   initialized: Readonly<Ref<boolean>>,
   isOnboardingDismissed: ComputedRef<boolean>,
-  onboardingDraft: Readonly<Ref<{ url: string, type: EndpointType, headers?: [string, string][], models: string[], selectedModel: string } | null>>,
-  availableModels: Readonly<Ref<string[]>>,
-  isFetchingModels: Readonly<Ref<boolean>>,
+  onboardingDraft: Readonly<Ref<{ url: string, type: EndpointType, headers?: [string, string][], modelIds: string[], selectedModelId: string } | null>>,
+  availableModelIds: Readonly<Ref<string[]>>,
+  isFetchingModelIds: Readonly<Ref<boolean>>,
   globalSearchScope: ComputedRef<GlobalSearchScopeSetting>,
   globalSearchRoleFilter: ComputedRef<GlobalSearchRoleFilterSetting>,
   searchPreviewMode: ComputedRef<SearchPreviewMode>,
@@ -184,7 +184,7 @@ interface UseSettingsApi {
   updateExperimental: ({ updater }: {
     updater: ({ experimental }: { experimental: Settings['experimental'] }) => Settings['experimental'],
   }) => Promise<void>,
-  fetchModels: ({ overrides }: { overrides?: Endpoint }) => Promise<string[]>,
+  fetchModelIds: ({ overrides }: { overrides?: Endpoint }) => Promise<string[]>,
   updateProviderProfiles: ({ profiles }: { profiles: ProviderProfile[] }) => Promise<void>,
   updateGlobalModel: ({ modelId }: { modelId: string }) => Promise<void>,
   updateGlobalReasoningEffort: ({ effort }: { effort: Reasoning['effort'] }) => Promise<void>,
@@ -196,7 +196,7 @@ interface UseSettingsApi {
   updateSystemPrompt: ({ prompt }: { prompt: string }) => Promise<void>,
   updateStorageType: ({ type }: { type: StorageType }) => Promise<void>,
   setIsOnboardingDismissed: ({ dismissed }: { dismissed: boolean }) => void,
-  setOnboardingDraft: ({ draft }: { draft: { url: string, type: EndpointType, headers?: [string, string][], models: string[], selectedModel: string } | null }) => void,
+  setOnboardingDraft: ({ draft }: { draft: { url: string, type: EndpointType, headers?: [string, string][], modelIds: string[], selectedModelId: string } | null }) => void,
   setHeavyContentAlertDismissed: ({ dismissed }: { dismissed: boolean }) => void,
   setFakeLmDebugModeStatus: ({ status }: { status: FakeLmDebugModeStatus }) => Promise<void>,
   setLocale: ({ locale }: { locale: UiLocale }) => Promise<void>,
@@ -332,11 +332,11 @@ watch(
           pendingModelRefresh = true;
           return;
         }
-        const { fetchModels } = useSettings();
+        const { fetchModelIds } = useSettings();
         try {
-          await fetchModels({});
+          await fetchModelIds({});
         } catch {
-        // fetchModels records the relevant error. Subscription callbacks must not
+        // fetchModelIds records the relevant error. Subscription callbacks must not
         // create unhandled promise rejections when a background refresh fails.
         }
       },
@@ -559,7 +559,7 @@ export function useSettings(): UseSettingsApi {
     initialModelRefreshStarted = true;
     pendingModelRefresh = false;
     if (isConfiguredEndpoint({ endpoint: _settings.value.endpoint })) {
-      void fetchModels({}).catch(() => {});
+      void fetchModelIds({}).catch(() => {});
     }
   }
 
@@ -574,18 +574,18 @@ export function useSettings(): UseSettingsApi {
     }
   }
 
-  async function fetchModels({ overrides }: { overrides?: Endpoint }): Promise<string[]> {
+  async function fetchModelIds({ overrides }: { overrides?: Endpoint }): Promise<string[]> {
     const requestId = ++nextModelFetchRequestId;
     latestModelFetchRequestId = requestId;
     activeModelFetchCount += 1;
-    isFetchingModels.value = true;
+    isFetchingModelIds.value = true;
 
     const endpoint = overrides ?? _settings.value.endpoint;
 
     try {
       if (isHttpEndpoint(endpoint) && endpoint.url === '') {
         if (requestId === latestModelFetchRequestId) {
-          availableModels.value = [];
+          availableModelIds.value = [];
         }
         return [];
       }
@@ -595,11 +595,11 @@ export function useSettings(): UseSettingsApi {
         fakeLmDebugModeStatus: _settings.value.experimental?.fakeLm ?? 'disabled',
       });
 
-      const models = await provider.listModels({ signal: undefined });
+      const modelIds = await provider.listModelIds({ signal: undefined });
       if (requestId === latestModelFetchRequestId) {
-        availableModels.value = models;
+        availableModelIds.value = modelIds;
       }
-      return models;
+      return modelIds;
     } catch (err) {
       if (requestId === latestModelFetchRequestId) {
         const { addErrorEvent } = useGlobalEvents();
@@ -613,7 +613,7 @@ export function useSettings(): UseSettingsApi {
       throw err;
     } finally {
       activeModelFetchCount -= 1;
-      isFetchingModels.value = activeModelFetchCount > 0;
+      isFetchingModelIds.value = activeModelFetchCount > 0;
     }
   }
 
@@ -668,7 +668,7 @@ export function useSettings(): UseSettingsApi {
     if (endpointChanged && canRefreshModelsAutomatically()) {
       switch (modelRefresh) {
       case 'await':
-        await fetchModels({});
+        await fetchModelIds({});
         break;
       case 'background':
         // URL-provided connection settings must become usable before a network
@@ -676,9 +676,9 @@ export function useSettings(): UseSettingsApi {
         // back on the onboarding critical path that this startup refactor removes.
         (async () => {
           try {
-            await fetchModels({});
+            await fetchModelIds({});
           } catch {
-            // fetchModels already records the user-visible/global error details.
+            // fetchModelIds already records the user-visible/global error details.
           }
         })();
         break;
@@ -1008,7 +1008,7 @@ export function useSettings(): UseSettingsApi {
     // Selection is already committed. A model-list failure must not report it
     // as a failed settings write. The local-model caller only lists local files.
     if (canRefreshModelsAutomatically()) {
-      void fetchModels({}).catch(() => {});
+      void fetchModelIds({}).catch(() => {});
     } else {
       pendingModelRefresh = true;
     }
@@ -1034,7 +1034,7 @@ export function useSettings(): UseSettingsApi {
     }
 
     if (!areEndpointsEqual({ left: previousEndpoint, right: nextEndpoint })) {
-      await fetchModels({});
+      await fetchModelIds({});
     }
   }
 
@@ -1057,7 +1057,7 @@ export function useSettings(): UseSettingsApi {
     _isOnboardingDismissed.value = dismissed;
   }
 
-  function setOnboardingDraft({ draft }: { draft: { url: string, type: EndpointType, headers?: [string, string][], models: string[], selectedModel: string } | null }) {
+  function setOnboardingDraft({ draft }: { draft: { url: string, type: EndpointType, headers?: [string, string][], modelIds: string[], selectedModelId: string } | null }) {
     _onboardingDraft.value = draft;
   }
 
@@ -1190,8 +1190,8 @@ export function useSettings(): UseSettingsApi {
       storageType: 'local',
       endpoint: { ...DEFAULT_SETTINGS_ENDPOINT },
     } as Settings;
-    availableModels.value = [];
-    isFetchingModels.value = false;
+    availableModelIds.value = [];
+    isFetchingModelIds.value = false;
     nextModelFetchRequestId = 0;
     latestModelFetchRequestId = 0;
     activeModelFetchCount = 0;
@@ -1209,9 +1209,9 @@ export function useSettings(): UseSettingsApi {
     synchronizeModelBindingSettings,
     initialized: readonly(_initialized),
     isOnboardingDismissed,
-    onboardingDraft: readonly(_onboardingDraft) as Readonly<Ref<{ url: string, type: EndpointType, headers?: [string, string][], models: string[], selectedModel: string } | null>>,
-    availableModels: readonly(availableModels) as Readonly<Ref<string[]>>,
-    isFetchingModels: readonly(isFetchingModels),
+    onboardingDraft: readonly(_onboardingDraft) as Readonly<Ref<{ url: string, type: EndpointType, headers?: [string, string][], modelIds: string[], selectedModelId: string } | null>>,
+    availableModelIds: readonly(availableModelIds) as Readonly<Ref<string[]>>,
+    isFetchingModelIds: readonly(isFetchingModelIds),
     globalSearchScope,
     globalSearchRoleFilter,
     searchPreviewMode,
@@ -1223,7 +1223,7 @@ export function useSettings(): UseSettingsApi {
     updateExperimental,
     captureExperimentalStorage,
     updateExperimentalForStorage,
-    fetchModels,
+    fetchModelIds,
     updateProviderProfiles,
     updateGlobalModel,
     updateGlobalReasoningEffort,

@@ -100,7 +100,7 @@ export function useChatBootstrap(): ChatBootstrapAdapter {
                 return;
               }
               try {
-                await chatModels.fetchForChat({ chatId: currentChatRef.value.id });
+                await chatModels.fetchModelIdsForChat({ chatId: currentChatRef.value.id });
               } catch (error) {
                 console.error('Failed to refresh chat models after a local model change:', error);
               }

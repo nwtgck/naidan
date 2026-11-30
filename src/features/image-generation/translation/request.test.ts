@@ -26,7 +26,7 @@ function providerWith({ result, output }: { result: ChatGenerationResult, output
       return result;
     },
   }));
-  const provider: LmProvider = { chat, listModels: vi.fn(async () => []) };
+  const provider: LmProvider = { chat, listModelIds: vi.fn(async () => []) };
   mocks.provider.mockResolvedValue(provider);
   return { provider, chat };
 }

@@ -13,7 +13,7 @@ describe('RecipeImportTab.vue', () => {
 
   it('renders correctly with empty state', async () => {
     const wrapper = mount(RecipeImportTab, {
-      props: { availableModels: mockModels, modelAvailability: 'remote' },
+      props: { availableModelIds: mockModels, modelAvailability: 'remote' },
     });
     expect(wrapper.find('[data-testid="recipe-json-input"]').exists()).toBe(true);
     await vi.waitFor(() => {
@@ -23,7 +23,7 @@ describe('RecipeImportTab.vue', () => {
 
   it('automatically analyzes JSON input and displays recipe list', async () => {
     const wrapper = mount(RecipeImportTab, {
-      props: { availableModels: mockModels, modelAvailability: 'remote' },
+      props: { availableModelIds: mockModels, modelAvailability: 'remote' },
     });
     const textarea = wrapper.find('[data-testid="recipe-json-input"]');
 
@@ -49,7 +49,7 @@ describe('RecipeImportTab.vue', () => {
 
   it('reports parse errors for invalid JSON', async () => {
     const wrapper = mount(RecipeImportTab, {
-      props: { availableModels: mockModels, modelAvailability: 'remote' },
+      props: { availableModelIds: mockModels, modelAvailability: 'remote' },
     });
     const textarea = wrapper.find('[data-testid="recipe-json-input"]');
 
@@ -63,7 +63,7 @@ describe('RecipeImportTab.vue', () => {
 
   it('emits import event when button is clicked', async () => {
     const wrapper = mount(RecipeImportTab, {
-      props: { availableModels: mockModels, modelAvailability: 'remote' },
+      props: { availableModelIds: mockModels, modelAvailability: 'remote' },
     });
     const textarea = wrapper.find('[data-testid="recipe-json-input"]');
 
@@ -98,7 +98,7 @@ describe('RecipeImportTab.vue', () => {
 
   it('allows renaming before import', async () => {
     const wrapper = mount(RecipeImportTab, {
-      props: { availableModels: mockModels, modelAvailability: 'remote' },
+      props: { availableModelIds: mockModels, modelAvailability: 'remote' },
     });
     const textarea = wrapper.find('[data-testid="recipe-json-input"]');
 
@@ -122,7 +122,7 @@ describe('RecipeImportTab.vue', () => {
   it('puts the matched model first and lets the recipe use the default or a different model', async () => {
     const wrapper = mount(RecipeImportTab, {
       attachTo: document.body,
-      props: { availableModels: ['model-3', 'model-1', 'model-2'], modelAvailability: 'remote' },
+      props: { availableModelIds: ['model-3', 'model-1', 'model-2'], modelAvailability: 'remote' },
     });
     using _cleanupResource = {
       [Symbol.dispose]() {

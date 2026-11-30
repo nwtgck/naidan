@@ -35,8 +35,8 @@ vi.mock('@/composables/useSettings', () => ({
       providerProfiles: [],
       experimental: { naidanRpc: mockRpcStatus.value },
     })),
-    availableModels: ref([]),
-    isFetchingModels: ref(false),
+    availableModelIds: ref([]),
+    isFetchingModelIds: ref(false),
   }),
 }));
 

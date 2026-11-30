@@ -118,7 +118,7 @@ describe('OpenAI-compatible per-token timings requests', () => {
   it('does not probe model listing even with automatic measurement enabled', async () => {
     const fetcher = vi.fn<LmFetch>(async () => Response.json({ data: [{ id: 'model' }] }));
     const provider = new OpenAIProvider({ endpoint: 'http://localhost/v1', fetcher, llamaCppServerTimings: 'auto' });
-    expect(await provider.listModels({ signal: undefined })).toEqual(['model']);
+    expect(await provider.listModelIds({ signal: undefined })).toEqual(['model']);
     expect(fetcher).toHaveBeenCalledExactlyOnceWith('http://localhost/v1/models', expect.anything());
   });
 });

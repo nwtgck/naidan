@@ -3,14 +3,14 @@ import { matchRecipeModels, generateDefaultModelPatterns, TEST_ONLY as RECIPES_R
 import type { RecipeModel } from '@/features/recipes/logic/recipe';
 
 describe('recipe-matcher', () => {
-  const availableModels = ['llama3:8b', 'llama3:70b', 'gpt-4o', 'gpt-3.5-turbo'];
+  const availableModelIds = ['llama3:8b', 'llama3:70b', 'gpt-4o', 'gpt-3.5-turbo'];
 
   describe('matchRecipeModels', () => {
     it('should match a simple regex pattern', () => {
       const models: RecipeModel[] = [
         { type: 'regex', pattern: 'gpt-4', flags: ['i'] },
       ];
-      const result = matchRecipeModels({ recipeModels: models, availableModelIds: availableModels });
+      const result = matchRecipeModels({ recipeModels: models, availableModelIds: availableModelIds });
       expect(result.modelId).toBe('gpt-4o');
     });
 
@@ -19,7 +19,7 @@ describe('recipe-matcher', () => {
         { type: 'regex', pattern: 'llama3:70b', flags: ['i'] },
         { type: 'regex', pattern: 'llama3', flags: ['i'] },
       ];
-      const result = matchRecipeModels({ recipeModels: models, availableModelIds: availableModels });
+      const result = matchRecipeModels({ recipeModels: models, availableModelIds: availableModelIds });
       expect(result.modelId).toBe('llama3:70b');
     });
 
@@ -27,7 +27,7 @@ describe('recipe-matcher', () => {
       const models: RecipeModel[] = [
         { type: 'regex', pattern: 'claude', flags: ['i'] },
       ];
-      const result = matchRecipeModels({ recipeModels: models, availableModelIds: availableModels });
+      const result = matchRecipeModels({ recipeModels: models, availableModelIds: availableModelIds });
       expect(result.modelId).toBeUndefined();
     });
 
@@ -35,7 +35,7 @@ describe('recipe-matcher', () => {
       const models: RecipeModel[] = [
         { type: 'regex', pattern: '[', flags: ['i'] },
       ];
-      const result = matchRecipeModels({ recipeModels: models, availableModelIds: availableModels });
+      const result = matchRecipeModels({ recipeModels: models, availableModelIds: availableModelIds });
       expect(result.error).toContain('Invalid regex');
     });
   });
@@ -46,7 +46,7 @@ describe('recipe-matcher', () => {
         { type: 'regex', pattern: 'llama3', flags: ['i'] },
         { type: 'regex', pattern: 'gpt', flags: ['i'] },
       ];
-      const result = RECIPES_RECIPE_MATCHER_TEST_ONLY.getAllMatchingModels({ recipeModels: models, availableModelIds: availableModels });
+      const result = RECIPES_RECIPE_MATCHER_TEST_ONLY.getAllMatchingModels({ recipeModels: models, availableModelIds: availableModelIds });
       expect(result.matches).toContain('llama3:8b');
       expect(result.matches).toContain('llama3:70b');
       expect(result.matches).toContain('gpt-4o');
@@ -59,7 +59,7 @@ describe('recipe-matcher', () => {
         { type: 'regex', pattern: 'llama3', flags: ['i'] },
         { type: 'regex', pattern: 'llama3:8b', flags: ['i'] },
       ];
-      const result = RECIPES_RECIPE_MATCHER_TEST_ONLY.getAllMatchingModels({ recipeModels: models, availableModelIds: availableModels });
+      const result = RECIPES_RECIPE_MATCHER_TEST_ONLY.getAllMatchingModels({ recipeModels: models, availableModelIds: availableModelIds });
       expect(result.matches).toContain('llama3:8b');
       expect(result.matches).toContain('llama3:70b');
       expect(result.matches).toHaveLength(2);

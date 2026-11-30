@@ -12,7 +12,7 @@ import { DEFAULT_WORKFLOW_EXECUTION_LIMITS } from '@/features/workflow/logic/exe
 import { baseStep, valueStep, literal, reference } from '@/features/workflow/logic/workflow.test-support';
 
 vi.mock('@/features/lm/providerFactory', () => ({ loadLmProvider: vi.fn() }));
-vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: ref({ experimental: undefined }), availableModels: ref([]), isFetchingModels: ref(false), fetchModels: vi.fn() }) }));
+vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: ref({ experimental: undefined }), availableModelIds: ref([]), isFetchingModelIds: ref(false), fetchModelIds: vi.fn() }) }));
 
 beforeEach(async () => {
   await ensureAllStringsForTest({ locale: 'en' });

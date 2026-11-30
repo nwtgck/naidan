@@ -252,7 +252,7 @@ describe('Workflow workspace', () => {
     mocks.createTmpDirectory.mockResolvedValue(fs.root);
     const gate = Promise.withResolvers<void>();
     const provider: LmProvider = {
-      listModels: async () => [],
+      listModelIds: async () => [],
       async *chat() {
         yield {
           type: 'text',
@@ -823,7 +823,7 @@ function installWorkflowProvider() {
     };
     yield { type: 'result', result: { type: 'finished', next: 'user' } };
   });
-  const provider: LmProvider = { listModels: async () => ['test'], chat };
+  const provider: LmProvider = { listModelIds: async () => ['test'], chat };
   mocks.loadLmProvider.mockResolvedValue(provider);
   return { provider, chat };
 }
@@ -2198,7 +2198,7 @@ describe('Integrated Workflow completion capabilities', () => {
     step.toolConfigs = [{ key: 'builtin.wikipedia', status: 'enabled' }];
     let round = 0;
     const provider: LmProvider = {
-      listModels: async () => ['test'],
+      listModelIds: async () => ['test'],
       async *chat() {
         if (round++ === 0) {
           yield { type: 'tool_call', partId: 'call', index: 0, toolCall: { id: toToolCallId({ raw: 'call' }), type: 'function', function: { name: 'wikipedia_get_page', arguments: '{"lang":"en","pageId":42}' } } };

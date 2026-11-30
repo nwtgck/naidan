@@ -67,8 +67,8 @@ const emit = defineEmits<{
   (e: 'openModelSupportInvestigation', modelId: string): void,
 }>();
 
-const { settings, updateGlobalModelAndEndpoint, availableModels: rawAvailableModels, isFetchingModels } = useSettings();
-const availableModels = computed(() => naturalSort({ values: Array.isArray(rawAvailableModels.value) ? rawAvailableModels.value : [] }));
+const { settings, updateGlobalModelAndEndpoint, availableModelIds: rawAvailableModelIds, isFetchingModelIds } = useSettings();
+const availableModelIds = computed(() => naturalSort({ values: Array.isArray(rawAvailableModelIds.value) ? rawAvailableModelIds.value : [] }));
 
 const chatOrganization = useChatOrganization();
 const { startLocalModel } = useLocalModelStart();
@@ -351,7 +351,7 @@ watch(() => props.isOpen, async (open) => {
 
     await nextTick();
     if (connectionTabRef.value) {
-      connectionTabRef.value.fetchModels();
+      connectionTabRef.value.refreshConnectionModelIds();
     }
   } else {
     setActiveFocusArea({ area: 'chat' });
@@ -400,8 +400,8 @@ defineExpose({
             v-if="activeTab === 'connection'"
             ref="connectionTabRef"
             v-model="form"
-            :available-models="availableModels"
-            :is-fetching-models="isFetchingModels"
+            :available-model-ids="availableModelIds"
+            :is-fetching-model-ids="isFetchingModelIds"
             :has-unsaved-changes="hasUnsavedConnectionChanges"
             @save="initialFormState = pickConnectionFields({ settings: form })"
             @go-to-profiles="activeTab = 'profiles'"
@@ -432,7 +432,7 @@ defineExpose({
               <!-- Recipes Tab -->
               <RecipeImportTab
                 v-if="activeTab === 'recipes'"
-                :available-models="availableModels"
+                :available-model-ids="availableModelIds"
                 :model-availability="settings.endpoint.type === 'llama_cpp_browser' ? 'local' : 'remote'"
                 @import="handleImportRecipes({ recipes: $event })"
                 @toast="(msg: string, dur?: number) => addToast({ message: msg, duration: dur })"
