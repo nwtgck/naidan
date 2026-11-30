@@ -39,7 +39,10 @@ let speechCapability: SpeechCapability = { kind: 'available' };
 let managerInventory: LocalModel[];
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ showConfirm: confirm }) }));
 vi.mock('@/features/live-conversation/composables/useLiveModelPreference', () => ({ useLiveModelPreference: vi.fn() }));
-vi.mock('@/features/llama-cpp-browser/composables/model-inventory', () => ({ listModelInventory: vi.fn(async () => [{ modelId: 'user/live', size: 1, importedAt: 0 }]) }));
+vi.mock('@/features/llama-cpp-browser/composables/model-inventory', async importOriginal => ({
+  ...await importOriginal<typeof import('@/features/llama-cpp-browser/composables/model-inventory')>(),
+  listModelInventory: vi.fn(async () => [{ modelId: 'user/live', size: 1, importedAt: 0 }]),
+}));
 vi.mock('@/features/llama-cpp-browser/model-files', () => ({ llamaCppBrowserModelFiles: { subscribeModelList: vi.fn(() => vi.fn()), captureModelFiles } }));
 vi.mock('@/features/llama-cpp-browser/model-launch/acquire-repository-model', () => ({ acquireRepositoryModel: vi.fn() }));
 vi.mock('@/features/llama-cpp-browser/components/LlamaCppBrowserRepositoryPicker.vue', () => ({
