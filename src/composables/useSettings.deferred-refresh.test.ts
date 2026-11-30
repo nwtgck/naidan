@@ -4,6 +4,7 @@ import { DEFAULT_SETTINGS, type Settings } from '@/01-models/types';
 import type { ChangeListener } from '@/storage/service/synchronizer';
 import type { storageService } from '@/storage/service';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
+import { TEST_ONLY as endpointModelIdsTest } from '@/features/lm/endpoint-model-ids';
 import { useSettings } from './useSettings';
 
 const mocks = vi.hoisted(() => ({
@@ -69,6 +70,7 @@ vi.mock('@/utils/idle-task', () => ({
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  endpointModelIdsTest.reset();
   useSettings().TEST_ONLY.__testOnlyReset();
   await flushPromises();
   mocks.idleTasks.length = 0;
@@ -118,7 +120,7 @@ describe('deferred automatic model refresh', () => {
       mocks.stored = { ...mocks.stored!, endpoint: { type: endpointType } };
       await mocks.settingsListener!({ event: { type: 'settings', timestamp: 1 } });
       await flushPromises();
-      expect(mocks.modelListeners.size).toBe(1);
+      expect(mocks.modelListeners.size).toBe(endpointType === 'transformers_js' ? 1 : 0);
       for (const listener of mocks.modelListeners) {
         await listener();
       }

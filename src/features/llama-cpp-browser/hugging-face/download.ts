@@ -1,3 +1,4 @@
+import { notifyPersistentModelFileChange } from '@/features/llama-cpp-browser/model-file-changes';
 import { downloadHuggingFaceFiles } from '@/logic/hugging-face-download/client';
 import { withDestinationLock, type ModelDestination } from '@/features/llama-cpp-browser/runtime/model-destination';
 import { deleteRepository, withRepositoryLock } from './storage';
@@ -51,11 +52,18 @@ export async function downloadRepository({ selection, signal, onProgress, destin
       throw new DownloadConflictError({ reason: 'existing-files' });
     }
     throw error;
+  } finally {
+    // An interrupted transfer can still have committed files.
+    notifyPersistentModelFileChange();
   }
 }
 
 export async function cancelDownload({ repository, plan, destination }: { repository: string, plan: DeletionPlan, destination?: ModelDestination }): Promise<DeletionResult> {
-  return withDestinationLock({ destination, operation: () => withRepositoryLock({ repository, operation: () => deleteRepository({ repository, plan, destination }) }) });
+  try {
+    return await withDestinationLock({ destination, operation: () => withRepositoryLock({ repository, operation: () => deleteRepository({ repository, plan, destination }) }) });
+  } finally {
+    notifyPersistentModelFileChange();
+  }
 }
 
 export const TEST_ONLY = {

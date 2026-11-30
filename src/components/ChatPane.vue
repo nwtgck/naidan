@@ -180,7 +180,6 @@ const temporaryModelSaveInProgress = computed(() => {
   }
   }
 });
-const chatModels = useChatModels({ scope: chatId });
 provideChatViewScope({ chatId });
 const chatPaneState = useChatPaneState({
   chatId,
@@ -196,6 +195,7 @@ useTransformersJsDocumentTitle({
 });
 const allMessages = chatPaneState.allMessages;
 const resolvedSettings = chatPaneState.resolvedSettings;
+const chatModels = useChatModels({ scope: chatId, endpoint: computed(() => resolvedSettings.value?.endpoint) });
 const modelLaunch = useModelLaunchChat({ chat, resolved: computed(() => resolvedSettings.value ?? undefined) });
 const localModelLaunch = useLocalModelLaunchChat({ chat, resolved: computed(() => resolvedSettings.value ?? undefined) });
 const chatLocalModel = useChatLocalModel({ chatId: computed(() => props.chatId), binding: 'empty-chat' });
@@ -1690,7 +1690,9 @@ async function fetchTitleDialogModelIds(): Promise<void> {
     if (activeTitleEndpoint.value === undefined || !areEndpointsEqual({ left: endpoint, right: activeTitleEndpoint.value })) {
       return;
     }
-    titleDialogModelIds.value = modelIds;
+    if (modelIds !== undefined) {
+      titleDialogModelIds.value = modelIds;
+    }
   } finally {
     isFetchingTitleDialogModelIds.value = false;
   }

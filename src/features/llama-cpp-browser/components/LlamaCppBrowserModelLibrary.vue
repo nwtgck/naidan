@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useLlamaCppBrowserSettingsTypography } from '@/features/llama-cpp-browser/composables/useLlamaCppBrowserSettingsTypography';
-import { getHostModelInventoryIssues, type HostModelInventoryIssue } from '@/features/llama-cpp-browser/runtime/host-model-store';
+import { type HostModelInventoryIssue } from '@/features/llama-cpp-browser/runtime/host-model-store';
 import LlamaCppBrowserDefaultModelDialog from './LlamaCppBrowserDefaultModelDialog.vue';
 import { displayedLocalModelDefault, type ApplyDefaultModel, type DefaultModelContext } from '@/features/llama-cpp-browser/default-model';
 import LlamaCppBrowserDeletionDialog from './LlamaCppBrowserDeletionDialog.vue';
@@ -12,7 +12,7 @@ import { llamaCppBrowserModelFiles } from '@/features/llama-cpp-browser/model-fi
 import { errorCode, type LocalModel, type ErrorCode } from '@/features/llama-cpp-browser/types';
 import LlamaCppBrowserModelImport from './LlamaCppBrowserModelImport.vue';
 import LlamaCppBrowserImportedModelRow from './LlamaCppBrowserImportedModelRow.vue';
-import { listModelInventory, type ModelInventorySource } from '@/features/llama-cpp-browser/composables/model-inventory';
+import { readModelInventory, type ModelInventorySource } from '@/features/llama-cpp-browser/composables/model-inventory';
 import { useRecentModelImports } from '@/features/llama-cpp-browser/composables/useRecentModelImports';
 
 // Suspension is opt-in: an omitted Boolean prop is false in Vue. It must not
@@ -121,10 +121,10 @@ function refresh(): Promise<void> {
       refreshRequested = false;
       ownedListError.value = undefined;
       try {
-        const found = await listModelInventory({ signal: controller.signal });
+        const { models: found, issues } = await readModelInventory({ signal: controller.signal, mode: 'reload' });
         if (!disposed && !props.suspended && !controller.signal.aborted && !refreshRequested) {
           ownedModels.value = found;
-          ownedHostIssues.value = [...getHostModelInventoryIssues()];
+          ownedHostIssues.value = issues;
           emit('modelsChanged', found);
         }
       } catch (error) {

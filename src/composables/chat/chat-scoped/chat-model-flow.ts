@@ -23,7 +23,7 @@ export async function fetchAvailableModelIdsForChat({
   return await fetchModelIdsForChat({
     chatId,
     errorSource,
-  });
+  }) ?? [];
 }
 
 export async function fetchAvailableModelIdsForGlobalEndpoint({
@@ -33,7 +33,7 @@ export async function fetchAvailableModelIdsForGlobalEndpoint({
 }): Promise<string[]> {
   return await fetchModelIdsForGlobalEndpoint({
     errorSource,
-  });
+  }) ?? [];
 }
 
 export async function fetchAvailableModelIdsForEndpoint({
@@ -46,7 +46,7 @@ export async function fetchAvailableModelIdsForEndpoint({
   return await fetchModelIdsForEndpoint({
     endpoint,
     errorSource,
-  });
+  }) ?? [];
 }
 
 // Export internal state and logic used only for testing here. Do not reference these in production logic.

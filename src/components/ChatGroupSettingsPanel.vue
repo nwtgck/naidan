@@ -992,18 +992,23 @@ async function fetchTitleEndpointModelIds(): Promise<void> {
     return;
   }
 
+  const requestedTitle = cloneScopedTitleGeneration({ titleGeneration: localTitleGeneration.value });
   isFetchingTitleEndpointModelIds.value = true;
   try {
     const modelIds = await chatModels.fetchModelIdsForEndpoint({ endpoint });
     if (!isCurrent()) {
       return;
     }
-    titleEndpointModelIds.value = modelIds ?? [];
-    const titleGeneration = localTitleGeneration.value;
-    if (typeof titleGeneration === 'string' || titleGeneration.endpoint === 'same_scope') {
+    if (modelIds === undefined) {
       return;
     }
-    if (!titleEndpointModelIds.value.includes(titleGeneration.model.id) && !preservesUnlistedModel({ endpoint, modelId: titleGeneration.model.id }) && titleEndpointModelIds.value[0] !== undefined) {
+    titleEndpointModelIds.value = modelIds;
+    const titleGeneration = localTitleGeneration.value;
+    if (typeof titleGeneration === 'string' || titleGeneration.endpoint === 'same_scope'
+      || !areScopedTitleGenerationsEqual({ left: titleGeneration, right: requestedTitle })) {
+      return;
+    }
+    if (endpoint.type !== 'llama_cpp_browser' && !titleEndpointModelIds.value.includes(titleGeneration.model.id) && !preservesUnlistedModel({ endpoint, modelId: titleGeneration.model.id }) && titleEndpointModelIds.value[0] !== undefined) {
       setLocalTitleGeneration({
         titleGeneration: {
           endpoint: cloneEndpoint({ endpoint: titleGeneration.endpoint }),
@@ -1628,6 +1633,8 @@ async function fetchModelIds() {
   }
   error.value = null;
   const endpoint = cloneEndpoint({ endpoint: effectiveEndpoint.value });
+  const requestedModelId = localSettings.value.modelId;
+  const requestedTitle = cloneScopedTitleGeneration({ titleGeneration: localTitleGeneration.value });
   const request = ++modelRequest;
   const isCurrent = () => request === modelRequest && currentChatGroup.value?.id === chatGroupId && areEndpointsEqual({ left: endpoint, right: effectiveEndpoint.value });
   isFetchingModelIds.value = true;
@@ -1642,12 +1649,15 @@ async function fetchModelIds() {
     if (!isCurrent()) {
       return;
     }
+    if (modelIds === undefined) {
+      return;
+    }
     chatGroupModelIds.value = modelIds;
     if (modelIds.length === 0) {
       error.value = await ensureStrings.SHARED__no_models_found_at_this_endpoint();
     }
     let changed = false;
-    if (localSettings.value.modelId && !modelIds.includes(localSettings.value.modelId) && !preservesUnlistedModel({ endpoint: endpoint, modelId: localSettings.value.modelId })) {
+    if (endpoint.type !== 'llama_cpp_browser' && localSettings.value.modelId && localSettings.value.modelId === requestedModelId && !modelIds.includes(localSettings.value.modelId) && !preservesUnlistedModel({ endpoint: endpoint, modelId: localSettings.value.modelId })) {
       localSettings.value.modelId = undefined;
       changed = true;
     }
@@ -1656,6 +1666,8 @@ async function fetchModelIds() {
       typeof titleGeneration !== 'string'
       && titleGeneration.endpoint === 'same_scope'
       && titleGeneration.model !== 'same_scope'
+      && areScopedTitleGenerationsEqual({ left: titleGeneration, right: requestedTitle })
+      && endpoint.type !== 'llama_cpp_browser'
       && !modelIds.includes(titleGeneration.model.id)
       && !preservesUnlistedModel({ endpoint: endpoint, modelId: titleGeneration.model.id })
     ) {
@@ -1705,36 +1717,43 @@ watch(
 let observedEndpoint = cloneEndpoint({ endpoint: effectiveEndpoint.value });
 let observedTitleEndpoint = cloneOptionalEndpoint({ endpoint: activeTitleEndpoint.value });
 watch(effectiveEndpoint, endpoint => {
-  if (areEndpointsEqual({ left: endpoint, right: observedEndpoint })) {
+  if (endpoint.type === observedEndpoint.type && areEndpointsEqual({ left: endpoint, right: observedEndpoint })) {
     return;
   }
-  const previous = observedEndpoint;
   observedEndpoint = cloneEndpoint({ endpoint });
   modelRequest++;
   isFetchingModelIds.value = false;
-  if (!areEndpointModelNamespacesEqual({ left: endpoint, right: previous })) {
-    chatGroupModelIds.value = [];
-  }
+  chatGroupModelIds.value = [];
 }, { deep: true, flush: 'sync' });
 watch(activeTitleEndpoint, endpoint => {
-  if (areOptionalEndpointsEqual({ left: endpoint, right: observedTitleEndpoint })) {
+  if (endpoint?.type === observedTitleEndpoint?.type && areOptionalEndpointsEqual({ left: endpoint, right: observedTitleEndpoint })) {
     return;
   }
-  const previous = observedTitleEndpoint;
   observedTitleEndpoint = cloneOptionalEndpoint({ endpoint });
   titleModelRequest++;
   isFetchingTitleEndpointModelIds.value = false;
-  if (endpoint === undefined || previous === undefined || !areEndpointModelNamespacesEqual({ left: endpoint, right: previous })) {
+  titleEndpointModelIds.value = [];
+}, { deep: true, flush: 'sync' });
+watch(() => settings.value.experimental?.fakeLm ?? 'disabled', () => {
+  if (isHttpEndpoint(effectiveEndpoint.value)) {
+    modelRequest++;
+    isFetchingModelIds.value = false;
+    chatGroupModelIds.value = [];
+  }
+  const titleEndpoint = activeTitleEndpoint.value;
+  if (titleEndpoint && isHttpEndpoint(titleEndpoint)) {
+    titleModelRequest++;
+    isFetchingTitleEndpointModelIds.value = false;
     titleEndpointModelIds.value = [];
   }
-}, { deep: true, flush: 'sync' });
+}, { flush: 'sync' });
 
 
 
 watch(() => currentChatGroup.value?.id, () => {
   modelRequest++;
   titleModelRequest++;
-  // The endpoint watchers clear only when the model namespace changes; cached
+  // The endpoint watchers clear when the connection changes; cached
   // candidates for an unchanged endpoint remain usable when selecting another owner.
   isFetchingModelIds.value = false;
   isFetchingTitleEndpointModelIds.value = false;

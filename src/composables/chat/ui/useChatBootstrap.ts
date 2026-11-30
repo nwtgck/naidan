@@ -1,8 +1,8 @@
-import { llamaCppBrowserService } from '@/features/llama-cpp-browser';
+import { localModelInventoryIds } from '@/features/llama-cpp-browser/composables/model-inventory';
 import { createChatDerivedState } from '@/composables/chat/chat-derived-state';
 import { installChatBootstrap } from '@/composables/chat/chat-bootstrap';
 import { useChatModels } from '@/composables/chat/useChatModels';
-import { loadData, replaceSidebarItems } from '@/composables/chat/global/chat-core-singletons';
+import { availableModelIds, loadData, replaceSidebarItems } from '@/composables/chat/global/chat-core-singletons';
 import { chatRuntimeStore, currentChatRef, rootItems } from '@/composables/chat/global/chat-core-singletons';
 import { useChatNavigation } from '@/composables/chat/ui/useChatNavigation';
 import type { Settings, SidebarItem } from '@/01-models/types';
@@ -76,25 +76,18 @@ export function useChatBootstrap(): ChatBootstrapAdapter {
           case 'unsupported_experimental_endpoint':
             return;
           case 'llama_cpp_browser':
-          case 'transformers_js':
-            break;
+            onCleanup(watch(localModelInventoryIds, modelIds => {
+              availableModelIds.value = modelIds ?? [];
+            }, { immediate: true }));
+            return;
+          case 'transformers_js': break;
           default: {
             const _ex: never = type;
             throw new Error(`Unhandled endpoint type: ${_ex}`);
           }
           }
 
-          const modelService = (() => {
-            switch (type) {
-            case 'llama_cpp_browser': return llamaCppBrowserService;
-            case 'transformers_js': return transformersJsService;
-            default: {
-              const exhaustive: never = type;
-              throw new Error(`Unhandled endpoint: ${exhaustive}`);
-            }
-            }
-          })();
-          const unsubscribe = modelService.subscribeModelList({
+          const unsubscribe = transformersJsService.subscribeModelList({
             listener: async () => {
               if (currentChatRef.value === null) {
                 return;

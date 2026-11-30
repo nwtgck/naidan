@@ -7,6 +7,7 @@ import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 
 const service = vi.hoisted(() => ({ generate: vi.fn<LlamaCppBrowserService['generate']>(), listModelEntries: vi.fn<LlamaCppBrowserService['listModelEntries']>(), runGenerationOperation: vi.fn<LlamaCppBrowserService['runGenerationOperation']>() }));
 vi.mock('@/features/llama-cpp-browser', () => ({ llamaCppBrowserService: service }));
+vi.mock('./composables/model-inventory', () => ({ readModelInventory: async ({ signal }: { signal: AbortSignal | undefined }) => ({ models: await service.listModelEntries({ signal }), issues: [] }) }));
 
 beforeEach(async () => {
   vi.clearAllMocks();

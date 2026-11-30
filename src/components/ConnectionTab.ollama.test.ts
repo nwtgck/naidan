@@ -26,6 +26,11 @@ const { mockFetchModels, mockSave, mockShowPrompt } = vi.hoisted(() => ({
   mockShowPrompt: vi.fn(),
 }));
 
+vi.mock('@/features/llama-cpp-browser/composables/model-inventory', async () => {
+  const { ref } = await import('vue');
+  return { localModelInventoryFailed: ref(false), localModelInventoryIds: ref(), localModelInventoryPhase: ref('idle'), useLocalModelInventoryUpdates: vi.fn() };
+});
+
 vi.mock('@/composables/useSettings', () => ({
   useSettings: () => ({
     save: mockSave,

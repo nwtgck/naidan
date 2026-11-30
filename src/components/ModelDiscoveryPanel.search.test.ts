@@ -11,8 +11,7 @@ vi.mock('@/composables/useModelDiscoveryTab', async () => {
   return { useModelDiscoveryTab: () => ({ remembered: ref('hugging-face'), remember: vi.fn(async () => {}) }) };
 });
 vi.mock('@/utils/idle-task', () => ({ scheduleIdleTask: () => ({ cancel: vi.fn() }) }));
-vi.mock('@/features/llama-cpp-browser/composables/model-inventory', () => ({ listModelInventory: async () => [] }));
-vi.mock('@/features/llama-cpp-browser/runtime/host-model-store', () => ({ getHostModelInventoryIssues: () => [] }));
+vi.mock('@/features/llama-cpp-browser/composables/model-inventory', async importOriginal => ({ ...await importOriginal<typeof import('@/features/llama-cpp-browser/composables/model-inventory')>(), readModelInventory: async () => ({ models: [], issues: [] }) }));
 vi.mock('@/features/llama-cpp-browser/model-files', () => ({ captureModelFileStorage: () => () => true, llamaCppBrowserModelFiles: { subscribeModelList: () => () => {} } }));
 vi.mock('@/features/llama-cpp-browser/hugging-face/catalog', async original => ({ ...await original<typeof import('@/features/llama-cpp-browser/hugging-face/catalog')>(), searchModels: vi.fn() }));
 vi.mock('@/components/csp/CspMessageHint.vue', () => ({ default: { render: () => undefined } }));

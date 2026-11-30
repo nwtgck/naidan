@@ -6,6 +6,13 @@ import { toChatId } from '@/01-models/ids';
 import { useChatModels, type ChatModelsAdapter } from './useChatModels';
 import { provideChatViewScope } from './ui/chat-view-scope';
 import { availableModelIds } from './global/chat-core-singletons';
+import { localModelInventoryIds } from '@/features/llama-cpp-browser/composables/model-inventory';
+
+vi.mock('@/features/llama-cpp-browser/composables/model-inventory', async () => {
+  const { ref } = await import('vue');
+  return { localModelInventoryIds: ref<string[]>(), localModelInventoryPhase: ref('ready') };
+});
+vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: { value: {} } }) }));
 
 const mocks = vi.hoisted(() => ({ chat: vi.fn(), endpoint: vi.fn(), global: vi.fn() }));
 vi.mock('./chat-model-fetch', () => ({ fetchModelIdsForChat: mocks.chat, fetchModelIdsForEndpoint: mocks.endpoint, fetchModelIdsForGlobalEndpoint: mocks.global }));
@@ -28,6 +35,7 @@ function open({ chatId }: { chatId: typeof chatA }) {
 beforeEach(() => {
   vi.resetAllMocks();
   availableModelIds.value = ['global-model'];
+  (localModelInventoryIds as ReturnType<typeof ref<string[] | undefined>>).value = undefined;
 });
 
 afterEach(() => {
@@ -94,9 +102,27 @@ describe('model choices for an embedded ChatPane', () => {
     endpoint.value = { type: 'llama_cpp_browser' };
     expect(adapter.availableModelIds.value).toEqual([]);
     await adapter.fetchModelIdsForChat({ chatId: chatA });
+    (localModelInventoryIds as ReturnType<typeof ref<string[] | undefined>>).value = ['user/new'];
     slow.resolve(['late']);
     await stale;
     expect(adapter.availableModelIds.value).toEqual(['user/new']);
+  });
+
+  it('projects changes from the shared local inventory into both views and drops them when leaving the local endpoint', () => {
+    const scope = effectScope();
+    using cleanup = { [Symbol.dispose]: () => scope.stop() };
+    void cleanup;
+    const endpoint = ref<Endpoint>({ type: 'llama_cpp_browser' });
+    const a = scope.run(() => useChatModels({ scope: ref(chatA), endpoint }))!;
+    const b = scope.run(() => useChatModels({ scope: ref(chatB), endpoint }))!;
+    const ids = localModelInventoryIds as ReturnType<typeof ref<string[] | undefined>>;
+    ids.value = ['user/installed'];
+    expect(a.availableModelIds.value).toEqual(['user/installed']);
+    expect(b.availableModelIds.value).toEqual(['user/installed']);
+    endpoint.value = { type: 'browser_provided_lm' };
+    expect(a.availableModelIds.value).toEqual([]);
+    expect(b.availableModelIds.value).toEqual([]);
+    expect(mocks.chat).not.toHaveBeenCalled();
   });
 
   it('does not publish to another chat or a disposed view and clears loading after errors', async () => {

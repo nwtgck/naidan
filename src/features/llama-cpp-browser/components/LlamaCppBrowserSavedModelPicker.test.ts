@@ -7,7 +7,7 @@ import LlamaCppBrowserDeletionDialog from './LlamaCppBrowserDeletionDialog.vue';
 import { modelRemovalPlan } from './model-removal.test-support';
 import type { ModelRemovalRequest } from '@/features/llama-cpp-browser/runtime/model-store';
 const mocks = vi.hoisted(() => ({ list: vi.fn(), prepare: vi.fn(), remove: vi.fn(), removeTemporary: vi.fn(), listener: undefined as (() => void) | undefined }));
-vi.mock('../composables/model-inventory', () => ({ listModelInventory: mocks.list }));
+vi.mock('../composables/model-inventory', async importOriginal => ({ ...await importOriginal<typeof import('@/features/llama-cpp-browser/composables/model-inventory')>(), listModelInventory: mocks.list }));
 vi.mock('../runtime/model-store', () => ({ prepareModelRemoval: mocks.prepare, prepareRepositoryRemoval: vi.fn() }));
 vi.mock('../model-files', () => ({
   llamaCppBrowserModelFiles: {

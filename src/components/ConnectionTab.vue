@@ -89,6 +89,14 @@ const defaultModelIds = computed(() => {
   return areEndpointsEqual({ left: initialModelEndpoint, right: form.value.endpoint }) ? sortedModelIds.value : [];
 });
 let latestDefaultModelRequest = 0;
+let latestTitleModelRequest = 0;
+watch(() => props.modelValue.experimental?.fakeLm ?? 'disabled', () => {
+  latestDefaultModelRequest++;
+  latestTitleModelRequest++;
+  draftModelList.value = undefined;
+  titleEndpointModelList.value = undefined;
+  isFetchingTitleEndpointModelIds.value = false;
+}, { flush: 'sync' });
 
 function setDefaultModelId({ modelId }: { modelId: string | undefined }): void {
   form.value.defaultModelId = modelId;
@@ -658,11 +666,15 @@ async function fetchTitleEndpointModelIds(): Promise<void> {
     return;
   }
 
+  const request = ++latestTitleModelRequest;
+  const requestedModelId = globalTitleModelId.value;
+  const isCurrent = () => request === latestTitleModelRequest && endpoint.type === globalEffectiveTitleEndpoint.value.type
+    && areEndpointsEqual({ left: endpoint, right: globalEffectiveTitleEndpoint.value });
   isFetchingTitleEndpointModelIds.value = true;
   error.value = null;
   try {
     const modelIds = await fetchGlobalModelIds({ overrides: endpoint });
-    if (!areEndpointsEqual({ left: endpoint, right: globalEffectiveTitleEndpoint.value })) {
+    if (!isCurrent()) {
       return;
     }
     if (modelIds.length === 0 && endpoint.type !== 'transformers_js' && endpoint.type !== 'llama_cpp_browser') {
@@ -673,7 +685,7 @@ async function fetchTitleEndpointModelIds(): Promise<void> {
     if (titleGeneration === 'disabled' || titleGeneration.endpoint === 'same_scope') {
       return;
     }
-    if (!modelIds.includes(titleGeneration.model.id) && modelIds[0] !== undefined) {
+    if (endpoint.type !== 'llama_cpp_browser' && globalTitleModelId.value === requestedModelId && !modelIds.includes(titleGeneration.model.id) && modelIds[0] !== undefined) {
       setFormTitleGeneration({
         titleGeneration: {
           endpoint: cloneEndpoint({ endpoint: titleGeneration.endpoint }),
@@ -682,11 +694,16 @@ async function fetchTitleEndpointModelIds(): Promise<void> {
       });
     }
   } catch (caught) {
+    if (!isCurrent()) {
+      return;
+    }
     error.value = caught instanceof Error
       ? caught.message
       : await ensureStrings.SHARED__connection_failed_check_url_or_provider();
   } finally {
-    isFetchingTitleEndpointModelIds.value = false;
+    if (request === latestTitleModelRequest) {
+      isFetchingTitleEndpointModelIds.value = false;
+    }
   }
 }
 
@@ -775,12 +792,14 @@ async function refreshConnectionModelIds() {
     return;
   }
 
+  const requestedModelId = form.value.defaultModelId;
+  const requestedTitleModelId = globalTitleModelId.value;
   const request = ++latestDefaultModelRequest;
   error.value = null;
   try {
     // Trigger global fetch with current form values (may be unsaved)
     const modelIds = await fetchGlobalModelIds({ overrides: requestedEndpoint });
-    if (request !== latestDefaultModelRequest || !areEndpointsEqual({ left: requestedEndpoint, right: form.value.endpoint })) {
+    if (request !== latestDefaultModelRequest || requestedEndpoint.type !== form.value.endpoint.type || !areEndpointsEqual({ left: requestedEndpoint, right: form.value.endpoint })) {
       return;
     }
 
@@ -798,10 +817,10 @@ async function refreshConnectionModelIds() {
       case 'naidan_rpc':
       case 'openai':
       case 'ollama':
-      case 'llama_cpp_browser':
       case 'transformers_js':
       case 'browser_provided_lm':
         return true;
+      case 'llama_cpp_browser':
       case 'unsupported_experimental_endpoint':
         return false;
       default: {
@@ -811,7 +830,7 @@ async function refreshConnectionModelIds() {
       }
     })();
     if (shouldValidateModelSelection) {
-      if (updatedForm.defaultModelId && !modelIds.includes(updatedForm.defaultModelId)) {
+      if (updatedForm.defaultModelId && updatedForm.defaultModelId === requestedModelId && !modelIds.includes(updatedForm.defaultModelId)) {
         updatedForm.defaultModelId = '';
         changed = true;
       }
@@ -820,6 +839,7 @@ async function refreshConnectionModelIds() {
         titleGeneration !== 'disabled'
         && titleGeneration.endpoint === 'same_scope'
         && titleGeneration.model !== 'same_scope'
+        && globalTitleModelId.value === requestedTitleModelId
         && !modelIds.includes(titleGeneration.model.id)
       ) {
         updatedForm.titleGeneration = { ...titleGeneration, model: 'same_scope' };
@@ -836,7 +856,7 @@ async function refreshConnectionModelIds() {
       connectionSuccess.value = false;
     }, 3000);
   } catch (err) {
-    if (request !== latestDefaultModelRequest || !areEndpointsEqual({ left: requestedEndpoint, right: form.value.endpoint })) {
+    if (request !== latestDefaultModelRequest || requestedEndpoint.type !== form.value.endpoint.type || !areEndpointsEqual({ left: requestedEndpoint, right: form.value.endpoint })) {
       return;
     }
     console.error(err);

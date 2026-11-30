@@ -4,7 +4,7 @@ import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import type { ModelImportReceipt } from '@/features/llama-cpp-browser/model-files';
 import type { LocalModel } from '@/features/llama-cpp-browser/types';
-import { llamaCppBrowserModelFiles } from '@/features/llama-cpp-browser/model-files';
+import { llamaCppBrowserModelFiles, scanModelInventory } from '@/features/llama-cpp-browser/model-files';
 import { TEST_ONLY as recentTests } from '@/features/llama-cpp-browser/composables/useRecentModelImports';
 import LlamaCppBrowserModelLibrary from './LlamaCppBrowserModelLibrary.vue';
 import LlamaCppBrowserDefaultModelDialog from './LlamaCppBrowserDefaultModelDialog.vue';
@@ -13,6 +13,8 @@ vi.mock('./LlamaCppBrowserLocalRepositorySaves.vue', () => ({ default: { templat
 
 const service = vi.hoisted(() => ({ imports: new Set<({ receipt }: { receipt: ModelImportReceipt }) => void>(), models: new Set<() => void>() }));
 vi.mock('@/features/llama-cpp-browser/model-files', () => ({
+  captureModelFileStorage: () => () => true,
+  scanModelInventory: vi.fn(),
   llamaCppBrowserModelFiles: {
     listModelEntries: vi.fn(async () => []),
     importModel: vi.fn(),
@@ -51,7 +53,7 @@ function publish({ generation, current }: { generation: number, current: () => b
 beforeEach(async () => {
   vi.clearAllMocks();
   recentTests.reset();
-  vi.mocked(llamaCppBrowserModelFiles.listModelEntries).mockResolvedValue([model]);
+  vi.mocked(scanModelInventory).mockResolvedValue({ models: [model], issues: [] });
   await ensureAllStringsForTest({ locale: 'en' });
 });
 
@@ -122,7 +124,7 @@ describe('shared file model library', () => {
     wrappers.push(wrapper);
     await flushPromises();
     expect(wrapper.get('[data-testid="llama-cpp-browser-model-list"]').text()).toContain(model.modelId);
-    expect(llamaCppBrowserModelFiles.listModelEntries).not.toHaveBeenCalled();
+    expect(scanModelInventory).not.toHaveBeenCalled();
     expect(llamaCppBrowserModelFiles.importLocalDirectory).not.toHaveBeenCalled();
     expect(llamaCppBrowserModelFiles.importDirectory).not.toHaveBeenCalled();
     expect(llamaCppBrowserModelFiles.removeTemporaryModel).not.toHaveBeenCalled();
@@ -133,7 +135,7 @@ describe('shared file model library', () => {
     window.dispatchEvent(new Event('focus'));
     await flushPromises();
     expect(refresh).not.toHaveBeenCalled();
-    expect(llamaCppBrowserModelFiles.listModelEntries).not.toHaveBeenCalled();
+    expect(scanModelInventory).not.toHaveBeenCalled();
     await wrapper.get('[data-testid="llama-cpp-browser-refresh"]').trigger('click');
     expect(refresh).toHaveBeenCalledOnce();
     await wrapper.setProps({ inventory: { models: [], hostIssues: [], error: undefined, refreshing: false, refresh } });
@@ -144,7 +146,7 @@ describe('shared file model library', () => {
     const settings = render({ createChatGroup: vi.fn().mockResolvedValue(undefined) });
     const drawer = render({ createChatGroup: vi.fn().mockResolvedValue(undefined) });
     await flushPromises();
-    expect(llamaCppBrowserModelFiles.listModelEntries).toHaveBeenCalledOnce();
+    expect(scanModelInventory).toHaveBeenCalledOnce();
     publish({ generation: 1, current: () => true });
     await flushPromises();
     for (const wrapper of [settings, drawer]) {
@@ -189,7 +191,7 @@ describe('shared file model library', () => {
     await flushPromises();
     const second = Promise.withResolvers<ModelImportReceipt>();
     vi.mocked(llamaCppBrowserModelFiles.importLocalDirectory).mockImplementationOnce(async () => {
-      vi.mocked(llamaCppBrowserModelFiles.listModelEntries).mockResolvedValue([model]);
+      vi.mocked(scanModelInventory).mockResolvedValue({ models: [model], issues: [] });
       publish({ generation: 1, current: () => true });
       return { storage: 'temp', models: [model], publication: { generation: 1, isCurrent: () => true } };
     }).mockImplementationOnce(() => second.promise);

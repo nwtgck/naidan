@@ -22,6 +22,7 @@ const props = defineProps<{
   modelValue: string | undefined,
   placeholder?: string,
   loading?: boolean,
+  modelListStatus?: 'failed',
   allowClear?: boolean,
   models: readonly ModelSelectorItem[],
   modelsLabel?: string,
@@ -281,6 +282,12 @@ const combinedOptions = computed(() => {
   return options;
 });
 const optionIndices = computed(() => new Map(combinedOptions.value.map((id, index) => [id, index])));
+watch(combinedOptions, (current, previous) => {
+  const index = highlightedIndex.value;
+  if (index >= 0 && index < previous.length) {
+    highlightedIndex.value = current.indexOf(previous[index]);
+  }
+}, { flush: 'sync' });
 
 function toggleDropdown() {
   if (isOpen.value) {
@@ -800,7 +807,8 @@ defineExpose({
                 </div>
               </button>
 
-              <div v-if="filteredModelIds.length === 0 && !(surface === 'sidebar' && modelSelectionUnavailable && $slots.unavailable)" tw-class="px-4 py-8 text-center">
+              <p v-if="modelListStatus === 'failed'" role="status" data-testid="model-selector-list-error" tw-class="px-4 py-2 text-xs text-amber-700 dark:text-amber-300">{{ lazyStrings.ModelSelector__could_not_refresh_model_list() }}</p>
+              <div v-if="modelListStatus !== 'failed' && filteredModelIds.length === 0 && !(surface === 'sidebar' && modelSelectionUnavailable && $slots.unavailable)" tw-class="px-4 py-8 text-center">
                 <p data-testid="model-selector-empty" tw-class="text-xs text-gray-500 dark:text-gray-400">{{ surface === 'sidebar' && isFetchingModels ? lazyStrings.ModelSelector__loading_models() : surface === 'sidebar' && !modelIds.length && !searchQuery.trim() ? lazyStrings.ModelSelector__no_models_available() : lazyStrings.ModelSelector__no_models_found() }}</p>
               </div>
               <div v-for="row in groupedModels" :key="row.key">

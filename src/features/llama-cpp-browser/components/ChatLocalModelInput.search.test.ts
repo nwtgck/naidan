@@ -16,7 +16,7 @@ vi.mock('@/utils/idle-task', () => ({
     return { cancel: vi.fn() };
   },
 }));
-vi.mock('../composables/model-inventory', () => ({ listModelInventory: vi.fn() }));
+vi.mock('../composables/model-inventory', async importOriginal => ({ ...await importOriginal<typeof import('@/features/llama-cpp-browser/composables/model-inventory')>(), listModelInventory: vi.fn() }));
 const metadata = vi.hoisted(() => ({ inspect: vi.fn(), installed: vi.fn() }));
 vi.mock('../hugging-face/catalog', async importOriginal => ({ ...await importOriginal<typeof import('@/features/llama-cpp-browser/hugging-face/catalog')>(), searchModels: vi.fn() }));
 vi.mock('../hugging-face/metadata-session', () => ({ getMetadataSession: () => ({ inspect: metadata.inspect }) }));

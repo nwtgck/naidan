@@ -24,6 +24,7 @@ import { useChatWeshPreferences } from '@/features/tools/composables/useChatWesh
 import { useChatConversation } from '@/composables/chat/useChatConversation';
 import { useChatDraft } from '@/composables/useChatDraft';
 import { useChatImageGeneration } from '@/composables/chat/useChatImageGeneration';
+import { localModelInventoryFailed, useLocalModelInventoryUpdates } from '@/features/llama-cpp-browser/composables/model-inventory';
 import { useChatModels } from '@/composables/chat/useChatModels';
 import { useChatMounts } from '@/composables/chat/useChatMounts';
 import { useChatMetadata } from '@/composables/chat/useChatMetadata';
@@ -137,9 +138,14 @@ const chatMedia = useChatImageGeneration({
 // identity in that case so changing unrelated settings does not fetch again.
 const modelInventoryEndpoint = computed<typeof props.endpoint>(previous => {
   const endpoint = props.endpoint;
-  return previous && endpoint && areEndpointsEqual({ left: previous, right: endpoint }) ? previous : endpoint;
+  return previous && endpoint && previous.type === endpoint.type && areEndpointsEqual({ left: previous, right: endpoint }) ? previous : endpoint;
 });
 const chatModels = useChatModels({ endpoint: modelInventoryEndpoint });
+useLocalModelInventoryUpdates({
+  enabled: computed(() => modelInventoryEndpoint.value?.type === 'llama_cpp_browser'
+    && props.visibility !== 'submerged' && props.presentation !== 'hidden'
+    && isAppInteractionEnabled({ interaction: appInteraction.value })),
+});
 const chatMounts = useChatMounts();
 const chatMetadata = useChatMetadata();
 const chat = computed(() => props.chat);
@@ -326,18 +332,19 @@ function handleUpdateImageModel({ modelId }: { modelId: string }) {
   chatMedia.setImageModel({ modelId });
 }
 
-async function fetchModelIds() {
+async function fetchModelIds({ mode }: { mode: 'ensure' | 'reload' }) {
   if (!isAppInteractionEnabled({ interaction: appInteraction.value })) {
     return;
   }
   await chatModels.fetchModelIdsForChat({
     chatId: props.chatId,
+    mode,
   });
 }
 
 async function refreshLocalModelInventory(): Promise<void> {
   if (!disposed && usesSavedModels.value) {
-    await fetchModelIds();
+    await fetchModelIds({ mode: 'reload' });
   }
 }
 
@@ -345,7 +352,7 @@ async function refreshLocalModelInventory(): Promise<void> {
 // server. Other connections keep their existing discovery triggers.
 watch(modelInventoryEndpoint, endpoint => {
   switch (endpoint?.type) {
-  case 'llama_cpp_browser': void fetchModelIds();
+  case 'llama_cpp_browser': void fetchModelIds({ mode: 'ensure' });
     break;
   case 'openai': case 'ollama': case 'naidan_rpc': case 'transformers_js':
   case 'browser_provided_lm': case 'unsupported_experimental_endpoint': case undefined: break;
@@ -1329,7 +1336,7 @@ watch(
      * the interaction guard below prevents delayed UI work after onboarding
      * reopens or the active chat changes.
      */
-    void fetchModelIds();
+    void fetchModelIds({ mode: 'ensure' });
 
     await nextTick();
     if (!isInteractiveChatCurrent({ chatValue })) {
@@ -1706,8 +1713,9 @@ defineExpose({
               :inherited-model="inheritedModelPresentation"
               :clear-label="lazyStrings.formatSettingsSourceLabel__none()"
               :loading="fetchingModelIds"
+              :model-list-status="usesSavedModels && localModelInventoryFailed ? 'failed' : undefined"
               allow-clear
-              @refresh="fetchModelIds"
+              @refresh="fetchModelIds({ mode: 'reload' })"
               @update:open="updatePopupState({ popup: 'model', open: $event })"
               data-testid="model-override-select"
             >

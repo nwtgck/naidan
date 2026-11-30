@@ -10,7 +10,8 @@ import { hasTemporaryModelPathPrefix, parseTemporaryModelRootPath, temporaryMode
 import { idToRaw } from '@/01-models/ids';
 import { resolveModel } from './runtime/model-resolution';
 import { listStoredModels, removeStoredModel } from './runtime/model-store';
-import { listHostStoredModels, recordOpfsInventoryIssue } from './runtime/host-model-store';
+import { listHostStoredModels, type HostModelInventoryIssue } from './runtime/host-model-store';
+import { notifyPersistentModelFileChange, subscribePersistentModelFileChanges } from './model-file-changes';
 import { modelMutationLockName, withModelMutationLock } from './runtime/model-mutation-lock';
 import { parseTemporaryModelReference } from './temporary-model-reference';
 import { isProjector } from './hugging-face/model-variants';
@@ -93,6 +94,14 @@ export function publishModelImport({ storage, models, isCurrent }: { storage: 't
   const parsed = modelsSchema.parse(models);
   const generation = ++publicationGeneration;
   if (!isCurrent()) {
+    // A copy can finish writing to OPFS after its settings owner changed.
+    // Refresh inventories without offering an obsolete receipt for selection.
+    switch (storage) {
+    case 'opfs': notifyPersistentModelFileChange();
+      break;
+    case 'temp': break;
+    default: throw new Error(String(storage satisfies never));
+    }
     return Object.freeze({ storage, models: Object.freeze(parsed), publication: Object.freeze({ generation, isCurrent: () => false }) });
   }
   for (const model of parsed) {
@@ -112,9 +121,17 @@ export function publishModelImport({ storage, models, isCurrent }: { storage: 't
       listener({ receipt });
     } catch { /* Publication is already committed. */ }
   }
-  notifyModels();
+  switch (storage) {
+  case 'opfs': notifyPersistentModelFileChange();
+    break;
+  case 'temp': notifyModels();
+    break;
+  default: throw new Error(String(storage satisfies never));
+  }
   return receipt;
 }
+
+subscribePersistentModelFileChanges({ listener: notifyModels });
 
 temporaryModelFiles.subscribe({
   listener: ({ rootPath }) => {
@@ -144,6 +161,7 @@ localRepositories.subscribe({
   },
 });
 storageService.subscribeToChanges({
+  includeLocalSettingsStorageChanges: true,
   listener: ({ event }) => {
     switch (event.type) {
     case 'migration': notifyModels();
@@ -199,19 +217,22 @@ async function importCheckedDirectory({ directory, signal, collision, onProgress
   }
 }
 
-async function listModelEntries({ signal }: { signal: AbortSignal | undefined }): Promise<LocalModel[]> {
+export type ModelInventoryScan = { models: LocalModel[], issues: HostModelInventoryIssue[] };
+
+export async function scanModelInventory({ signal }: { signal: AbortSignal | undefined }): Promise<ModelInventoryScan> {
   signal?.throwIfAborted();
   await temporaryModels.ensure({ signal });
   await validateStoredPublications({ signal, modelId: undefined });
   const temporary = [...temporaryModels.list(), ...localRepositories.list()];
+  const issues: HostModelInventoryIssue[] = [];
   const directories = await storageService.loadHostModelDirectories().catch(error => {
     if (!temporary.length) {
       throw error;
     }
+    issues.push({ directoryId: 'host', directoryName: 'Host', message: error instanceof Error ? error.message : String(error) });
     return [];
   });
   let models: LocalModel[];
-  let opfsFailure: { error: unknown } | undefined;
   try {
     models = await listStoredModels();
   } catch (error) {
@@ -219,14 +240,19 @@ async function listModelEntries({ signal }: { signal: AbortSignal | undefined })
       throw error;
     }
     models = [];
-    opfsFailure = { error };
+    issues.push({ directoryId: 'opfs', directoryName: 'OPFS', message: error instanceof Error ? error.message : String(error) });
   }
-  models.push(...await listHostStoredModels({ directories, signal }), ...temporary);
-  if (opfsFailure) {
-    recordOpfsInventoryIssue(opfsFailure);
-  }
+  const host = await listHostStoredModels({ directories, signal });
+  models.push(...host.models, ...temporary);
   signal?.throwIfAborted();
-  return [...new Map(models.map(model => [model.modelId, model])).values()].sort((a, b) => a.modelId.localeCompare(b.modelId));
+  return {
+    models: [...new Map(models.map(model => [model.modelId, model])).values()].sort((a, b) => a.modelId.localeCompare(b.modelId)),
+    issues: [...issues, ...host.issues],
+  };
+}
+
+async function listModelEntries({ signal }: { signal: AbortSignal | undefined }): Promise<LocalModel[]> {
+  return (await scanModelInventory({ signal })).models;
 }
 
 export function localRepositorySaveState({ source }: { source: LocalRepositorySource }): LocalRepositorySaveState {
@@ -370,7 +396,7 @@ export const llamaCppBrowserModelFiles = {
     await validateStoredPublications({ signal, modelId });
     return resolveModel({ modelId, signal });
   },
-  notifyFilesChanged: notifyModels,
+  notifyFilesChanged: notifyPersistentModelFileChange,
   /** Capture the selected files without starting an inference engine. File
    * snapshots retain their identity independently of later inventory edits. */
   async captureModelFiles({ modelId, signal }: { modelId: string, signal: AbortSignal | undefined }): Promise<{ primaryRelativePath: string, files: { relativePath: string, file: File }[] }> {
@@ -457,18 +483,20 @@ export const llamaCppBrowserModelFiles = {
   },
   async removeModel({ plan, signal }: { plan: DeletionPlan, signal: AbortSignal | undefined }): Promise<DeletionResult> {
     signal?.throwIfAborted();
-    const result = await withModelMutationLock({
-      signal,
-      operation: async () => {
-        const removed = await removeStoredModel({ plan });
-        if (removed === 'deleted' && plan.target.kind === 'model') {
-          invalidateModelFilePublication({ modelId: plan.target.modelId });
-        }
-        return removed;
-      },
-    });
-    notifyModels();
-    return result;
+    try {
+      return await withModelMutationLock({
+        signal,
+        operation: async () => {
+          const removed = await removeStoredModel({ plan });
+          if (removed === 'deleted' && plan.target.kind === 'model') {
+            invalidateModelFilePublication({ modelId: plan.target.modelId });
+          }
+          return removed;
+        },
+      });
+    } finally {
+      notifyPersistentModelFileChange();
+    }
   },
 };
 

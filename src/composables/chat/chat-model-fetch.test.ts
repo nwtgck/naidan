@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Chat, Endpoint, Settings } from '@/01-models/types';
 import { toChatId } from '@/01-models/ids';
+import { TEST_ONLY as endpointModelIdsTest } from '@/features/lm/endpoint-model-ids';
 
 const mocks = vi.hoisted(() => ({
   availableModelIds: { value: [] as string[] },
@@ -57,6 +58,8 @@ import { fetchModelIdsForChat, fetchModelIdsForGlobalEndpoint } from './chat-mod
 describe('chat model fetch endpoint races', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    endpointModelIdsTest.reset();
+    mocks.settings.value.experimental = undefined;
     mocks.availableModelIds.value = [];
     mocks.endpoint.value = { type: 'openai', url: 'http://old.example/v1' };
     mocks.settings.value.endpoint = { type: 'openai', url: 'http://global.example/v1' };
@@ -74,7 +77,7 @@ describe('chat model fetch endpoint races', () => {
   it.each([
     { endpoint: { type: 'llama_cpp_browser' }, selected: 'local.gguf', listed: ['local-GGUF'], expected: 'local-GGUF' },
     { endpoint: { type: 'llama_cpp_browser' }, selected: 'local.GGUF', listed: ['local-GGUF'], expected: 'local-GGUF' },
-    { endpoint: { type: 'llama_cpp_browser' }, selected: 'local.gguf', listed: ['different-GGUF'], expected: '' },
+    { endpoint: { type: 'llama_cpp_browser' }, selected: 'local.gguf', listed: ['different-GGUF'], expected: 'local.gguf' },
     { endpoint: { type: 'openai', url: 'https://example.invalid/v1' }, selected: 'local.gguf', listed: ['local-GGUF'], expected: '' },
     { endpoint: { type: 'llama_cpp_browser' }, selected: 'local-GGUF', listed: ['local-GGUF'], expected: 'local-GGUF' },
   ] satisfies { endpoint: Endpoint, selected: string, listed: string[], expected: string }[])('resolves only a listed browser-model directory for $selected on $endpoint.type', async ({ endpoint, selected, listed, expected }) => {
@@ -130,5 +133,30 @@ describe('chat model fetch endpoint races', () => {
     expect(mocks.currentChatRef.value?.modelId).toBe('browser-provided-language-model');
     expect(mocks.availableModelIds.value).toEqual([]);
     expect(mocks.triggerCurrentChat).not.toHaveBeenCalled();
+  });
+
+  it('does not use the selector cache to decide whether a remote model still exists for generation', async () => {
+    const chat = mocks.currentChatRef.value!;
+    const request = { chatId: chat.id, errorSource: 'test' };
+    mocks.listModelIds.mockResolvedValueOnce(['older']).mockResolvedValueOnce([chat.modelId]);
+    await fetchModelIdsForChat({ ...request, mode: 'ensure' });
+    expect(chat.modelId).toBe('old-model');
+    await expect(fetchModelIdsForChat(request)).resolves.toEqual(['old-model']);
+    expect(mocks.listModelIds).toHaveBeenCalledTimes(2);
+    expect(chat.modelId).toBe('old-model');
+  });
+
+  it('ignores a late response from the previous Fake LM mode', async () => {
+    const chat = mocks.currentChatRef.value!;
+    const pending = Promise.withResolvers<string[]>();
+    mocks.listModelIds.mockReturnValueOnce(pending.promise);
+    const request = fetchModelIdsForChat({ chatId: chat.id, errorSource: 'test', mode: 'ensure' });
+    await vi.waitFor(() => expect(mocks.listModelIds).toHaveBeenCalledOnce());
+    mocks.settings.value.experimental = { fakeLm: 'enabled' };
+    pending.resolve(['previous-mode']);
+
+    await expect(request).resolves.toBeUndefined();
+    expect(mocks.availableModelIds.value).toEqual([]);
+    expect(chat.modelId).toBe('old-model');
   });
 });
