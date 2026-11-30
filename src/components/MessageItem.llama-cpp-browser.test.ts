@@ -9,13 +9,15 @@ import AssistantWaitingIndicator from './AssistantWaitingIndicator.vue';
 import LlamaCppBrowserLoadingIndicator from '@/features/llama-cpp-browser/components/LlamaCppBrowserLoadingIndicator.vue';
 
 vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: ref({}) }) }));
-vi.mock('@/storage/service', () => ({
-  storageService: {
-    subscribeLocalModelPromotions: vi.fn(() => () => {}),
-    getFile: vi.fn().mockResolvedValue(undefined),
-    getBinaryObject: vi.fn().mockResolvedValue(undefined),
-    subscribeToChanges: vi.fn().mockReturnValue(() => {}),
-  },
+vi.mock('@/storage/service', async () => ({
+  storageService: (await import('@/storage/service/binary-object-reads.test-support')).withBinaryObjectReads({
+    storage: {
+      subscribeLocalModelPromotions: vi.fn(() => () => {}),
+      getFile: vi.fn().mockResolvedValue(undefined),
+      getBinaryObject: vi.fn().mockResolvedValue(undefined),
+      subscribeToChanges: vi.fn().mockReturnValue(() => {}),
+    },
+  }),
 }));
 
 beforeEach(async () => {

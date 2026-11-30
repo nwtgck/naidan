@@ -12,6 +12,7 @@ import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import type { Attachment, Chat, MessageNode } from '@/01-models/types';
 import { EMPTY_LM_PARAMETERS } from '@/01-models/types';
 import { cloneLmParameters } from '@/utils/lm-parameters';
+import { notifyBinaryObjectDeletion } from '@/storage/service/binary-object-reads.test-support';
 const { mockSetActiveFocusArea, mockCaptureWrite } = vi.hoisted(() => ({
   mockCaptureWrite: vi.fn(),
   mockSetActiveFocusArea: vi.fn(),
@@ -31,6 +32,10 @@ vi.mock('../composables/chat/chat-scoped/chat-history-flow', () => ({
   commitFullHistoryManipulationForChat: vi.fn(),
 }));
 vi.mock('@/composables/chat/chat-scoped/chat-model-binding-operations', () => ({ captureChatContentWrite: mockCaptureWrite }));
+vi.mock('@/storage/service', async importOriginal => ({
+  ...await importOriginal<typeof import('@/storage/service')>(),
+  storageService: (await import('@/storage/service/binary-object-reads.test-support')).withBinaryObjectReads({ storage: { getFile: vi.fn() } }),
+}));
 // Mock useLayout
 vi.mock('../composables/useLayout', () => ({
   useLayout: () => ({
@@ -451,6 +456,10 @@ describe('HistoryManipulationModal', () => {
     const wrapper = await mountModal();
     expect(wrapper.find('img').exists()).toBe(true);
     expect(wrapper.find('img').attributes('src')).toBe('blob:test-persisted');
+    notifyBinaryObjectDeletion({ storage: storageService, binaryObjectId: mockAtt.binaryObjectId });
+    await nextTick();
+    expect(wrapper.find('img').exists()).toBe(false);
+    expect(mockGetFile).toHaveBeenCalledTimes(1);
   });
 
   it('can add attachments via file input', async () => {

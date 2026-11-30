@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
-import { mount } from '@vue/test-utils';
+import { flushPromises, mount } from '@vue/test-utils';
 import BlockMarkdownRenderer from './BlockMarkdownRenderer.vue';
+import { toBinaryObjectId } from '@/01-models/ids';
+import { storageService } from '@/storage/service';
+import { withBinaryObjectReads } from '@/storage/service/binary-object-reads.test-support';
 import { IMAGE_BLOCK_LANG } from '@/utils/image-generation';
 
 // Mock navigator.clipboard
@@ -138,7 +141,11 @@ ${'```'}
       expect(wrapper.text()).toContain('Invalid Image Block Data');
     });
 
-    it('parses valid JSON and shows skeleton during load', () => {
+    it('parses valid JSON and shows skeleton during load', async () => {
+      const read = Promise.withResolvers<Blob | null>();
+      const getFile = vi.fn<typeof storageService.getFile>().mockReturnValue(read.promise);
+      const storage = withBinaryObjectReads({ storage: { getFile } });
+      using _readMock = vi.spyOn(storageService, 'beginBinaryObjectRead').mockImplementation(storage.beginBinaryObjectRead);
       const imageData = {
         binaryObjectId: 'obj123',
         displayWidth: 512,
@@ -151,9 +158,20 @@ ${JSON.stringify(imageData)}
 ${'```'}
 `;
       const wrapper = mountRenderer({ content });
+      using _unmount = {
+        [Symbol.dispose]() {
+          wrapper.unmount();
+        },
+      };
 
-      // Should show skeleton while loading
+      expect(getFile).toHaveBeenCalledExactlyOnceWith({ binaryObjectId: toBinaryObjectId({ raw: imageData.binaryObjectId }) });
       expect(wrapper.find('.naidan-image-skeleton').exists()).toBe(true);
+
+      read.resolve(null);
+      await flushPromises();
+
+      expect(wrapper.find('.naidan-image-skeleton').exists()).toBe(false);
+      expect(wrapper.text()).toContain('Image not found in storage');
     });
   });
 });

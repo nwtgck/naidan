@@ -40,6 +40,8 @@ type EditableHistoryItem = {
 
 const editableMessages = ref<EditableHistoryItem[]>([]);
 const attachmentUrls = ref(new Map<string, string>());
+const attachmentReads = new Map<string, ReturnType<typeof storageService.beginBinaryObjectRead>>();
+const attachmentStorageRevision = ref(0);
 const fileInputs = ref<(HTMLInputElement | null)[]>([]);
 const isDragging = ref(false);
 const isSaving = ref(false);
@@ -58,6 +60,10 @@ function setFileInputRef({ el, index }: { el: unknown, index: number }) {
 
 function clearAttachmentUrls() {
   previewVersion++;
+  for (const read of attachmentReads.values()) {
+    read.release();
+  }
+  attachmentReads.clear();
   for (const url of attachmentUrls.value.values()) {
     URL.revokeObjectURL(url);
   }
@@ -114,16 +120,38 @@ const attachmentPreviews = computed(() => editableMessages.value.flatMap(item =>
   }),
 ));
 
-watch(attachmentPreviews, async entries => {
+watch([attachmentPreviews, attachmentStorageRevision], async ([entries]) => {
   clearAttachmentUrls();
   const version = previewVersion;
   for (const { key, attachment } of entries) {
+    if (disposed || !props.isOpen || version !== previewVersion) {
+      return;
+    }
+    let read: ReturnType<typeof storageService.beginBinaryObjectRead> | undefined;
     try {
       let blob: Blob | undefined;
       switch (attachment.status) {
       case 'memory': blob = attachment.blob;
         break;
-      case 'persisted': blob = await storageService.getFile({ binaryObjectId: attachment.binaryObjectId }) ?? undefined;
+      case 'persisted':
+        read = storageService.beginBinaryObjectRead({
+          binaryObjectId: attachment.binaryObjectId,
+          onInvalidate({ reason }) {
+            const url = attachmentUrls.value.get(key);
+            if (url !== undefined) {
+              attachmentUrls.value.delete(key);
+              URL.revokeObjectURL(url);
+            }
+            switch (reason) {
+            case 'deleted': break;
+            case 'provider-replaced': attachmentStorageRevision.value++;
+              break;
+            default: throw new Error(String(reason satisfies never));
+            }
+          },
+        });
+        attachmentReads.set(key, read);
+        blob = await read.readFile();
         break;
       case 'missing': continue;
       default: {
@@ -134,14 +162,19 @@ watch(attachmentPreviews, async entries => {
       if (disposed || !props.isOpen || version !== previewVersion) {
         return;
       }
-      if (blob !== undefined) {
+      if (blob !== undefined && read?.isCurrent() !== false) {
         attachmentUrls.value.set(key, URL.createObjectURL(blob));
+      } else {
+        read?.stopWatchingFile();
       }
     } catch (error) {
       if (disposed || version !== previewVersion) {
         return;
       }
-      console.error('Failed to load history attachment preview:', error);
+      if (read?.isCurrent() !== false) {
+        read?.stopWatchingFile();
+        console.error('Failed to load history attachment preview:', error);
+      }
     }
   }
 });
@@ -595,7 +628,7 @@ defineExpose({
                           <div v-else-if="part.type === 'attachment'" tw-class="px-5 pt-5">
                             <div tw-class="relative group/att pb-5">
                               <img
-                                v-if="part.attachment.mimeType.startsWith('image/')"
+                                v-if="part.attachment.mimeType.startsWith('image/') && attachmentUrls.has(attachmentKey({ item: msg, part }))"
                                 :src="attachmentUrls.get(attachmentKey({ item: msg, part }))"
                                 :alt="part.attachment.originalName"
                                 tw-class="w-20 h-20 object-cover rounded-xl border-2 border-white dark:border-gray-800 shadow-sm"

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ensureStrings, lazyStrings } from '@/strings';
-import { ref, computed, onMounted, onUnmounted, watch, inject } from 'vue';
+import { ref, computed, watch, inject } from 'vue';
 import { GeneratedImageBlockSchema, getDisplayDimensions } from '@/utils/image-generation';
 import { storageService } from '@/storage/service';
 import { ImageIcon, AlertTriangleIcon } from 'lucide-vue-next';
@@ -32,8 +32,9 @@ const parsed = computed(() => {
 
 const imageUrl = ref<string | undefined>(undefined);
 const loading = ref(true);
-const error = ref<string | undefined>(undefined);
+const error = ref<'missing' | 'failed'>();
 const isSupported = ref(false);
+const storageRevision = ref(0);
 
 const { openPreview } = useImagePreview();
 const handleContextualPreview = inject(MESSAGE_CONTEXTUAL_PREVIEW_KEY, null);
@@ -51,41 +52,70 @@ const displayDims = computed(() => {
   });
 });
 
-async function loadImage() {
-  if (!parsed.value) {
+watch([() => parsed.value?.binaryObjectId, storageRevision], async ([rawId], _previous, onCleanup) => {
+  if (rawId === undefined) {
     return;
   }
-
   loading.value = true;
   error.value = undefined;
-
+  let active = true;
+  let read: ReturnType<typeof storageService.beginBinaryObjectRead> | undefined;
+  const clearImage = () => {
+    if (imageUrl.value !== undefined) {
+      URL.revokeObjectURL(imageUrl.value);
+      imageUrl.value = undefined;
+    }
+    isSupported.value = false;
+  };
+  onCleanup(() => {
+    active = false;
+    read?.release();
+    clearImage();
+  });
   try {
-    const blob = await storageService.getFile({ binaryObjectId: toBinaryObjectId({ raw: parsed.value.binaryObjectId }) });
-    if (blob) {
-      if (imageUrl.value) {
-        URL.revokeObjectURL(imageUrl.value);
-      }
-      imageUrl.value = URL.createObjectURL(blob);
-      isSupported.value = await ImageDownloadHydrator.detectSupport({ blob });
-    } else {
-      error.value = await ensureStrings.blockMarkdown__image_not_found_in_storage();
+    read = storageService.beginBinaryObjectRead({
+      binaryObjectId: toBinaryObjectId({ raw: rawId }),
+      onInvalidate({ reason }) {
+        active = false;
+        clearImage();
+        loading.value = false;
+        switch (reason) {
+        case 'deleted': error.value = 'missing';
+          break;
+        case 'provider-replaced': storageRevision.value++;
+          break;
+        default: throw new Error(String(reason satisfies never));
+        }
+      },
+    });
+    const blob = await read.readFile();
+    if (!active) {
+      return;
+    }
+    if (!blob) {
+      read.stopWatchingFile();
+      error.value = 'missing';
+      return;
+    }
+    imageUrl.value = URL.createObjectURL(blob);
+    const supported = await ImageDownloadHydrator.detectSupport({ blob });
+    if (active) {
+      isSupported.value = supported;
     }
   } catch (e) {
-    error.value = await ensureStrings.blockMarkdown__failed_to_load_image();
-    console.error(e);
+    if (active) {
+      if (imageUrl.value === undefined) {
+        read?.stopWatchingFile();
+      }
+      error.value = 'failed';
+      console.error(e);
+    }
   } finally {
-    loading.value = false;
+    if (active) {
+      loading.value = false;
+    }
   }
-}
-
-onMounted(loadImage);
-watch(() => props.json, loadImage);
-
-onUnmounted(() => {
-  if (imageUrl.value) {
-    URL.revokeObjectURL(imageUrl.value);
-  }
-});
+}, { immediate: true });
 
 async function handlePreview() {
   if (!parsed.value) {
@@ -185,7 +215,7 @@ defineExpose({
       :style="{ width: `${displayDims.width}px`, maxWidth: '100%', aspectRatio: `${displayDims.width} / ${displayDims.height}` }"
     >
       <AlertTriangleIcon tw-class="w-6 h-6 mb-2" />
-      <span>{{ error }}</span>
+      <span>{{ error === 'missing' ? lazyStrings.blockMarkdown__image_not_found_in_storage() : lazyStrings.blockMarkdown__failed_to_load_image() }}</span>
     </div>
 
     <!-- Overlays (only if loaded) -->

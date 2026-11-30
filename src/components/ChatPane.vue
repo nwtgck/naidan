@@ -2290,6 +2290,7 @@ watch(
       v-if="previewState"
       :objects="previewState.objects"
       :initial-id="previewState.initialId"
+      :initial-index="previewState.initialIndex"
       @close="closePreview"
       @delete="(obj: BinaryObjectPreviewItem) => deleteBinaryObject({ id: obj.id })"
       @download="(obj: BinaryObjectPreviewItem) => downloadBinaryObject({ obj, memoryBlob: obj.memoryBlob })"

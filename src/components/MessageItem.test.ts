@@ -12,6 +12,7 @@ import { CheckIcon } from 'lucide-vue-next';
 import { nextTick, ref } from 'vue';
 import { useSettings } from '@/composables/useSettings';
 import { idToRaw, toAttachmentId, toBinaryObjectId, toMessageId, toChatId } from '@/01-models/ids';
+import { notifyBinaryObjectDeletion } from '@/storage/service/binary-object-reads.test-support';
 
 beforeEach(async () => {
   await ensureAllStringsForTest({ locale: 'en' });
@@ -38,13 +39,15 @@ vi.mock('../composables/useSettings', () => ({
   useSettings: vi.fn(),
 }));
 
-vi.mock('../storage/service', () => ({
-  storageService: {
-    subscribeLocalModelPromotions: vi.fn(() => () => {}),
-    getFile: vi.fn().mockResolvedValue(null),
-    getBinaryObject: vi.fn().mockResolvedValue(null),
-    subscribeToChanges: vi.fn().mockReturnValue(() => {}),
-  },
+vi.mock('../storage/service', async () => ({
+  storageService: (await import('@/storage/service/binary-object-reads.test-support')).withBinaryObjectReads({
+    storage: {
+      subscribeLocalModelPromotions: vi.fn(() => () => {}),
+      getFile: vi.fn().mockResolvedValue(null),
+      getBinaryObject: vi.fn().mockResolvedValue(null),
+      subscribeToChanges: vi.fn().mockReturnValue(() => {}),
+    },
+  }),
 }));
 
 describe('MessageItem Rendering', () => {
@@ -619,6 +622,13 @@ describe('MessageItem Attachment Rendering', () => {
     const img = wrapper.find('img');
     expect(img.exists()).toBe(true);
     expect(storageService.getFile).toHaveBeenCalledWith({ binaryObjectId: 'binary-id-123' });
+    notifyBinaryObjectDeletion({ storage: storageService, binaryObjectId: toBinaryObjectId({ raw: 'binary-id-123' }) });
+    await flushPromises();
+    expect(wrapper.find('img').exists()).toBe(false);
+    expect(wrapper.text()).toContain('Image missing');
+    expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('mock-url');
+    expect(storageService.getFile).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
   });
 
   it('renders a fallback for missing attachments', async () => {

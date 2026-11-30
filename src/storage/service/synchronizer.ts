@@ -25,6 +25,10 @@ export const StorageChangeEventSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('binary_objects'),
     timestamp: z.number(),
+    deletion: z.object({
+      notificationId: z.string().min(1),
+      binaryObjectIds: z.array(z.string().min(1)).min(1),
+    }).optional(),
   }),
   z.object({
     type: z.literal('migration'),

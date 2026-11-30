@@ -64,7 +64,7 @@ beforeEach(() => {
 });
 
 describe('explicit final image deletion', () => {
-  it('deletes only the selected final binary and invalidates that ID without changing records or reloading the list', async () => {
+  it('deletes only the selected final binary without reading it again or reloading the list', async () => {
     const chosen = record({ label: 'chosen' });
     const view = useImageGenerationHistory({ getStorageType: () => storageType });
     mocks.load.mockResolvedValue(chosen);
@@ -78,9 +78,8 @@ describe('explicit final image deletion', () => {
     expect(view.selected.value).toBe(chosen);
     expect(chosen).toEqual(snapshot);
     expect(view.items.value).toBe(items);
-    expect(view.imageInvalidation.value).toEqual({ binaryObjectId: chosen.result.binaryObjectId, revision: 1 });
     await listener?.({ event: { type: 'binary_objects', timestamp: 1 } });
-    expect(view.imageInvalidation.value?.revision).toBe(1);
+    expect(mocks.getFile).not.toHaveBeenCalled();
     await view.dispose();
   });
 
@@ -97,7 +96,7 @@ describe('explicit final image deletion', () => {
     storageType = 'opfs';
     mocks.removeImage.mockRejectedValue(new Error('Cannot remove file'));
     await expect(view.removeImage({ id: chosen.id, binaryObjectId: chosen.result.binaryObjectId })).rejects.toThrow('Cannot remove file');
-    expect(view.imageInvalidation.value).toBeUndefined();
+    expect(mocks.getFile).not.toHaveBeenCalled();
     expect(view.selected.value).toBe(chosen);
     await view.dispose();
   });
@@ -118,7 +117,7 @@ describe('explicit final image deletion', () => {
     pending.resolve();
     await deleting;
     expect(mocks.removeImage).toHaveBeenCalledExactlyOnceWith({ binaryObjectId: chosen.result.binaryObjectId });
-    expect(view.imageInvalidation.value).toBeUndefined();
+    expect(view.selected.value).toBeUndefined();
     await view.dispose();
   });
 });

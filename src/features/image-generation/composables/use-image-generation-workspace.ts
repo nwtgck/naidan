@@ -1358,12 +1358,12 @@ export function useImageGenerationWorkspace({ generation, requestedSessionId }: 
       mutation.value = false;
     }
   }
-  async function getImage({ binaryObjectId }: { binaryObjectId: BinaryObjectId }): Promise<Blob | undefined> {
+  async function getImage({ binaryObjectId, readFile }: { binaryObjectId: BinaryObjectId, readFile?: () => Promise<Blob | undefined> }): Promise<Blob | undefined> {
     const target = store.value;
     if (!target || !available.value) {
       return undefined;
     }
-    const value = await storageService.getFile({ binaryObjectId });
+    const value = readFile === undefined ? await storageService.getFile({ binaryObjectId }) : await readFile();
     return store.value?.storeId === target.storeId && available.value ? value ?? undefined : undefined;
   }
   function hasTag({ tile, tag }: { tile: ImageGenerationTile, tag: ImageGenerationTagReference }): boolean {

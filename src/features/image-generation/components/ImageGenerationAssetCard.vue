@@ -26,7 +26,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
   <article tw-class="min-w-0 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900 overflow-hidden shadow-sm" data-testid="workspace-asset">
     <p v-if="tile.confirmation === 'unconfirmed'" data-testid="asset-unconfirmed" tw-class="px-2 py-1 text-xs font-semibold text-amber-700 dark:text-amber-300">{{ lazyStrings.ImageRecoveredOutputs__unconfirmed() }}</p>
     <button type="button" @click="view.inspect({ tile })" :aria-label="lazyStrings.imageGeneration__inspect()" tw-class="w-full block rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500">
-      <ImageHistoryImage :binary-object-id="tile.binaryObjectId" :width="tile.width" :height="tile.height" :alt="tile.seed" :get-image="view.getImage" thumbnail />
+      <ImageHistoryImage source="stored" :binary-object-id="tile.binaryObjectId" :width="tile.width" :height="tile.height" :alt="tile.seed" :get-image="view.getImage" thumbnail />
     </button>
     <div tw-class="p-2 space-y-2">
       <div v-if="prompt !== undefined" tw-class="flex items-start gap-1"><p tw-class="min-w-0 flex-1 line-clamp-2 text-xs leading-relaxed text-gray-600 dark:text-gray-300 break-words select-text">{{ prompt }}</p><ImageGenerationCopyButton :text="prompt" :label="lazyStrings.imageGeneration__copy_prompt()" data-testid="workspace-copy-card-prompt" /></div>

@@ -254,7 +254,7 @@ export abstract class IStorageProvider {
   abstract getBinaryObject({ binaryObjectId }: { binaryObjectId: BinaryObjectId }): Promise<BinaryObject | null>;
   abstract hasAttachments(): Promise<boolean>;
   abstract listBinaryObjects(): AsyncIterable<BinaryObject>;
-  abstract deleteBinaryObject({ binaryObjectId }: { binaryObjectId: BinaryObjectId }): Promise<void>;
+  abstract deleteBinaryObject({ binaryObjectId, onBodyAbsent }: { binaryObjectId: BinaryObjectId, onBodyAbsent?(): void }): Promise<void>;
 }
 
 // Export internal state and logic used only for testing here. Do not reference these in production logic.

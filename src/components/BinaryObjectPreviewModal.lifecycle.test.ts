@@ -5,8 +5,9 @@ import { storageService } from '@/storage/service';
 import { toBinaryObjectId } from '@/01-models/ids';
 import type { BinaryObjectPreviewItem } from '@/composables/useImagePreview';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
+import { notifyBinaryObjectDeletion } from '@/storage/service/binary-object-reads.test-support';
 
-vi.mock('@/storage/service', () => ({ storageService: { getFile: vi.fn() } }));
+vi.mock('@/storage/service', async () => ({ storageService: (await import('@/storage/service/binary-object-reads.test-support')).withBinaryObjectReads({ storage: { getFile: vi.fn() } }) }));
 const wrappers: ReturnType<typeof mount>[] = [];
 
 function pendingBlob() {
@@ -67,6 +68,21 @@ it('releases the old preview when the next file is missing', async () => {
   await flushPromises();
   expect(wrapper.get('[data-testid="preview-filename"]').text()).toBe('b.png');
   expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:preview-1');
+});
+
+it('clears the open preview and disables download after the file is deleted', async () => {
+  vi.mocked(storageService.getFile).mockResolvedValueOnce(new Blob(['a']));
+  const wrapper = modal({ objects: [a] });
+  await flushPromises();
+  expect(wrapper.find('img').exists()).toBe(true);
+  notifyBinaryObjectDeletion({ storage: storageService, binaryObjectId: a.id });
+  await flushPromises();
+  expect(wrapper.find('img').exists()).toBe(false);
+  expect(wrapper.get('[data-testid="preview-download-btn"]').attributes('disabled')).toBeDefined();
+  expect(wrapper.get('[data-testid="preview-delete-btn"]').attributes('disabled')).toBeUndefined();
+  expect(wrapper.emitted('close')).toBeUndefined();
+  expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:preview-1');
+  expect(storageService.getFile).toHaveBeenCalledTimes(1);
 });
 
 it('ignores an earlier read of the same ID after its descriptor is replaced', async () => {

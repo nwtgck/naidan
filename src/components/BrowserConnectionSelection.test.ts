@@ -63,6 +63,12 @@ function renderConnection({ initialEndpoint, applySelection }: {
   return mount(BrowserConnectionSelection, { attachTo: document.body, props: { initialEndpoint, active: true, applySelection }, global: { stubs: { LanguageSelector: true } } });
 }
 
+async function settleModelDiscovery() {
+  // The first request loads the model-list module before calling the provider.
+  await vi.dynamicImportSettled();
+  await flushPromises();
+}
+
 describe('browser model connection selection', () => {
   it.each(['http', 'https'])('waits for a recognizable %s host without changing the connection workflow', async scheme => {
     vi.useFakeTimers();
@@ -132,14 +138,14 @@ describe('browser model connection selection', () => {
     const wrapper = renderConnection({ initialEndpoint: 'openai', applySelection: apply });
     await wrapper.get('#model-connection-url').setValue('https://example.invalid/v1/');
     await wrapper.get('[data-testid="connection-fetch-models"]').trigger('click');
-    await flushPromises();
+    await settleModelDiscovery();
     const trigger = wrapper.get('#model-connection-model');
     expect(trigger.text()).toBe('model-a');
     await trigger.trigger('click');
     const popup = wrapper.get('[data-testid="model-selector-dropdown"]');
     expect(popup.findAll('[data-testid="model-selector-option"]').map(option => option.attributes('title'))).toEqual(['model-a', 'model-b']);
     await popup.get('[data-testid="model-selector-refresh"]').trigger('click');
-    await flushPromises();
+    await settleModelDiscovery();
     expect(mocks.loadLmProvider).toHaveBeenCalledTimes(2);
     expect(mocks.loadLmProvider).toHaveBeenLastCalledWith({ endpoint: { type: 'openai', url: 'https://example.invalid/v1', httpHeaders: undefined }, fakeLmDebugModeStatus: 'disabled' });
     const filter = popup.get('[data-testid="model-selector-filter"]');
@@ -183,7 +189,7 @@ describe('browser model connection selection', () => {
     expect(urlInput.parentElement?.nextElementSibling).toBe(wrapper.get('[data-testid="connection-csp-probe"]').element);
 
     await wrapper.get('[data-testid="connection-fetch-models"]').trigger('click');
-    await flushPromises();
+    await settleModelDiscovery();
     expect(wrapper.find('[data-testid="connection-model-list-error"]').exists()).toBe(true);
     expect(wrapper.findAll('[data-testid="connection-csp-probe"]').map(hint => hint.attributes('data-presentation'))).toEqual(['error']);
     expect(wrapper.get('[data-testid="connection-csp-probe"]').attributes('data-activity')).toBe('model-list');
@@ -192,14 +198,14 @@ describe('browser model connection selection', () => {
 
     listModelIds.mockResolvedValue([]);
     await wrapper.get('[data-testid="connection-fetch-models"]').trigger('click');
-    await flushPromises();
+    await settleModelDiscovery();
     expect(wrapper.find('[data-testid="connection-model-list-error"]').exists()).toBe(true);
     expect(wrapper.findAll('[data-testid="connection-csp-probe"]').map(hint => hint.attributes('data-presentation'))).toEqual(['compact']);
     expect(wrapper.get('#model-connection-url').element).toBe(urlInput);
 
     await wrapper.get('#model-connection-url').setValue('not a valid URL');
     await wrapper.get('[data-testid="connection-fetch-models"]').trigger('click');
-    await flushPromises();
+    await settleModelDiscovery();
     expect(wrapper.findAll('[data-testid="connection-csp-probe"]').map(hint => hint.attributes('data-presentation'))).toEqual(['compact']);
     expect(listModelIds).toHaveBeenCalledTimes(2);
     expect(mocks.globalFetch).not.toHaveBeenCalled();
@@ -255,7 +261,7 @@ describe('browser model connection selection', () => {
     await wrapper.get('[data-testid="connection-api-key-disclosure"]').trigger('click');
     await wrapper.get('#model-connection-key').setValue('secret');
     await wrapper.get('[data-testid="connection-fetch-models"]').trigger('click');
-    await flushPromises();
+    await settleModelDiscovery();
     await wrapper.get('[data-testid="connection-submit"]').trigger('click');
     expect(wrapper.get('[data-testid="model-connection-back"]').attributes('disabled')).toBeDefined();
     expect(wrapper.get<HTMLButtonElement>('#model-connection-model').element.disabled).toBe(true);

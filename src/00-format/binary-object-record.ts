@@ -14,8 +14,9 @@ export function binaryObjectRecord({ parentPath, body, complete }: { parentPath:
       await writeBody({ name: body });
       await createMarker({ name: complete });
     },
-    async remove({ removeFile }: { removeFile({ name }: { name: string }): Promise<void> }): Promise<void> {
+    async remove({ removeFile, onBodyAbsent }: { removeFile({ name }: { name: string }): Promise<void>, onBodyAbsent?(): void }): Promise<void> {
       await removeFile({ name: body });
+      onBodyAbsent?.();
       await removeFile({ name: complete });
     },
   };

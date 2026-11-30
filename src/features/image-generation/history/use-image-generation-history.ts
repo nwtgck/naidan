@@ -21,7 +21,6 @@ export function useImageGenerationHistory({ getStorageType }: { getStorageType: 
   const selected = shallowRef<ImageGenerationRecord>();
   const detailLoading = ref(false);
   const detailError = ref('');
-  const imageInvalidation = shallowRef<{ binaryObjectId: BinaryObjectId, revision: number }>();
   const available = ref(getStorageType() === 'opfs');
   let client: ImageHistoryClient | undefined;
   let queryText = '';
@@ -32,7 +31,6 @@ export function useImageGenerationHistory({ getStorageType }: { getStorageType: 
   let timer: ReturnType<typeof setTimeout> | undefined;
   let disposed = false;
   let storageGeneration = 0;
-  let imageRevision = 0;
   let runningQuery: Promise<void> | undefined;
   let queuedQuery: { page: number, generation: number, resolve: () => void } | undefined;
 
@@ -234,12 +232,13 @@ export function useImageGenerationHistory({ getStorageType }: { getStorageType: 
     }
     await reload();
   }
-  async function getImage({ binaryObjectId }: { binaryObjectId: BinaryObjectId }): Promise<Blob | undefined> {
+  async function getImage({ binaryObjectId, readFile }: { binaryObjectId: BinaryObjectId, readFile?: () => Promise<Blob | undefined> }): Promise<Blob | undefined> {
     if (!refreshAvailability()) {
       return undefined;
     }
-    const blob = await storageService.getFile({ binaryObjectId });
-    return refreshAvailability() ? blob ?? undefined : undefined;
+    const generation = storageGeneration;
+    const blob = readFile === undefined ? await storageService.getFile({ binaryObjectId }) : await readFile();
+    return generation === storageGeneration && refreshAvailability() ? blob ?? undefined : undefined;
   }
   async function removeImage({ id, binaryObjectId }: { id: ImageGenerationId, binaryObjectId: BinaryObjectId }): Promise<void> {
     if (!refreshAvailability()) {
@@ -248,12 +247,7 @@ export function useImageGenerationHistory({ getStorageType }: { getStorageType: 
     if (detailLoading.value || selected.value?.id !== id || selected.value.result.binaryObjectId !== binaryObjectId) {
       throw new Error('The selected image has changed');
     }
-    const generation = storageGeneration;
     await storageService.deleteBinaryObject({ binaryObjectId });
-    // Keep records and unrelated Object URLs intact; only this binary was deleted.
-    if (generation === storageGeneration && refreshAvailability()) {
-      imageInvalidation.value = { binaryObjectId, revision: ++imageRevision };
-    }
   }
   const unsubscribe = storageService.subscribeToChanges({
     listener: ({ event }) => {
@@ -267,7 +261,6 @@ export function useImageGenerationHistory({ getStorageType }: { getStorageType: 
       }
       invalidateQuery();
       storageGeneration++;
-      imageInvalidation.value = undefined;
       clearSelection();
       items.value = [];
       total.value = 0;
@@ -304,7 +297,6 @@ export function useImageGenerationHistory({ getStorageType }: { getStorageType: 
     selected,
     detailLoading,
     detailError,
-    imageInvalidation,
     available,
     setQuery,
     reload,

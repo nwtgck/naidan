@@ -257,31 +257,103 @@ async function handlePreviewImage({ id }: { id: BinaryObjectId }) {
 
 provide(MESSAGE_CONTEXTUAL_PREVIEW_KEY, handlePreviewImage);
 
-async function loadAttachments() {
-  for (const att of attachments.value) {
-    switch (att.status) {
-    case 'memory':
-      attachmentUrls.value.set(att.id, URL.createObjectURL(att.blob));
-      break;
-    case 'persisted':
-      try {
-        const blob = await storageService.getFile({ binaryObjectId: att.binaryObjectId });
-        if (blob) {
-          attachmentUrls.value.set(att.id, URL.createObjectURL(blob));
-        }
-      } catch (e) {
-        console.error('Failed to load persisted attachment:', e);
-      }
-      break;
-    case 'missing':
-      break;
-    default: {
-      const _ex: never = att;
-      throw new Error(`Unhandled attachment status: ${_ex}`);
-    }
-    }
+type AttachmentImage = { attachment: Attachment, read?: ReturnType<typeof storageService.beginBinaryObjectRead> };
+const attachmentImages = new Map<AttachmentId, AttachmentImage>();
+const attachmentStorageRevision = ref(0);
+
+function clearAttachmentUrl({ id }: { id: AttachmentId }): void {
+  const url = attachmentUrls.value.get(id);
+  if (url !== undefined) {
+    attachmentUrls.value.delete(id);
+    URL.revokeObjectURL(url);
   }
 }
+
+function releaseAttachmentImage({ id }: { id: AttachmentId }): void {
+  attachmentImages.get(id)?.read?.release();
+  attachmentImages.delete(id);
+  clearAttachmentUrl({ id });
+}
+
+function sameAttachmentImage({ left, right }: { left: Attachment, right: Attachment }): boolean {
+  if (left.binaryObjectId !== right.binaryObjectId || left.status !== right.status) {
+    return false;
+  }
+  switch (left.status) {
+  case 'memory': return right.status === 'memory' && left.blob === right.blob;
+  case 'persisted': case 'missing': return true;
+  default: throw new Error(String(left satisfies never));
+  }
+}
+
+async function loadAttachmentImage({ entry }: { entry: AttachmentImage }): Promise<void> {
+  const { attachment } = entry;
+  const { id } = attachment;
+  if (attachmentImages.get(id) !== entry) {
+    return;
+  }
+  switch (attachment.status) {
+  case 'memory':
+    attachmentUrls.value.set(id, URL.createObjectURL(attachment.blob));
+    break;
+  case 'persisted':
+    try {
+      const read = storageService.beginBinaryObjectRead({
+        binaryObjectId: attachment.binaryObjectId,
+        onInvalidate({ reason }) {
+          if (attachmentImages.get(id) !== entry) {
+            return;
+          }
+          switch (reason) {
+          case 'deleted': clearAttachmentUrl({ id });
+            break;
+          case 'provider-replaced':
+            releaseAttachmentImage({ id });
+            attachmentStorageRevision.value++;
+            break;
+          default: throw new Error(String(reason satisfies never));
+          }
+        },
+      });
+      entry.read = read;
+      const blob = await read.readFile();
+      if (blob && read.isCurrent() && attachmentImages.get(id) === entry) {
+        attachmentUrls.value.set(id, URL.createObjectURL(blob));
+      } else {
+        read.stopWatchingFile();
+      }
+    } catch (error) {
+      if (attachmentImages.get(id) === entry && (entry.read?.isCurrent() ?? true)) {
+        entry.read?.stopWatchingFile();
+        console.error('Failed to load persisted attachment:', error);
+      }
+    }
+    break;
+  case 'missing': break;
+  default: throw new Error(String(attachment satisfies never));
+  }
+}
+
+watch([() => attachments.value.map(attachment => ({ ...attachment })), () => props.isFirstInNode, attachmentStorageRevision], async ([items, first]) => {
+  const visible = new Map((first ? items : []).map(attachment => [attachment.id, attachment]));
+  for (const [id, entry] of attachmentImages) {
+    const attachment = visible.get(id);
+    if (attachment === undefined || !sameAttachmentImage({ left: entry.attachment, right: attachment })) {
+      releaseAttachmentImage({ id });
+    }
+  }
+  const pending: AttachmentImage[] = [];
+  for (const [id, attachment] of visible) {
+    if (!attachmentImages.has(id)) {
+      const entry = { attachment };
+      attachmentImages.set(id, entry);
+      pending.push(entry);
+    }
+  }
+  for (const entry of pending) {
+    await loadAttachmentImage({ entry });
+  }
+}, { immediate: true });
 
 const isMac = (() => {
   const t = typeof window;
@@ -401,8 +473,6 @@ function handleClearContent() {
 }
 
 onMounted(() => {
-  loadAttachments();
-
   transformersUnsubscribe = transformersJsService.subscribe({
     listener: ({ status: s }) => {
       transformersStatus.value = s;
@@ -412,7 +482,9 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
-  attachmentUrls.value.forEach(url => URL.revokeObjectURL(url));
+  for (const id of attachmentImages.keys()) {
+    releaseAttachmentImage({ id });
+  }
 
   if (transformersUnsubscribe) {
     transformersUnsubscribe();
