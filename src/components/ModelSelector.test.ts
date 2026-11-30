@@ -204,6 +204,37 @@ it.each(['floating', 'inline'] as const)('opens and selects with the keyboard in
   expect(value.wrapper.emitted('update:modelValue')?.at(-1)).toEqual(['catalog/qwen']);
 });
 
+it('shows a refresh failure alongside the previously available options', async () => {
+  using value = fixture({ props: { modelListStatus: 'failed' }, slots: undefined });
+  await value.open();
+  expect(value.get({ testId: 'model-selector-list-error' }).text()).toBe('Could not refresh the model list.');
+  expect(value.options()).toContain('Local Parakeet');
+  expect(externalFetch).not.toHaveBeenCalled();
+});
+
+it('keeps the keyboard highlight on its model as a refreshed list is reordered', async () => {
+  using value = fixture({ props: { modelValue: 'catalog/qwen' }, slots: undefined });
+  await value.open();
+  const filter = value.get({ testId: 'model-selector-filter' });
+  await value.wrapper.setProps({ models: [...models].reverse() });
+  keydown({ target: filter.element, key: 'Enter', isComposing: false });
+  await nextTick();
+  expect(value.wrapper.emitted('update:modelValue')).toEqual([['catalog/qwen']]);
+});
+
+it('does not select a neighboring model if the highlighted model disappears', async () => {
+  using value = fixture({ props: { modelValue: 'catalog/qwen' }, slots: undefined });
+  await value.open();
+  const filter = value.get({ testId: 'model-selector-filter' });
+  await value.wrapper.setProps({ models: models.slice(1) });
+  keydown({ target: filter.element, key: 'Enter', isComposing: false });
+  expect(value.wrapper.emitted('update:modelValue')).toBeUndefined();
+  keydown({ target: filter.element, key: 'ArrowDown', isComposing: false });
+  keydown({ target: filter.element, key: 'Enter', isComposing: false });
+  await nextTick();
+  expect(value.wrapper.emitted('update:modelValue')).toEqual([['stored/parakeet']]);
+});
+
 it('closes an inline picker on Escape before its enclosing dialog receives the key', async () => {
   using value = fixture({ props: { popupPresentation: 'inline', surface: 'settings' }, slots: undefined });
   const trigger = value.get({ testId: 'model-selector-trigger' });

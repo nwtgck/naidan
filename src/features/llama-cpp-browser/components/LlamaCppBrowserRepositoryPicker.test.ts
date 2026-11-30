@@ -58,7 +58,7 @@ vi.mock('@/composables/useHostModelDirectories', () => ({
     },
   }),
 }));
-vi.mock('@/features/llama-cpp-browser/composables/model-inventory', () => ({ listModelInventory: mocks.inventory }));
+vi.mock('@/features/llama-cpp-browser/composables/model-inventory', async importOriginal => ({ ...await importOriginal<typeof import('@/features/llama-cpp-browser/composables/model-inventory')>(), listModelInventory: mocks.inventory }));
 vi.mock('@/features/llama-cpp-browser/model-files', () => ({ llamaCppBrowserModelFiles: { getModelEntry: mocks.modelEntry, inspectModelFiles: mocks.modelFiles } }));
 vi.mock('../hugging-face/metadata-session', () => ({ getMetadataSession: () => ({ inspect: mocks.inspect }) }));
 vi.mock('../hugging-face/storage', () => ({ installedSelection: mocks.installed }));

@@ -10,7 +10,7 @@ import { idToRaw } from '@/01-models/ids';
 import type { Endpoint } from '@/01-models/types';
 import type { ImageGenerationTranslationOverride } from '@/01-models/image-generation';
 import { cloneEndpoint } from '@/01-models/endpoint';
-import { loadLmProvider } from '@/features/lm/providerFactory';
+import { fetchEndpointModelIds, readCachedEndpointModelIds } from '@/features/lm/endpoint-model-ids';
 import ModelSelector from '@/components/ModelSelector.vue';
 import type { ModelSelectorItem } from '@/components/model-selector-item';
 import ReasoningSettings from '@/components/ReasoningSettings.vue';
@@ -154,6 +154,15 @@ watch(() => cloneEndpoint({ endpoint: effective.value.endpoint }), (current, pre
   requestFailureEndpoint.value = undefined;
 }, { flush: 'sync' });
 
+watch(() => settings.value.experimental?.fakeLm ?? 'disabled', () => {
+  epoch++;
+  controller?.abort();
+  loading.value = false;
+  modelIds.value = [];
+  failure.value = '';
+  requestFailureEndpoint.value = undefined;
+}, { flush: 'sync' });
+
 async function fetchModelIds(): Promise<void> {
   if (saving.value || props.workspace.busy.value) {
     return;
@@ -169,10 +178,13 @@ async function fetchModelIds(): Promise<void> {
   try {
     const endpoint: Endpoint = cloneEndpoint({ endpoint: effective.value.endpoint });
     requestedEndpoint = endpoint;
-    const provider = await loadLmProvider({ endpoint, fakeLmDebugModeStatus: settings.value.experimental?.fakeLm ?? 'disabled' });
-    abort.signal.throwIfAborted();
-    const foundModelIds = await provider.listModelIds({ signal: abort.signal });
-    if (!disposed && token === epoch) {
+    const fakeLmDebugModeStatus = settings.value.experimental?.fakeLm ?? 'disabled';
+    const known = readCachedEndpointModelIds({ endpoint, fakeLmDebugModeStatus });
+    if (known !== undefined) {
+      modelIds.value = known;
+    }
+    const foundModelIds = await fetchEndpointModelIds({ endpoint, fakeLmDebugModeStatus, mode: 'reload', signal: abort.signal });
+    if (!disposed && token === epoch && fakeLmDebugModeStatus === (settings.value.experimental?.fakeLm ?? 'disabled')) {
       modelIds.value = foundModelIds;
     }
   } catch (error) {

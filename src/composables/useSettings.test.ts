@@ -1,6 +1,7 @@
 import { installSecretEqualityTester } from '@/utils/secret.test-support';
 import { Secret } from '@/utils/secret';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TEST_ONLY as endpointModelIdsTest } from '@/features/lm/endpoint-model-ids';
 import { useSettings } from './useSettings';
 import { DEFAULT_SETTINGS, EMPTY_LM_PARAMETERS, type Settings, type StorageType } from '@/01-models/types';
 import { flushPromises } from '@vue/test-utils';
@@ -75,6 +76,8 @@ const mocks = vi.hoisted(() => ({
   }),
   switchProvider: vi.fn(),
   getCurrentType: vi.fn().mockReturnValue('local'),
+  captureSettingsStorage: () => () => true,
+  loadHostModelDirectories: async () => [],
   changeListeners: new Set<ChangeListener>(),
   subscribeLocalModelPromotions: () => () => {},
   subscribeToChanges: vi.fn<({ listener }: { listener: ChangeListener }) => () => void>(({ listener }) => {
@@ -119,6 +122,7 @@ describe('useSettings Initialization and Bootstrap', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    endpointModelIdsTest.reset();
     mocks.getCurrentType.mockReturnValue('local');
     mocks.init.mockImplementation(async ({ type }: { type: StorageType }) => {
       mocks.getCurrentType.mockReturnValue(type);
@@ -134,6 +138,21 @@ describe('useSettings Initialization and Bootstrap', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('does not let a draft connection overwrite or supersede the saved connection model list', async () => {
+    const api = useSettings();
+    const endpoint = { type: 'openai', url: 'https://saved.invalid/v1' } as const;
+    api.TEST_ONLY.__testOnlySetSettings({ newSettings: { ...DEFAULT_SETTINGS, storageType: 'local', endpoint } });
+    const pending = Promise.withResolvers<string[]>();
+    mockListModels.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(['draft']);
+    const saved = api.fetchModelIds({});
+    await vi.waitFor(() => expect(mockListModels).toHaveBeenCalledOnce());
+    await expect(api.fetchModelIds({ overrides: { type: 'ollama', url: 'https://draft.invalid' } })).resolves.toEqual(['draft']);
+    expect(api.availableModelIds.value).toEqual([]);
+    pending.resolve(['saved']);
+    await expect(saved).resolves.toEqual(['saved']);
+    expect(api.availableModelIds.value).toEqual(['saved']);
   });
 
   it('merges global reasoning into the latest persisted parameters without fetching models', async () => {
@@ -795,7 +814,7 @@ describe('useSettings Initialization and Bootstrap', () => {
 
       await fetchModelIds({});
 
-      expect(mockListModels).toHaveBeenCalledWith({});
+      expect(mockListModels).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
     });
 
     it('should use provided overrides instead of saved settings', async () => {
@@ -820,7 +839,7 @@ describe('useSettings Initialization and Bootstrap', () => {
         },
       });
 
-      expect(mockListModels).toHaveBeenCalledWith({});
+      expect(mockListModels).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
       expect(mockListModels).toHaveBeenCalledTimes(1);
     });
 
@@ -842,20 +861,12 @@ describe('useSettings Initialization and Bootstrap', () => {
         availableModelIds,
         isFetchingModelIds,
       } = useSettings();
-      const firstRequest = fetchModelIds({
-        overrides: {
-          url: 'http://old-endpoint',
-          type: 'openai',
-          httpHeaders: undefined,
-        },
-      });
-      const secondRequest = fetchModelIds({
-        overrides: {
-          url: 'http://new-endpoint',
-          type: 'openai',
-          httpHeaders: undefined,
-        },
-      });
+      const { TEST_ONLY } = useSettings();
+      TEST_ONLY.__testOnlySetSettings({ newSettings: { ...DEFAULT_SETTINGS, storageType: 'local', endpoint: { type: 'openai', url: 'http://old-endpoint' } } });
+      const firstRequest = fetchModelIds({});
+      await vi.waitFor(() => expect(mockListModels).toHaveBeenCalledOnce());
+      TEST_ONLY.__testOnlySetSettings({ newSettings: { ...DEFAULT_SETTINGS, storageType: 'local', endpoint: { type: 'openai', url: 'http://new-endpoint' } } });
+      const secondRequest = fetchModelIds({});
 
       expect(isFetchingModelIds.value).toBe(true);
       resolveSecond(['new-model']);

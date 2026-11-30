@@ -51,7 +51,7 @@ describe.each(['opfs', 'host'] as const)('%s shared local variants', kind => {
   const resolve = async ({ selector }: { selector: string }) => kind === 'host'
     ? (await resolveHostModel({ modelId: modelIdForSelector({ selector }), directories, signal: undefined })).directory
     : resolveRepositoryModel({ modelId: modelIdForSelector({ selector }), signal: undefined });
-  const publicModels = () => kind === 'host' ? listHostStoredModels({ directories, signal: undefined }) : listHuggingFaceModels({ destination });
+  const publicModels = () => kind === 'host' ? listHostStoredModels({ directories, signal: undefined }).then(({ models }) => models) : listHuggingFaceModels({ destination });
   const resolvePublic = async ({ modelId }: { modelId: string }) => kind === 'host'
     ? (await resolveHostModel({ modelId, directories, signal: undefined })).directory
     : resolveRepositoryModel({ modelId, signal: undefined });
@@ -376,7 +376,7 @@ it('publishes the registered folder alias and shared quantization label together
   const path = `${prefix}Q4_K_M.gguf`;
   await writeFiles({ repository, paths: [path], destination });
   const registrations = [{ id: toHostModelDirectoryId({ raw: 'root' }), name: 'models-for-browser' }];
-  const models = await listHostStoredModels({ directories: registrations, signal: undefined });
+  const { models } = await listHostStoredModels({ directories: registrations, signal: undefined });
   const modelId = 'host/models-for-browser/LiquidAI/LFM2.5-230M-GGUF:Q4_K_M';
   expect(models[0]?.modelId).toBe(modelId);
   const selected = await resolveHostModel({ modelId, directories: registrations, signal: undefined });

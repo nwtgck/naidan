@@ -1912,6 +1912,7 @@ import { ModelSelector__add_model_files } from '@/strings/messages/ModelSelector
 import { ModelSelector__back_to_models } from '@/strings/messages/ModelSelector__back_to_models/es';
 import { ModelSelector__clear_filter } from '@/strings/messages/ModelSelector__clear_filter/es';
 import { ModelSelector__close } from '@/strings/messages/ModelSelector__close/es';
+import { ModelSelector__could_not_refresh_model_list } from '@/strings/messages/ModelSelector__could_not_refresh_model_list/es';
 import { ModelSelector__download_before_first_use } from '@/strings/messages/ModelSelector__download_before_first_use/es';
 import { ModelSelector__download_from_hugging_face } from '@/strings/messages/ModelSelector__download_from_hugging_face/es';
 import { ModelSelector__downloads_automatically } from '@/strings/messages/ModelSelector__downloads_automatically/es';
@@ -6428,6 +6429,7 @@ export const catalog = {
   ModelSelector__back_to_models,
   ModelSelector__clear_filter,
   ModelSelector__close,
+  ModelSelector__could_not_refresh_model_list,
   ModelSelector__download_before_first_use,
   ModelSelector__download_from_hugging_face,
   ModelSelector__downloads_automatically,

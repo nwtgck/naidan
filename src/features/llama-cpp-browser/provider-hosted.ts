@@ -2,6 +2,7 @@ import type { ChatGenerationItem, LmOperationProgress, LmProvider } from '@/01-m
 import { llamaCppBrowserService } from '@/features/llama-cpp-browser';
 import { createLlamaCppGeneration, createScopedGeneration } from './provider-generation';
 import type { LlamaCppBrowserService } from './service-contract';
+import { readModelInventory } from './composables/model-inventory';
 
 class HostedLlamaCppBrowserProvider implements LmProvider {
   private readonly service: Pick<LlamaCppBrowserService, 'listModelEntries' | 'generate' | 'runGenerationOperation'>;
@@ -77,6 +78,11 @@ export function createLlamaCppProvider({ service }: { service: Pick<LlamaCppBrow
 export class LlamaCppBrowserProvider extends HostedLlamaCppBrowserProvider {
   constructor() {
     super({ service: llamaCppBrowserService });
+  }
+
+  override async listModelIds({ signal, refresh }: { signal: AbortSignal | undefined, refresh?: 'reload' }): Promise<string[]> {
+    const { models } = await readModelInventory({ signal, mode: refresh ?? 'ensure' });
+    return models.map(({ modelId }) => modelId);
   }
 }
 export const TEST_ONLY = {

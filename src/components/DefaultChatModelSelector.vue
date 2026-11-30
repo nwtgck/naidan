@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onScopeDispose, ref, watch } from 'vue';
 import type { Endpoint } from '@/01-models/types';
+import { localModelInventoryFailed, localModelInventoryIds, localModelInventoryPhase, useLocalModelInventoryUpdates } from '@/features/llama-cpp-browser/composables/model-inventory';
 import type { LocalModel } from '@/features/llama-cpp-browser/types';
 import { lazyStrings } from '@/strings';
 import { naturalSort } from '@/utils/string';
@@ -32,10 +33,14 @@ const props = defineProps<{
 }>();
 
 const usesSavedModels = computed(() => props.endpointType === 'llama_cpp_browser');
+const selectorOpen = ref(false);
+useLocalModelInventoryUpdates({ enabled: computed(() => usesSavedModels.value && selectorOpen.value && !props.disabled) });
+const displayedModelIds = computed(() => usesSavedModels.value && localModelInventoryPhase.value !== 'idle'
+  ? localModelInventoryIds.value ?? [] : props.modelIds);
 const panels = computed(() => usesSavedModels.value ? browserChatModelPanels({ includeFiles: true }) : undefined);
 const sortedModels = computed<ModelSelectorItem[]>(() => {
   const availability = usesSavedModels.value ? 'local' : 'remote';
-  return naturalSort({ values: props.modelIds }).map(id => ({ id, label: id, description: undefined, availability }));
+  return naturalSort({ values: displayedModelIds.value }).map(id => ({ id, label: id, description: undefined, availability }));
 });
 
 const addedModels = ref<readonly LocalModel[]>([]);
@@ -76,7 +81,8 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
     :models-label="usesSavedModels ? lazyStrings.ModelSelector__models_on_this_device() : undefined"
     :panels="panels"
     :initial-panel="usesSavedModels && !modelValue && inheritedModel === undefined ? 'chat-candidates' : undefined"
-    :loading="loading"
+    :loading="loading || (usesSavedModels && localModelInventoryPhase === 'refreshing')"
+    :model-list-status="usesSavedModels && localModelInventoryFailed ? 'failed' : undefined"
     :disabled="disabled"
     :model-selection="modelSelection ?? (endpointType === 'browser_provided_lm' ? 'unavailable' : 'available')"
     :placeholder="placeholder"
@@ -85,6 +91,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
     :refresh-after-file-explorer="refreshAfterFileExplorer"
     @update:model-value="modelId => selectModel({ modelId })"
     @refresh="refreshModels"
+    @update:open="selectorOpen = $event"
   >
     <template v-if="$slots['trigger-label']" #trigger-label><slot name="trigger-label" /></template>
     <template v-if="$slots['trigger-summary']" #trigger-summary><slot name="trigger-summary" /></template>
@@ -94,7 +101,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
       <div v-if="panel === 'files'" tw-class="py-3">
         <ModelSelectorFileImport
           v-model:added="addedModels"
-          :available-model-ids="modelIds"
+          :available-model-ids="displayedModelIds"
           :selected-model-id="modelValue || undefined"
           :disabled="!active"
           @choose="model => chooseLocalModel({ model, close })"

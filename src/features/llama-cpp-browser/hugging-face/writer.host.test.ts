@@ -8,7 +8,7 @@ import { listHostImageRepositories } from '@/features/stable-diffusion-cpp-brows
 import { generateInputSchema } from '@/features/llama-cpp-browser/types';
 import { createDownloadWriter } from './writer';
 import { listHuggingFaceModels, listPendingDownloads, repositoryFolder, selectedFile, readJournal, installedSelection } from './storage';
-import { listHostStoredModels, getHostModelInventoryIssues, resolveHostModel } from '@/features/llama-cpp-browser/runtime/host-model-store';
+import { listHostStoredModels, resolveHostModel } from '@/features/llama-cpp-browser/runtime/host-model-store';
 import { prepareRepositoryRemoval, removeStoredModel } from '@/features/llama-cpp-browser/runtime/model-store';
 import type { DownloadSelection } from './types';
 vi.mock('@/storage/service/host-model-handles', () => ({ hostModelHandles: { get: vi.fn() } }));
@@ -88,7 +88,7 @@ describe('direct linked-folder model storage', () => {
     const folder = await root.getDirectoryHandle('owner').then(owner => owner.getDirectoryHandle('repository'));
     const saved = await folder.getDirectoryHandle('nested').then(nested => nested.getFileHandle('model.gguf'));
     expect(saved.data).toEqual(bytes());
-    const models = await listHostStoredModels({ directories, signal: undefined });
+    const { models } = await listHostStoredModels({ directories, signal: undefined });
     expect(models).toHaveLength(1);
     expect(models[0]?.modelId).toBe('host/models/owner/repository:nested/model');
     expect(models[0]?.source).toMatchObject({ directoryName: 'models', primaryRelativePath: 'nested/model.gguf' });
@@ -110,7 +110,7 @@ describe('direct linked-folder model storage', () => {
       await writable.write(bytes());
       await writable.close();
     }
-    const models = await listHostStoredModels({ directories, signal: undefined });
+    const { models, issues } = await listHostStoredModels({ directories, signal: undefined });
     expect(models).toHaveLength(2);
     const deep = models.find(model => model.source?.primaryRelativePath === path)!;
     expect(deep.modelId.length).toBeGreaterThan(512);
@@ -120,7 +120,7 @@ describe('direct linked-folder model storage', () => {
     const resolved = await resolveHostModel({ modelId: deep.modelId, directories, signal: undefined });
     expect(resolved.modelId).toBe(deep.modelId);
     expect(resolved.directory.primaryFile.relativePath).toBe(path);
-    expect(getHostModelInventoryIssues()).toEqual([]);
+    expect(issues).toEqual([]);
   });
 
   it('keeps partial files hidden from LM and image generation, then resumes committed bytes', async () => {
@@ -172,10 +172,10 @@ describe('direct linked-folder model storage', () => {
     await finish({ writer, index: 0 });
     await writer.finish();
     vi.mocked(hostModelHandles.get).mockImplementation(async ({ id }) => idToRaw({ id }) === 'missing' ? undefined : root as unknown as HostModelDirectoryHandle);
-    const models = await listHostStoredModels({ directories: ['root-one', 'missing', 'root-two'].map(raw => ({ id: toHostModelDirectoryId({ raw }), name: 'models' })), signal: undefined });
+    const { models, issues } = await listHostStoredModels({ directories: ['root-one', 'missing', 'root-two'].map(raw => ({ id: toHostModelDirectoryId({ raw }), name: 'models' })), signal: undefined });
     expect(models.map(model => model.modelId)).toEqual(['host/models/owner/repository:nested/model', 'host/models-3/owner/repository:nested/model']);
     expect(models.map(model => model.source?.directoryId)).toEqual(['root-one', 'root-two']);
-    expect(getHostModelInventoryIssues()).toMatchObject([{ directoryId: 'missing', directoryName: 'models' }]);
+    expect(issues).toMatchObject([{ directoryId: 'missing', directoryName: 'models' }]);
   });
 
   it('deletes only an explicitly reviewed interrupted download and preserves unrelated user files', async () => {

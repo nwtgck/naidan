@@ -1,3 +1,4 @@
+import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Chat, Endpoint, Settings } from '@/01-models/types';
 import { toChatId } from '@/01-models/ids';
@@ -113,5 +114,18 @@ it.each<Endpoint>([{ type: 'llama_cpp_browser' }, { type: 'naidan_rpc', registra
   await fetchModelIdsForChat({ chatId: chat.id, errorSource: 'test' });
   expect(chat.modelId).toBe('temp/Models');
   expect(chat.updatedAt).toBe(123);
+  expect(mocks.triggerCurrentChat).not.toHaveBeenCalled();
+});
+
+it('keeps the selected remote model and its previous list when a request fails', async () => {
+  await ensureAllStringsForTest({ locale: 'en' });
+  const chat = mocks.currentChatRef.value!;
+  chat.modelId = 'chosen';
+  mocks.availableModelIds.value = ['chosen'];
+  mocks.endpoint.value = { type: 'ollama', url: 'https://offline.invalid' };
+  mocks.listModelIds.mockRejectedValueOnce(new Error('offline'));
+  await expect(fetchModelIdsForChat({ chatId: chat.id, errorSource: 'test' })).resolves.toBeUndefined();
+  expect(chat.modelId).toBe('chosen');
+  expect(mocks.availableModelIds.value).toEqual(['chosen']);
   expect(mocks.triggerCurrentChat).not.toHaveBeenCalled();
 });

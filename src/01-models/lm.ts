@@ -56,7 +56,7 @@ export interface LmProvider {
     operation: ({ chat, signal }: { chat: LmProvider['chat'], signal: AbortSignal }) => Promise<void>,
   }): Promise<void>,
 
-  listModelIds({ signal }: { signal: AbortSignal | undefined }): Promise<string[]>,
+  listModelIds({ signal, refresh }: { signal: AbortSignal | undefined, refresh?: 'reload' }): Promise<string[]>,
 }
 
 export type ChatGenerationItem =

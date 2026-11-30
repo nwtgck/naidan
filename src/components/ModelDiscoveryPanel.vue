@@ -197,10 +197,9 @@ function refreshInventory(): Promise<void> {
     try {
       // Opening discovery may scan local files; its initial chunk must not pull
       // in the filesystem runtime or the current-chat/settings service graph.
-      const { inventoryTools, modelFiles, hostStore } = await promiseAllKeyed({
+      const { inventoryTools, modelFiles } = await promiseAllKeyed({
         inventoryTools: import('@/features/llama-cpp-browser/composables/model-inventory'),
         modelFiles: import('@/features/llama-cpp-browser/model-files'),
-        hostStore: import('@/features/llama-cpp-browser/runtime/host-model-store'),
       });
       if (controller.signal.aborted || !open.value) {
         return;
@@ -217,17 +216,15 @@ function refreshInventory(): Promise<void> {
         inventoryError.value = undefined;
         const isStorageCurrent = modelFiles.captureModelFileStorage();
         try {
-          const models = await inventoryTools.listModelInventory({ signal: controller.signal });
+          const { models, issues } = await inventoryTools.readModelInventory({ signal: controller.signal, mode: 'ensure' });
           if (!controller.signal.aborted && open.value && !isStorageCurrent()) {
             inventoryRequested = true;
           } else if (!controller.signal.aborted && open.value && !inventoryRequested) {
             inventory.value = models;
-            inventoryIssues.value = [...hostStore.getHostModelInventoryIssues()];
+            inventoryIssues.value = issues;
           }
         } catch (error) {
           if (!controller.signal.aborted && open.value && !inventoryRequested) {
-            inventory.value = [];
-            inventoryIssues.value = [];
             inventoryError.value = errorCode({ error });
           }
         }

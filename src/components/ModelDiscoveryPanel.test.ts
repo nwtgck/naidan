@@ -18,8 +18,7 @@ const tabPreference = vi.hoisted(() => ({
 vi.mock('@/composables/useModelDiscoveryTab', () => ({ useModelDiscoveryTab: () => ({ remembered: computed(() => tabPreference.current!.value), remember: tabPreference.save }) }));
 
 const inventory = vi.hoisted(() => ({ models: [] as import('@/features/llama-cpp-browser/types').LocalModel[], list: vi.fn() }));
-vi.mock('@/features/llama-cpp-browser/composables/model-inventory', () => ({ listModelInventory: inventory.list }));
-vi.mock('@/features/llama-cpp-browser/runtime/host-model-store', () => ({ getHostModelInventoryIssues: () => [] }));
+vi.mock('@/features/llama-cpp-browser/composables/model-inventory', async importOriginal => ({ ...await importOriginal<typeof import('@/features/llama-cpp-browser/composables/model-inventory')>(), readModelInventory: async ({ signal }: { signal: AbortSignal }) => ({ models: await inventory.list({ signal }), issues: [] }) }));
 vi.mock('@/features/llama-cpp-browser/model-files', () => ({
   captureModelFileStorage: () => () => true,
   llamaCppBrowserModelFiles: { subscribeModelList: () => () => {} },
