@@ -4,7 +4,7 @@ import { isProxy, reactive, ref, toRaw, triggerRef, watch, type Ref } from 'vue'
 import type { ChatGroupId, ChatId, MessageId } from '@/01-models/ids';
 import type { ScopedSettingChange } from '@/01-models/scoped-setting-change';
 import type { Chat, ChatContent, ChatGroup, ChatMeta, SidebarItem } from '@/01-models/types';
-import { storageService, type ChatContentWrite } from '@/storage/service';
+import { storageService, type ChatContentAttachmentFile, type ChatContentWrite } from '@/storage/service';
 import { useSettings } from '@/composables/useSettings';
 import { resolveChatModelBinding } from '@/01-models/chat-model-binding';
 import { cloneEndpoint, areOptionalEndpointsEqual } from '@/01-models/endpoint';
@@ -97,6 +97,7 @@ export type ChatDataStore = {
 
     updater: ({ current }: { current: ChatContent | null }) => ChatContent | Promise<ChatContent>,
     write: ChatContentWrite,
+    newAttachmentFiles?: readonly ChatContentAttachmentFile[],
   }): Promise<ChatContent>,
 
   synchronizeModelBindingContent({ chatId }: { chatId: ChatId }): Promise<'synchronized' | 'changed'>,
@@ -516,11 +517,13 @@ export function createChatDataStore({
     id,
     updater,
     write,
+    newAttachmentFiles,
   }: {
     id: ChatId,
 
     updater: ({ current }: { current: ChatContent | null }) => ChatContent | Promise<ChatContent>,
     write: ChatContentWrite,
+    newAttachmentFiles?: readonly ChatContentAttachmentFile[],
   }) {
     const existing = liveChatRegistry.get(id);
     const before = existing === undefined ? undefined : contentSnapshot({ chat: existing });
@@ -528,6 +531,7 @@ export function createChatDataStore({
       id,
       write,
       updater,
+      ...(newAttachmentFiles?.length && { newAttachmentFiles }),
     });
     if (existing !== undefined && liveChatRegistry.get(id) === existing) {
       const acceptedSnapshot = contentSnapshot({ chat: persisted });

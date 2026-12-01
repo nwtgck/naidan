@@ -75,6 +75,7 @@ const mockProvider = {
   loadSettings: vi.fn().mockResolvedValue(null),
   loadSettingsOrThrowOnError: vi.fn().mockResolvedValue(null),
   getFile: vi.fn().mockResolvedValue(null),
+  getBinaryObject: vi.fn().mockResolvedValue(null),
   hasAttachments: vi.fn().mockResolvedValue(false),
   loadHierarchy: vi.fn().mockResolvedValue({ items: [] }),
   saveHierarchy: vi.fn().mockResolvedValue(undefined),
@@ -158,6 +159,7 @@ describe('StorageService Synchronization Wrapper', () => {
     mockProvider.saveSettings.mockResolvedValue(undefined);
     mockProvider.clearAll.mockResolvedValue(undefined);
     mockProvider.saveFile.mockResolvedValue(undefined);
+    mockProvider.getBinaryObject.mockResolvedValue(null);
     mockProvider.init.mockResolvedValue(undefined);
     mockProvider.loadSettings.mockResolvedValue(null);
     mockProvider.loadSettingsOrThrowOnError.mockResolvedValue(null);
@@ -967,6 +969,26 @@ describe('StorageService Synchronization Wrapper', () => {
     expect(updater).toHaveBeenCalled();
     expect(mockProvider.saveChatContent).toHaveBeenCalledWith({ id: 'c1', content });
     expect(mockNotify).toHaveBeenCalledWith({ event: expect.objectContaining({ type: 'chat_content', id: 'c1' }) });
+  });
+
+  it.each(['attachment', 'content'])('removes newly staged binaries after a failed %s write', async failingWrite => {
+    const id = toChatId({ raw: 'staged-attachments' });
+    const ids = ['new-first', 'new-second'].map(raw => toBinaryObjectId({ raw }));
+    const failure = new Error('storage write failed');
+    if (failingWrite === 'attachment') {
+      mockProvider.saveFile.mockResolvedValueOnce(undefined).mockRejectedValueOnce(failure);
+    } else {
+      mockProvider.saveChatContent.mockRejectedValueOnce(failure);
+    }
+    await expect(service.updateChatContent({
+      id,
+      write: service.createChatContentWrite({ id, content: undefined, binding: undefined }),
+      newAttachmentFiles: ids.map(binaryObjectId => ({ binaryObjectId, blob: new Blob(['new']), name: 'new.txt' })),
+      updater: () => ({ root: { items: [] }, currentLeafId: undefined }),
+    })).rejects.toThrow(failure);
+    expect(mockProvider.saveFile).toHaveBeenCalledTimes(2);
+    expect(mockProvider.deleteBinaryObject.mock.calls.map(([request]) => request.binaryObjectId)).toEqual(ids);
+    expect(mockNotify).not.toHaveBeenCalledWith({ event: expect.objectContaining({ type: 'chat_content' }) });
   });
 
   it('should wrap updateHierarchy with metadata lock and notify', async () => {

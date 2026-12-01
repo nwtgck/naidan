@@ -40,6 +40,7 @@ const state = vi.hoisted(() => ({
   synchronizeBinding: vi.fn(),
   localPreparation: vi.fn(),
   saveAttachment: vi.fn(),
+  reorderSidebar: vi.fn(),
 }));
 vi.mock('@/composables/chat/global/chat-core-singletons', () => ({
   availableModelIds: { value: ['m'] },
@@ -92,11 +93,11 @@ vi.mock('@/composables/useToast', () => ({ useToast: () => ({ addToast: vi.fn() 
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ showConfirm: vi.fn() }) }));
 vi.mock('@/composables/useStoragePersistence', () => ({ useStoragePersistence: () => ({ requestPersistence: vi.fn() }) }));
 vi.mock('@/composables/chat/ui/useChatNavigation', () => ({ useChatNavigation: () => ({ openChat: vi.fn() }) }));
-vi.mock('@/composables/chat/ui/useChatOrganization', () => ({ useChatOrganization: () => ({ reorderSidebarChatAfterSend: vi.fn() }) }));
+vi.mock('@/composables/chat/ui/useChatOrganization', () => ({ useChatOrganization: () => ({ reorderSidebarChatAfterSend: state.reorderSidebar }) }));
 vi.mock('@/storage/service', async () => ({ ChatContentBindingChangedError: (await import('@/storage/service/chat-content-binding')).ChatContentBindingChangedError, storageService: { getModelLaunch: vi.fn<StorageService['getModelLaunch']>().mockReturnValue(undefined), createChatContentWrite: state.captureWrite, captureSettingsStorage: () => () => true, loadChatContentWithoutAttachments: async () => null, notify: state.notify, getFile: vi.fn(), saveFile: state.saveAttachment, canPersistBinary: true } }));
 
 import { generateResponseForAssistant, regenerateMessageForChat, sendMessageToTargetChat } from './chat-generation-flow';
-import { withChatModelBindingFinalization } from './chat-model-binding-operations';
+import { captureChatContentWrite, withChatModelBindingFinalization } from './chat-model-binding-operations';
 
 function createChat(): { chat: Chat, assistant: AssistantMessageNode } {
   const assistant: AssistantMessageNode = { id: toMessageId({ raw: 'a' }), role: 'assistant', createdAt: 2, parts: [], interruption: undefined, modelId: 'm', lmParameters: undefined, replies: { items: [] } };
@@ -128,6 +129,7 @@ describe('chat generation flow with message parts', () => {
     state.synchronizeBinding.mockResolvedValue('synchronized');
     state.localPreparation.mockReturnValue(undefined);
     state.saveAttachment.mockResolvedValue(undefined);
+    state.reorderSidebar.mockResolvedValue(undefined);
     state.tools = [];
     state.save.mockResolvedValue(undefined);
     state.captureWrite.mockImplementation(({ id, content, binding }: { id: Chat['id'], content: import('@/01-models/types').ChatContent | undefined, binding: ChatContentModelBinding | undefined }) => createChatContentWrite({ id, content, binding, isCurrent: () => true }));
@@ -274,6 +276,88 @@ describe('chat generation flow with message parts', () => {
     finish.resolve();
     await finalization;
     expect(committed).toHaveBeenCalledOnce();
+    expect(state.active.size).toBe(0);
+  });
+
+  it('sends a structured edit on a new sibling without flattening its parts', async () => {
+    const { chat, assistant } = createChat();
+    const original = chat.root.items[0]!;
+    if (original.role !== 'user') {
+      throw new Error('Expected a user message');
+    }
+    const originalParts = [...original.parts];
+    const write = captureChatContentWrite({ chat, dependency: 'model', bindingOperation: undefined });
+    const attachment = {
+      type: 'attachment' as const,
+      attachment: {
+        id: toAttachmentId({ raw: 'edited-file' }),
+        binaryObjectId: toBinaryObjectId({ raw: 'edited-bytes' }),
+        originalName: 'edited.txt',
+        mimeType: 'text/plain',
+        size: 6,
+        uploadedAt: 1,
+        status: 'memory' as const,
+        blob: new Blob(['edited']),
+      },
+    };
+    const parts = [
+      { type: 'text' as const, text: 'before', completeness: 'complete' as const },
+      attachment,
+      { type: 'text' as const, text: 'after ', completeness: 'partial' as const },
+    ];
+    state.save.mockImplementation(async ({ updater }) => {
+      const next = await updater({ current: { root: chat.root, currentLeafId: chat.currentLeafId } });
+      Object.assign(chat, next);
+      return next;
+    });
+    state.provider = {
+      listModelIds: async () => ['m'],
+      chat: ({ signal }) => createChatGenerationStream({
+        signal,
+        run: async ({ writer }) => {
+          await writer.text({ type: 'text', text: 'answer' });
+          return { type: 'finished', next: 'user' };
+        },
+      }),
+    };
+    const draft = { ...original, parts, replies: { items: [] } };
+    const accepted = await sendMessageToTargetChat({ targetChat: chat, content: '', parentId: undefined, attachments: undefined, lmParameters: undefined, edit: { message: draft, write } });
+    expect(accepted).toBe(true);
+    await withChatModelBindingFinalization({ chatId: chat.id, operation: async () => {} });
+    expect(chat.root.items[0]!.parts).toEqual(originalParts);
+    expect(chat.root.items[0]!.replies.items[0]!.id).toBe(assistant.id);
+    expect(chat.root.items[1]!.parts.map(part => part.type)).toEqual(['text', 'attachment', 'text']);
+    expect(chat.root.items[1]!.parts[1]).toMatchObject({ attachment: { status: 'persisted', originalName: 'edited.txt' } });
+    expect(chat.root.items[1]!.parts[2]).toEqual(parts[2]);
+    expect(state.save).toHaveBeenCalledWith(expect.objectContaining({ id: chat.id, write, newAttachmentFiles: [expect.objectContaining({ name: 'edited.txt', binaryObjectId: expect.any(String) })] }));
+    expect(state.saveAttachment).not.toHaveBeenCalled();
+    expect(state.reorderSidebar).toHaveBeenCalledWith({ chatId: chat.id, write });
+    expect(getMessageText({ message: chat.root.items[1]!.replies.items[0]! })).toBe('answer');
+  });
+
+  it('does not start an edited reply after switching storage during metadata update', async () => {
+    const { chat } = createChat();
+    const original = chat.root.items[0]!;
+    if (original.role !== 'user') {
+      throw new Error('Expected a user message');
+    }
+    let currentStorage = true;
+    const write = createChatContentWrite({ id: chat.id, content: chat, binding: undefined, isCurrent: () => currentStorage });
+    state.save.mockImplementationOnce(async ({ updater }) => {
+      const next = await updater({ current: { root: chat.root, currentLeafId: chat.currentLeafId } });
+      Object.assign(chat, next);
+      return next;
+    });
+    state.metadata.mockImplementationOnce(() => {
+      currentStorage = false;
+      throw new Error('storage changed');
+    });
+    using _log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const draft = { ...original, parts: [{ type: 'text' as const, text: 'edited', completeness: 'complete' as const }] };
+    const accepted = await sendMessageToTargetChat({ targetChat: chat, content: '', parentId: undefined, attachments: undefined, lmParameters: undefined, edit: { message: draft, write } });
+    expect(accepted).toBe(true);
+    expect(chat.root.items).toHaveLength(2);
+    expect(state.loadProvider).not.toHaveBeenCalled();
     expect(state.active.size).toBe(0);
   });
 

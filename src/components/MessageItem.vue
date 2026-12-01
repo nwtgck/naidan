@@ -1,18 +1,24 @@
 <script setup lang="ts">
-import { computed, ref, shallowRef, onMounted, nextTick, watch, onUnmounted, provide, type VNodeRef } from 'vue';
+import { computed, ref, shallowRef, onMounted, onBeforeUnmount, nextTick, watch, onUnmounted, provide, type VNodeRef } from 'vue';
 import BlockMarkdownRenderer from './block-markdown/BlockMarkdownRenderer.vue';
 import GeneratingIndicator from './GeneratingIndicator.vue';
 import { markRaw } from 'vue';
 import 'katex/dist/katex.min.css';
-import type { MessageNode, Attachment, Endpoint, EndpointType, LmParameters, Reasoning } from '@/01-models/types';
+import type { MessageNode, Attachment, Endpoint, EndpointType, LmParameters } from '@/01-models/types';
 import CspLmEndpointHint from '@/features/lm/components/CspLmEndpointHint.vue';
 import ResourceLoadCspHint from './ResourceLoadCspHint.vue';
 import type { ToolCallDraft } from '@/01-models/lm';
 import ToolCallDraftItem from '@/features/tools/components/ToolCallDraftItem.vue';
+import type { ToolCallId } from '@/01-models/ids';
 import type { FlowMetadata, MessageMode } from '@/composables/useChatDisplayFlow';
-import { EMPTY_LM_PARAMETERS } from '@/01-models/types';
-import { UserIcon, BirdIcon, ChevronLeftIcon, ChevronRightIcon, AlertTriangleIcon, DownloadIcon, RefreshCwIcon, Settings2Icon, XCircleIcon, SquareIcon, FileEditIcon, MoreHorizontalIcon, BrainIcon } from 'lucide-vue-next';
-import { storageService } from '@/storage/service';
+import { UserIcon, BirdIcon, ChevronLeftIcon, ChevronRightIcon, AlertTriangleIcon, DownloadIcon, RefreshCwIcon, ImageIcon, SquareIcon, XIcon, MoreHorizontalIcon, BrainIcon } from 'lucide-vue-next';
+import { storageService, type ChatContentWrite } from '@/storage/service';
+import { copyMessageWithoutReplies } from '@/logic/copy-message-node';
+import type { MessageEditAction, MessageEditOutcome, MessageEditSubmission } from '@/composables/chat/chat-scoped/chat-history-flow';
+import MessagePartsEditor from './MessagePartsEditor.vue';
+import MessageEditBranchAction from './MessageEditBranchAction.vue';
+import MessageEditToolResult from './MessageEditToolResult.vue';
+import { beginPendingMessageEdit, holdMessageEditDraft, isMessageEditPending, takeMessageEditDraft } from '@/composables/chat/ui/message-edit-drafts';
 // IMPORTANT: SpeechControl is used in every message and should be immediately available.
 import SpeechControl from '@/features/speech/components/SpeechControl.vue';
 // IMPORTANT: ImageConjuringLoader is essential for showing image generation progress immediately.
@@ -35,13 +41,9 @@ import { defineAsyncComponentAndLoadOnMounted } from '@/utils/vue';
 import { idToRaw, toBinaryObjectId } from '@/01-models/ids';
 import type { AttachmentId, BinaryObjectId, ChatId, MessageId } from '@/01-models/ids';
 const ImageGenerationSettings = defineAsyncComponentAndLoadOnMounted({ loader: () => import('./ImageGenerationSettings.vue') });
-const ReasoningSettings = defineAsyncComponentAndLoadOnMounted({ loader: () => import('./ReasoningSettings.vue') });
 const MessageDiffModal = defineAsyncComponentAndLoadOnMounted({ loader: () => import('./MessageDiffModal.vue') });
-const AdvancedTextEditor = defineAsyncComponentAndLoadOnMounted({ loader: () => import('@/features/advanced-text-editor-v3/components/AdvancedTextEditorV3.vue') });
 import { useImagePreview, MESSAGE_CONTEXTUAL_PREVIEW_KEY, type BinaryObjectPreviewItem } from '@/composables/useImagePreview';
-import { useLayout } from '@/composables/useLayout';
 import { lazyStrings } from '@/strings';
-import { useSettings } from '@/composables/useSettings';
 import { useChatImageProgress } from '@/composables/chat/useChatImageProgress';
 import { useChatMetadata } from '@/composables/chat/useChatMetadata';
 import {
@@ -52,6 +54,7 @@ import {
   isImageRequest,
   parseImageRequest,
   createImageRequestMarker,
+  type ImageRequestParams,
 } from '@/utils/image-generation';
 
 const props = withDefaults(defineProps<{
@@ -63,8 +66,13 @@ const props = withDefaults(defineProps<{
   isGenerating?: boolean,
   isThinkingActive?: boolean,
   availableImageModelIds?: string[],
+  availableModelIds?: readonly string[],
   endpointType?: EndpointType,
   endpoint: Endpoint | undefined,
+  startInEditMode?: boolean,
+  inheritedLmParameters?: LmParameters,
+  precedingToolNames?: ReadonlyMap<ToolCallId, string>,
+  beginEdit?: ({ messageId }: { messageId: MessageId }) => ChatContentWrite | undefined,
   flow?: FlowMetadata,
   mode?: MessageMode,
   partContent?: string,
@@ -88,6 +96,9 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   (e: 'fork', messageId: MessageId): void,
   (e: 'edit', messageId: MessageId, newContent: string, lmParameters: LmParameters | undefined): void,
+  (e: 'cancel-edit'): void,
+  (e: 'editing-change', state: { chatId: ChatId, messageId: MessageId, active: boolean }): void,
+  (e: 'edit-draft', request: MessageEditSubmission): void,
   (e: 'switch-version', messageId: MessageId): void,
   (e: 'regenerate', messageId: MessageId): void,
   (e: 'abort'): void,
@@ -95,8 +106,17 @@ const emit = defineEmits<{
 
 const showLlamaCppStatus = computed(() => props.isGenerating && props.showGeneratingIndicator && props.endpointType === 'llama_cpp_browser');
 
-const isEditing = ref(false);
-const isAdvancedEditorOpen = ref(false);
+const draft = ref<MessageNode>();
+const isEditing = computed(() => draft.value !== undefined);
+const draftWrite = shallowRef<ChatContentWrite>();
+let draftChatId: ChatId | undefined;
+
+let attached = true;
+const editAction = ref<MessageEditAction>('send');
+const isSavingEdit = ref(false);
+const editFailure = ref<Exclude<MessageEditOutcome, 'saved'>>();
+const partsEditor = ref<InstanceType<typeof MessagePartsEditor>>();
+const hasSavableParts = computed(() => draft.value?.parts.some(part => part.type !== 'text' || part.text.trim().length > 0) ?? false);
 const showExtensions = ref(false);
 const rawContent = computed(() => getMessageText({ message: props.message }));
 const attachments = computed<Attachment[]>(() => props.message.parts.flatMap(part => {
@@ -114,8 +134,6 @@ const attachments = computed<Attachment[]>(() => props.message.parts.flatMap(par
 }));
 const messageError = useChatMessageError({ chatId: computed(() => props.chatId), message: computed(() => props.message) });
 const llamaError = computed(() => messageError.value === undefined ? undefined : parseLlamaCppBrowserErrorMessage({ message: messageError.value }));
-const editContent = ref(rawContent.value);
-const textareaRef = ref<HTMLTextAreaElement | null>(null);
 
 const showDiffModal = ref(false);
 
@@ -178,28 +196,8 @@ const chatImageProgress = useChatImageProgress({
 const chatReasoningEffort = chatMetadata.reasoningEffort({
   chatId: messageChatId,
 });
-const { preferredEditorMode, setPreferredEditorMode } = useLayout();
-const { settings } = useSettings();
 const imageProgressCurrentStep = computed(() => chatImageProgress.currentStep.value);
 const imageProgressTotalSteps = computed(() => chatImageProgress.totalSteps.value);
-
-const editReasoningEffort = ref<Reasoning['effort']>(undefined);
-
-function openAdvancedEditor() {
-  isAdvancedEditorOpen.value = true;
-}
-
-function closeAdvancedEditor() {
-  isAdvancedEditorOpen.value = false;
-}
-
-function handleAdvancedEditorUpdate({ content: newContent }: { content: string }) {
-  editContent.value = newContent;
-}
-
-function handleAdvancedEditorModeUpdate({ mode }: { mode: 'advanced' | 'textarea' }) {
-  setPreferredEditorMode({ mode });
-}
 
 let previewRequest = 0;
 watch([() => props.chatId, () => props.message], () => {
@@ -294,7 +292,9 @@ async function loadAttachmentImage({ entry }: { entry: AttachmentImage }): Promi
   }
   switch (attachment.status) {
   case 'memory':
-    attachmentUrls.value.set(id, URL.createObjectURL(attachment.blob));
+    if (attachment.blob !== undefined) {
+      attachmentUrls.value.set(id, URL.createObjectURL(attachment.blob));
+    }
     break;
   case 'persisted':
     try {
@@ -375,50 +375,96 @@ const isMac = (() => {
 })();
 const sendShortcutText = isMac ? 'Cmd + Enter' : 'Ctrl + Enter';
 
-// Focus and move cursor to end when editing starts
-watch(isEditing, (editing) => {
-  if (editing) {
-    editContent.value = stripNaidanSentinels({ content: rawContent.value });
+function applyImageSettings({ image }: { image: ImageRequestParams | undefined }) {
+  editImageParams.value = {
+    width: image?.width ?? 512,
+    height: image?.height ?? 512,
+    model: image?.model || undefined,
+    count: image?.count ?? 1,
+    steps: image?.steps,
+    seed: image?.seed,
+    persistAs: image?.persistAs ?? 'original',
+  };
+}
 
-    // Initialize reasoning effort from message if available, otherwise from current chat
-    if (props.message.role === 'user' && props.message.lmParameters?.reasoning) {
-      editReasoningEffort.value = props.message.lmParameters.reasoning.effort;
-    } else {
-      editReasoningEffort.value = chatReasoningEffort.value;
-    }
-
-    // Initialize image generation settings if it's an image request
-    if (isImageRequestMsg.value) {
-      editImageMode.value = true;
-      const parsed = parseImageRequest({ content: rawContent.value });
-      if (parsed) {
-        editImageParams.value = {
-          width: parsed.width ?? 512,
-          height: parsed.height ?? 512,
-          model: parsed.model || undefined,
-          count: parsed.count ?? 1,
-          steps: parsed.steps,
-          seed: parsed.seed,
-          persistAs: parsed.persistAs ?? 'original',
-        };
-      }
-    } else {
-      editImageMode.value = false;
-    }
-
-    // Auto-open tools if either image mode or non-default reasoning is active
-    showImageSettings.value = editImageMode.value || editReasoningEffort.value !== undefined;
-
-    nextTick(() => {
-      if (textareaRef.value) {
-        textareaRef.value.focus();
-        // Move cursor to end
-        textareaRef.value.selectionStart = textareaRef.value.value.length;
-        textareaRef.value.selectionEnd = textareaRef.value.value.length;
-      }
-    });
+function openEdit() {
+  if (!props.beginEdit || draft.value || isMessageEditPending({ chatId: props.chatId, messageId: props.message.id })) {
+    return;
   }
-});
+  draftChatId = props.chatId;
+  const held = takeMessageEditDraft({ chatId: props.chatId, messageId: props.message.id });
+  if (held) {
+    draft.value = held.message;
+    draftWrite.value = held.write;
+    editAction.value = held.action;
+    editImageMode.value = held.image !== undefined;
+    applyImageSettings({ image: held.image });
+    showImageSettings.value = held.imageSettingsOpen;
+    editFailure.value = held.failure;
+  } else {
+    const edit = copyMessageWithoutReplies({ message: props.message });
+    draftWrite.value = props.beginEdit({ messageId: edit.id });
+    editFailure.value = undefined;
+    switch (edit.role) {
+    case 'user':
+      editAction.value = 'send';
+      editImageMode.value = isImageRequestMsg.value;
+      break;
+    case 'assistant':
+    case 'system':
+    case 'tool':
+      editAction.value = 'save';
+      editImageMode.value = false;
+      break;
+    default: throw new Error(String(edit satisfies never));
+    }
+    showImageSettings.value = editImageMode.value;
+    if (editImageMode.value) {
+      applyImageSettings({ image: parseImageRequest({ content: rawContent.value }) ?? undefined });
+      for (const part of edit.parts) {
+        switch (part.type) {
+        case 'text': part.text = stripNaidanSentinels({ content: part.text });
+          break;
+        case 'reasoning':
+        case 'attachment':
+        case 'tool_call':
+        case 'tool_result': break;
+        default: throw new Error(String(part satisfies never));
+        }
+      }
+    } else {
+      applyImageSettings({ image: undefined });
+    }
+    if (edit.parts.length === 0 && edit.role !== 'tool') {
+      edit.parts.push({ type: 'text', text: '', completeness: 'complete' });
+    }
+    draft.value = edit;
+  }
+  emit('editing-change', { chatId: props.chatId, messageId: props.message.id, active: true });
+  void nextTick(() => partsEditor.value?.focusEditor());
+}
+
+function snapshotDraft() {
+  if (draft.value && draftWrite.value && draftChatId !== undefined) {
+    return {
+      chatId: draftChatId,
+      message: draft.value,
+      write: draftWrite.value,
+      action: editAction.value,
+      image: editImageMode.value ? { ...editImageParams.value } : undefined,
+      imageSettingsOpen: showImageSettings.value,
+      failure: editFailure.value,
+    };
+  }
+  return undefined;
+}
+
+function holdDraft() {
+  const snapshot = snapshotDraft();
+  if (!isSavingEdit.value && snapshot) {
+    holdMessageEditDraft({ draft: snapshot });
+  }
+}
 
 const versionInfo = computed(() => {
   if (!props.siblings || props.siblings.length <= 1) {
@@ -436,43 +482,106 @@ const versionInfo = computed(() => {
 });
 
 function handleSaveEdit() {
-  if (editContent.value.trim()) {
-    let finalContent = editContent.value;
-    if (editImageMode.value) {
-      const marker = createImageRequestMarker({
-        width: editImageParams.value.width,
-        height: editImageParams.value.height,
-        model: editImageParams.value.model,
-        count: editImageParams.value.count,
-        steps: editImageParams.value.steps,
-        seed: editImageParams.value.seed,
-        persistAs: editImageParams.value.persistAs,
-      });
-      finalContent = marker + '\n' + finalContent;
-    }
-    const lmParameters: LmParameters = {
-      ...(settings.value.lmParameters || EMPTY_LM_PARAMETERS),
-      stop: settings.value.lmParameters?.stop ? [...settings.value.lmParameters.stop] : undefined,
-      reasoning: { effort: editReasoningEffort.value },
-    };
-    emit('edit', props.message.id, finalContent, lmParameters);
+  const current = draft.value;
+  if (!current || !hasSavableParts.value || isSavingEdit.value) {
+    return;
   }
-  isEditing.value = false;
-}
-
-function handleCancelEdit() {
-  editContent.value = stripNaidanSentinels({ content: rawContent.value });
-  isEditing.value = false;
-}
-
-function handleClearContent() {
-  editContent.value = '';
-  nextTick(() => {
-    textareaRef.value?.focus();
+  const message = copyMessageWithoutReplies({ message: current });
+  if (message.role === 'user' && editImageMode.value) {
+    const marker = createImageRequestMarker({ ...editImageParams.value });
+    const text = message.parts.find(part => part.type === 'text');
+    if (text) {
+      text.text = marker + '\n' + text.text;
+    } else {
+      message.parts.unshift({ type: 'text', text: marker, completeness: 'complete' });
+    }
+  }
+  isSavingEdit.value = true;
+  editFailure.value = undefined;
+  const chatId = draftChatId;
+  const snapshot = snapshotDraft();
+  const finishPending = snapshot && beginPendingMessageEdit({ chatId: snapshot.chatId, messageId: message.id });
+  let action: MessageEditAction = 'save';
+  switch (message.role) {
+  case 'user': action = editAction.value;
+    break;
+  case 'assistant':
+  case 'system':
+  case 'tool': break;
+  default: throw new Error(String(message satisfies never));
+  }
+  emit('edit-draft', {
+    chatId,
+    message,
+    action,
+    write: draftWrite.value,
+    complete({ outcome }) {
+      finishPending?.();
+      if (attached && draft.value === current) {
+        isSavingEdit.value = false;
+        switch (outcome) {
+        case 'saved': handleCancelEdit();
+          break;
+        case 'failed':
+        case 'chat_changed': editFailure.value = outcome;
+          break;
+        default: throw new Error(String(outcome satisfies never));
+        }
+      } else if (outcome !== 'saved' && snapshot) {
+        holdMessageEditDraft({ draft: { ...snapshot, failure: outcome } });
+      }
+    },
   });
 }
 
+function handleEditKeydown({ event }: { event: KeyboardEvent }) {
+  if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) {
+    return;
+  }
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    handleCancelEdit();
+  } else if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    handleSaveEdit();
+  }
+}
+
+function hideEditingSurface() {
+  if (draftChatId !== undefined && draft.value) {
+    emit('editing-change', { chatId: draftChatId, messageId: draft.value.id, active: false });
+  }
+}
+
+function handleCancelEdit() {
+  if (!isSavingEdit.value) {
+    hideEditingSurface();
+    draft.value = undefined;
+    draftWrite.value = undefined;
+    draftChatId = undefined;
+    emit('cancel-edit');
+  }
+}
+
+onBeforeUnmount(() => {
+  attached = false;
+  holdDraft();
+  hideEditingSurface();
+});
+
+watch([() => props.chatId, () => props.message.id], () => {
+  holdDraft();
+  isSavingEdit.value = false;
+  handleCancelEdit();
+});
+
 onMounted(() => {
+  if (props.startInEditMode) {
+    openEdit();
+    if (!draft.value) {
+      emit('cancel-edit');
+    }
+  }
   transformersUnsubscribe = transformersJsService.subscribe({
     listener: ({ status: s }) => {
       transformersStatus.value = s;
@@ -663,10 +772,7 @@ const isNested = computed(() => props.flow.nesting === 'inside-group');
 
 defineExpose({
   ...((__BUILD_MODE_IS_TEST__ && {
-    TEST_ONLY: {
-      openAdvancedEditor,
-      handleAdvancedEditorModeUpdate,
-    },
+    TEST_ONLY: {},
   }) || {}),
 });
 </script>
@@ -686,7 +792,7 @@ defineExpose({
                 }
     ]"
   >
-    <div v-if="showHeader && isFirstInTurn && !isNested" tw-class="flex items-center gap-3 mb-1">
+    <div v-if="(isEditing || (showHeader && isFirstInTurn)) && !isNested" tw-class="flex items-center gap-3 mb-1">
       <div tw-class="w-8 h-8 rounded-xl flex items-center justify-center shadow-sm border border-gray-100 dark:border-gray-700 bg-white dark:bg-gray-800">
         <UserIcon v-if="isUser" tw-class="w-4 h-4 text-gray-500" />
         <BirdIcon v-else tw-class="w-4 h-4 text-blue-600 dark:text-blue-400" />
@@ -696,7 +802,7 @@ defineExpose({
         <template v-else>
           <span>{{ message.modelId || lazyStrings.SHARED__assistant() }}</span>
           <div
-            v-if="reasoningEffortLabel"
+            v-if="!isEditing && reasoningEffortLabel"
             tw-class="flex items-center gap-1 ml-1 text-[8px] font-mono text-gray-400 dark:text-gray-500 leading-none cursor-help"
             :title="reasoningEffortTooltip"
             data-testid="reasoning-effort-badge"
@@ -704,7 +810,7 @@ defineExpose({
             <BrainIcon tw-class="w-2.5 h-2.5" />
             <span>{{ reasoningEffortLabel }}</span>
           </div>
-          <div tw-class="flex items-center gap-1 group/msg-header-tools">
+          <div v-if="!isEditing" tw-class="flex items-center gap-1 group/msg-header-tools">
             <SpeechControl v-if="speechText !== undefined && !isImageResponse && !isImageGenerationPending({ content: rawContent })" :message-id="message.id" :content="speechText" :is-generating="isGenerating" />
 
             <!-- Header Extensions Slot (Seamless transition) -->
@@ -739,7 +845,7 @@ defineExpose({
 
     <div :tw-class="isEditing ? 'overflow-visible' : 'overflow-hidden'">
       <!-- Attachments (Only shown in the first part of a node if any) -->
-      <div v-if="isFirstInNode && attachments && attachments.length > 0" tw-class="flex flex-wrap gap-2 mb-3">
+      <div v-if="!isEditing && isFirstInNode && attachments.length > 0" tw-class="flex flex-wrap gap-2 mb-3">
         <div v-for="(att, idx) in attachments" :key="idToRaw({ id: att.id })" tw-class="relative group/att">
           <template v-if="att.status !== 'missing' && attachmentUrls.get(att.id)">
             <img
@@ -774,7 +880,7 @@ defineExpose({
       <ResourceLoadCspHint :resources="attachmentLoadSources" tw-class="mb-3" />
 
       <MessageThinking
-        v-if="mode === 'thinking'"
+        v-if="!isEditing && mode === 'thinking'"
         :message="message"
         :part-content="partContent"
         :is-active="thinkingIsActive"
@@ -783,89 +889,43 @@ defineExpose({
       />
 
       <!-- Content -->
-      <div v-if="isEditing" tw-class="mt-1" data-testid="edit-mode">
-        <!-- Edit mode remains full-content for now -->
-        <div tw-class="border border-gray-200 dark:border-gray-600 rounded-xl bg-white dark:bg-gray-800 shadow-sm focus-within:ring-2 focus-within:ring-blue-500/20 focus-within:border-blue-500 transition-all overflow-visible">
-          <textarea
-            ref="textareaRef"
-            v-model="editContent"
-            @keydown.enter.ctrl.prevent="handleSaveEdit"
-            @keydown.enter.meta.prevent="handleSaveEdit"
-            @keydown.esc.prevent="handleCancelEdit"
-            tw-class="w-full p-4 bg-transparent text-gray-800 dark:text-gray-100 text-sm focus:outline-none h-32 resize-none"
-            data-testid="edit-textarea"
-          ></textarea>
-
-          <div tw-class="flex items-center justify-between px-3 pb-3">
-            <div tw-class="flex items-center gap-1">
-              <button
-                v-if="canGenerateImage || true"
-                @click="showImageSettings = !showImageSettings"
-                :tw-class="['p-2 rounded-xl transition-colors', showImageSettings || editImageMode || editReasoningEffort !== undefined ? 'text-blue-600 bg-blue-50 dark:bg-blue-900/20 ring-2 ring-blue-500/20' : 'text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-gray-50 dark:hover:bg-gray-800']"
-                :title="lazyStrings.MessageItem__tools()"
-                data-testid="toggle-edit-image-mode"
-              >
-                <Settings2Icon tw-class="w-5 h-5" />
+      <div v-if="draft" tw-class="mt-1" data-testid="edit-mode" @keydown="handleEditKeydown({ event: $event })">
+        <fieldset :disabled="isSavingEdit" tw-class="min-w-0">
+          <MessagePartsEditor ref="partsEditor" v-model="draft" :disabled="isSavingEdit" :compact="false" :model-ids="availableModelIds" :inherited-effort="chatReasoningEffort" :inherited-lm-parameters="inheritedLmParameters" :preceding-tool-names="precedingToolNames">
+            <template #tools>
+              <button v-if="draft.role === 'user'" type="button" :aria-expanded="showImageSettings" :title="lazyStrings.launcher__image_generation()" :aria-label="lazyStrings.launcher__image_generation()" data-testid="toggle-edit-image-mode" :tw-class="['rounded-md p-1.5 hover:bg-gray-100 dark:hover:bg-gray-700/70', showImageSettings ? 'text-blue-600 dark:text-blue-400' : 'text-gray-500 dark:text-gray-400']" @click="showImageSettings = !showImageSettings">
+                <ImageIcon tw-class="h-4 w-4" aria-hidden="true" />
               </button>
-              <button
-                @click="openAdvancedEditor"
-                tw-class="p-2 rounded-xl text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
-                :title="lazyStrings.MessageItem__open_advanced_editor()"
-                data-testid="open-advanced-editor-button"
-              >
-                <FileEditIcon tw-class="w-5 h-5" />
-              </button>
+            </template>
+            <template #actions>
+              <button type="button" data-testid="cancel-edit" tw-class="inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 py-1.5 text-sm font-medium text-gray-600 hover:bg-gray-100 focus-visible:ring-2 focus-visible:ring-blue-500/40 dark:text-gray-300 dark:hover:bg-gray-700/70" @click="handleCancelEdit"><XIcon tw-class="h-3.5 w-3.5" aria-hidden="true" />{{ lazyStrings.MessageItem__cancel() }}</button>
+              <MessageEditBranchAction v-model="editAction" :can-send="draft.role === 'user'" :can-save="hasSavableParts" :disabled="isSavingEdit" :shortcut="sendShortcutText" @submit="handleSaveEdit" />
+            </template>
+            <div v-if="showImageSettings && draft.role === 'user'" tw-class="border-t border-gray-100 py-1 dark:border-gray-700" data-testid="embedded-experimental-tools">
+              <ImageGenerationSettings
+                :can-generate-image="canGenerateImage ?? false"
+                :is-processing="isProcessing ?? false"
+                :is-image-mode="editImageMode"
+                :selected-width="editImageParams.width"
+                :selected-height="editImageParams.height"
+                :selected-count="editImageParams.count"
+                :selected-steps="editImageParams.steps"
+                :selected-seed="editImageParams.seed"
+                :selected-persist-as="editImageParams.persistAs"
+                :available-image-model-ids="availableImageModelIds ?? []"
+                :selected-image-model-id="editImageParams.model"
+                @toggle-image-mode="editImageMode = !editImageMode"
+                @update:resolution="(w, h) => { editImageParams.width = w; editImageParams.height = h; }"
+                @update:count="c => editImageParams.count = c"
+                @update:steps="s => editImageParams.steps = s"
+                @update:seed="s => editImageParams.seed = s"
+                @update:persist-as="f => editImageParams.persistAs = f"
+                @update:model="m => editImageParams.model = m"
+              />
             </div>
-            <div tw-class="flex items-center gap-2">
-              <button
-                v-if="editContent"
-                @click="handleClearContent"
-                tw-class="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 hover:bg-gray-50 dark:hover:bg-gray-800 rounded-lg transition-colors"
-                :title="lazyStrings.MessageItem__clear_all_text()"
-                data-testid="clear-edit-content"
-              >
-                <XCircleIcon tw-class="w-3.5 h-3.5" />
-                <span>{{ lazyStrings.MessageItem__clear() }}</span>
-              </button>
-              <button @click="handleCancelEdit" tw-class="px-3 py-1.5 text-xs font-bold text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800 rounded-lg transition-colors">{{ lazyStrings.MessageItem__cancel() }}</button>
-              <button @click="handleSaveEdit" tw-class="px-4 py-1.5 text-xs font-bold bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-all flex items-center gap-2 shadow-lg shadow-blue-500/30" data-testid="save-edit">
-                <span>{{ isUser ? lazyStrings.MessageItem__send_and_branch() : lazyStrings.MessageItem__update_and_branch() }}</span>
-                <span tw-class="opacity-60 text-[9px] border border-white/20 px-1 rounded font-medium">{{ sendShortcutText }}</span>
-              </button>
-            </div>
-          </div>
-
-          <!-- Inline Experimental Tools (if active) -->
-          <div v-if="showImageSettings" tw-class="border-t border-gray-100 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-900/20 py-1" data-testid="embedded-experimental-tools">
-            <div tw-class="px-3 py-1.5 text-[10px] font-bold text-gray-400 uppercase tracking-widest border-b dark:border-gray-700 mb-1">
-              {{ lazyStrings.MessageItem__options_tools() }}
-            </div>
-            <ReasoningSettings
-              :selected-effort="editReasoningEffort"
-              @update:effort="e => editReasoningEffort = e"
-            />
-            <ImageGenerationSettings
-              :can-generate-image="canGenerateImage ?? false"
-              :is-processing="isProcessing ?? false"
-              :is-image-mode="editImageMode"
-              :selected-width="editImageParams.width"
-              :selected-height="editImageParams.height"
-              :selected-count="editImageParams.count"
-              :selected-steps="editImageParams.steps"
-              :selected-seed="editImageParams.seed"
-              :selected-persist-as="editImageParams.persistAs"
-              :available-image-model-ids="availableImageModelIds ?? []"
-              :selected-image-model-id="editImageParams.model"
-              @toggle-image-mode="editImageMode = !editImageMode"
-              @update:resolution="(w, h) => { editImageParams.width = w; editImageParams.height = h; }"
-              @update:count="c => editImageParams.count = c"
-              @update:steps="s => editImageParams.steps = s"
-              @update:seed="s => editImageParams.seed = s"
-              @update:persist-as="f => editImageParams.persistAs = f"
-              @update:model="m => editImageParams.model = m"
-            />
-          </div>
-        </div>
+            <p v-if="editFailure" role="alert" tw-class="px-3 pb-3 text-sm text-gray-600 dark:text-gray-300">{{ editFailure === 'chat_changed' ? lazyStrings.HistoryManipulationModal__chat_changed_your_edits_are_kept() : lazyStrings.MessagePartsEditor__could_not_apply_the_edit_your_draft_is_kept() }}</p>
+          </MessagePartsEditor>
+        </fieldset>
       </div>
       <div v-else>
         <LlamaCppBrowserLoadingIndicator
@@ -875,7 +935,10 @@ defineExpose({
           :is-nested="isNested"
         />
         <!-- Content Display (Always shown if present) -->
-        <div v-if="displayContent" data-testid="message-content">
+        <div v-if="message.role === 'tool'" tw-class="grid gap-2">
+          <MessageEditToolResult v-for="(part, index) in message.parts" :key="index" :model-value="part.result" :preceding-tool-names="precedingToolNames" read-only />
+        </div>
+        <div v-else-if="displayContent" data-testid="message-content">
           <BlockMarkdownRenderer
             :content="displayContent"
             :trailing-inline="showGeneratingIndicator && !!displayContent ? markRaw(GeneratingIndicator) : undefined"
@@ -954,13 +1017,14 @@ defineExpose({
               :is-image-response="isImageResponse"
               :is-user="isUser"
               :is-generating="isGenerating"
+              :can-edit="props.beginEdit !== undefined && !isProcessing && !isMessageEditPending({ chatId, messageId: message.id })"
               v-model:show-extensions="showExtensions"
               :speech-text="speechText"
               :display-content="displayContent"
               @regenerate="id => emit('regenerate', id)"
               @edit="(id, content, params) => emit('edit', id, content, params)"
               @fork="id => emit('fork', id)"
-              @enter-edit-mode="isEditing = true"
+              @enter-edit-mode="openEdit"
               @show-diff="showDiffModal = true"
             />
           </div>
@@ -979,20 +1043,6 @@ defineExpose({
       data-testid="message-diff-modal"
     />
 
-    <Teleport to="body">
-      <div v-if="isAdvancedEditorOpen" tw-class="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-10 bg-black/50 backdrop-blur-sm">
-        <div tw-class="w-full max-w-5xl h-full max-h-[90vh]">
-          <AdvancedTextEditor
-            :initial-value="editContent"
-            :title="undefined"
-            :mode="preferredEditorMode"
-            @update:content="handleAdvancedEditorUpdate"
-            @update:mode="handleAdvancedEditorModeUpdate"
-            @close="closeAdvancedEditor"
-          />
-        </div>
-      </div>
-    </Teleport>
   </div>
 </template>
 

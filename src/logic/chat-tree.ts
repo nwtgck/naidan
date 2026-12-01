@@ -39,6 +39,24 @@ export function findParentInBranch({ items, childId }: { items: MessageNode[], c
   return null;
 }
 
+/** Copy the path to the source's parent and append a sibling to that branch. */
+export function insertEditedSibling({ items, sourceId, sibling }: {
+  items: MessageNode[], sourceId: MessageId, sibling: MessageNode,
+}): MessageNode[] | undefined {
+  if (items.some(item => item.id === sourceId)) {
+    return [...items, sibling];
+  }
+  for (const [index, item] of items.entries()) {
+    const replies = insertEditedSibling({ items: item.replies.items, sourceId, sibling });
+    if (replies !== undefined) {
+      const updated = items.slice();
+      updated[index] = { ...item, replies: { items: replies } };
+      return updated;
+    }
+  }
+  return undefined;
+}
+
 export function* getChatBranchIterator({ chat }: { chat: ChatContent | Readonly<ChatContent> }): Generator<MessageNode> {
   const items = chat.root.items as MessageNode[];
   if (items.length === 0) {

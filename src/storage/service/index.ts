@@ -54,6 +54,9 @@ import { BinaryObjectReads, type BinaryObjectRead, type BinaryObjectReadInvalida
 import { nanoid } from 'nanoid';
 export type { BinaryObjectRead } from './binary-object-reads';
 
+/** New IDs owned by a proposed chat-content write. */
+export type ChatContentAttachmentFile = { binaryObjectId: BinaryObjectId, blob: Blob, name: string };
+
 async function createStorageProvider({ type }: { type: 'local' | 'opfs' | 'memory' }): Promise<IStorageProvider> {
   switch (type) {
   case 'opfs': {
@@ -910,7 +913,7 @@ export class StorageService {
     return write;
   }
 
-  async updateChatContent({ id, updater, write }: { id: ChatId, updater: ({ current }: { current: ChatContent | null }) => ChatContent | Promise<ChatContent>, write: ChatContentWrite }): Promise<ChatContent> {
+  async updateChatContent({ id, updater, write, newAttachmentFiles }: { id: ChatId, updater: ({ current }: { current: ChatContent | null }) => ChatContent | Promise<ChatContent>, write: ChatContentWrite, newAttachmentFiles?: readonly ChatContentAttachmentFile[] }): Promise<ChatContent> {
     const provider = this.getProvider();
     if (!this.contentWrites.has(write)) {
       throw new ChatContentBindingChangedError();
@@ -957,7 +960,30 @@ export class StorageService {
                         }
                       }
                       readChatContentWrite({ write, id });
-                      await provider.saveChatContent({ id, content: proposed });
+                      const attemptedFiles: BinaryObjectId[] = [];
+                      try {
+                        for (const { binaryObjectId, blob, name } of newAttachmentFiles ?? []) {
+                          if (await provider.getBinaryObject({ binaryObjectId }) != null) {
+                            throw new Error('A new chat attachment would overwrite an existing binary object');
+                          }
+                          readChatContentWrite({ write, id });
+                          attemptedFiles.push(binaryObjectId);
+                          await provider.saveFile({ binaryObjectId, blob, name, mimeType: blob.type || undefined });
+                        }
+                        readChatContentWrite({ write, id });
+                        await provider.saveChatContent({ id, content: proposed });
+                      } catch (error) {
+                        // A rejected file write can already have created its body. The
+                        // metadata lock still excludes other writers during cleanup.
+                        for (const binaryObjectId of attemptedFiles) {
+                          try {
+                            await provider.deleteBinaryObject({ binaryObjectId });
+                          } catch (cleanupError) {
+                            console.error('Failed to remove an uncommitted chat attachment:', cleanupError);
+                          }
+                        }
+                        throw error;
+                      }
                       state.baseline = fingerprint;
                     },
                   }),

@@ -9,6 +9,8 @@ import { useRouter } from 'vue-router';
 import { useChatPaneAutoScroll, type ChatPaneInitialOpenTarget, type ChatPaneScrollTarget } from '@/composables/useChatPaneAutoScroll';
 import { useChatPaneSession } from '@/composables/chat/ui/useChatPaneSession';
 import { useChatConversation } from '@/composables/chat/useChatConversation';
+import { beginMessageEditForChat, commitMessageEditForChat, type MessageEditSubmission } from '@/composables/chat/chat-scoped/chat-history-flow';
+import { toolNamesByResultMessage } from '@/logic/chat-tool-history';
 import { useChatBranches } from '@/composables/chat/useChatBranches';
 import { useChatCompaction } from '@/composables/chat/useChatCompaction';
 import { useChatGroups } from '@/composables/chat/useChatGroups';
@@ -27,7 +29,7 @@ import {
 } from '@/composables/chat/chat-activity-queries';
 import { getDisplayedMessageText } from '@/logic/message-display';
 import { useToolCallDrafts } from '@/composables/chat/ui/useToolCallDrafts';
-import { useChatDisplayFlow, type ChatFlowItem } from '@/composables/useChatDisplayFlow';
+import { calculateProcessSequenceStats, useChatDisplayFlow, type ChatFlowItem } from '@/composables/useChatDisplayFlow';
 import { prefetchImageGenerationRuntime, useImageGeneration } from '@/composables/useImageGeneration';
 import { useSettings } from '@/composables/useSettings';
 import { useAppEntry } from '@/composables/useAppEntry';
@@ -120,7 +122,7 @@ import { resolveChatTextSubmissionAction, type ChatTextSubmissionAction } from '
 import { scrollIntoViewSafe } from '@/utils/dom';
 import { tw } from 'virtual:naidan-tailwind';
 import { useToast } from '@/composables/useToast';
-import { storageService } from '@/storage/service';
+import { ChatContentBindingChangedError, storageService } from '@/storage/service';
 import { createCompactInstruction, type ContextCompactProgress, type ContextCompactPromptMode } from '@/logic/context-compact';
 import { useApproval } from '@/features/tools/composables/useApproval';
 import { useChoices } from '@/features/tools/composables/useChoices';
@@ -187,6 +189,7 @@ const chatPaneState = useChatPaneState({
 const chat = chatPaneState.chat;
 const chatGroup = chatPaneState.chatGroup;
 const activeMessages = chatPaneState.activeMessages;
+const toolNames = computed(() => toolNamesByResultMessage({ messages: activeMessages.value }));
 const { print } = usePrint();
 const documentRoutePath = computed(() => `/chat/${idToRaw({ id: props.chatId })}`);
 useTransformersJsDocumentTitle({
@@ -342,6 +345,48 @@ const {
   chat,
   getToolCallDrafts: useToolCallDrafts().getToolCallDrafts,
   isProcessing: ({ chatId }) => isChatProcessing({ chatId }),
+});
+const editingMessageIds = ref(new Set<MessageId>());
+watch(() => props.chatId, () => editingMessageIds.value.clear());
+
+function updateEditingMessage({ chatId, messageId, active }: { chatId: ChatId, messageId: MessageId, active: boolean }) {
+  if (chatId === props.chatId) {
+    if (active) {
+      editingMessageIds.value.add(messageId);
+    } else {
+      editingMessageIds.value.delete(messageId);
+    }
+  }
+}
+
+function isEditingFlowMessage({ item }: { item: ChatFlowItem }): boolean {
+  return item.type === 'message' && editingMessageIds.value.has(item.node.id);
+}
+
+function isVisibleFlowPart({ item }: { item: ChatFlowItem }): boolean {
+  return item.type !== 'message' || item.isLastInNode || !isEditingFlowMessage({ item });
+}
+
+const visibleProcessSequences = computed(() => {
+  const sequences = new Map<string, { items: ChatFlowItem[], stats: Extract<ChatFlowItem, { type: 'process_sequence' }>['stats'], onlyEditor: boolean }>();
+  for (const item of chatFlow.value) {
+    switch (item.type) {
+    case 'process_sequence': {
+      const readOnly = item.items.filter(part => !isEditingFlowMessage({ item: part }));
+      const items = item.items.filter(part => isVisibleFlowPart({ item: part }));
+      sequences.set(item.id, {
+        items,
+        stats: readOnly.length === item.items.length ? item.stats : calculateProcessSequenceStats({ items: readOnly }),
+        onlyEditor: items.length > 0 && readOnly.length === 0,
+      });
+      break;
+    }
+    case 'message':
+    case 'tool_group': break;
+    default: throw new Error(String(item satisfies never));
+    }
+  }
+  return sequences;
 });
 const contextCompactProgress = computed<ContextCompactProgress>(() => getChatContextCompactProgress({ chatId: props.chatId }));
 const activeApprovalRequest = computed(() => approval.getActiveApprovalRequest({ chatId: props.chatId }).value);
@@ -1551,6 +1596,29 @@ async function handleEdit({ messageId, newContent, lmParameters }: { messageId: 
   });
 }
 
+function beginEdit({ messageId }: { messageId: MessageId }) {
+  return beginMessageEditForChat({ chatId: props.chatId, messageId });
+}
+
+async function handleEditDraft({ request }: { request: MessageEditSubmission }) {
+  const { chatId, message, action, write, complete } = request;
+  if (chatId === undefined || write === undefined || chatId !== props.chatId) {
+    complete({ outcome: 'chat_changed' });
+    return;
+  }
+  try {
+    const succeeded = await commitMessageEditForChat({ chatId, message, action, write });
+    complete({ outcome: succeeded ? 'saved' : 'failed' });
+  } catch (error) {
+    if (error instanceof ChatContentBindingChangedError) {
+      complete({ outcome: 'chat_changed' });
+    } else {
+      console.error('Unable to save edited message:', error);
+      complete({ outcome: 'failed' });
+    }
+  }
+}
+
 async function handleRegenerate({ messageId }: { messageId: MessageId }) {
   const chatValue = chat.value;
   if (!chatValue) {
@@ -1965,6 +2033,7 @@ watch(
     <!-- History Manipulation Modal -->
     <HistoryManipulationModal
       :is-open="showHistoryModal"
+      :model-ids="availableModelIds"
       @close="showHistoryModal = false"
     />
 
@@ -2036,12 +2105,13 @@ watch(
             <template v-for="(flowItem, flowIdx) in chatFlow" :key="flowItem.type === 'process_sequence' ? flowItem.id : (flowItem.type === 'message' ? flowItem.key : flowItem.id)">
               <!-- AI Process Sequence (Collapsible Group) -->
               <AssistantProcessSequence
-                v-if="flowItem.type === 'process_sequence'"
+                v-if="flowItem.type === 'process_sequence' && (visibleProcessSequences.get(flowItem.id)?.items.length ?? 0) > 0"
                 :id="'process-sequence-' + flowItem.id"
-                :items="flowItem.items"
+                :items="visibleProcessSequences.get(flowItem.id)?.items ?? []"
                 :is-processing="isChatStreaming"
                 :flow="flowItem.flow"
-                :stats="flowItem.stats"
+                :stats="visibleProcessSequences.get(flowItem.id)?.stats ?? flowItem.stats"
+                :hide-summary="visibleProcessSequences.get(flowItem.id)?.onlyEditor"
                 :is-first-in-turn="flowItem.isFirstInTurn"
               >
                 <template #cursor>
@@ -2052,7 +2122,7 @@ watch(
                     <template v-for="lastItem in ([flowItem.items[flowItem.items.length - 1]] as ChatFlowItem[])" :key="lastItem.type === 'message' ? lastItem.key : lastItem.id">
                       <!-- Active Thinking Peek -->
                       <MessageThinking
-                        v-if="lastItem.type === 'message' && isThinkingActive({ item: lastItem })"
+                        v-if="lastItem.type === 'message' && !isEditingFlowMessage({ item: lastItem }) && isThinkingActive({ item: lastItem })"
                         :message="lastItem.node"
                         :part-content="lastItem.partContent"
                         no-margin
@@ -2069,7 +2139,7 @@ watch(
                   <GenerationSpeed v-if="generationMetrics.get(flowItem.id) !== undefined" :presentation="generationMetrics.get(flowItem.id)!" />
                 </template>
                 <template #default="{ isExpanded }">
-                  <template v-for="subItem in (flowItem.items as ChatFlowItem[])" :key="subItem.type === 'message' ? subItem.key : subItem.id">
+                  <template v-for="subItem in visibleProcessSequences.get(flowItem.id)?.items ?? []" :key="subItem.type === 'message' ? subItem.key : subItem.id">
                     <MessageItem
                       v-if="subItem.type === 'message' && isExpanded"
                       :id="'message-' + subItem.node.id"
@@ -2081,6 +2151,8 @@ watch(
                       :is-generating="isChatStreaming && subItem.node.id === chat?.currentLeafId"
                       :is-thinking-active="isThinkingActive({ item: subItem })"
                       :available-image-model-ids="availableImageModelIds"
+                      :available-model-ids="availableModelIds"
+                      @editing-change="updateEditingMessage"
                       :endpoint-type="resolvedEndpointType"
                       :endpoint="resolvedSettings?.endpoint"
                       :flow="subItem.flow"
@@ -2091,6 +2163,10 @@ watch(
                       :is-last-in-node="subItem.isLastInNode"
                       :is-first-in-turn="subItem.isFirstInTurn"
                       @fork="messageId => handleFork({ messageId })"
+                      :begin-edit="beginEdit"
+                      :inherited-lm-parameters="resolvedSettings?.lmParameters"
+                      :preceding-tool-names="toolNames.get(subItem.node.id)"
+                      @edit-draft="request => handleEditDraft({ request })"
                       @edit="(id, content, params) => handleEdit({ messageId: id, newContent: content, lmParameters: params })"
                       @switch-version="messageId => handleSwitchVersion({ messageId })"
                       @regenerate="messageId => handleRegenerate({ messageId })"
@@ -2099,6 +2175,14 @@ watch(
                     <ToolCallGroupItem
                       v-else-if="subItem.type === 'tool_group' && isExpanded"
                       :tool-calls="subItem.toolCalls"
+                      :node="subItem.node"
+                      :chat-id="props.chatId"
+                      :siblings="getChatSiblings({ messageId: subItem.node.id })"
+                      :is-processing="isProcessing"
+                      :begin-edit="beginEdit"
+                      :preceding-tool-names="toolNames.get(subItem.node.id)"
+                      @edit-draft="request => handleEditDraft({ request })"
+                      @switch-version="handleSwitchVersion"
                       :flow="subItem.flow"
                       :is-first-in-turn="subItem.isFirstInTurn"
                     />
@@ -2108,7 +2192,7 @@ watch(
 
               <!-- Standard Message -->
               <MessageItem
-                v-else-if="flowItem.type === 'message'"
+                v-else-if="flowItem.type === 'message' && isVisibleFlowPart({ item: flowItem })"
                 :id="'message-' + flowItem.node.id"
                 :chat-id="props.chatId"
                 :message="flowItem.node"
@@ -2118,6 +2202,8 @@ watch(
                 :is-generating="isChatStreaming && flowItem.node.id === chat?.currentLeafId"
                 :is-thinking-active="isThinkingActive({ item: flowItem })"
                 :available-image-model-ids="availableImageModelIds"
+                :available-model-ids="availableModelIds"
+                @editing-change="updateEditingMessage"
                 :endpoint-type="resolvedEndpointType"
                 :endpoint="resolvedSettings?.endpoint"
                 :flow="flowItem.flow"
@@ -2130,6 +2216,10 @@ watch(
                 :show-generating-indicator="flowIdx === generatingIndicatorIndex"
                 :generation-metrics="generationMetrics.get(flowItem.key)"
                 @fork="messageId => handleFork({ messageId })"
+                :begin-edit="beginEdit"
+                :inherited-lm-parameters="resolvedSettings?.lmParameters"
+                :preceding-tool-names="toolNames.get(flowItem.node.id)"
+                @edit-draft="request => handleEditDraft({ request })"
                 @edit="(id, content, params) => handleEdit({ messageId: id, newContent: content, lmParameters: params })"
                 @switch-version="messageId => handleSwitchVersion({ messageId })"
                 @regenerate="messageId => handleRegenerate({ messageId })"
@@ -2141,6 +2231,14 @@ watch(
                 v-else-if="flowItem.type === 'tool_group'"
                 :id="'tool-group-' + flowItem.id"
                 :tool-calls="flowItem.toolCalls"
+                :node="flowItem.node"
+                :chat-id="props.chatId"
+                :siblings="getChatSiblings({ messageId: flowItem.node.id })"
+                :is-processing="isProcessing"
+                :begin-edit="beginEdit"
+                :preceding-tool-names="toolNames.get(flowItem.node.id)"
+                @edit-draft="request => handleEditDraft({ request })"
+                @switch-version="handleSwitchVersion"
                 :flow="flowItem.flow"
                 :is-first-in-turn="flowItem.isFirstInTurn"
               />

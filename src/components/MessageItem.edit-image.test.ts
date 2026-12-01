@@ -4,6 +4,8 @@ import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { mount as baseMount, flushPromises } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import MessageItem from './MessageItem.vue';
+import type { MessageEditSubmission } from '@/composables/chat/chat-scoped/chat-history-flow';
+import { getMessageText } from '@/01-models/message-text';
 import { createImageRequestMarker, TEST_ONLY as IMAGE_GENERATION_TEST_ONLY } from '@/utils/image-generation';
 
 beforeEach(async () => {
@@ -19,6 +21,8 @@ const mount: any = (component: unknown, options?: Record<string, unknown>) => {
       ...normalizedOptions,
       props: {
         chatId: toChatId({ raw: 'chat-1' }),
+        beginEdit: () => undefined,
+        onEditDraft: ({ complete }: MessageEditSubmission) => complete({ outcome: 'saved' }),
         ...props,
       },
     });
@@ -152,11 +156,12 @@ describe('MessageItem Edit Image Generation', () => {
     // Save changes
     await wrapper.find('[data-testid="save-edit"]').trigger('click');
 
-    const emitted = wrapper.emitted('edit');
+    const emitted = wrapper.emitted('edit-draft');
     expect(emitted).toBeTruthy();
-    const [msgId, newContent] = emitted![0] as [string, string];
+    const [request] = emitted![0] as [MessageEditSubmission];
+    const newContent = getMessageText({ message: request.message });
 
-    expect(msgId).toBe(message.id);
+    expect(request.message.id).toBe(message.id);
     expect(newContent).toContain(IMAGE_GENERATION_TEST_ONLY.SENTINEL_IMAGE_REQUEST_PREFIX);
     expect(newContent).toContain('"width":256');
     expect(newContent).toContain('"count":4');
@@ -197,8 +202,9 @@ describe('MessageItem Edit Image Generation', () => {
 
     await wrapper.find('[data-testid="save-edit"]').trigger('click');
 
-    const emitted = wrapper.emitted('edit');
-    const [_, newContent] = emitted![0] as [string, string];
+    const emitted = wrapper.emitted('edit-draft');
+    const [request] = emitted![0] as [MessageEditSubmission];
+    const newContent = getMessageText({ message: request.message });
     expect(newContent).toContain(IMAGE_GENERATION_TEST_ONLY.SENTINEL_IMAGE_REQUEST_PREFIX);
     expect(newContent).toContain('Convert me to an image');
   });
@@ -231,8 +237,9 @@ describe('MessageItem Edit Image Generation', () => {
 
     await wrapper.find('[data-testid="save-edit"]').trigger('click');
 
-    const emitted = wrapper.emitted('edit');
-    const [_, newContent] = emitted![0] as [string, string];
+    const emitted = wrapper.emitted('edit-draft');
+    const [request] = emitted![0] as [MessageEditSubmission];
+    const newContent = getMessageText({ message: request.message });
     expect(newContent).not.toContain(IMAGE_GENERATION_TEST_ONLY.SENTINEL_IMAGE_REQUEST_PREFIX);
     expect(newContent).toBe('I want to be text only');
   });
@@ -319,7 +326,8 @@ describe('MessageItem Edit Image Generation', () => {
     expect(textarea.element.value).toBe(content);
 
     await wrapper.find('[data-testid="save-edit"]').trigger('click');
-    const [_, newContent] = (wrapper.emitted('edit')![0] as [string, string]);
+    const [request] = wrapper.emitted('edit-draft')![0] as [MessageEditSubmission];
+    const newContent = getMessageText({ message: request.message });
     expect(newContent).toBe(content); // Should not be trimStart'ed
   });
 });

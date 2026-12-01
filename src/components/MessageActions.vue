@@ -18,6 +18,7 @@ const props = defineProps<{
   isImageResponse: boolean,
   isUser: boolean,
   isGenerating: boolean,
+  canEdit?: boolean,
   speechText: string,
   displayContent: string,
   showExtensions: boolean,
@@ -138,6 +139,7 @@ defineExpose({
       <CopyIcon v-else tw-class="w-3.5 h-3.5" />
     </button>
     <button
+      v-if="canEdit !== false"
       @click="emit('enter-edit-mode')"
       tw-class="p-1.5 text-gray-400 hover:text-blue-600 dark:hover:text-blue-400 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors"
       :title="lazyStrings.MessageActions__edit_message()"

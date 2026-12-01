@@ -36,7 +36,7 @@ const router = createRouter({
   routes: [{ path: '/', component: {} }],
 });
 
-import type { MessageNode, Chat, Endpoint } from '@/01-models/types';
+import type { AssistantMessageNode, MessageNode, Chat, Endpoint } from '@/01-models/types';
 import { EMPTY_LM_PARAMETERS } from '@/01-models/types';
 import { getMessageText } from '@/01-models/message-text';
 import type { ChatFlowItem } from '@/composables/useChatDisplayFlow';
@@ -478,7 +478,8 @@ const paneCspHintStub = {
   template: '<aside v-if="target" data-testid="pane-csp-hint" :data-endpoint="target.endpoint" :data-api-path="target.apiPath" :data-presentation="presentation"><button data-testid="pane-csp-trigger" :aria-expanded="expanded" @click="expanded = !expanded">Connection notice</button><div v-if="expanded" data-testid="pane-csp-details">Embedded connection details</div></aside>',
 };
 
-vi.mock('../composables/useChatDisplayFlow', () => ({
+vi.mock('@/composables/useChatDisplayFlow', async importOriginal => ({
+  ...await importOriginal<typeof import('@/composables/useChatDisplayFlow')>(),
   useChatDisplayFlow: () => ({
     chatFlow: computed(() => mockChatFlowOverride.value ?? mockActiveMessages.value.map(m => ({
       type: 'message',
@@ -3483,6 +3484,46 @@ describe('ChatPane Export Functionality', () => {
       wrapper = null;
     }
     document.body.innerHTML = '';
+  });
+
+  it('hides a separate process summary while editing its message and restores it on cancel', async () => {
+    const node: AssistantMessageNode = {
+      id: toMessageId({ raw: 'edit-thinking' }),
+      role: 'assistant',
+      createdAt: 1,
+      modelId: undefined,
+      lmParameters: undefined,
+      interruption: undefined,
+      replies: { items: [] },
+      parts: [
+        { type: 'reasoning', text: 'Recorded thought', completeness: 'complete' },
+        { type: 'text', text: 'Visible answer', completeness: 'complete' },
+      ],
+    };
+    mockActiveMessages.value = [node];
+    mockChatFlowOverride.value = [
+      {
+        type: 'process_sequence',
+        id: 'edit-process',
+        items: [
+          { type: 'message', key: 'separate-thinking', node, mode: 'thinking', partContent: 'Recorded thought', flow: { position: 'standalone', nesting: 'inside-group' }, isFirstInNode: true, isLastInNode: false, isFirstInTurn: true, isCompletedThinking: true },
+        ],
+        flow: { position: 'start', nesting: 'none' },
+        stats: { thinkingSteps: 1, toolCallCount: 0, toolNames: [], isCurrentlyThinking: false, isCurrentlyToolRunning: false, isWaiting: false },
+        isFirstInTurn: true,
+      },
+      { type: 'message', key: 'edited-body', node, mode: 'content', partContent: 'Visible answer', flow: { position: 'end', nesting: 'none' }, isFirstInNode: false, isLastInNode: true, isFirstInTurn: false },
+    ];
+    wrapper = mountChatPane({ global: { plugins: [router] } });
+    await nextTick();
+    expect(wrapper.find('[data-testid="assistant-process-toggle"]').exists()).toBe(true);
+    await wrapper.get('[data-testid="edit-message-button"]').trigger('click');
+    expect(wrapper.find('[data-testid="assistant-process-toggle"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="thinking-block"]').exists()).toBe(false);
+    expect(wrapper.get<HTMLTextAreaElement>('[data-part-kind="reasoning"] textarea').element.value).toBe('Recorded thought');
+    await wrapper.get('[data-testid="cancel-edit"]').trigger('click');
+    expect(wrapper.find('[data-testid="edit-mode"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="assistant-process-toggle"]').exists()).toBe(true);
   });
 
   it('renders volatile tool arguments but excludes their row from Markdown export', async () => {

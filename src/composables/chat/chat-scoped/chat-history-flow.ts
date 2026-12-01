@@ -11,6 +11,7 @@ import {
   findNodeInBranch,
   findParentInBranch,
   getChatBranchIterator,
+  insertEditedSibling,
 } from '@/logic/chat-tree';
 import { generateId } from '@/01-models/id';
 import {
@@ -35,6 +36,81 @@ import {
   useChatNavigation,
 } from '@/composables/chat/ui/useChatNavigation';
 import { assertChatContentWriteCurrent, captureChatContentWrite, acquireChatModelBindingOperation, synchronizeChatModelBindingAdmission, withChatModelBindingOperation, type ChatModelBindingOperation } from './chat-model-binding-operations';
+import { confirmNewTemporaryAttachments, stageEditedAttachmentFiles } from './message-edit-attachments';
+
+export type MessageEditAction = 'save' | 'send';
+export type MessageEditOutcome = 'saved' | 'failed' | 'chat_changed';
+export type MessageEditSubmission = {
+  chatId: ChatId | undefined,
+  message: MessageNode,
+  action: MessageEditAction,
+  write: ChatContentWrite | undefined,
+  complete: ({ outcome }: { outcome: MessageEditOutcome }) => void,
+};
+
+export function beginMessageEditForChat({ chatId, messageId }: { chatId: ChatId, messageId: MessageId }): ChatContentWrite | undefined {
+  const chat = getLiveChatById({ chatId });
+  if (chat === null || findNodeInBranch({ items: chat.root.items, targetId: messageId }) === null) {
+    return undefined;
+  }
+  return captureChatContentWrite({ chat, dependency: 'model', bindingOperation: undefined });
+}
+
+export async function commitMessageEditForChat({ chatId, message, action, write }: {
+  chatId: ChatId, message: MessageNode, action: MessageEditAction, write: ChatContentWrite,
+}): Promise<boolean> {
+  const draft = copyMessageWithoutReplies({ message });
+  const targetChat = getLiveChatById({ chatId });
+  if (targetChat === null || isProcessing({ chatId })) {
+    return false;
+  }
+  switch (action) {
+  case 'send':
+    switch (draft.role) {
+    case 'user': return await sendMessageToTargetChat({ targetChat, content: '', parentId: undefined, attachments: undefined, lmParameters: draft.lmParameters, edit: { message: draft, write } });
+    case 'assistant':
+    case 'system':
+    case 'tool': return false;
+    default: throw new Error(String(draft satisfies never));
+    }
+  case 'save': break;
+  default: throw new Error(String(action satisfies never));
+  }
+
+  return await withChatModelBindingOperation({
+    chatId,
+    operation: async ({ bindingOperation }) => {
+      await assertHistoryBindingAdmission({ chatId });
+      const chat = getLiveChatById({ chatId });
+      if (chat === null || isProcessing({ chatId })) {
+        return false;
+      }
+      assertChatContentWriteCurrent({ chat, write, bindingOperation });
+      const original = findNodeInBranch({ items: chat.root.items, targetId: draft.id });
+      if (!original) {
+        throw new ChatContentBindingChangedError();
+      }
+      if (!await confirmNewTemporaryAttachments({ messages: [draft], previousMessages: [original] })) {
+        return false;
+      }
+      const sibling = { ...draft, id: generateId<MessageId>(), createdAt: Date.now() };
+      const newAttachmentFiles = stageEditedAttachmentFiles({ messages: [sibling] });
+      await updateChatContent({
+        id: chatId,
+        write,
+        newAttachmentFiles,
+        updater: ({ current }) => {
+          const items = current && insertEditedSibling({ items: current.root.items, sourceId: draft.id, sibling });
+          if (!items) {
+            throw new ChatContentBindingChangedError();
+          }
+          return { root: { items }, currentLeafId: sibling.id };
+        },
+      });
+      return true;
+    },
+  });
+}
 
 export async function forkChatForChat({
   chatId,
@@ -94,20 +170,24 @@ export async function switchVersionForChat({
   });
 }
 
+export type HistoryEditResult = 'saved' | 'saved_without_system_prompt' | 'cancelled' | 'unavailable';
+
 export async function commitFullHistoryManipulationForChat({
   chatId,
   messages,
   systemPrompt,
+  systemPromptChange,
   ...expectation
 }: {
   chatId: ChatId,
   messages: readonly MessageNode[],
   systemPrompt: SystemPrompt | undefined,
+  systemPromptChange?: 'preserve' | 'replace',
   write?: ChatContentWrite,
-}): Promise<void> {
+}): Promise<HistoryEditResult> {
   const chat = getLiveChatById({ chatId });
   if (chat === null) {
-    return;
+    return 'unavailable';
   }
   const write = expectation.write ?? captureChatContentWrite({ chat, dependency: 'model', bindingOperation: undefined });
 
@@ -131,77 +211,63 @@ export async function commitFullHistoryManipulationForChat({
     }
   })();
 
-  await withChatModelBindingOperation({ chatId, operation: ({ bindingOperation }) => commitFullHistoryWithBinding({ chat, newNodes, prompt, write, bindingOperation }) });
+  return await withChatModelBindingOperation({ chatId, operation: ({ bindingOperation }) => commitFullHistoryWithBinding({ chat, newNodes, prompt, write, bindingOperation, systemPromptChange: systemPromptChange ?? 'replace' }) });
 }
 
-async function commitFullHistoryWithBinding({ chat, newNodes, prompt, write, bindingOperation }: {
+async function commitFullHistoryWithBinding({ chat, newNodes, prompt, write, bindingOperation, systemPromptChange }: {
   chat: Chat, newNodes: MessageNode[], prompt: SystemPrompt | undefined, write: ChatContentWrite, bindingOperation: ChatModelBindingOperation,
-}): Promise<void> {
+  systemPromptChange: 'preserve' | 'replace',
+}): Promise<HistoryEditResult> {
   await assertHistoryBindingAdmission({ chatId: chat.id });
   assertChatContentWriteCurrent({ chat: getLiveChatById({ chatId: chat.id }) ?? chat, write, bindingOperation });
-  for (const message of newNodes) {
-    switch (message.role) {
-    case 'user': break;
-    case 'assistant':
-    case 'system':
-    case 'tool': continue;
-    default: {
-      const _ex: never = message;
-      throw new Error(`Unhandled message: ${_ex}`);
+  const mutableChat = getLiveChat({ chat });
+  const proposedLeafId = newNodes.length === 0 ? mutableChat.currentLeafId : newNodes[newNodes.length - 1]!.id;
+  if (newNodes.length > 0) {
+    if (!await confirmNewTemporaryAttachments({ messages: newNodes, previousMessages: getChatBranchIterator({ chat: mutableChat }) })) {
+      return 'cancelled';
     }
+    const newAttachmentFiles = stageEditedAttachmentFiles({ messages: newNodes });
+    await updateChatContent({
+      id: mutableChat.id,
+      write,
+      newAttachmentFiles,
+      updater: ({ current }) => ({ root: { items: [...(current ?? mutableChat).root.items, newNodes[0]!] }, currentLeafId: proposedLeafId }),
+    });
+  }
+  try {
+    await updateChatMeta({
+      id: mutableChat.id,
+      write,
+      updater: ({ current }) => ({
+        ...(current ?? mutableChat),
+        systemPrompt: resolveHistorySystemPrompt({ change: systemPromptChange, prompt, current: (current ?? mutableChat).systemPrompt }),
+        updatedAt: Date.now(),
+        currentLeafId: proposedLeafId,
+      }),
+    });
+  } catch (error) {
+    if (newNodes.length === 0) {
+      throw error;
     }
-    for (const part of message.parts) {
-      switch (part.type) {
-      case 'attachment': break;
-      case 'text': continue;
-      default: {
-        const _ex: never = part;
-        throw new Error(`Unhandled user part: ${_ex}`);
-      }
-      }
-      const attachment = part.attachment;
-      switch (attachment.status) {
-      case 'memory':
-        if (storageService.canPersistBinary) {
-          try {
-            await storageService.saveFile({ blob: attachment.blob, binaryObjectId: attachment.binaryObjectId, name: attachment.originalName });
-            const { blob: _blob, status: _status, ...metadata } = attachment;
-            part.attachment = { ...metadata, status: 'persisted' };
-          } catch (error) {
-            // Keep the in-memory body if persistence fails; no old file is removed.
-            console.error('Failed to persist attachment during manipulation:', error);
-          }
-        }
-        break;
-      case 'persisted':
-      case 'missing':
-        break;
-      default: {
-        const _ex: never = attachment;
-        throw new Error(`Unhandled attachment status: ${_ex}`);
-      }
-      }
+    switch (systemPromptChange) {
+    case 'replace': return 'saved_without_system_prompt';
+    case 'preserve':
+      console.error('Edited history was saved, but chat metadata could not be updated:', error);
+      break;
+    default: throw new Error(String(systemPromptChange satisfies never));
     }
   }
+  return 'saved';
+}
 
-  const mutableChat = getLiveChat({ chat });
-  const proposedRoot = newNodes.length === 0 ? mutableChat.root : { items: [...mutableChat.root.items, newNodes[0]!] };
-  const proposedLeafId = newNodes.length === 0 ? mutableChat.currentLeafId : newNodes[newNodes.length - 1]!.id;
-  await updateChatContent({
-    id: mutableChat.id,
-    write,
-    updater: () => ({ root: proposedRoot, currentLeafId: proposedLeafId }),
-  });
-  await updateChatMeta({
-    id: mutableChat.id,
-    write,
-    updater: ({ current }) => ({
-      ...(current ?? mutableChat),
-      systemPrompt: prompt,
-      updatedAt: Date.now(),
-      currentLeafId: proposedLeafId,
-    }),
-  });
+function resolveHistorySystemPrompt({ change, prompt, current }: {
+  change: 'preserve' | 'replace', prompt: SystemPrompt | undefined, current: SystemPrompt | undefined,
+}): SystemPrompt | undefined {
+  switch (change) {
+  case 'preserve': return current;
+  case 'replace': return prompt;
+  default: throw new Error(String(change satisfies never));
+  }
 }
 
 async function forkChatFromTarget({

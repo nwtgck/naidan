@@ -1051,6 +1051,7 @@ import { HistoryManipulationModal__append_message } from '@/strings/messages/His
 import { HistoryManipulationModal__apply_changes } from '@/strings/messages/HistoryManipulationModal__apply_changes/pt-BR';
 import { HistoryManipulationModal__applying_changes_creates_a } from '@/strings/messages/HistoryManipulationModal__applying_changes_creates_a/pt-BR';
 import { HistoryManipulationModal__attach_media } from '@/strings/messages/HistoryManipulationModal__attach_media/pt-BR';
+import { HistoryManipulationModal__branch_saved_retry_system_prompt } from '@/strings/messages/HistoryManipulationModal__branch_saved_retry_system_prompt/pt-BR';
 import { HistoryManipulationModal__chat_changed_your_edits_are_kept } from '@/strings/messages/HistoryManipulationModal__chat_changed_your_edits_are_kept/pt-BR';
 import { HistoryManipulationModal__chat_system_prompt } from '@/strings/messages/HistoryManipulationModal__chat_system_prompt/pt-BR';
 import { HistoryManipulationModal__copy_message } from '@/strings/messages/HistoryManipulationModal__copy_message/pt-BR';
@@ -1065,8 +1066,10 @@ import { HistoryManipulationModal__new_branch } from '@/strings/messages/History
 import { HistoryManipulationModal__no_system_prompt_inherited } from '@/strings/messages/HistoryManipulationModal__no_system_prompt_inherited/pt-BR';
 import { HistoryManipulationModal__parent_prompt_cleared } from '@/strings/messages/HistoryManipulationModal__parent_prompt_cleared/pt-BR';
 import { HistoryManipulationModal__remove_message } from '@/strings/messages/HistoryManipulationModal__remove_message/pt-BR';
+import { HistoryManipulationModal__retry_system_prompt } from '@/strings/messages/HistoryManipulationModal__retry_system_prompt/pt-BR';
 import { HistoryManipulationModal__super_edit } from '@/strings/messages/HistoryManipulationModal__super_edit/pt-BR';
 import { HistoryManipulationModal__switch_role } from '@/strings/messages/HistoryManipulationModal__switch_role/pt-BR';
+import { HistoryManipulationModal__system_prompt_changes_apply_to_all_branches } from '@/strings/messages/HistoryManipulationModal__system_prompt_changes_apply_to_all_branches/pt-BR';
 import { HistoryManipulationModal__system_prompt_resolution } from '@/strings/messages/HistoryManipulationModal__system_prompt_resolution/pt-BR';
 import { HistoryManipulationModal__this_chat_will_not_use_any_system_instructions } from '@/strings/messages/HistoryManipulationModal__this_chat_will_not_use_any_system_instructions/pt-BR';
 import { HistoryManipulationModal__thoughts } from '@/strings/messages/HistoryManipulationModal__thoughts/pt-BR';
@@ -1750,6 +1753,10 @@ import { MessageDiffModal__select_versions_to_compare_differences } from '@/stri
 import { MessageDiffModal__skip } from '@/strings/messages/MessageDiffModal__skip/pt-BR';
 import { MessageDiffModal__target } from '@/strings/messages/MessageDiffModal__target/pt-BR';
 import { MessageDiffModal__target_version } from '@/strings/messages/MessageDiffModal__target_version/pt-BR';
+import { MessageEditBranchAction__choose_how_to_branch } from '@/strings/messages/MessageEditBranchAction__choose_how_to_branch/pt-BR';
+import { MessageEditBranchAction__generate_a_reply_after_saving } from '@/strings/messages/MessageEditBranchAction__generate_a_reply_after_saving/pt-BR';
+import { MessageEditBranchAction__save_and_branch } from '@/strings/messages/MessageEditBranchAction__save_and_branch/pt-BR';
+import { MessageEditBranchAction__save_without_generating_a_reply } from '@/strings/messages/MessageEditBranchAction__save_without_generating_a_reply/pt-BR';
 import { MessageItem__cancel } from '@/strings/messages/MessageItem__cancel/pt-BR';
 import { MessageItem__clear } from '@/strings/messages/MessageItem__clear/pt-BR';
 import { MessageItem__clear_all_text } from '@/strings/messages/MessageItem__clear_all_text/pt-BR';
@@ -1773,6 +1780,44 @@ import { MessageItem__think_effort_note } from '@/strings/messages/MessageItem__
 import { MessageItem__tools } from '@/strings/messages/MessageItem__tools/pt-BR';
 import { MessageItem__update_and_branch } from '@/strings/messages/MessageItem__update_and_branch/pt-BR';
 import { MessageItem__you } from '@/strings/messages/MessageItem__you/pt-BR';
+import { MessagePartsEditor__add_part } from '@/strings/messages/MessagePartsEditor__add_part/pt-BR';
+import { MessagePartsEditor__arguments_are_not_valid_json } from '@/strings/messages/MessagePartsEditor__arguments_are_not_valid_json/pt-BR';
+import { MessagePartsEditor__arguments_json } from '@/strings/messages/MessagePartsEditor__arguments_json/pt-BR';
+import { MessagePartsEditor__attachment } from '@/strings/messages/MessagePartsEditor__attachment/pt-BR';
+import { MessagePartsEditor__call_id } from '@/strings/messages/MessagePartsEditor__call_id/pt-BR';
+import { MessagePartsEditor__cancelled } from '@/strings/messages/MessagePartsEditor__cancelled/pt-BR';
+import { MessagePartsEditor__complete } from '@/strings/messages/MessagePartsEditor__complete/pt-BR';
+import { MessagePartsEditor__could_not_apply_the_edit_your_draft_is_kept } from '@/strings/messages/MessagePartsEditor__could_not_apply_the_edit_your_draft_is_kept/pt-BR';
+import { MessagePartsEditor__created_at } from '@/strings/messages/MessagePartsEditor__created_at/pt-BR';
+import { MessagePartsEditor__duplicate_part } from '@/strings/messages/MessagePartsEditor__duplicate_part/pt-BR';
+import { MessagePartsEditor__error_code } from '@/strings/messages/MessagePartsEditor__error_code/pt-BR';
+import { MessagePartsEditor__executing } from '@/strings/messages/MessagePartsEditor__executing/pt-BR';
+import { MessagePartsEditor__failed } from '@/strings/messages/MessagePartsEditor__failed/pt-BR';
+import { MessagePartsEditor__file_name } from '@/strings/messages/MessagePartsEditor__file_name/pt-BR';
+import { MessagePartsEditor__file_unavailable } from '@/strings/messages/MessagePartsEditor__file_unavailable/pt-BR';
+import { MessagePartsEditor__interruption } from '@/strings/messages/MessagePartsEditor__interruption/pt-BR';
+import { MessagePartsEditor__message_details } from '@/strings/messages/MessagePartsEditor__message_details/pt-BR';
+import { MessagePartsEditor__move_part_down } from '@/strings/messages/MessagePartsEditor__move_part_down/pt-BR';
+import { MessagePartsEditor__move_part_up } from '@/strings/messages/MessagePartsEditor__move_part_up/pt-BR';
+import { MessagePartsEditor__next_version } from '@/strings/messages/MessagePartsEditor__next_version/pt-BR';
+import { MessagePartsEditor__no_matching_tool_call_in_this_branch } from '@/strings/messages/MessagePartsEditor__no_matching_tool_call_in_this_branch/pt-BR';
+import { MessagePartsEditor__no_recorded_model } from '@/strings/messages/MessagePartsEditor__no_recorded_model/pt-BR';
+import { MessagePartsEditor__part_actions } from '@/strings/messages/MessagePartsEditor__part_actions/pt-BR';
+import { MessagePartsEditor__partial } from '@/strings/messages/MessagePartsEditor__partial/pt-BR';
+import { MessagePartsEditor__previous_version } from '@/strings/messages/MessagePartsEditor__previous_version/pt-BR';
+import { MessagePartsEditor__reading_file } from '@/strings/messages/MessagePartsEditor__reading_file/pt-BR';
+import { MessagePartsEditor__recorded_model } from '@/strings/messages/MessagePartsEditor__recorded_model/pt-BR';
+import { MessagePartsEditor__remove_part } from '@/strings/messages/MessagePartsEditor__remove_part/pt-BR';
+import { MessagePartsEditor__replace_file } from '@/strings/messages/MessagePartsEditor__replace_file/pt-BR';
+import { MessagePartsEditor__role } from '@/strings/messages/MessagePartsEditor__role/pt-BR';
+import { MessagePartsEditor__some_parts_need_the_current_role } from '@/strings/messages/MessagePartsEditor__some_parts_need_the_current_role/pt-BR';
+import { MessagePartsEditor__status } from '@/strings/messages/MessagePartsEditor__status/pt-BR';
+import { MessagePartsEditor__succeeded } from '@/strings/messages/MessagePartsEditor__succeeded/pt-BR';
+import { MessagePartsEditor__text } from '@/strings/messages/MessagePartsEditor__text/pt-BR';
+import { MessagePartsEditor__tool_call } from '@/strings/messages/MessagePartsEditor__tool_call/pt-BR';
+import { MessagePartsEditor__tool_name } from '@/strings/messages/MessagePartsEditor__tool_name/pt-BR';
+import { MessagePartsEditor__tool_result } from '@/strings/messages/MessagePartsEditor__tool_result/pt-BR';
+import { MessagePartsEditor__use_super_edit_for_other_roles } from '@/strings/messages/MessagePartsEditor__use_super_edit_for_other_roles/pt-BR';
 import { MessageThinking__hide_thought_process } from '@/strings/messages/MessageThinking__hide_thought_process/pt-BR';
 import { MessageThinking__show_thought_process } from '@/strings/messages/MessageThinking__show_thought_process/pt-BR';
 import { MessageThinking__thinking } from '@/strings/messages/MessageThinking__thinking/pt-BR';
@@ -5568,6 +5613,7 @@ export const catalog = {
   HistoryManipulationModal__apply_changes,
   HistoryManipulationModal__applying_changes_creates_a,
   HistoryManipulationModal__attach_media,
+  HistoryManipulationModal__branch_saved_retry_system_prompt,
   HistoryManipulationModal__chat_changed_your_edits_are_kept,
   HistoryManipulationModal__chat_system_prompt,
   HistoryManipulationModal__copy_message,
@@ -5582,8 +5628,10 @@ export const catalog = {
   HistoryManipulationModal__no_system_prompt_inherited,
   HistoryManipulationModal__parent_prompt_cleared,
   HistoryManipulationModal__remove_message,
+  HistoryManipulationModal__retry_system_prompt,
   HistoryManipulationModal__super_edit,
   HistoryManipulationModal__switch_role,
+  HistoryManipulationModal__system_prompt_changes_apply_to_all_branches,
   HistoryManipulationModal__system_prompt_resolution,
   HistoryManipulationModal__this_chat_will_not_use_any_system_instructions,
   HistoryManipulationModal__thoughts,
@@ -6267,6 +6315,10 @@ export const catalog = {
   MessageDiffModal__skip,
   MessageDiffModal__target,
   MessageDiffModal__target_version,
+  MessageEditBranchAction__choose_how_to_branch,
+  MessageEditBranchAction__generate_a_reply_after_saving,
+  MessageEditBranchAction__save_and_branch,
+  MessageEditBranchAction__save_without_generating_a_reply,
   MessageItem__cancel,
   MessageItem__clear,
   MessageItem__clear_all_text,
@@ -6290,6 +6342,44 @@ export const catalog = {
   MessageItem__tools,
   MessageItem__update_and_branch,
   MessageItem__you,
+  MessagePartsEditor__add_part,
+  MessagePartsEditor__arguments_are_not_valid_json,
+  MessagePartsEditor__arguments_json,
+  MessagePartsEditor__attachment,
+  MessagePartsEditor__call_id,
+  MessagePartsEditor__cancelled,
+  MessagePartsEditor__complete,
+  MessagePartsEditor__could_not_apply_the_edit_your_draft_is_kept,
+  MessagePartsEditor__created_at,
+  MessagePartsEditor__duplicate_part,
+  MessagePartsEditor__error_code,
+  MessagePartsEditor__executing,
+  MessagePartsEditor__failed,
+  MessagePartsEditor__file_name,
+  MessagePartsEditor__file_unavailable,
+  MessagePartsEditor__interruption,
+  MessagePartsEditor__message_details,
+  MessagePartsEditor__move_part_down,
+  MessagePartsEditor__move_part_up,
+  MessagePartsEditor__next_version,
+  MessagePartsEditor__no_matching_tool_call_in_this_branch,
+  MessagePartsEditor__no_recorded_model,
+  MessagePartsEditor__part_actions,
+  MessagePartsEditor__partial,
+  MessagePartsEditor__previous_version,
+  MessagePartsEditor__reading_file,
+  MessagePartsEditor__recorded_model,
+  MessagePartsEditor__remove_part,
+  MessagePartsEditor__replace_file,
+  MessagePartsEditor__role,
+  MessagePartsEditor__some_parts_need_the_current_role,
+  MessagePartsEditor__status,
+  MessagePartsEditor__succeeded,
+  MessagePartsEditor__text,
+  MessagePartsEditor__tool_call,
+  MessagePartsEditor__tool_name,
+  MessagePartsEditor__tool_result,
+  MessagePartsEditor__use_super_edit_for_other_roles,
   MessageThinking__hide_thought_process,
   MessageThinking__show_thought_process,
   MessageThinking__thinking,

@@ -6,6 +6,7 @@ import type { ChatFlowItem, FlowMetadata, SequenceStats } from '@/composables/us
 
 const props = withDefaults(defineProps<{
   items: ChatFlowItem[],
+  hideSummary?: boolean,
   isProcessing: boolean,
   flow?: FlowMetadata,
   stats?: SequenceStats,
@@ -126,7 +127,7 @@ defineExpose({
     </div>
 
     <!-- Compact Show/Less Toggle -->
-    <div ref="toggleRef" :tw-class="['px-5 py-1 flex flex-wrap items-center gap-2', isExpanded ? 'sticky top-0 z-10 bg-gray-50/80 dark:bg-gray-800/80 backdrop-blur-sm' : '']">
+    <div v-if="!hideSummary" ref="toggleRef" :tw-class="['px-5 py-1 flex flex-wrap items-center gap-2', isExpanded ? 'sticky top-0 z-10 bg-gray-50/80 dark:bg-gray-800/80 backdrop-blur-sm' : '']">
       <button
         type="button"
         :aria-expanded="isExpanded"

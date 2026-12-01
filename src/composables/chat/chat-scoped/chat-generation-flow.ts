@@ -1,6 +1,7 @@
 import { sameLocalModelBinding } from '@/storage/service/local-model-references';
 import { generationMetricsState } from '@/composables/chat/global/generation-metrics-state';
 import type { ChatContentWrite } from '@/storage/service';
+import { readChatContentWrite } from '@/storage/service/chat-content-binding';
 import { getImageGenerationToolsForChat } from '@/features/image-generation/session/assistant-registry';
 import { assertModelLaunchReady } from '@/features/llama-cpp-browser/model-launch/readiness';
 import { assertLocalModelLaunchReady } from '@/features/llama-cpp-browser/composables/local-model-launch-session';
@@ -13,7 +14,7 @@ import type { LmProvider } from '@/01-models/lm';
 import { type Tool } from '@/01-models/tool';
 import { loadLmProvider } from '@/features/lm/providerFactory';
 import { promptApiRuntimeState } from '@/features/prompt-api/runtime';
-import { storageService } from '@/storage/service';
+import { ChatContentBindingChangedError, storageService } from '@/storage/service';
 import { getEnabledTools } from '@/features/tools/factory';
 import { findLastToolConfigByKey, lmToolNamesFromToolConfigs } from '@/features/tools/tool-config';
 import { getEffectiveToolConfigsForChat } from '@/features/tools/composables/useChatTools';
@@ -23,6 +24,7 @@ import {
   findNodeInBranch,
   findParentInBranch,
   getChatBranchIterator,
+  insertEditedSibling,
 } from '@/logic/chat-tree';
 import { generateId } from '@/01-models/id';
 import { buildChatGenerationMessages } from '@/logic/build-chat-generation-messages';
@@ -37,7 +39,6 @@ import {
   stripNaidanSentinels,
   type ImageRequestParams,
 } from '@/utils/image-generation';
-import { useConfirm } from '@/composables/useConfirm';
 import { useGlobalEvents } from '@/composables/useGlobalEvents';
 import { useImageGeneration } from '@/composables/useImageGeneration';
 import { useSettings } from '@/composables/useSettings';
@@ -83,7 +84,10 @@ import { idToRaw } from '@/01-models/ids';
 import {
   useChatOrganization,
 } from '@/composables/chat/ui/useChatOrganization';
-import { captureChatContentWrite, captureChatLocalModelAdmission, hasChatLocalModelPreparation, acquireChatModelBindingOperation, beginChatModelBindingGeneration, synchronizeChatModelBindingAdmission, type ChatModelBindingOperation } from './chat-model-binding-operations';
+import { assertChatContentWriteCurrent, captureChatContentWrite, captureChatLocalModelAdmission, hasChatLocalModelPreparation, acquireChatModelBindingOperation, beginChatModelBindingGeneration, synchronizeChatModelBindingAdmission, type ChatModelBindingOperation } from './chat-model-binding-operations';
+import { confirmTemporaryAttachments, persistMessageAttachment, stageEditedAttachmentFiles } from './message-edit-attachments';
+
+type EditedUserTurn = { message: UserMessageNode, write: ChatContentWrite };
 
 type PersistedToolContent =
   | { type: 'text', text: string }
@@ -195,12 +199,14 @@ export async function sendMessageToTargetChat({
   parentId,
   attachments,
   lmParameters,
+  edit,
 }: {
   targetChat: Chat | Readonly<Chat> | null,
   content: string,
   parentId: MessageId | null | undefined,
   attachments: Attachment[] | undefined,
   lmParameters: LmParameters | undefined,
+  edit?: EditedUserTurn,
 }): Promise<boolean> {
   if (targetChat === null) {
     return false;
@@ -226,25 +232,29 @@ export async function sendMessageToTargetChat({
     }
     }
     preparationAdmission.assertCurrent();
-    return await sendMessageWithBindingOperation({ targetChat, content, parentId, attachments, lmParameters, bindingOperation, preparationAdmission });
+    return await sendMessageWithBindingOperation({ targetChat, content, parentId, attachments, lmParameters, bindingOperation, preparationAdmission, edit });
   } finally {
     bindingOperation.release();
   }
 }
 
-async function sendMessageWithBindingOperation({ targetChat, content, parentId, attachments, lmParameters, bindingOperation, preparationAdmission }: {
+async function sendMessageWithBindingOperation({ targetChat, content, parentId, attachments, lmParameters, bindingOperation, preparationAdmission, edit }: {
   targetChat: Chat | Readonly<Chat>, content: string, parentId: MessageId | null | undefined, attachments: Attachment[] | undefined,
   lmParameters: LmParameters | undefined, bindingOperation: ChatModelBindingOperation,
   preparationAdmission: { assertCurrent(): void },
+  edit: EditedUserTurn | undefined,
 }): Promise<boolean> {
 
   if (isProcessing({ chatId: targetChat.id })) {
     return false;
   }
 
-  const normalizedAttachments = attachments ?? [];
+  const normalizedAttachments = edit?.message.parts.filter(part => part.type === 'attachment').map(part => part.attachment) ?? attachments ?? [];
   const mutableChat = getLiveChat({ chat: targetChat });
-  const write = captureChatContentWrite({ chat: mutableChat, dependency: 'model', bindingOperation });
+  const write = edit?.write ?? captureChatContentWrite({ chat: mutableChat, dependency: 'model', bindingOperation });
+  if (edit) {
+    assertChatContentWriteCurrent({ chat: mutableChat, write, bindingOperation });
+  }
   chatRuntimeStore.startTask({ key: { kind: 'process', chatId: mutableChat.id } });
   registerLiveInstance({ chat: mutableChat });
 
@@ -319,26 +329,28 @@ async function sendMessageWithBindingOperation({ targetChat, content, parentId, 
       if (!confirmed) {
         return false;
       }
-      useSettings().setHeavyContentAlertDismissed?.({ dismissed: true });
     }
 
-    for (const attachment of normalizedAttachments) {
-      processedAttachments.push(await persistAttachment({ attachment }));
+    if (!edit) {
+      for (const attachment of normalizedAttachments) {
+        processedAttachments.push(await persistMessageAttachment({ attachment }));
+      }
     }
 
     const imageGeneration = useImageGeneration();
-    const imageModeEnabled = imageGeneration.isImageMode({ chatId: mutableChat.id });
-    const imageModel = imageModeEnabled
+    const imageRequest = edit && parseImageRequest({ content: getMessageText({ message: edit.message }) });
+    const imageModeEnabled = edit ? !!imageRequest : imageGeneration.isImageMode({ chatId: mutableChat.id });
+    const imageModel = imageRequest ? imageRequest.model : imageModeEnabled
       ? imageGeneration.getSelectedImageModelId({ chatId: mutableChat.id, availableModelIds: availableModelIds.value })
       : undefined;
     const resolution = imageGeneration.getResolution({ chatId: mutableChat.id });
-    const count = imageGeneration.getCount({ chatId: mutableChat.id });
+    const count = imageRequest ? imageRequest.count ?? 1 : imageGeneration.getCount({ chatId: mutableChat.id });
     const steps = imageGeneration.getSteps({ chatId: mutableChat.id });
     const seed = imageGeneration.getSeed({ chatId: mutableChat.id });
     const persistAs = imageGeneration.getPersistAs({ chatId: mutableChat.id });
 
     let finalContent = content;
-    if (imageModeEnabled && !isImageRequest({ content })) {
+    if (!edit && imageModeEnabled && !isImageRequest({ content })) {
       if (!imageModel) {
         useGlobalEvents().addErrorEvent({
           source: 'useChat:sendMessage',
@@ -380,13 +392,13 @@ async function sendMessageWithBindingOperation({ targetChat, content, parentId, 
       id: generateId<MessageId>(),
       role: 'user',
       createdAt: Date.now(),
-      parts: [
+      parts: edit ? edit.message.parts.map(part => ({ ...part })) : [
         { type: 'text', text: finalContent, completeness: 'complete' },
         ...processedAttachments.map(attachment => ({ type: 'attachment' as const, attachment })),
       ],
       replies: { items: [] },
       modelId: undefined,
-      lmParameters: effectiveLmParameters || EMPTY_LM_PARAMETERS,
+      lmParameters: edit ? edit.message.lmParameters : effectiveLmParameters || EMPTY_LM_PARAMETERS,
     };
 
     const assistantMessage: AssistantMessageNode = {
@@ -401,47 +413,82 @@ async function sendMessageWithBindingOperation({ targetChat, content, parentId, 
     };
     userMessage.replies.items.push(assistantMessage);
 
-    if (!mutableChat.root) {
-      mutableChat.root = { items: [] };
+    if (edit) {
+      const newAttachmentFiles = stageEditedAttachmentFiles({ messages: [userMessage] });
+      await updateChatContent({
+        id: mutableChat.id,
+        write,
+        newAttachmentFiles,
+        updater: ({ current }) => {
+          const items = current && insertEditedSibling({ items: current.root.items, sourceId: edit.message.id, sibling: userMessage });
+          if (!items) {
+            throw new ChatContentBindingChangedError();
+          }
+          return { root: { items }, currentLeafId: assistantMessage.id };
+        },
+      });
+    } else {
+      if (!mutableChat.root) {
+        mutableChat.root = { items: [] };
+      }
+
+      if (parentId === null) {
+        mutableChat.root.items.push(userMessage);
+      } else {
+        const candidateParentId = parentId || mutableChat.currentLeafId;
+        const parentNode = candidateParentId
+          ? findNodeInBranch({ items: mutableChat.root.items, targetId: candidateParentId })
+          : null;
+        if (parentNode) {
+          parentNode.replies.items.push(userMessage);
+        } else {
+          mutableChat.root.items.push(userMessage);
+        }
+      }
+
+      mutableChat.currentLeafId = assistantMessage.id;
+      notifyChatChanged({ chatId: mutableChat.id });
+      await updateChatContent({
+        id: mutableChat.id,
+        write,
+        updater: ({ current }) => ({
+          ...(current || {}),
+          root: mutableChat.root,
+          currentLeafId: mutableChat.currentLeafId,
+        }),
+      });
+    }
+    try {
+      await updateChatMeta({
+        id: mutableChat.id,
+        write,
+
+        updater: ({ current }) => {
+          if (current === null) {
+            return mutableChat;
+          }
+          return { ...current, updatedAt: Date.now(), currentLeafId: mutableChat.currentLeafId };
+        },
+      });
+      await useChatOrganization().reorderSidebarChatAfterSend({ chatId: mutableChat.id, ...(edit && { write }) });
+    } catch (error) {
+      if (!edit) {
+        throw error;
+      }
+      console.error('Unable to update chat metadata after saving the edited turn:', error);
     }
 
-    if (parentId === null) {
-      mutableChat.root.items.push(userMessage);
-    } else {
-      const candidateParentId = parentId || mutableChat.currentLeafId;
-      const parentNode = candidateParentId
-        ? findNodeInBranch({ items: mutableChat.root.items, targetId: candidateParentId })
-        : null;
-      if (parentNode) {
-        parentNode.replies.items.push(userMessage);
-      } else {
-        mutableChat.root.items.push(userMessage);
+    if (edit) {
+      try {
+        readChatContentWrite({ write, id: mutableChat.id });
+      } catch (error) {
+        if (!(error instanceof ChatContentBindingChangedError)) {
+          throw error;
+        }
+        await showChatModelBindingChanged();
+        return true;
       }
     }
-
-    mutableChat.currentLeafId = assistantMessage.id;
-    notifyChatChanged({ chatId: mutableChat.id });
-    await updateChatContent({
-      id: mutableChat.id,
-      write,
-      updater: ({ current }) => ({
-        ...(current || {}),
-        root: mutableChat.root,
-        currentLeafId: mutableChat.currentLeafId,
-      }),
-    });
-    await updateChatMeta({
-      id: mutableChat.id,
-      write,
-
-      updater: ({ current }) => {
-        if (current === null) {
-          return mutableChat;
-        }
-        return { ...current, updatedAt: Date.now(), currentLeafId: mutableChat.currentLeafId };
-      },
-    });
-    await useChatOrganization().reorderSidebarChatAfterSend({ chatId: mutableChat.id });
 
     let markGenerationReady: (() => void) | undefined;
     const generationReady = new Promise<void>((resolve) => {
@@ -1120,46 +1167,6 @@ function collectChatGroups({
     }
     }
   });
-}
-
-async function confirmTemporaryAttachments(): Promise<boolean> {
-  const { settings } = useSettings();
-  if (settings.value.heavyContentAlertDismissed !== false) {
-    return true;
-  }
-
-  return await useConfirm().showConfirm({
-    title: await ensureStrings.chatGenerationFlow__attachments_cannot_be_saved(),
-    message: await ensureStrings.chatGenerationFlow__local_storage_attachments_are_only_available_during_this_session(),
-    confirmButtonText: await ensureStrings.chatGenerationFlow__continue_anyway(),
-    cancelButtonText: await ensureStrings.chatGenerationFlow__cancel(),
-  });
-}
-
-async function persistAttachment({
-  attachment,
-}: {
-  attachment: Attachment,
-}): Promise<Attachment> {
-  switch (attachment.status) {
-  case 'memory':
-    if (storageService.canPersistBinary) {
-      try {
-        await storageService.saveFile({ blob: attachment.blob, binaryObjectId: attachment.binaryObjectId, name: attachment.originalName });
-        return { ...attachment, status: 'persisted' };
-      } catch {
-        return attachment;
-      }
-    }
-    return attachment;
-  case 'persisted':
-  case 'missing':
-    return attachment;
-  default: {
-    const _ex: never = attachment;
-    throw new Error(`Unhandled attachment status: ${_ex}`);
-  }
-  }
 }
 
 async function showChatModelBindingChanged(): Promise<void> {
