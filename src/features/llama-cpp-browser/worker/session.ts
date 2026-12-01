@@ -34,7 +34,7 @@ export type PromptCache = { tokens: number[], validity: 'valid' | 'invalid', che
 
 type SwaCacheMode = NonNullable<WorkerGenerateInput['measurement']>['swaCacheMode'];
 type ResidentChatMetadata = { requestedContextTokens: number, vocab: bigint, contextTokens: number, memory: bigint, nativeRollbackTokens: number, prefillBatchTokens: number };
-type ResidentModel = { modelAllocation: BrowserInferenceAllocationIdentity, releaseFiles: (() => void) | undefined, descriptor?: LoadedModelDescriptor, census?: ReturnType<typeof createBackendCensus>, model: bigint, context: bigint, sequenceRemoval: SequenceRemoval | undefined, slidingWindow: number, cache: PromptCache, modelId: string, sourceId: string | undefined, files: ModelFile[], projector: ResidentProjector | undefined, chatMetadata: ResidentChatMetadata | undefined, contextProjector: 'absent' | 'present' | undefined, contextSwaCacheMode: SwaCacheMode, q2Placement: NonNullable<WorkerGenerateInput['measurement']>['q2Placement'] };
+type ResidentModel = { modelAllocation: BrowserInferenceAllocationIdentity, releaseFiles: (() => void) | undefined, descriptor?: LoadedModelDescriptor, census?: ReturnType<typeof createBackendCensus>, model: bigint, context: bigint, sequenceRemoval: SequenceRemoval | undefined, slidingWindow: number, cache: PromptCache, modelId: string, sourceId: string | undefined, files: ModelFile[], projector: ResidentProjector | undefined, chatMetadata: ResidentChatMetadata | undefined, contextProjector: 'absent' | 'present' | undefined, contextSwaCacheMode: SwaCacheMode, q2Placement: NonNullable<WorkerGenerateInput['measurement']>['q2Placement'], outputColumnLimit: number | undefined };
 type ResidentSlot = { resident: ResidentModel | undefined, mountDirectory: string | undefined, sourceScopeId: string | undefined };
 type ResidencyMode = 'single' | 'multiple';
 let runtime: { core: Core, profile: LlamaCppProfile, requestedProfile: RuntimeOptions['profile'], assetBaseURL: string | undefined } | undefined;
@@ -750,6 +750,9 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   if (purpose.kind !== 'chat' && !directory.projectorFile) {
     throw new LlamaCppBrowserError({ code: 'audio-model-unsupported' });
   }
+  const boundedOutputLoader = purpose.kind === 'chat' && directory.projectorFile === undefined &&
+    q2Placement === undefined && usesWebGpu({ profile }) ? expertStorageRecovery?.loadWithOutputLimit : undefined;
+  const outputColumnLimit = boundedOutputLoader === undefined ? undefined : prefillMicroBatchTokens;
   const sourceId = (() => {
     const location = request.resolvedModel.location;
     switch (location.kind) {
@@ -768,7 +771,8 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   const sameIdentity = resident !== undefined && (retainsMultipleModels() || (sourceId !== undefined || resident.sourceId !== undefined
     ? sourceId !== undefined && resident.sourceId === sourceId
     : resident.modelId === request.modelId));
-  let unchanged = sameIdentity && resident !== undefined && resident.q2Placement === q2Placement && resident.files.length === directory.files.length;
+  let unchanged = sameIdentity && resident !== undefined && resident.q2Placement === q2Placement &&
+    resident.outputColumnLimit === outputColumnLimit && resident.files.length === directory.files.length;
   if (unchanged && resident) {
     for (let index = 0; index < directory.files.length; index++) {
       const next = directory.files[index]!;
@@ -904,7 +908,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
       onProgress({ progress: { phase: "loading", completed: 0, total: 1 } });
       checkCancelled();
       logDiagnostic({ diagnostic: { event: 'operation-start', stage: 'model-load', profile, modelFileCount: weights.length, fileBackedRowsAvailable: Boolean(fileRows) } });
-      if (weights.length > 1 || storage === 'fallback') {
+      if (weights.length > 1 || storage === 'fallback' || outputColumnLimit !== undefined) {
         const pointers = core.alloc({ bytes: weights.length * core.pointerBytes });
         allocations.push(pointers);
         const paths = weights.length === 1 ? [path] : weights.map(entry => {
@@ -924,7 +928,9 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         // Explicit paths preserve original casing and nested placement for every shard.
         switch (storage) {
         case 'automatic':
-          model = await api.llama_model_load_from_splits(pointers, BigInt(weights.length), params);
+          model = boundedOutputLoader && outputColumnLimit !== undefined
+            ? await boundedOutputLoader({ paths: pointers, count: weights.length, params, maximumOutputColumns: outputColumnLimit })
+            : await api.llama_model_load_from_splits(pointers, BigInt(weights.length), params);
           break;
         case 'fallback':
           model = await expertStorageRecovery!.reload({ paths: pointers, count: weights.length, params });
@@ -957,7 +963,9 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
           }
         };
       }
-      slot.resident = { modelAllocation: createMemoryAllocationIdentity(), releaseFiles, model, projector: undefined, context: 0n, sequenceRemoval: undefined, slidingWindow: 0, cache: { tokens: [], validity: 'invalid', checkpoint: undefined, initialMemoryState: 'unknown' }, modelId: request.modelId, sourceId, files: directory.files, chatMetadata: undefined, contextProjector: undefined, contextSwaCacheMode: undefined, q2Placement };
+      // Remember the requested policy even when allocation required an ordinary
+      // reload. Reusing that recovered model must not trigger another promotion.
+      slot.resident = { modelAllocation: createMemoryAllocationIdentity(), releaseFiles, model, projector: undefined, context: 0n, sequenceRemoval: undefined, slidingWindow: 0, cache: { tokens: [], validity: 'invalid', checkpoint: undefined, initialMemoryState: 'unknown' }, modelId: request.modelId, sourceId, files: directory.files, chatMetadata: undefined, contextProjector: undefined, contextSwaCacheMode: undefined, q2Placement, outputColumnLimit };
       model = 0n;
       sampleMemoryDiagnostics({ core, checkpoint: 'model-loaded' });
       onProgress({ progress: { phase: "loading", completed: 1, total: 1 } });

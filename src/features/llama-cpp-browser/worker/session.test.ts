@@ -1,4 +1,5 @@
 import * as runtimeModule from '@/features/llama-cpp-browser/runtime/load-runtime';
+import * as profileModule from '@/features/llama-cpp-browser/runtime/detect-profile';
 import { subscribeDiagnostics } from '@/features/llama-cpp-browser/debug-log';
 import { subscribeMemoryDiagnostics } from '@/features/llama-cpp-browser/runtime/memory-diagnostics';
 import type { MemoryDiagnostic } from '@/features/llama-cpp-browser/memory-diagnostics';
@@ -380,6 +381,37 @@ describe('multiple native resident models', () => {
     await releaseMediaSession();
     expect(core.api.llama_model_free).toHaveBeenCalledExactlyOnceWith(12n);
     expect((await prepare({ modelId: 'A' })).cache).toBe(a.cache);
+  });
+});
+
+describe('bounded output storage for WebGPU chat', () => {
+  it.each([1, 2])('loads %i model shards with the physical microbatch limit and reuses an OOM recovery', async count => {
+    using profile = vi.spyOn(profileModule, 'resolveRuntimeProfile').mockResolvedValue('webgpu-wasm64-jspi');
+    const core = host.core!;
+    const loadWithOutputLimit = vi.fn(async () => 10n);
+    const reload = vi.fn(async () => 30n);
+    core.expertStorageRecovery = { loadWithOutputLimit, reload, initialize: vi.fn(async () => ({ context: 0n, retry: true })) };
+    const modelFile = host.directory!.files[0]!;
+    host.directory!.files = Array.from({ length: count }, (_, index) => ({ ...modelFile, relativePath: `shard-${index}.gguf` }));
+
+    const args = { request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} };
+    const first = await prepareGenerationSession(args);
+    const second = await prepareGenerationSession(args);
+    expect(profile).toHaveBeenCalledOnce();
+    expect(first.model).toBe(30n);
+    expect(second.model).toBe(first.model);
+    expect(core.api.llama_model_load_from_file).not.toHaveBeenCalled();
+    expect(loadWithOutputLimit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ count, maximumOutputColumns: 128 }));
+    expect(reload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ count }));
+    expect(core.setField).toHaveBeenCalledWith(expect.objectContaining({ field: 'n_ubatch', value: 128 }));
+  });
+
+  it('uses the ordinary single-file loader when the runtime lacks bounded output storage', async () => {
+    using profile = vi.spyOn(profileModule, 'resolveRuntimeProfile').mockResolvedValue('webgpu-wasm64-jspi');
+    host.directory!.files.length = 1;
+    await prepareGenerationSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
+    expect(profile).toHaveBeenCalledOnce();
+    expect(host.core!.api.llama_model_load_from_file).toHaveBeenCalledOnce();
   });
 });
 
