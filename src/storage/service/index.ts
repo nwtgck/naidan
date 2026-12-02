@@ -1727,7 +1727,8 @@ export class StorageService {
     });
   }
 
-  async captureImageGenerationExport({ store, sessionId }: { store: ImageGenerationStoreAccess, sessionId: ImageGenerationSessionId }): Promise<ImageGenerationExportSnapshot> {
+  async captureImageGenerationExport({ store, sessionId, signal }: { store: ImageGenerationStoreAccess, sessionId: ImageGenerationSessionId, signal: AbortSignal }): Promise<ImageGenerationExportSnapshot> {
+    signal.throwIfAborted();
     if (this.getCurrentType() !== 'opfs' || store.storageType !== 'opfs') {
       throw new Error('Image Generation export requires OPFS.');
     }
@@ -1737,13 +1738,17 @@ export class StorageService {
       lockKey: LOCK_METADATA,
       ...this.getLockOptions({ source: 'captureImageGenerationExport' }),
       fn: async () => {
+        signal.throwIfAborted();
         if (this.getProvider() !== provider) {
           throw new Error('The storage provider changed before export.');
         }
         const { metadata, binaryObjectIds } = await collectImageGenerationSessionMetadata({ store, sessionId });
+        signal.throwIfAborted();
         const binaries: ImageGenerationExportSnapshot['binaries'] = [];
         for (const id of binaryObjectIds) {
+          signal.throwIfAborted();
           const blob = await provider.getFile({ binaryObjectId: id });
+          signal.throwIfAborted();
           if (!blob) {
             throw new Error(`A referenced image is missing: ${idToRaw({ id })}`);
           }

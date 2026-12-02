@@ -1845,6 +1845,81 @@ Ada,98
     expect(read.mock.calls.filter(([{ path }]) => path === '/binary-objects/b2')).toHaveLength(1);
   });
 
+  it.each([
+    { oldResult: 'success', finishFirst: 'old', latestResult: 'success' },
+    { oldResult: 'failure', finishFirst: 'old', latestResult: 'success' },
+    { oldResult: 'success', finishFirst: 'latest', latestResult: 'success' },
+    { oldResult: 'failure', finishFirst: 'latest', latestResult: 'success' },
+    { oldResult: 'success', finishFirst: 'old', latestResult: 'failure' },
+  ])('keeps the latest read after revisiting a column ($oldResult from old read, $finishFirst finishes first, $latestResult from latest)', async ({ oldResult, finishFirst, latestResult }) => {
+    const docs = root.addDir('docs');
+    docs.addDir('notes');
+    docs.addFile('before.txt');
+    const client = await createMockWorkerClient();
+    const readDirectory = client.readDirectory;
+    const oldRead = Promise.withResolvers<void>();
+    const newRead = Promise.withResolvers<void>();
+    let docsReads = 0;
+    vi.spyOn(client, 'readDirectory').mockImplementation(async ({ path }) => {
+      const response = await readDirectory({ path });
+      if (path !== '/docs') {
+        return response;
+      }
+      docsReads += 1;
+      if (docsReads === 1) {
+        await oldRead.promise;
+        if (oldResult === 'failure') {
+          throw new Error('Old column read failed');
+        }
+      } else {
+        await newRead.promise;
+        if (latestResult === 'failure') {
+          throw new Error('Latest column read failed');
+        }
+      }
+      return response;
+    });
+    vi.mocked(createFileExplorerWorkerClient).mockResolvedValueOnce(client);
+    const wrapper = tracked(mountExplorer(root, { initialPath: ['docs', 'notes'], initialViewMode: 'column' }));
+    await flushPromises();
+    expect(docsReads).toBe(1);
+
+    await wrapper.get('[data-testid="breadcrumb-0"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="breadcrumb-current"]').text()).toBe('root');
+    docs.addFile('after.txt');
+    await wrapper.get('[data-testid="breadcrumb-bar"]').trigger('dblclick');
+    const path = wrapper.get('[data-testid="path-input"]');
+    await path.setValue('/docs/notes');
+    await path.trigger('keydown', { key: 'Enter' });
+    await flushPromises();
+    expect(docsReads).toBe(2);
+    const pane = wrapper.findAll('[data-testid="file-explorer-column-pane"]')[1]!;
+    expect(pane.attributes('aria-busy')).toBe('true');
+
+    if (finishFirst === 'old') {
+      oldRead.resolve();
+      await flushPromises();
+      expect(pane.attributes('aria-busy')).toBe('true');
+      expect(pane.find('[data-testid="entry-item-before.txt"]').exists()).toBe(false);
+      newRead.resolve();
+    } else {
+      newRead.resolve();
+      await flushPromises();
+      expect(pane.get('[data-testid="entry-item-after.txt"]').isVisible()).toBe(true);
+      oldRead.resolve();
+    }
+    await flushPromises();
+    expect(pane.attributes('aria-busy')).toBe('false');
+    if (latestResult === 'success') {
+      expect(pane.get('[data-testid="entry-item-after.txt"]').isVisible()).toBe(true);
+      expect(pane.get('[data-testid="entry-item-notes"]').classes()).toContain('bg-blue-500');
+    } else {
+      expect(pane.find('[data-testid="entry-item-before.txt"]').exists()).toBe(false);
+      expect(pane.find('[data-testid="entry-item-after.txt"]').exists()).toBe(false);
+    }
+  });
+
   it('reveals the selected file column when switching back to column view', async () => {
     const widths = vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockImplementation(function (this: Element) {
       return this.getAttribute('data-testid') === 'file-explorer-column-scroll' ? 900 : 0;

@@ -29,7 +29,7 @@ interface ExtendedLogger {
 }
 
 interface TaskResult {
-  state: 'run' | 'pass' | 'fail' | 'skipped' | 'todo' | 'pending' | 'only' | 'bench' | 'failed' | 'passed',
+  state: 'run' | 'pass' | 'fail' | 'skip' | 'skipped' | 'todo' | 'pending' | 'only' | 'bench' | 'failed' | 'passed',
   errors?: VitestError[],
 }
 
@@ -180,6 +180,7 @@ export default class FailedOnlyReporter implements Reporter {
       case 'run':
       case 'pass':
       case 'passed':
+      case 'skip':
       case 'skipped':
       case 'todo':
       case 'pending':

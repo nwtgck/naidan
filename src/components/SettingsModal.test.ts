@@ -274,6 +274,42 @@ describe('SettingsModal.vue (Tabbed Interface)', () => {
     mockShowPrompt.mockClear();
   });
 
+  it.each([
+    { path: '/settings/unknown', tab: 'unknown', query: undefined, expected: 'connection' },
+    { path: '/', tab: undefined, query: 'unknown', expected: 'connection' },
+    { path: '/settings/storage', tab: 'storage', query: '', expected: 'storage' },
+    { path: '/settings/storage', tab: 'storage', query: null, expected: 'storage' },
+    { path: '/settings/storage', tab: 'storage', query: 'unknown', expected: 'connection' },
+    { path: '/settings/storage', tab: 'storage', query: 'provider-profiles', expected: 'profiles' },
+    { path: '/', tab: undefined, query: ['storage', 'unknown'], expected: 'storage' },
+  ])('selects $expected for path $path and settings query $query', ({ path, tab, query, expected }) => {
+    const router = useRouter();
+    const route = useRoute();
+    Object.assign(route, { path, params: tab === undefined ? {} : { tab }, query: query === undefined ? {} : { settings: query } });
+    const wrapper = mount(SettingsModal, {
+      props: { isOpen: true },
+      global: {
+        stubs: {
+          ...globalStubs,
+          ConnectionTab: { template: '<div data-testid="connection-panel" />' },
+          StorageTab: true,
+          ProviderProfilesTab: true,
+        },
+      },
+    });
+    using _cleanup = {
+      [Symbol.dispose]() {
+        wrapper.unmount();
+      },
+    };
+    expect(wrapper.get(`[data-testid="tab-${expected}"]`).attributes('aria-current')).toBe('page');
+    if (expected === 'connection') {
+      expect(wrapper.get('[data-settings-main]').find('[data-testid="connection-panel"]').exists()).toBe(true);
+    }
+    expect(router.push).not.toHaveBeenCalled();
+    expect(router.replace).not.toHaveBeenCalled();
+  });
+
   it.each(['route', 'local'] as const)('ignores a preserved legacy preset when opening %s settings navigation', async navigation => {
     const claim = vi.fn(() => true);
     const preset = shallowRef<ModelPreset>({ input: 'owner/legacy-model', target: 'settings', claim });

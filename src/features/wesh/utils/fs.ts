@@ -105,11 +105,52 @@ export async function readAllFileBytes({ files, path }: { files: WeshFileCapabil
         length: stat.size - totalRead,
       });
       if (bytesRead === 0) {
-        break;
+        return buffer.subarray(0, totalRead);
       }
       totalRead += bytesRead;
     }
-    return buffer.subarray(0, totalRead);
+
+    switch (stat.type) {
+    case 'file':
+      break;
+    case 'directory':
+    case 'fifo':
+    case 'chardev':
+    case 'symlink':
+      // Devices and FIFOs may not reach EOF; keep non-file reads bounded by stat.size.
+      return buffer;
+    default: {
+      const _ex: never = stat.type;
+      throw new Error(`Unhandled file type: ${_ex}`);
+    }
+    }
+
+    // A lazy reader can capture a larger file than the earlier stat observed.
+    // Keep the initial buffer unless a positive-length read finds more bytes.
+    const lookahead = new Uint8Array(1);
+    if ((await handle.read({ buffer: lookahead })).bytesRead === 0) {
+      return buffer;
+    }
+
+    const chunks = [buffer, lookahead];
+    let totalLength = buffer.byteLength + lookahead.byteLength;
+    while (true) {
+      const chunk = new Uint8Array(64 * 1024);
+      const { bytesRead } = await handle.read({ buffer: chunk });
+      if (bytesRead === 0) {
+        break;
+      }
+      chunks.push(bytesRead === chunk.byteLength ? chunk : chunk.slice(0, bytesRead));
+      totalLength += bytesRead;
+    }
+
+    const result = new Uint8Array(totalLength);
+    let offset = 0;
+    for (const chunk of chunks) {
+      result.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return result;
   } finally {
     await handle.close();
   }

@@ -202,7 +202,7 @@ async function handleImportRecipes({ recipes }: { recipes: { newName: string, ma
 const isRpcEnabled = computed(() => settings.value.experimental?.naidanRpc === 'enabled');
 const localTab = ref<Tab>('connection');
 
-function resolveLocalTab({ value }: { value: string | undefined }): Tab {
+function resolveTab({ value }: { value: unknown }): Tab {
   switch (value) {
   case 'profiles': case 'provider-profiles': return 'profiles';
   case 'transformers_js': case 'transformers-js': return 'transformers_js';
@@ -210,61 +210,23 @@ function resolveLocalTab({ value }: { value: string | undefined }): Tab {
   case 'binary_objects': case 'binary-objects': return 'binary_objects';
   case 'naidan_rpc': case 'naidan-rpc': return isRpcEnabled.value ? 'naidan_rpc' : 'connection';
   case 'volumes': return isVolumesFeatureEnabled.value ? 'volumes' : 'connection';
-  case 'tools': case 'recipes': case 'storage': case 'developer': case 'about': return value;
+  case 'connection': case 'tools': case 'recipes': case 'storage': case 'developer': case 'about': return value;
   default: return 'connection';
   }
 }
 
 watch(() => props.requestedTab, value => {
-  localTab.value = resolveLocalTab({ value });
+  localTab.value = resolveTab({ value });
 }, { immediate: true });
 const activeTab = computed({
   get: () => {
     if (usesLocalNavigation.value) {
-      return resolveLocalTab({ value: localTab.value });
+      return resolveTab({ value: localTab.value });
     }
-    const queryTab = route.query.settings as string;
-    if (queryTab) {
-      if (queryTab === 'naidan-rpc' || queryTab === 'naidan_rpc') {
-        return isRpcEnabled.value ? 'naidan_rpc' : 'connection';
-      }
-      if (queryTab === 'provider-profiles') {
-        return 'profiles';
-      }
-      if (queryTab === 'transformers-js') {
-        return 'transformers_js';
-      }
-      if (queryTab === 'llama-cpp-browser') {
-        return 'llama_cpp_browser';
-      }
-      if (queryTab === 'binary-objects') {
-        return 'binary_objects';
-      }
-      if (queryTab === 'volumes' && !isVolumesFeatureEnabled.value) {
-        return 'connection';
-      }
-      return (queryTab as Tab);
-    }
-    const tab = (route.params as { tab?: string }).tab;
-    if (tab === 'naidan-rpc' || tab === 'naidan_rpc') {
-      return isRpcEnabled.value ? 'naidan_rpc' : 'connection';
-    }
-    if (tab === 'provider-profiles') {
-      return 'profiles';
-    }
-    if (tab === 'transformers-js') {
-      return 'transformers_js';
-    }
-    if (tab === 'llama-cpp-browser') {
-      return 'llama_cpp_browser';
-    }
-    if (tab === 'binary-objects') {
-      return 'binary_objects';
-    }
-    if (tab === 'volumes' && !isVolumesFeatureEnabled.value) {
-      return 'connection';
-    }
-    return (tab as Tab) || 'connection';
+    const query = route.query.settings;
+    const queryTab = Array.isArray(query) ? query[0] : query;
+    const params = route.params;
+    return resolveTab({ value: queryTab || ('tab' in params ? params.tab : undefined) });
   },
   set: (val) => {
     if (usesLocalNavigation.value) {

@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
+import type { Vitest } from 'vitest/node';
 import FailedOnlyReporter from './FailedOnlyReporter';
 
 describe('FailedOnlyReporter', () => {
@@ -160,5 +161,15 @@ describe('FailedOnlyReporter', () => {
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Unhandled Rejection'));
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Tests: 0 passed, 0 failed, 0 total'));
     expect(logSpy).toHaveBeenCalledWith(expect.stringContaining('Errors: 1 errors'));
+  });
+
+  it('does not report fully filtered modules as failures', async () => {
+    const log = vi.fn();
+    const reporter = new FailedOnlyReporter();
+    reporter.onInit({ logger: { log } } as unknown as Vitest);
+
+    await reporter.onTestRunEnd([{ task: { result: { state: 'skip' } } }]);
+
+    expect(log).toHaveBeenCalledExactlyOnceWith('\nNo tests found');
   });
 });
