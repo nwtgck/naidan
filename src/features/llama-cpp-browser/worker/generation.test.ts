@@ -1788,6 +1788,7 @@ describe('native tool history and BPE cache contracts', () => {
     const remove = vi.spyOn(core.api, 'llama_memory_seq_rm');
     const capture = vi.spyOn(core.api, 'llama_state_seq_get_data_ext');
     const restore = vi.spyOn(core.api, 'llama_state_seq_set_data_ext');
+    const tokenize = vi.spyOn(core.api, 'llama_tokenize');
     let sampled = 0;
     let prefillLogits: number[] | undefined;
     const sample = vi.spyOn(core.api, 'llama_sampler_sample').mockImplementation(async () => {
@@ -1803,6 +1804,7 @@ describe('native tool history and BPE cache contracts', () => {
         remove.mockRestore();
         capture.mockRestore();
         restore.mockRestore();
+        tokenize.mockRestore();
         sample.mockRestore();
       },
     };
@@ -1821,6 +1823,7 @@ describe('native tool history and BPE cache contracts', () => {
       prefillLogits: prefillLogits!,
       prompt,
       parts,
+      tokenizeCalls: tokenize.mock.calls.map(call => ({ length: call[2], addSpecial: call[5], parseSpecial: call[6] })),
       cached,
       decoded: batches.flat(),
       tokens: session.cache.tokens.slice(),
@@ -1836,6 +1839,48 @@ describe('native tool history and BPE cache contracts', () => {
   }
 
   const cases = (['attention', 'hybrid'] as const).flatMap(kind => (['canonical', 'separate-whitespace'] as const).map(sampleMode => ({ kind, sampleMode })));
+
+  it('reuses a large tool argument without changing the resident prefix or cold logits', async () => {
+    host.bytes = Uint8Array.from(createTinyByteBpeLfm2Gguf({ chatTemplate: template, preTokenizer: 'qwen35' }));
+    const key = 'lfm2.context_length';
+    const offset = Buffer.from(host.bytes).indexOf(key) + key.length;
+    expect(offset).toBeGreaterThan(key.length);
+    new DataView(host.bytes.buffer, host.bytes.byteOffset, host.bytes.byteLength).setUint32(offset + 4, 2048, true);
+    const input: WorkerGenerateInput = {
+      ...request({ messages: [{ role: 'user', content: 'Q' }] }),
+      tools,
+      maxTokens: 256,
+      measurement: { sequence: 'continue' },
+    };
+    const value = 'long'.repeat(30) + 'END';
+    const parentTokens = ordinaryTokens({ text: callOutput({ value }) });
+    const parent = await run({ input, sampledTokens: parentTokens });
+    expect(parent.result.finishReason).toBe('stop');
+    const [call] = parent.result.toolCalls;
+    expect(call).toBeDefined();
+    expect(JSON.parse(call!.function.arguments)).toEqual({ value });
+    const continuation: WorkerGenerateInput = {
+      ...input,
+      messages: [
+        ...input.messages,
+        { role: 'assistant', content: parent.result.content, reasoning_content: parent.result.reasoningContent, tool_calls: [{ ...call!, id: 'call' }] },
+        { role: 'tool', content: 'ok ', name: call!.function.name, tool_call_id: 'call' },
+      ],
+    };
+    const sampledTokens = ordinaryTokens({ text: 'done' });
+    const warm = await run({ input: continuation, sampledTokens });
+    expect(warm.parts.some(part => part.isInput && part.text === value)).toBe(true);
+    expect(warm.tokenizeCalls.filter(call => call.length === new TextEncoder().encode(value).length && call.addSpecial === 0 && call.parseSpecial === 0)).toHaveLength(1);
+    expect(warm.metrics.cacheReuse).toMatchObject({ reason: 'prefix-match', reusedTokens: warm.cached.length });
+    expect(warm.decoded).toEqual([...ordinaryTokens({ text: warm.prompt }).slice(warm.cached.length), ...sampledTokens]);
+    expect(warm.clearCalls + warm.removeCalls + warm.restoreCalls + warm.captureCalls).toBe(0);
+    await releaseSession({ releaseRuntime: false });
+    const cold = await run({ input: continuation, sampledTokens });
+    expect(cold.metrics.reusedTokens).toBe(0);
+    expectSameGenerationResult({ actual: cold.result, expected: warm.result });
+    expect(cold.tokens).toEqual(warm.tokens);
+    cold.prefillLogits.forEach((logit, token) => expect(logit).toBeCloseTo(warm.prefillLogits[token]!, 5));
+  }, 30000);
 
   it.each(cases)('preserves correct state and avoids historical prefill through two tool round trips: $kind / $sampleMode', async ({ kind, sampleMode }) => {
     host.bytes = Uint8Array.from(kind === 'attention'
