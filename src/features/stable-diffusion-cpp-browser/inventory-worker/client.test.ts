@@ -1,6 +1,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { inspectImageInventory, INSPECTION_STALL_MS } from './client';
 import type { InspectionReport } from './types';
+import { requestFixture } from '@/features/stable-diffusion-cpp-browser/test-fixtures';
+import { managedImageRequestSources } from '@/features/stable-diffusion-cpp-browser/worker/shared-model-source';
 const mocks = vi.hoisted(() => ({ inspect: vi.fn(), release: vi.fn(), terminate: vi.fn(), workers: [] as EventTarget[] }));
 vi.mock('@/utils/worker-transport', async original => ({
   ...await original<typeof import('@/utils/worker-transport')>(),
@@ -96,4 +98,20 @@ it('passes temporary repositories separately from persisted inventory and keeps 
   expect(args[4][0].files[0].file).toBe(file);
   expect(mocks.terminate).toHaveBeenCalledOnce();
   expect(mocks.release).toHaveBeenCalledOnce();
+});
+
+it('keeps the canonical saved path on the File delivered by ordinary inventory', async () => {
+  const request = requestFixture();
+  const { file } = request.models[0]!;
+  const repositoryKey = 'huggingface.co/org/repo/resolve/main';
+  mocks.inspect.mockResolvedValueOnce({
+    candidates: [{ repositoryKey, files: [{ relativePath: 'nested/model.gguf', file }] }],
+    issues: [],
+  });
+
+  await inspectImageInventory({ signal: new AbortController().signal, onProgress: vi.fn() });
+  expect(managedImageRequestSources({ request })).toEqual({
+    models: [{ primary: { kind: 'opfs', path: `models/${repositoryKey}/nested/model.gguf` }, companions: [] }],
+    loras: [],
+  });
 });

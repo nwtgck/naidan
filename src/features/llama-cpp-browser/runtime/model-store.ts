@@ -1,6 +1,8 @@
 import { openOpfsModelRevisionsDirectory } from '@/storage/service/model-files';
 import { directoryForModelFile } from './model-directory-input';
 import { withModelFileMarkers } from '@/logic/model-file-publication';
+import { hostModelDirectoryLock } from '@/logic/host-model-directories';
+import { toHostModelDirectoryId } from '@/01-models/ids';
 import { hostDownloadMarker, hostDownloadMarkerPath } from '@/features/llama-cpp-browser/hugging-face/host-download-marker';
 import { resolveModel } from './model-resolution';
 import { hostModelRoot, withDestinationLock, type ModelDestination } from './model-destination';
@@ -13,7 +15,7 @@ import { allowedModelDirectory, describeDirectory, opfsRoot, resolveLocalReposit
 import { hasLocalRepositoryReferencePrefix, localRepositoryReference, parseLocalRepositoryReference } from '@/01-models/llama-cpp-browser-model-id';
 import { LlamaCppBrowserError, type LocalModel, type Progress } from "@/features/llama-cpp-browser/types";
 import { logDiagnostic } from "@/features/llama-cpp-browser/debug-log";
-import { withModelMutationLock } from './model-mutation-lock';
+import { modelMutationLockName, withModelMutationLock } from './model-mutation-lock';
 export { withModelMutationLock } from './model-mutation-lock';
 
 const lockName = "naidan-llama-cpp-browser-model-store";
@@ -27,6 +29,48 @@ export async function withModelStoreLock<T>({ operation }: { operation: () => Pr
     throw new LlamaCppBrowserError({ code: "unavailable" });
   }
   return navigator.locks.request(lockName, operation);
+}
+
+/** Retain the historical store lock alongside the locks of current writers.
+ * Distinct readers may overlap, including readers of the same shared shard. */
+export async function withModelReadLocks<T>({ model, signal, operation }: {
+  model: { location: ModelRootLocation }, signal: AbortSignal | undefined, operation: () => Promise<T>,
+}): Promise<T> {
+  signal?.throwIfAborted();
+  const locks = navigator.locks;
+  if (!locks) {
+    throw new LlamaCppBrowserError({ code: 'unavailable' });
+  }
+  const requestShared = ({ name, run }: { name: string, run: () => Promise<T> }): Promise<T> =>
+    locks.request(name, { mode: 'shared', signal }, () => {
+      signal?.throwIfAborted();
+      return run();
+    });
+  // Match the existing download and deletion writer key.
+  const requestRepository = ({ repository }: { repository: string }): Promise<T> =>
+    requestShared({ name: `naidan-llama-cpp-browser-hf:${repository}`, run: operation });
+  return requestShared({
+    name: lockName,
+    run: () => {
+      const { location } = model;
+      switch (location.kind) {
+      case 'opfs-user':
+        return requestShared({ name: modelMutationLockName, run: operation });
+      case 'hugging-face': return requestRepository({ repository: location.repository });
+      case 'host':
+        // Take the destination before the repository, as the writers do.
+        return requestShared({
+          name: hostModelDirectoryLock({ id: toHostModelDirectoryId({ raw: location.directoryId }) }),
+          run: () => requestRepository({ repository: location.repository }),
+        });
+      case 'local-files': case 'temp': return operation();
+      default: {
+        const exhaustive: never = location;
+        throw new Error(String(exhaustive));
+      }
+      }
+    },
+  });
 }
 
 export async function listStoredModels(): Promise<LocalModel[]> {

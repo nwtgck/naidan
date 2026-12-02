@@ -49,8 +49,10 @@ export interface LmProvider {
    * Optional runtime ownership for a whole generation/tool operation. Providers
    * without shared mutable inference state use chat directly. The scoped chat
    * still generates one new assistant per call and never executes tools itself.
+   * When supplied, the model ID stays fixed through tool continuations.
    */
-  runChatOperation?({ signal, operation, onProgress }: {
+  runChatOperation?({ modelId, signal, operation, onProgress }: {
+    modelId?: string,
     signal: AbortSignal | undefined,
     onProgress?: ({ progress }: { progress: LmOperationProgress }) => void,
     operation: ({ chat, signal }: { chat: LmProvider['chat'], signal: AbortSignal }) => Promise<void>,

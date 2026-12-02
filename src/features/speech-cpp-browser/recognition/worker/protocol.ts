@@ -16,7 +16,7 @@ export const recognitionProgressSchema = z.object({ type: z.literal('naidan_reco
 export const recognitionLoadProgressSchema = z.object({ type: z.literal('naidan_recognition_load_v1'), progress: speechLoadProgressSchema });
 
 export type SpeechRecognitionWorker = {
-  loadModel({ file, artifact, baseUrl, investigation }: { file: File, artifact: SpeechArtifact, baseUrl: string, investigation?: SpeechInvestigationContext }): Promise<{ kind: 'loaded', model: SpeechRecognitionModelInfo } | { kind: 'failed', failure: SpeechFailure }>,
+  loadModel({ file, artifact, baseUrl, investigation }: { file: File, artifact: SpeechArtifact, baseUrl: string, investigation?: SpeechInvestigationContext | undefined }): Promise<{ kind: 'loaded', model: SpeechRecognitionModelInfo } | { kind: 'failed', failure: SpeechFailure }>,
   transcribe({ samples, sampleRate, language, investigation }: { samples: Float32Array<ArrayBuffer>, sampleRate: number, language: string | undefined, investigation?: SpeechInvestigationContext }): Promise<{ kind: 'recognized', result: SpeechRecognitionResult } | { kind: 'failed', failure: SpeechFailure }>,
   releaseModel(): Promise<void>,
 };

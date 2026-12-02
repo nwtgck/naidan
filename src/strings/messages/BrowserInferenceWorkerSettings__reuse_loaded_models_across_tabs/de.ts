@@ -1,0 +1,1 @@
+export const BrowserInferenceWorkerSettings__reuse_loaded_models_across_tabs = (): string => 'Beim Teilen können Tabs derselben Naidan-Version geladene Modelle wiederverwenden und so Speicher sparen. Änderungen gelten nach Abschluss laufender Vorgänge.';

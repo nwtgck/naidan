@@ -25,7 +25,7 @@ function setup({ mode, models, workload }: { mode: 'standard' | 'gpu-profile', m
   const service = {
     listModelEntries: vi.fn<LlamaCppBrowserService['listModelEntries']>(async () => plan.models),
     runPerformanceOperation: vi.fn<LlamaCppBrowserService['runPerformanceOperation']>(async ({ options, operation, signal }) => {
-      await operation({ scope: { options, signal: signal ?? new AbortController().signal, generate } });
+      await operation({ scope: { options, workerMode: 'dedicated', signal: signal ?? new AbortController().signal, generate } });
     }),
   };
   const kernel = vi.fn();
@@ -193,10 +193,10 @@ describe('combined text and image workload', () => {
     expect(readme).toContain('## Tool result continuation');
     expect(zip.file('vision-fixture.json')).toBeTruthy();
     const csv = (await zip.file('summary.csv')!.async('string')).trim().split('\r\n');
-    expect(csv[0]).toContain('"workload","image_residency"');
-    expect(csv[1]).toMatch(/,"text",""$/);
-    expect(csv.at(-3)).toMatch(/,"image","cold"$/);
-    expect(csv.at(-1)).toMatch(/,"image","warm"$/);
+    expect(csv[0]).toContain('"workload","image_residency","worker_mode"');
+    expect(csv[1]).toMatch(/,"text","","dedicated"$/);
+    expect(csv.at(-3)).toMatch(/,"image","cold","dedicated"$/);
+    expect(csv.at(-1)).toMatch(/,"image","warm","dedicated"$/);
     const scenarios = summarizePerformance({ snapshot }).map(group => group.scenario);
     expect(scenarios).toEqual(expect.arrayContaining(['short', 'image-cold', 'image-warm', 'tool-continuation']));
   });

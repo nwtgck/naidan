@@ -15,9 +15,12 @@ declare const FileReaderSync: { new(): {
   readAsArrayBuffer(blob: Blob): ArrayBuffer,
 } };
 
+export type ModelFileAccessMode = 'default' | 'snapshot-opfs';
+
 /** Native host, temporary and portable files use bounded snapshot reads.
- * Clone-capable OPFS files keep their existing synchronous access handles. */
-export async function openModelFileAccess({ entry }: { entry: ModelFile }): Promise<ModelFileAccess> {
+ * A Worker that can overlap other readers also uses the accepted OPFS snapshot,
+ * so a native file-backed model cannot retain an exclusive OPFS handle. */
+export async function openModelFileAccess({ entry, mode }: { entry: ModelFile, mode?: ModelFileAccessMode }): Promise<ModelFileAccess> {
   if ('snapshotId' in entry) {
     return openSnapshotAccess({ file: entry.file });
   }
@@ -44,6 +47,14 @@ export async function openModelFileAccess({ entry }: { entry: ModelFile }): Prom
     return openSnapshotAccess({ file });
   }
   case 'opfs': {
+    switch (mode) {
+    case 'snapshot-opfs': return openSnapshotAccess({ file: entry.file });
+    case 'default': case undefined: break;
+    default: {
+      const exhaustive: never = mode;
+      throw new Error(String(exhaustive));
+    }
+    }
     const handle = entry.handle as FileSystemFileHandle & { createSyncAccessHandle?: () => Promise<ModelFileAccess> };
     if (!handle.createSyncAccessHandle) {
       throw new LlamaCppBrowserError({ code: 'unavailable' });

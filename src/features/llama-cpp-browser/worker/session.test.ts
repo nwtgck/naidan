@@ -12,7 +12,8 @@ import * as modelReadModule from '@/features/llama-cpp-browser/runtime/model-rea
 import * as modelFileModule from './model-file-access';
 import * as q2PlacementModule from './q2-placement';
 import type { ModelFileSource } from '@/features/llama-cpp-browser/runtime/model-file-source';
-import { prepareSession, prepareGenerationSession, prepareAudioSession, prepareLiveSession, releaseSession } from './session';
+import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
+import { configureModelResidency, invalidateStoredModel, prepareSession, prepareGenerationSession, prepareAudioSession, prepareLiveSession, releaseMediaSession, releaseSession, releaseTemporarySourceScope } from './session';
 
 const host = vi.hoisted(() => ({ core: undefined as Core | undefined, directory: undefined as (Omit<ModelDirectory, 'files'> & { files: StoredModelFile[] }) | undefined, load: vi.fn<typeof loadProjector>(), loadAudio: vi.fn<typeof loadProjectorForBackend>() }));
 vi.mock('../runtime/load-runtime', () => ({ loadRuntime: async () => host.core }));
@@ -93,6 +94,137 @@ beforeEach(() => {
 
 afterEach(async () => {
   await releaseSession({ releaseRuntime: true });
+  configureModelResidency({ mode: 'single', fileAccess: 'default' });
+});
+
+describe('multiple native resident models', () => {
+  function inputFor({ modelId }: { modelId: string }): WorkerGenerateInput {
+    return { ...request({ debug: 'off' }), modelId, resolvedModel: { modelId, location: { kind: 'opfs-user', rootName: modelId }, directory: host.directory! } };
+  }
+
+  function prepare({ modelId, signal }: { modelId: string, signal?: AbortSignal }) {
+    return prepareGenerationSession({ request: inputFor({ modelId }), signal, onProgress: () => {} });
+  }
+
+  beforeEach(() => {
+    configureModelResidency({ mode: 'multiple', fileAccess: 'snapshot-opfs' });
+    Object.assign(host.core!.module, { FS: { analyzePath: () => ({ exists: false }) } });
+    vi.stubGlobal('FileReaderSync', class {});
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('reuses A after B and keeps identical relative paths in distinct mount directories', async () => {
+    const core = host.core!;
+    const loads = vi.mocked(core.api.llama_model_load_from_file);
+    loads.mockResolvedValueOnce(10n).mockResolvedValueOnce(12n);
+    vi.mocked(core.api.llama_init_from_model).mockResolvedValueOnce(20n).mockResolvedValueOnce(22n);
+    using mounts = vi.spyOn(readOnlyModule, 'mountReadOnlyFile');
+    const a = await prepare({ modelId: 'A' });
+    a.cache.tokens.push(27);
+    const b = await prepare({ modelId: 'B' });
+    expect(b.model).toBe(12n);
+    expect(b.context).toBe(22n);
+    expect(b.cache.tokens).toEqual([]);
+    expect(mounts.mock.calls.map(([{ path }]) => path)).toEqual([
+      expect.stringMatching(/^\/resident-models\/\d+\/model\.gguf$/),
+      expect.stringMatching(/^\/resident-models\/\d+\/model\.gguf$/),
+    ]);
+    expect(mounts.mock.calls[0]![0].path).not.toBe(mounts.mock.calls[1]![0].path);
+    const reused = await prepare({ modelId: 'A' });
+    expect(reused.model).toBe(a.model);
+    expect(reused.context).toBe(a.context);
+    expect(reused.cache).toBe(a.cache);
+    expect(reused.cache.tokens).toEqual([27]);
+    expect(loads).toHaveBeenCalledTimes(2);
+    await invalidateStoredModel({ modelId: 'B' });
+    expect(core.api.llama_model_free).toHaveBeenCalledExactlyOnceWith(b.model);
+    expect((await prepare({ modelId: 'A' })).cache).toBe(a.cache);
+  });
+
+  it('retains temporary selections per source through replacement and disconnect', async () => {
+    const core = host.core!;
+    const loads = vi.mocked(core.api.llama_model_load_from_file);
+    loads.mockResolvedValueOnce(10n).mockResolvedValueOnce(12n).mockResolvedValueOnce(14n);
+    const firstSourceScopeId = '00000000-0000-4000-8000-000000000001';
+    const secondSourceScopeId = '00000000-0000-4000-8000-000000000002';
+    const prepareTemporary = ({ sourceScopeId, registrationRevision, content }: { sourceScopeId: string, registrationRevision: number, content: string }) => {
+      const modelId = 'temp/Models';
+      const entry = {
+        relativePath: 'model.gguf',
+        file: new File([content], 'model.gguf', { lastModified: 1 }),
+        storageKind: 'temp' as const,
+        sourceScopeId,
+        registrationRevision,
+        snapshotId: `${sourceScopeId}:${registrationRevision}`,
+      };
+      return prepareGenerationSession({
+        request: { ...request({ debug: 'off' }), modelId, resolvedModel: { modelId, location: { kind: 'temp', rootPath: modelId }, directory: { files: [entry], primaryFile: entry, projectorFile: undefined } } },
+        signal: undefined,
+        onProgress: () => {},
+      });
+    };
+    const first = await prepareTemporary({ sourceScopeId: firstSourceScopeId, registrationRevision: 1, content: 'a' });
+    const second = await prepareTemporary({ sourceScopeId: secondSourceScopeId, registrationRevision: 1, content: 'b' });
+    expect((await prepareTemporary({ sourceScopeId: firstSourceScopeId, registrationRevision: 1, content: 'a' })).cache).toBe(first.cache);
+    expect(core.api.llama_model_free).not.toHaveBeenCalled();
+    const replaced = await prepareTemporary({ sourceScopeId: firstSourceScopeId, registrationRevision: 2, content: 'c' });
+    expect(replaced.cache).not.toBe(first.cache);
+    expect(core.api.llama_model_free).toHaveBeenCalledExactlyOnceWith(first.model);
+    expect((await prepareTemporary({ sourceScopeId: secondSourceScopeId, registrationRevision: 1, content: 'b' })).cache).toBe(second.cache);
+    expect(loads).toHaveBeenCalledTimes(3);
+    await releaseTemporarySourceScope({ sourceScopeId: firstSourceScopeId });
+    await releaseTemporarySourceScope({ sourceScopeId: firstSourceScopeId });
+    expect(vi.mocked(core.api.llama_model_free).mock.calls).toEqual([[first.model], [replaced.model]]);
+    expect((await prepareTemporary({ sourceScopeId: secondSourceScopeId, registrationRevision: 1, content: 'b' })).cache).toBe(second.cache);
+    expect(loads).toHaveBeenCalledTimes(3);
+  });
+
+  it('rolls back a storage failure or cancelled request without invalidating another model', async () => {
+    const core = host.core!;
+    const a = await prepare({ modelId: 'A' });
+    using open = vi.spyOn(modelFileModule, 'openModelFileAccess');
+    open.mockRejectedValueOnce(new LlamaCppBrowserError({ code: 'storage-error' }));
+    await expect(prepare({ modelId: 'B' })).rejects.toThrow('storage-error');
+    await expect(prepare({ modelId: 'C', signal: AbortSignal.abort(new Error('cancelled')) })).rejects.toThrow('aborted');
+    expect(core.api.llama_backend_free).not.toHaveBeenCalled();
+    expect(core.api.llama_model_free).not.toHaveBeenCalled();
+    expect((await prepare({ modelId: 'A' })).cache).toBe(a.cache);
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledOnce();
+  });
+
+  it('retires an unhealthy runtime without inferring an OOM from a null model pointer', async () => {
+    const core = host.core!;
+    const a = await prepare({ modelId: 'A' });
+    vi.mocked(core.api.llama_model_load_from_file).mockResolvedValueOnce(0n);
+    await expect(prepare({ modelId: 'B' })).rejects.toThrow('runtime-error');
+    expect(core.api.llama_model_free).toHaveBeenCalledExactlyOnceWith(a.model);
+    expect(core.api.llama_backend_free).toHaveBeenCalledOnce();
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledTimes(2);
+  });
+
+  it('retires every resident after an unknown native preparation failure', async () => {
+    const core = host.core!;
+    await prepare({ modelId: 'A' });
+    const loads = vi.mocked(core.api.llama_model_load_from_file);
+    loads.mockResolvedValueOnce(12n);
+    vi.mocked(core.api.llama_init_from_model).mockRejectedValueOnce(new WebAssembly.RuntimeError('native trap'));
+    await expect(prepare({ modelId: 'B' })).rejects.toThrow('native trap');
+    expect(vi.mocked(core.api.llama_model_free).mock.calls).toEqual([[12n], [10n]]);
+    expect(core.api.llama_backend_free).toHaveBeenCalledOnce();
+    await prepare({ modelId: 'A' });
+    expect(loads).toHaveBeenCalledTimes(3);
+  });
+
+  it('retires media resources without discarding another model or its context', async () => {
+    const core = host.core!;
+    const a = await prepare({ modelId: 'A' });
+    vi.mocked(core.api.llama_model_load_from_file).mockResolvedValueOnce(12n);
+    await prepareAudioSession({ request: inputFor({ modelId: 'B' }), contextTokens: 64, audioBackend: 'cpu', onProgress: () => {}, signal: undefined });
+    await releaseMediaSession();
+    expect(core.api.llama_model_free).toHaveBeenCalledExactlyOnceWith(12n);
+    expect((await prepare({ modelId: 'A' })).cache).toBe(a.cache);
+  });
 });
 
 describe('Q2 placement measurement sessions', () => {

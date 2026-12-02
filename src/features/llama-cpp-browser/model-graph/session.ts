@@ -4,7 +4,7 @@ import { defaultChatContextTokens, usesWebGpu, gpuProfilingProfile, LlamaCppBrow
 import type { WorkerPrepareInput } from '@/features/llama-cpp-browser/worker/types';
 import { openModelFileAccess } from '@/features/llama-cpp-browser/worker/model-file-access';
 import { sameModelFile } from '@/features/llama-cpp-browser/worker/model-file-identity';
-import { releaseSession as releaseNativeSession, prepareRuntime } from '@/features/llama-cpp-browser/worker/session';
+import { releaseSession as releaseNativeSession, prepareRuntime, releaseModelSession, getModelFileAccessMode } from '@/features/llama-cpp-browser/worker/session';
 import { parseModelGraphDefinitions } from './definition';
 import { bindModelGraphBoundary } from './native-boundary';
 import { createModelGraphEngine } from './engine';
@@ -84,7 +84,8 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
     return undefined;
   }
   signal?.throwIfAborted();
-  const probe = await openModelFileAccess({ entry: request.resolvedModel.directory.primaryFile });
+  const fileAccess = getModelFileAccessMode();
+  const probe = await openModelFileAccess({ entry: request.resolvedModel.directory.primaryFile, mode: fileAccess });
   let architecture: string;
   try {
     architecture = readModelGraphArchitecture({ source: { size: probe.getSize(), read: ({ offset, destination }) => probe.read(destination, { at: offset }) }, signal });
@@ -130,7 +131,7 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
   }
   checkPurpose();
   // Only an actually selected graph replaces the native model, not the runtime.
-  await releaseNativeSession({ releaseRuntime: false });
+  await releaseModelSession({ request });
   let vocabulary: RegisteredGraphSession['vocabulary'] | undefined;
   let engine: RegisteredGraphSession['engine'] | undefined;
   const accesses: Awaited<ReturnType<typeof openModelFileAccess>>[] = [];
@@ -146,7 +147,7 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
     const ggufs = [];
     for (const file of files) {
       signal?.throwIfAborted();
-      const access = await openModelFileAccess({ entry: file });
+      const access = await openModelFileAccess({ entry: file, mode: fileAccess });
       accesses.push(access);
       const source: ModelGraphByteSource = { size: access.getSize(), read: ({ offset, destination }) => access.read(destination, { at: offset }) };
       ggufs.push(inspectModelGraphGguf({ source, signal }));

@@ -18,7 +18,7 @@ it('reuses the original File only after verifying the fresh content and the reta
   const original = file({ text: 'weights' });
   (await prepared({ cache, value: original, key: 'root/model', signal })).commit();
   const fresh = file({ text: 'weights' }), snapshot = await prepared({ cache, value: fresh, key: 'root/model', signal });
-  expect(snapshot.replacements.get(fresh)).toBe(original);
+  expect(snapshot.verifiedFiles.get(fresh)?.file).toBe(original);
 });
 
 it('same size, timestamp and path cannot hide changed content, even on the original File object', async () => {
@@ -28,14 +28,14 @@ it('same size, timestamp and path cannot hide changed content, even on the origi
   const changed = file({ text: 'new data' });
   // Simulate a browser disk snapshot exposing new bytes without updating its metadata.
   vi.spyOn(original, 'slice').mockImplementation((start, end) => changed.slice(start, end));
-  expect((await prepared({ cache, value: changed, key: 'root/model', signal })).replacements.get(changed)).toBe(changed);
+  expect((await prepared({ cache, value: changed, key: 'root/model', signal })).verifiedFiles.get(changed)?.file).toBe(changed);
   const sameObject = await prepared({ cache, value: original, key: 'root/model', signal });
-  expect(sameObject.replacements.get(original)).not.toBe(original);
-  expect(await sameObject.replacements.get(original)?.text()).toBe('new data');
+  expect(sameObject.verifiedFiles.get(original)?.file).not.toBe(original);
+  expect(await sameObject.verifiedFiles.get(original)?.file?.text()).toBe('new data');
   // A current replacement never silently restores the old cached snapshot for a new File.
   sameObject.commit();
   const newer = file({ text: 'old data' });
-  expect((await prepared({ cache, value: newer, key: 'root/model', signal })).replacements.get(newer)).toBe(newer);
+  expect((await prepared({ cache, value: newer, key: 'root/model', signal })).verifiedFiles.get(newer)?.file).toBe(newer);
 });
 
 it('uses a fresh File when the previous snapshot is unreadable, and rejects an unreadable fresh file', async () => {
@@ -45,7 +45,7 @@ it('uses a fresh File when the previous snapshot is unreadable, and rejects an u
     throw new DOMException('stale snapshot', 'NotReadableError');
   });
   const fresh = file({ text: 'weights' });
-  expect((await prepared({ cache, value: fresh, key: 'root/model', signal })).replacements.get(fresh)).toBe(fresh);
+  expect((await prepared({ cache, value: fresh, key: 'root/model', signal })).verifiedFiles.get(fresh)?.file).toBe(fresh);
   await expect(prepared({ cache, value: original, key: 'root/model', signal })).rejects.toMatchObject({ name: 'NotReadableError' });
 });
 
@@ -54,13 +54,13 @@ it('retains only the last committed configuration and keeps roots and members di
   (await prepared({ cache, value: first, key: 'root-a/model', signal })).commit();
   const other = file({ text: 'weights' });
   const next = await prepared({ cache, value: other, key: 'root-b/model', signal });
-  expect(next.replacements.get(other)).toBe(other);
+  expect(next.verifiedFiles.get(other)?.file).toBe(other);
   next.commit();
   const former = file({ text: 'weights' });
-  expect((await prepared({ cache, value: former, key: 'root-a/model', signal })).replacements.get(former)).toBe(former);
+  expect((await prepared({ cache, value: former, key: 'root-a/model', signal })).verifiedFiles.get(former)?.file).toBe(former);
   cache.clear();
   const afterRelease = file({ text: 'weights' });
-  expect((await prepared({ cache, value: afterRelease, key: 'root-b/model', signal })).replacements.get(afterRelease)).toBe(afterRelease);
+  expect((await prepared({ cache, value: afterRelease, key: 'root-b/model', signal })).verifiedFiles.get(afterRelease)?.file).toBe(afterRelease);
 });
 
 it('checks every index, shard and adapter against its own expected content hash', async () => {
@@ -85,7 +85,7 @@ it('bounds each read, checks the tail, and never calls File.arrayBuffer for the 
   expect(slice.mock.calls.every(([start, end]) => start !== undefined && end !== undefined && end - start <= 256 * 1024)).toBe(true);
   bytes[bytes.length - 1] = 1;
   const tailChanged = new File([bytes], 'model.gguf', { lastModified: 123 });
-  expect((await prepared({ cache, value: tailChanged, key: 'root/model', signal })).replacements.get(tailChanged)).toBe(tailChanged);
+  expect((await prepared({ cache, value: tailChanged, key: 'root/model', signal })).verifiedFiles.get(tailChanged)?.file).toBe(tailChanged);
 });
 
 it('does not commit cancelled verification or fallback through cancellation of the old snapshot', async () => {
@@ -94,7 +94,7 @@ it('does not commit cancelled verification or fallback through cancellation of t
   stop.abort();
   expect(() => snapshot.commit()).toThrow();
   const fresh = file({ text: 'weights' }), active = new AbortController();
-  expect((await prepared({ cache, value: fresh, key: 'root/model', signal: active.signal })).replacements.get(fresh)).toBe(fresh);
+  expect((await prepared({ cache, value: fresh, key: 'root/model', signal: active.signal })).verifiedFiles.get(fresh)?.file).toBe(fresh);
   (await prepared({ cache, value: original, key: 'root/model', signal: active.signal })).commit();
   const reason = new DOMException('Cancel old snapshot verification', 'AbortError');
   vi.spyOn(original, 'slice').mockImplementation(() => {

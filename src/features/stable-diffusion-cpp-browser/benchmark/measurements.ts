@@ -24,7 +24,14 @@ export function createBenchmarkMeasurements() {
     switch (f.metric) {
     case 'worker-selection':
       if (typeof f.reusedWorker === 'boolean' && typeof f.reason === 'string') {
-        values.reuse = { reusedWorker: f.reusedWorker, reason: f.reason };
+        const workerType = measurementSchema.shape.reuse.unwrap().shape.workerType.safeParse(f.workerType);
+        const fallbackReason = measurementSchema.shape.reuse.unwrap().shape.fallbackReason.safeParse(f.fallbackReason);
+        values.reuse = {
+          reusedWorker: f.reusedWorker,
+          reason: f.reason,
+          ...(workerType.success ? { workerType: workerType.data } : {}),
+          ...(fallbackReason.success ? { fallbackReason: fallbackReason.data } : {}),
+        };
       }
       break;
     case 'run-wall': values.runWall = { ...f };

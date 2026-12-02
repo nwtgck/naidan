@@ -5,9 +5,9 @@ import { logFailure } from '@/features/llama-cpp-browser/debug-log';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
 import { parseRuntimeOptions } from '@/features/llama-cpp-browser/runtime/profile-policy-standalone';
 import { createLlamaCppWorkerSessionClient } from './client-session';
-import type { LlamaCppWorkerApi, LlamaCppWorkerClient } from './types';
+import type { LlamaCppWorkerApi, LlamaCppWorkerClient, LlamaCppWorkerRoute } from './types';
 
-export function createLlamaCppWorkerClient(): LlamaCppWorkerClient {
+export function createLlamaCppWorkerClient({ route }: { route?: LlamaCppWorkerRoute } = {}): LlamaCppWorkerClient {
   let disposed = false;
   const disposeListeners = new Set<() => void>();
   let client: LlamaCppWorkerClient | undefined;
@@ -42,6 +42,7 @@ export function createLlamaCppWorkerClient(): LlamaCppWorkerClient {
     const session = await createStandaloneWorkerSession<LlamaCppWorkerApi>({ createWorker: createStandaloneWorker });
     const ready = createLlamaCppWorkerSessionClient({
       ...session,
+      residency: route?.residency,
       getAssetBaseURL: () => undefined,
       disposeTransport({ active }) {
         return disposeStandaloneWorkerSession({
@@ -60,6 +61,11 @@ export function createLlamaCppWorkerClient(): LlamaCppWorkerClient {
     client = ready;
     ready.subscribeDisposed({ listener: dispose });
     await verifySharedStorage({ verify: ({ probeId }) => session.remote.verifyStorage({ probeId }), signal: lifetime.signal });
+    if (route && (route.residency !== 'single' || route.fileAccess !== 'default')) {
+      lifetime.signal.throwIfAborted();
+      await session.remote.configureResidency({ mode: route.residency, fileAccess: route.fileAccess });
+      lifetime.signal.throwIfAborted();
+    }
     return ready;
   };
   const getClient = async ({ signal }: { signal: AbortSignal | undefined }): Promise<LlamaCppWorkerClient> => {

@@ -5,12 +5,17 @@ import { createModelDirectorySchema, createResolvedModelSchema, sameCapturedMode
 
 /** Reader representation, not a new storage location. Keep provenance and the
  * captured File; never reopen a path that may now name a replacement. */
-const snapshotModelFileSchema = z.object({
-  relativePath: z.string(),
-  file: modelFileSnapshotSchema,
-  storageKind: z.enum(['opfs', 'host']),
-  snapshotId: z.string().min(1).max(128),
-}).strict();
+const snapshotModelFileSchema = z.union([
+  z.strictObject({
+    relativePath: z.string(),
+    file: modelFileSnapshotSchema,
+    storageKind: z.enum(['opfs', 'host']),
+    snapshotId: z.string().min(1).max(128),
+  }),
+  temporaryModelFileSchema.extend({ snapshotId: z.string().min(1).max(128), sourceScopeId: z.uuid() })
+    .refine(({ snapshotId, sourceScopeId, registrationRevision }) =>
+      snapshotId === `${sourceScopeId}:${registrationRevision}`, { path: ['snapshotId'], error: 'Snapshot ID does not identify this temporary registration' }),
+]);
 export type SnapshotModelFile = z.infer<typeof snapshotModelFileSchema>;
 export type PortableModelFile = SnapshotModelFile | Extract<ModelFile, { storageKind: 'temp' }>;
 export type WorkerModelFile = ModelFile | SnapshotModelFile;

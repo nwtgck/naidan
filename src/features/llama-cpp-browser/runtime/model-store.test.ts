@@ -1,9 +1,9 @@
 import { readDiagnostics } from '@/features/llama-cpp-browser/test-utils/diagnostics.test-support';
-import { importModelDirectory, resolveModelFiles } from './model-directory';
+import { importModelDirectory, resolveModelFiles, type ModelRootLocation } from './model-directory';
 import { resolveModel } from './model-resolution';
 import { File as NodeFile } from 'node:buffer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { importStoredModel, listStoredModels, prepareModelRemoval, removeStoredModel, withModelStoreLock } from './model-store';
+import { importStoredModel, listStoredModels, prepareModelRemoval, removeStoredModel, withModelReadLocks, withModelStoreLock } from './model-store';
 
 type StoredFile = { kind: 'file', content: Uint8Array, getFile: () => Promise<NodeFile>, createWritable: () => Promise<ReturnType<typeof makeWriter>> };
 type StoredDirectory = { kind: 'directory', children: Map<string, StoredFile | StoredDirectory>,
@@ -128,6 +128,60 @@ beforeEach(() => {
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+describe('model read locks', () => {
+  it.each<{ location: ModelRootLocation, sourceLocks: string[] }>([
+    { location: { kind: 'opfs-user', rootName: 'saved-model' }, sourceLocks: ['naidan-llama-cpp-browser-model-mutation'] },
+    { location: { kind: 'hugging-face', repository: 'org/model' }, sourceLocks: ['naidan-llama-cpp-browser-hf:org/model'] },
+    { location: { kind: 'host', directoryId: 'local-models', repository: 'org/model' }, sourceLocks: ['naidan-host-model-directory:local-models', 'naidan-llama-cpp-browser-hf:org/model'] },
+    { location: { kind: 'temp', rootPath: '/temp/model' }, sourceLocks: [] },
+    { location: { kind: 'local-files', rootPath: '/temp/model', sourceId: 'selection', rootName: 'model' }, sourceLocks: [] },
+  ])('requests shared, cancellable locks compatible with writers for $location.kind', async ({ location, sourceLocks }) => {
+    const held: string[] = [];
+    const request = vi.fn(async (name: string, _options: LockOptions, operation: () => Promise<unknown>) => {
+      held.push(name);
+      try {
+        return await operation();
+      } finally {
+        held.pop();
+      }
+    });
+    vi.stubGlobal('navigator', { locks: { request } });
+    const { signal } = new AbortController();
+    const expected = ['naidan-llama-cpp-browser-model-store', ...sourceLocks];
+
+    await expect(withModelReadLocks({
+      model: { location },
+      signal,
+      operation: async () => {
+        expect(held).toEqual(expected);
+        return 'result';
+      },
+    })).resolves.toBe('result');
+
+    expect(request.mock.calls.map(([name, options]) => ({ name, options }))).toEqual(
+      expected.map(name => ({ name, options: { mode: 'shared', signal } })),
+    );
+    expect(held).toEqual([]);
+  });
+
+  it('checks cancellation before invoking an admitted read', async () => {
+    const controller = new AbortController();
+    const request = vi.fn(async (_name: string, _options: LockOptions, operation: () => Promise<unknown>) => {
+      controller.abort();
+      return operation();
+    });
+    vi.stubGlobal('navigator', { locks: { request } });
+    const operation = vi.fn(async () => undefined);
+
+    await expect(withModelReadLocks({
+      model: { location: { kind: 'temp', rootPath: '/temp/model' } },
+      signal: controller.signal,
+      operation,
+    })).rejects.toHaveProperty('name', 'AbortError');
+    expect(operation).not.toHaveBeenCalled();
+  });
 });
 
 async function userFolder(): Promise<StoredDirectory> {

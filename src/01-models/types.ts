@@ -416,9 +416,15 @@ export type BrowserImageModelSelection = {
   loras: { location: BrowserImageModelLocation, enabled: 'enabled' | 'disabled', strength: number }[],
 };
 
+export type BrowserInferenceWorkerEngine = 'llamaCppBrowser' | 'stableDiffusionCppBrowser' | 'speechCppBrowser';
+export type BrowserInferenceWorkerMode = 'dedicated' | 'shared';
+export type BrowserInferenceWorkerModes = Partial<Record<BrowserInferenceWorkerEngine, BrowserInferenceWorkerMode>>;
+export type LlamaCppBrowserModelPlacement = 'per_engine' | 'per_model';
+
 export type LlamaCppBrowserSettings = {
   visionBf16Storage?: 'legacy-expand' | 'retain-checked',
   contextTokens?: number,
+  modelPlacement?: LlamaCppBrowserModelPlacement,
   modelDownloadDestination?: { kind: 'opfs' } | { kind: 'host', directoryId: HostModelDirectoryId },
 };
 
@@ -553,6 +559,7 @@ export interface Settings {
       modelId?: string,
       autoTranslate?: { enabled?: boolean, debounceMs?: number },
     },
+    browserInferenceWorkers?: BrowserInferenceWorkerModes,
     llamaCppBrowser?: LlamaCppBrowserSettings,
     browserImageGeneration?: BrowserImageGenerationSettings,
     readonly unreadable?: {

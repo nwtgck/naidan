@@ -19,6 +19,18 @@ export const liveCommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('close') }).strict(),
 ]);
 export type LiveCommand = z.infer<typeof liveCommandSchema>;
+
+export function isLiveCloseCommand({ command }: { command: LiveCommand }): boolean {
+  switch (command.type) {
+  case 'close': return true;
+  case 'begin': case 'audio': case 'respond': case 'tool-results': case 'transcribe': case 'rollback': case 'reset': return false;
+  default: {
+    const exhaustive: never = command;
+    throw new Error(String(exhaustive));
+  }
+  }
+}
+
 export const liveControlSchema = z.object({ sessionId: idSchema, turnId: idSchema }).strict();
 export const liveEventSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('text'), text: z.string().max(131072) }).strict(),

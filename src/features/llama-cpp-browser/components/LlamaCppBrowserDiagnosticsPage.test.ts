@@ -67,6 +67,7 @@ beforeEach(async () => {
   mocks.runPerformanceOperation.mockImplementation(async ({ options, signal, operation }) => operation({
     scope: {
       options,
+      workerMode: 'dedicated',
       signal: signal ?? new AbortController().signal,
       generate: async ({ onEvent, onSummary }) => {
         await onEvent({ event: { type: 'text', text: 'answer' } });
@@ -129,6 +130,8 @@ describe('in-app llama Diagnostics page', () => {
     expect(saved.plan.protocol).toBe('targeted-vision-en-v1');
     expect(saved.plan.steps).toHaveLength(2);
     expect(saved.plan.steps.map((step: { vision: { residency: string } }) => step.vision.residency)).toEqual(['cold', 'warm']);
+    expect(saved.trials.map((trial: { workerMode?: string }) => trial.workerMode)).toEqual(['dedicated', 'dedicated']);
+    expect(wrapper.findAll('[data-testid="llama-performance-worker-mode"]').map(label => label.text())).toEqual(['· DedicatedWorker', '· DedicatedWorker']);
     expect(saved.q8KernelDiagnostic).toBeUndefined();
   });
 
@@ -261,6 +264,7 @@ describe('in-app llama Diagnostics page', () => {
     mocks.runPerformanceOperation.mockImplementationOnce(async ({ options, signal, operation }) => operation({
       scope: {
         options,
+        workerMode: 'dedicated',
         signal: signal ?? new AbortController().signal,
         generate: ({ onProgress, signal: requestSignal }) => new Promise((_, reject) => {
           onProgress?.({ progress: { phase: 'loading', completed: 0.5, total: 1 } });
@@ -578,6 +582,7 @@ describe('current-trial interruption controls', () => {
       await operation({
         scope: {
           options,
+          workerMode: 'dedicated',
           signal: signal!,
           generate: async args => {
             await args.onEvent({ event: { type: 'text', text: 'partial from slow model' } });
@@ -645,6 +650,7 @@ describe('current-trial interruption controls', () => {
       await operation({
         scope: {
           options,
+          workerMode: 'dedicated',
           signal: signal!,
           generate: async args => {
             await args.onEvent({ event: { type: 'reasoning', text: 'saved partial reasoning' } });
@@ -678,6 +684,7 @@ it('does not redirect a queued click on the old button to the next trial', async
   mocks.runPerformanceOperation.mockImplementation(async ({ options, signal, operation }) => operation({
     scope: {
       options,
+      workerMode: 'dedicated',
       signal: signal!,
       generate: async args => {
         observed.push(args.signal);

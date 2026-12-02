@@ -16,6 +16,7 @@ const pcmSchema = z.custom<Float32Array<ArrayBuffer>>((value: unknown) => value 
 export const speechAudioSchema = z.object({ samples: pcmSchema, sampleRate: z.number() });
 export const speechStopSchema = z.object({ mode: z.enum(['finish', 'cancel']) });
 export const speechLoadSchema = z.object({ file: z.custom<File>((value: unknown) => typeof File !== 'undefined' && value instanceof File), artifact: speechArtifactSchema, baseUrl: z.string(), investigation: speechInvestigationContextSchema.optional() });
+export type SpeechWorkerLoadRequest = z.infer<typeof speechLoadSchema>;
 export const speechStartRequestSchema = z.object({ options: speechStartSchema, investigation: speechInvestigationContextSchema.optional() });
 export const speechFrameEnvelopeSchema = z.object({ type: z.literal('naidan_speech_frame_v1'), frame: z.object({ samples: pcmSchema.refine(value => value.length === 3200 && value.every(sample => Number.isFinite(sample) && sample >= -1 && sample <= 1)), sampleRate: z.literal(24000), text: z.string().max(16384), sequence: z.number().int().nonnegative() }) });
 const modelSchema = z.object({ name: z.string(), bytes: z.number(), architecture: z.literal('haru'), task: z.literal('dialogue'), sampleRate: z.literal(24000), frameSamples: z.literal(3200), requiredVersion: z.string() });
@@ -31,7 +32,7 @@ export function decodeSpeechState({ value }: { value: unknown }): SpeechState {
 }
 
 export type SpeechWorker = {
-  loadModel({ file, artifact, baseUrl, investigation }: { file: File, artifact: SpeechArtifact, baseUrl: string, investigation?: SpeechInvestigationContext }): Promise<void>;
+  loadModel({ file, artifact, baseUrl, investigation }: { file: File, artifact: SpeechArtifact, baseUrl: string, investigation?: SpeechInvestigationContext | undefined }): Promise<void>;
   start({ options, investigation }: { options: SpeechStartOptions, investigation?: SpeechInvestigationContext }): Promise<void>;
   push({ samples, sampleRate }: { samples: Float32Array<ArrayBuffer>, sampleRate: number }): Promise<void>;
   stop({ mode }: { mode: 'finish' | 'cancel' }): Promise<void>;

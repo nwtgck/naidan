@@ -3,7 +3,7 @@ import { previewControlSchema, cancelControlSchema, previewFrameSchema } from '@
 import { exposeWorkerRemote, postWorkerNotification, subscribeWorkerNotifications } from '@/utils/worker-transport';
 import { createImageWorker } from './impl';
 import type { ImageWorker } from './types';
-const api = createImageWorker({
+const { releaseIdle: _releaseIdle, isFailed: _isFailed, ...api } = createImageWorker({
   reportDiagnostic({ diagnostic }) {
     postWorkerNotification({ endpoint: undefined, schema: imageDiagnosticEnvelopeSchema, value: { type: 'naidan-image-diagnostic-v1', diagnostic } });
   },

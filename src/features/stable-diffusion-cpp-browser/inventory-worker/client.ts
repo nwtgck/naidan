@@ -1,6 +1,8 @@
 import { releaseWorkerRemote, workerProxy, wrapWorkerRemote } from '@/utils/worker-transport';
 import type { ModelInventory } from '@/features/stable-diffusion-cpp-browser/logic/model-candidates';
 import type { LocalImageRepository, HostImageDirectory } from '@/features/stable-diffusion-cpp-browser/logic/repository-store';
+import { imageModelLocation } from '@/features/stable-diffusion-cpp-browser/logic/model-location';
+import { rememberManagedImageFile } from '@/features/stable-diffusion-cpp-browser/worker/shared-model-source';
 import { inspectionProgressSchema, type InspectionReport, type InventoryWorker } from './types';
 
 // This is an inactivity bound, not a maximum duration for a large model library.
@@ -30,7 +32,7 @@ export async function inspectImageInventory({ signal, onProgress, repositories, 
     if (signal.aborted) {
       abort();
     }
-    return await Promise.race([remote.inspect(repositories, workerProxy({
+    const inventory = await Promise.race([remote.inspect(repositories, workerProxy({
       value: ({ progress }) => {
         if (closed || signal.aborted) {
           return;
@@ -46,6 +48,14 @@ export async function inspectImageInventory({ signal, onProgress, repositories, 
         } catch { /* observational */ }
       },
     }), hostDirectories, repositoryKeys, temporaryRepositories), stopped.promise]);
+    if (repositories === undefined) {
+      for (const { repositoryKey, hostSource, files } of inventory.candidates) {
+        for (const { relativePath, file } of files) {
+          rememberManagedImageFile({ file, location: imageModelLocation({ repositoryKey, hostSource, relativePath }) });
+        }
+      }
+    }
+    return inventory;
   } finally {
     closed = true;
     clearTimeout(timer);

@@ -2199,6 +2199,7 @@ export const settingsToDomain = ({ dto }: { dto: SettingsDto }): Settings => {
       fileExplorer,
       liveConversationModelId,
       translation,
+      browserInferenceWorkers,
       llamaCppBrowser,
       browserImageGeneration,
       unreadable,
@@ -2279,6 +2280,11 @@ export const settingsToDomain = ({ dto }: { dto: SettingsDto }): Settings => {
             return exactObject<NonNullable<NonNullable<NonNullable<Settings['experimental']>['translation']>['autoTranslate']>>()({ enabled, debounceMs });
           })(),
         });
+      })(),
+      browserInferenceWorkers: browserInferenceWorkers === undefined ? undefined : (() => {
+        const { llamaCppBrowser, stableDiffusionCppBrowser, speechCppBrowser, unreadable: _unreadable, ...unhandledWorkers } = browserInferenceWorkers;
+        unhandledWorkers satisfies Record<PropertyKey, never>;
+        return exactObject<NonNullable<NonNullable<Settings['experimental']>['browserInferenceWorkers']>>()({ llamaCppBrowser, stableDiffusionCppBrowser, speechCppBrowser });
       })(),
       llamaCppBrowser: llamaCppBrowserSettingsToDomain({ dto: llamaCppBrowser }),
       // A structurally unreadable saved image block is not an absent location.
@@ -2376,6 +2382,7 @@ export const settingsToDto = ({ domain }: { domain: Settings }): SettingsDto => 
       fileExplorer,
       liveConversationModelId,
       translation,
+      browserInferenceWorkers,
       llamaCppBrowser,
       browserImageGeneration,
       unreadable: _unreadable,
@@ -2489,6 +2496,11 @@ export const settingsToDto = ({ domain }: { domain: Settings }): SettingsDto => 
             return exactObject<NonNullable<NonNullable<NonNullable<SettingsDto['experimental']>['translation']>['autoTranslate']>>()({ enabled, debounceMs });
           })(),
         });
+      })(),
+      browserInferenceWorkers: browserInferenceWorkers === undefined ? undefined : (() => {
+        const { llamaCppBrowser, stableDiffusionCppBrowser, speechCppBrowser, ...unhandledWorkers } = browserInferenceWorkers;
+        unhandledWorkers satisfies Record<PropertyKey, never>;
+        return exactObject<NonNullable<NonNullable<SettingsDto['experimental']>['browserInferenceWorkers']>>()({ llamaCppBrowser, stableDiffusionCppBrowser, speechCppBrowser, unreadable: undefined });
       })(),
       llamaCppBrowser: llamaCppBrowserSettingsToDto({ domain: llamaCppBrowser }),
       browserImageGeneration: browserImageGenerationToDto({ domain: browserImageGeneration }),

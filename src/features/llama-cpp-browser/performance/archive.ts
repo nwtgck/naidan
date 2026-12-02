@@ -38,6 +38,11 @@ function archiveReadme({ protocol, q2Placement }: { protocol: PerformanceSnapsho
 - summary.csv: one row per attempt, including failures and exclusions; unlike
   summary.json, this is not an aggregate or a list of only valid speed samples.
   The workload and image_residency columns identify text and image requests.
+  The worker_mode column records the Worker selected for each attempted request.
+
+workerMode in trials.jsonl, summary.json, and q8-kernel-diagnostic.json records
+the executing Worker kind when available. Without this field, the Worker kind
+was unrecorded.
 
 ## Join records and check coverage
 modelIndex is the zero-based index into plan.models. Join trial.stepId to
@@ -686,7 +691,7 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
           return JSON.stringify({ ...record, summary, gpuProfileFile: gpuProfile ? 'gpu-profile.jsonl' : undefined, gpuProfileCoverage: gpuProfile ? gpuCoverage : undefined, memoryDiagnosticsFile: memoryDiagnostics ? `memory/${record.id}.json` : undefined, memoryDiagnosticsCoverage: coverage });
         },
       });
-      const rows: (string | number | undefined)[][] = [['attempt', 'model', 'mode', 'lane', 'requested_profile', 'observed_profile', 'scenario', 'position', 'output_limit', 'role', 'status', 'warnings', 'exclusion', 'elapsed_ms', 'first_received_ms', 'first_text_ms', 'first_reasoning_ms', 'prefill_tokens_s', 'generation_tokens_s', 'prompt_tokens', 'reused_tokens', 'context_tokens', 'batch_tokens', 'finish_reason', 'parent_finish_reason', 'last_phase', 'last_progress_ms', 'error', 'gpu_profile_status', 'gpu_pass_total_ms', 'instrumented_prefill_tokens_s', 'instrumented_generation_tokens_s', 'runtime_segment', 'interrupt_requested_ms', 'interrupt_settled_ms', 'interrupt_recovery', 'skip_reason', 'model_execution', 'model_graph_sha256', 'model_graph_format', 'model_graph_native_schema_sha256', 'workload', 'image_residency']];
+      const rows: (string | number | undefined)[][] = [['attempt', 'model', 'mode', 'lane', 'requested_profile', 'observed_profile', 'scenario', 'position', 'output_limit', 'role', 'status', 'warnings', 'exclusion', 'elapsed_ms', 'first_received_ms', 'first_text_ms', 'first_reasoning_ms', 'prefill_tokens_s', 'generation_tokens_s', 'prompt_tokens', 'reused_tokens', 'context_tokens', 'batch_tokens', 'finish_reason', 'parent_finish_reason', 'last_phase', 'last_progress_ms', 'error', 'gpu_profile_status', 'gpu_pass_total_ms', 'instrumented_prefill_tokens_s', 'instrumented_generation_tokens_s', 'runtime_segment', 'interrupt_requested_ms', 'interrupt_settled_ms', 'interrupt_recovery', 'skip_reason', 'model_execution', 'model_graph_sha256', 'model_graph_format', 'model_graph_native_schema_sha256', 'workload', 'image_residency', 'worker_mode']];
       if (snapshot.plan.visionFixture) {
         await add({ name: 'vision-fixture.json', text: json({ value: { ...snapshot.plan.visionFixture, imageBytesIncluded: false, decodedRgbIdentity: 'not-observed', storagePolicy: 'see-trial-vision-storage', storageComparison: 'unavailable', pureLmPrefill: 'unavailable', physicalMemoryPeak: 'unavailable' } }) });
       }
@@ -725,7 +730,7 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
           metrics?.contextTokens, metrics?.prefillBatchTokens, trial.output?.finishReason,
           step?.dependsOn === undefined ? undefined : trialsByStep.get(step.dependsOn)?.output?.finishReason, trial.lastProgress?.phase, trial.lastProgressMs, trial.error, metrics?.gpuProfile?.status, gpuTotalMs,
           instrumented ? rates.prefillTokensPerSecond : undefined, instrumented ? rates.generationTokensPerSecond : undefined, trial.runtimeSegment, trial.interruption?.requestedMs, trial.interruption?.settledMs, trial.interruption?.recovery, trial.skipReason, execution?.kind ?? 'unobserved', graph?.definitionSha256, graph?.format, graph?.nativeExtensionSha256,
-          step ? (step.vision ? 'image' : 'text') : undefined, step?.vision?.residency]);
+          step ? (step.vision ? 'image' : 'text') : undefined, step?.vision?.residency, trial.workerMode]);
         await add({ name: `outputs/${trial.id}.json`, text: json({ value: { attemptId: trial.id, status: trial.status, interruption: trial.interruption, runtimeSegment: trial.runtimeSegment, input: trial.input, tools: trial.tools, vision: trial.vision, output: trial.output, partialText: trial.partialText, partialReasoning: trial.partialReasoning } }) });
       }
       await addLines({ name: 'summary.csv', values: rows, format: ({ value: row }) => row.map(value => csvCell({ value })).join(',') + '\r' });

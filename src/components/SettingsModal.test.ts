@@ -49,6 +49,7 @@ vi.mock('../features/lm/ollama', () => ({
 vi.mock('../composables/useSettings', () => ({
   useSettings: vi.fn(() => ({
     settings: ref({ storageType: 'local', providerProfiles: [] }),
+    initialized: ref(true),
     mounts: [],
     availableModelIds: ref(['model-a', 'model-b']),
     isFetchingModelIds: ref(false),
@@ -231,6 +232,7 @@ describe('SettingsModal.vue (Tabbed Interface)', () => {
 
     (useSettings as unknown as Mock).mockReturnValue({
       settings: ref(JSON.parse(JSON.stringify(mockSettings))),
+      initialized: ref(true),
       availableModelIds: ref([]),
       isFetchingModelIds: ref(false),
       save: mockSave.mockImplementation(async ({ patch }) => {

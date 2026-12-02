@@ -8,6 +8,7 @@ import { useWeshToolSettings } from '@/composables/useWeshToolSettings';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import type { Settings } from '@/01-models/types';
 import type { useSettings } from '@/composables/useSettings';
+import { setBrowserInferenceWorkerActualMode, setBrowserInferenceWorkerAvailability } from '@/logic/browser-inference-worker-config';
 
 const {
   mockFakeLmDebugModeAvailability,
@@ -40,6 +41,7 @@ vi.mock('@/composables/useConfirm', () => ({
 vi.mock('@/composables/useSettings', () => ({
   useSettings: () => ({
     settings: mockSettings,
+    initialized: ref(true),
     setFakeLmDebugModeStatus: mockSetFakeLmDebugModeStatus,
     captureExperimentalStorage: () => () => true,
     updateExperimentalForStorage: mockUpdateExperimentalForStorage,
@@ -86,10 +88,12 @@ describe('ExperimentalFeaturesSettings.vue', () => {
     const list = wrapper.find('[data-testid="experimental-feature-list"]');
 
     const rows = list.findAll('[data-testid$="-row"]');
-    expect(rows).toHaveLength(8);
+    expect(rows).toHaveLength(10);
     const ids = rows.map(row => row.attributes('data-testid'));
     expect(ids.indexOf('feature-generation-speed-row')).toBe(ids.indexOf('feature-fake-lm-row') + 1);
-    expect(ids.indexOf('feature-naidan-rpc-row')).toBe(ids.indexOf('feature-generation-speed-row') + 1);
+    expect(ids.indexOf('browser-inference-worker-row')).toBe(ids.indexOf('feature-generation-speed-row') + 1);
+    expect(ids.indexOf('browser-inference-model-placement-row')).toBe(ids.indexOf('browser-inference-worker-row') + 1);
+    expect(ids.indexOf('feature-naidan-rpc-row')).toBe(ids.indexOf('browser-inference-model-placement-row') + 1);
     expect(list.classes()).toContain('divide-y');
     expect(list.classes().some(className => className.includes('grid-cols'))).toBe(false);
     expect(wrapper.find('[data-testid="feature-volume-row"] > div').classes()).toContain('flex-wrap');
@@ -280,7 +284,7 @@ describe('ExperimentalFeaturesSettings.vue', () => {
     expect(radios.map(radio => radio.element.value)).toEqual(['auto', 'enabled', 'disabled']);
     expect(new Set(radios.map(radio => radio.element.name)).size).toBe(1);
     expect(radios[0]?.element.name).toBeTruthy();
-    expect(wrapper.findAllComponents(RadioButton).map(radio => radio.props('tone'))).toEqual(['amber', 'amber', 'amber']);
+    expect(wrapper.findAllComponents(RadioButton).filter(radio => fieldset.element.contains(radio.element)).map(radio => radio.props('tone'))).toEqual(['amber', 'amber', 'amber']);
     expect(fieldset.get<HTMLInputElement>('input[value="auto"]').element.checked).toBe(true);
     await fieldset.get<HTMLInputElement>('input[value="enabled"]').setValue();
     await flushPromises();
@@ -289,6 +293,282 @@ describe('ExperimentalFeaturesSettings.vue', () => {
     await fieldset.get<HTMLInputElement>('input[value="disabled"]').setValue();
     await flushPromises();
     expect(fieldset.find('[data-testid="generation-speed-server-warning"]').exists()).toBe(false);
+    void cleanup;
+  });
+
+  it('shows mixed worker modes and saves one patch for available engines', async () => {
+    vi.stubGlobal('SharedWorker', class {});
+    setBrowserInferenceWorkerAvailability({ engine: 'llamaCppBrowser', availability: { status: 'available' } });
+    setBrowserInferenceWorkerAvailability({ engine: 'stableDiffusionCppBrowser', availability: { status: 'unavailable', reason: 'not-implemented' } });
+    setBrowserInferenceWorkerAvailability({ engine: 'speechCppBrowser', availability: { status: 'available' } });
+    mockSettings.value.experimental = { locale: 'ja', browserInferenceWorkers: { llamaCppBrowser: 'shared', stableDiffusionCppBrowser: 'shared' } };
+    const wrapper = mount(ExperimentalFeaturesSettings);
+    using cleanup = {
+      [Symbol.dispose]() {
+        wrapper.unmount();
+        vi.unstubAllGlobals();
+      },
+    };
+    const dedicated = wrapper.get<HTMLInputElement>('[data-testid="browser-inference-worker-dedicated"]');
+    const shared = wrapper.get<HTMLInputElement>('[data-testid="browser-inference-worker-shared"]');
+    expect(wrapper.get('[data-testid="browser-inference-worker-mixed"]').text()).toContain('settings differ');
+    expect(dedicated.element.checked).toBe(false);
+    expect(shared.element.checked).toBe(false);
+    await dedicated.setValue();
+    await flushPromises();
+    expect(mockUpdateExperimentalForStorage).toHaveBeenCalledTimes(1);
+    expect(mockSettings.value.experimental).toStrictEqual({ locale: 'ja', browserInferenceWorkers: { llamaCppBrowser: 'dedicated', stableDiffusionCppBrowser: 'shared', speechCppBrowser: 'dedicated' } });
+    expect(dedicated.element.checked).toBe(true);
+    expect(wrapper.find('[data-testid="browser-inference-worker-mixed"]').exists()).toBe(false);
+    void cleanup;
+  });
+
+  it('uses DedicatedWorker and keeps a saved SharedWorker choice when SharedWorker is unavailable', () => {
+    vi.stubGlobal('SharedWorker', undefined);
+    mockSettings.value.experimental = { browserInferenceWorkers: { speechCppBrowser: 'shared' } };
+    const wrapper = mount(ExperimentalFeaturesSettings);
+    using cleanup = {
+      [Symbol.dispose]() {
+        wrapper.unmount();
+        vi.unstubAllGlobals();
+      },
+    };
+    expect(wrapper.get<HTMLFieldSetElement>('[data-testid="browser-inference-worker-settings"]').element.disabled).toBe(true);
+    expect(wrapper.get<HTMLInputElement>('[data-testid="browser-inference-worker-dedicated"]').element.checked).toBe(true);
+    expect(wrapper.get('[data-testid="browser-inference-worker-unavailable"]').text()).toContain('unavailable');
+    expect(mockUpdateExperimentalForStorage).not.toHaveBeenCalled();
+    expect(mockSettings.value.experimental.browserInferenceWorkers?.speechCppBrowser).toBe('shared');
+    void cleanup;
+  });
+
+  it('reports the active fallback and restores the saved selection if an update fails', async () => {
+    vi.stubGlobal('SharedWorker', class {});
+    setBrowserInferenceWorkerAvailability({ engine: 'speechCppBrowser', availability: { status: 'unavailable', reason: 'startup-failed' } });
+    setBrowserInferenceWorkerAvailability({ engine: 'llamaCppBrowser', availability: { status: 'unavailable', reason: 'not-implemented' } });
+    setBrowserInferenceWorkerAvailability({ engine: 'stableDiffusionCppBrowser', availability: { status: 'unavailable', reason: 'not-implemented' } });
+    mockSettings.value.experimental = { browserInferenceWorkers: { speechCppBrowser: 'shared' } };
+    const wrapper = mount(ExperimentalFeaturesSettings);
+    using cleanup = {
+      [Symbol.dispose]() {
+        wrapper.unmount();
+        setBrowserInferenceWorkerActualMode({ engine: 'speechCppBrowser', mode: undefined, reason: undefined });
+        vi.unstubAllGlobals();
+      },
+    };
+    setBrowserInferenceWorkerActualMode({ engine: 'speechCppBrowser', mode: 'dedicated', reason: 'startup-failed' });
+    expect(wrapper.get<HTMLFieldSetElement>('[data-testid="browser-inference-worker-settings"]').element.disabled).toBe(false);
+    mockUpdateExperimentalForStorage.mockRejectedValueOnce(new Error('saving failed'));
+    await wrapper.get<HTMLInputElement>('[data-testid="browser-inference-worker-dedicated"]').setValue();
+    await flushPromises();
+    expect(wrapper.get('[data-testid="browser-inference-worker-fallback"]').text()).toContain('speech.cpp is currently using “Run in each tab”. Could not start sharing across tabs.');
+    expect(wrapper.get('[data-testid="browser-inference-worker-save-failed"]').text()).toContain('Could not save inference settings.');
+    expect(wrapper.get<HTMLInputElement>('[data-testid="browser-inference-worker-shared"]').element.checked).toBe(true);
+    expect(mockSettings.value.experimental.browserInferenceWorkers?.speechCppBrowser).toBe('shared');
+    void cleanup;
+  });
+
+  it('shows the mode still in use while a different saved mode is already selected', async () => {
+    vi.stubGlobal('SharedWorker', class {});
+    setBrowserInferenceWorkerAvailability({ engine: 'llamaCppBrowser', availability: { status: 'available' } });
+    setBrowserInferenceWorkerActualMode({ engine: 'llamaCppBrowser', mode: 'dedicated', reason: undefined });
+    const wrapper = mount(ExperimentalFeaturesSettings);
+    using cleanup = {
+      [Symbol.dispose]() {
+        wrapper.unmount();
+        setBrowserInferenceWorkerActualMode({ engine: 'llamaCppBrowser', mode: undefined, reason: undefined });
+        vi.unstubAllGlobals();
+      },
+    };
+
+    expect(wrapper.find('[data-testid="browser-inference-worker-in-use"]').exists()).toBe(false);
+    const sharing = wrapper.get<HTMLInputElement>('[data-testid="browser-inference-worker-shared"]');
+    await sharing.setValue();
+    await flushPromises();
+    expect(sharing.element.checked).toBe(true);
+    expect(wrapper.get('[data-testid="browser-inference-worker-in-use"]').text()).toBe('llama.cpp is currently using “Run in each tab”.');
+    expect(wrapper.find('[data-testid="browser-inference-worker-fallback"]').exists()).toBe(false);
+
+    setBrowserInferenceWorkerActualMode({ engine: 'llamaCppBrowser', mode: 'shared', reason: undefined });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="browser-inference-worker-in-use"]').exists()).toBe(false);
+    void cleanup;
+  });
+
+  it('independently edits an engine from details and disables only unavailable sharing choices', async () => {
+    vi.stubGlobal('SharedWorker', class {});
+    setBrowserInferenceWorkerAvailability({ engine: 'llamaCppBrowser', availability: { status: 'available' } });
+    setBrowserInferenceWorkerAvailability({ engine: 'stableDiffusionCppBrowser', availability: { status: 'unavailable', reason: 'not-implemented' } });
+    setBrowserInferenceWorkerAvailability({ engine: 'speechCppBrowser', availability: { status: 'available' } });
+    mockSettings.value.experimental = {
+      locale: 'ja',
+      browserInferenceWorkers: { llamaCppBrowser: 'shared', stableDiffusionCppBrowser: 'shared', speechCppBrowser: 'shared' },
+      llamaCppBrowser: { modelPlacement: 'per_model' },
+    };
+    const wrapper = mount(ExperimentalFeaturesSettings);
+    using cleanup = {
+      [Symbol.dispose]() {
+        wrapper.unmount();
+        vi.unstubAllGlobals();
+      },
+    };
+    const detailsToggle = wrapper.get('[data-testid="browser-inference-worker-details-toggle"]');
+    const details = wrapper.get('[data-testid="browser-inference-worker-details"]');
+    expect(wrapper.get<HTMLInputElement>('[data-testid="browser-inference-worker-shared"]').element.checked).toBe(true);
+    expect(wrapper.get('[data-testid="browser-inference-worker-preset-scope"]').text()).toContain('The preset applies only to engines that can share models across tabs.');
+    expect(wrapper.find('[data-testid="browser-inference-worker-fallback"]').exists()).toBe(false);
+    expect(detailsToggle.text()).toContain('Details');
+    expect(detailsToggle.classes()).toContain('rounded-lg');
+    expect(detailsToggle.classes()).toContain('focus-visible:ring-2');
+    expect(detailsToggle.attributes('aria-expanded')).toBe('false');
+    expect(detailsToggle.attributes('aria-controls')).toBe(details.attributes('id'));
+    expect(details.attributes('aria-hidden')).toBe('true');
+    expect(details.find('input').exists()).toBe(false);
+    await detailsToggle.trigger('click');
+    expect(detailsToggle.attributes('aria-expanded')).toBe('true');
+    expect(details.attributes('aria-hidden')).toBe('false');
+    expect(details.text()).toContain('Run in each tab uses DedicatedWorker. Share across tabs uses SharedWorker.');
+    const imageSharing = details.get<HTMLInputElement>('[data-testid="browser-inference-worker-stableDiffusionCppBrowser-shared"]');
+    const imageDedicated = details.get<HTMLInputElement>('[data-testid="browser-inference-worker-stableDiffusionCppBrowser-dedicated"]');
+    const speechDedicated = details.get<HTMLInputElement>('[data-testid="browser-inference-worker-speechCppBrowser-dedicated"]');
+    expect(imageSharing.element.checked).toBe(true);
+    expect(imageSharing.element.disabled).toBe(true);
+    expect(imageDedicated.element.disabled).toBe(false);
+    expect(imageDedicated.element.name).not.toBe(speechDedicated.element.name);
+    await speechDedicated.setValue();
+    await flushPromises();
+    expect(mockUpdateExperimentalForStorage).toHaveBeenCalledTimes(1);
+    expect(mockSettings.value.experimental).toStrictEqual({
+      locale: 'ja',
+      browserInferenceWorkers: { llamaCppBrowser: 'shared', stableDiffusionCppBrowser: 'shared', speechCppBrowser: 'dedicated' },
+      llamaCppBrowser: { modelPlacement: 'per_model' },
+    });
+    expect(wrapper.get('[data-testid="browser-inference-worker-mixed"]').text()).toContain('settings differ');
+    await imageDedicated.setValue();
+    await flushPromises();
+    expect(mockUpdateExperimentalForStorage).toHaveBeenCalledTimes(2);
+    expect(mockSettings.value.experimental.browserInferenceWorkers?.stableDiffusionCppBrowser).toBe('dedicated');
+    expect(mockSettings.value.experimental.browserInferenceWorkers?.llamaCppBrowser).toBe('shared');
+    await detailsToggle.trigger('click');
+    expect(details.find('input').exists()).toBe(false);
+    void cleanup;
+  });
+
+  it('shows and restores the default model placement without saving it explicitly', async () => {
+    vi.stubGlobal('__BUILD_MODE_IS_STANDALONE__', true);
+    vi.stubGlobal('SharedWorker', class {});
+    mockSettings.value.experimental = {
+      locale: 'ja',
+      browserInferenceWorkers: { llamaCppBrowser: 'shared' },
+      llamaCppBrowser: { contextTokens: 8192, modelDownloadDestination: { kind: 'opfs' } },
+    };
+    const wrapper = mount(ExperimentalFeaturesSettings);
+    using cleanup = {
+      [Symbol.dispose]() {
+        wrapper.unmount();
+        vi.unstubAllGlobals();
+      },
+    };
+
+    const placement = wrapper.get<HTMLFieldSetElement>('[data-testid="browser-inference-model-placement-settings"]');
+    const switchModels = placement.get<HTMLInputElement>('[data-testid="browser-inference-model-placement-per_engine"]');
+    const parallelModels = placement.get<HTMLInputElement>('[data-testid="browser-inference-model-placement-per_model"]');
+    const reset = placement.get<HTMLButtonElement>('[data-testid="browser-inference-model-placement-reset"]');
+    expect(wrapper.get<HTMLFieldSetElement>('[data-testid="browser-inference-worker-settings"]').element.disabled).toBe(true);
+    expect(wrapper.get('[data-testid="browser-inference-worker-unavailable"]').text()).toBe('Sharing across tabs is unavailable in the standalone version.');
+    expect(placement.element.disabled).toBe(false);
+    expect(switchModels.element.checked).toBe(true);
+    expect(parallelModels.element.checked).toBe(false);
+    expect(reset.element.disabled).toBe(true);
+    expect(mockUpdateExperimentalForStorage).not.toHaveBeenCalled();
+
+    await parallelModels.setValue();
+    await flushPromises();
+    expect(parallelModels.element.checked).toBe(true);
+    expect(mockUpdateExperimentalForStorage).toHaveBeenCalledTimes(1);
+    expect(mockSettings.value.experimental).toStrictEqual({
+      locale: 'ja',
+      browserInferenceWorkers: { llamaCppBrowser: 'shared' },
+      llamaCppBrowser: { contextTokens: 8192, modelDownloadDestination: { kind: 'opfs' }, modelPlacement: 'per_model' },
+    });
+    expect(reset.element.disabled).toBe(false);
+    await reset.trigger('click');
+    await flushPromises();
+    expect(mockUpdateExperimentalForStorage).toHaveBeenCalledTimes(2);
+    expect(mockSettings.value.experimental).toStrictEqual({
+      locale: 'ja',
+      browserInferenceWorkers: { llamaCppBrowser: 'shared' },
+      llamaCppBrowser: { contextTokens: 8192, modelDownloadDestination: { kind: 'opfs' }, modelPlacement: undefined },
+    });
+    expect(switchModels.element.checked).toBe(true);
+    expect(parallelModels.element.checked).toBe(false);
+    expect(reset.element.disabled).toBe(true);
+    void cleanup;
+  });
+
+  it('keeps worker and placement radios active and selected while changes are saved in order', async () => {
+    vi.stubGlobal('SharedWorker', class {});
+    setBrowserInferenceWorkerAvailability({ engine: 'llamaCppBrowser', availability: { status: 'available' } });
+    const firstWrite = Promise.withResolvers<void>();
+    const secondWrite = Promise.withResolvers<void>();
+    for (const write of [firstWrite, secondWrite]) {
+      mockUpdateExperimentalForStorage.mockImplementationOnce(async ({ updater }: Parameters<ReturnType<typeof useSettings>['updateExperimentalForStorage']>[0]) => {
+        await write.promise;
+        mockSettings.value.experimental = updater({ experimental: mockSettings.value.experimental });
+        return 'saved';
+      });
+    }
+    const wrapper = mount(ExperimentalFeaturesSettings, { attachTo: document.body });
+    using cleanup = {
+      [Symbol.dispose]() {
+        firstWrite.resolve();
+        secondWrite.resolve();
+        wrapper.unmount();
+        vi.unstubAllGlobals();
+      },
+    };
+    const preset = wrapper.get<HTMLFieldSetElement>('[data-testid="browser-inference-worker-settings"]');
+    const models = wrapper.get<HTMLFieldSetElement>('[data-testid="browser-inference-model-placement-settings"]');
+    const shared = preset.get<HTMLInputElement>('[data-testid="browser-inference-worker-shared"]');
+    const parallel = models.get<HTMLInputElement>('[data-testid="browser-inference-model-placement-per_model"]');
+    shared.element.focus();
+    await shared.setValue();
+    expect(document.activeElement).toBe(shared.element);
+    expect(shared.element.checked).toBe(true);
+    expect(preset.element.disabled).toBe(false);
+    expect(models.element.disabled).toBe(false);
+
+    await parallel.setValue();
+    expect(parallel.element.checked).toBe(true);
+    expect(mockUpdateExperimentalForStorage).toHaveBeenCalledTimes(1);
+    firstWrite.resolve();
+    await flushPromises();
+    expect(mockUpdateExperimentalForStorage).toHaveBeenCalledTimes(2);
+    expect(shared.element.checked).toBe(true);
+    expect(parallel.element.checked).toBe(true);
+    secondWrite.resolve();
+    await flushPromises();
+    expect(mockSettings.value.experimental?.browserInferenceWorkers?.llamaCppBrowser).toBe('shared');
+    expect(mockSettings.value.experimental?.llamaCppBrowser?.modelPlacement).toBe('per_model');
+    expect(shared.element.checked).toBe(true);
+    expect(parallel.element.checked).toBe(true);
+    void cleanup;
+  });
+
+  it('keeps the latest selection visible when an earlier change to the same placement fails', async () => {
+    const firstWrite = Promise.withResolvers<never>();
+    mockUpdateExperimentalForStorage.mockImplementationOnce(() => firstWrite.promise);
+    const wrapper = mount(ExperimentalFeaturesSettings);
+    using cleanup = { [Symbol.dispose]: () => wrapper.unmount() };
+    const switchModels = wrapper.get<HTMLInputElement>('[data-testid="browser-inference-model-placement-per_engine"]');
+    const parallel = wrapper.get<HTMLInputElement>('[data-testid="browser-inference-model-placement-per_model"]');
+    await parallel.setValue();
+    await switchModels.setValue();
+    firstWrite.reject(new Error('saving failed'));
+    await flushPromises();
+    expect(mockUpdateExperimentalForStorage).toHaveBeenCalledTimes(2);
+    expect(mockSettings.value.experimental?.llamaCppBrowser?.modelPlacement).toBe('per_engine');
+    expect(switchModels.element.checked).toBe(true);
+    expect(wrapper.find('[data-testid="browser-inference-model-placement-save-failed"]').exists()).toBe(false);
     void cleanup;
   });
 });

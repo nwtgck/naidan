@@ -163,6 +163,39 @@ describe('model capability preparation', () => {
     expect(probe.probes).toEqual([]);
   });
 
+  it('scopes identical temporary registration numbers to their SharedWorker clients', async () => {
+    const file = new File(['data'], 'model.gguf');
+    const entry = { relativePath: 'model.gguf', file, storageKind: 'temp' as const, registrationRevision: 42 };
+    const model: ResolvedModel = { modelId: 'temp/Model', location: { kind: 'temp', rootPath: 'temp/Model' }, directory: { files: [entry], primaryFile: entry, projectorFile: undefined } };
+    const first = createModelTransport({ multiple: false, shareAcrossTabs: true });
+    const second = createModelTransport({ multiple: false, shareAcrossTabs: true });
+
+    const firstSnapshot = await first.portable({ model, signal: undefined });
+    const secondSnapshot = await second.portable({ model, signal: undefined });
+    const recaptured = await first.portable({ model, signal: undefined });
+    expect(snapshotId({ entry: firstSnapshot.directory.primaryFile })).not.toBe(snapshotId({ entry: secondSnapshot.directory.primaryFile }));
+    expect(snapshotId({ entry: firstSnapshot.directory.primaryFile })).toBe(snapshotId({ entry: recaptured.directory.primaryFile }));
+    expect(firstSnapshot.directory.primaryFile).toMatchObject({ registrationRevision: 42 });
+  });
+
+  it('gives different SharedWorker clients the same ID for the same managed path without reopening files', async () => {
+    using probe = installHandleCloneProbe();
+    const original = captured();
+    const recaptured = captured();
+    const linked = captured({ storageKind: 'host' });
+    const first = createModelTransport({ multiple: false, shareAcrossTabs: true });
+    const second = createModelTransport({ multiple: false, shareAcrossTabs: true });
+    const firstSnapshot = portableResolvedModelSchema.parse((await first.prepare({ request: { resolvedModel: original }, signal: undefined })).resolvedModel);
+    const secondSnapshot = portableResolvedModelSchema.parse((await second.prepare({ request: { resolvedModel: recaptured }, signal: undefined })).resolvedModel);
+    const linkedSnapshot = portableResolvedModelSchema.parse((await second.prepare({ request: { resolvedModel: linked }, signal: undefined })).resolvedModel);
+
+    expect(snapshotId({ entry: firstSnapshot.directory.primaryFile })).toBe(snapshotId({ entry: secondSnapshot.directory.primaryFile }));
+    expect(snapshotId({ entry: firstSnapshot.directory.primaryFile })).not.toBe(snapshotId({ entry: linkedSnapshot.directory.primaryFile }));
+    expect(firstSnapshot.directory.primaryFile.file).toBe(original.directory.primaryFile.file);
+    expect((original.directory.primaryFile as StoredModelFile).handle.getFile).not.toHaveBeenCalled();
+    expect(probe.probes).toHaveLength(0);
+  });
+
   it('rejects injected handles, mismatched provenance and inconsistent selected snapshots', async () => {
     const model = await createModelTransport().portable({ model: captured(), signal: undefined });
     const entry = model.directory.primaryFile;

@@ -11,6 +11,7 @@ import { scanImageRepositories } from '@/features/stable-diffusion-cpp-browser/l
 import type { ModelCandidate } from '@/features/stable-diffusion-cpp-browser/logic/model-candidates';
 import { createImageEngineClient } from '@/features/stable-diffusion-cpp-browser/inference/engine';
 import type { ImageClient } from '@/features/stable-diffusion-cpp-browser/worker/types';
+import { rememberManagedImageFile } from '@/features/stable-diffusion-cpp-browser/worker/shared-model-source';
 import { initialProfile } from '@/features/stable-diffusion-cpp-browser/capabilities';
 import { configurationSchema, requestSchema, workerResultSchema, resolveBf16WeightType } from '@/features/stable-diffusion-cpp-browser/types';
 import type { Request, ModelSlot } from '@/features/stable-diffusion-cpp-browser/types';
@@ -276,9 +277,10 @@ export function createReadOnlyResources({ directories }: { directories(): readon
         });
         stage = 'model-selection';
         reason = 'model-selection-failed';
+        const selectedCandidates = [...selectedModels.map(({ candidate }) => candidate), ...selectedLoras];
         const preparedModels = await verifiedModels.prepare({
           signal,
-          files: [...selectedModels.map(({ candidate }) => candidate), ...selectedLoras].flatMap(candidate =>
+          files: selectedCandidates.flatMap(candidate =>
             candidate.files.map(({ relativePath, file, receipt }) => ({
               key: JSON.stringify({ location: selectedFile({ candidate }).location, member: relativePath, publication: receipt?.source }),
               file,
@@ -298,22 +300,32 @@ export function createReadOnlyResources({ directories }: { directories(): readon
               })(),
             }))),
         });
-        const retainedFile = ({ file }: { file: File }): File => {
-          const retained = preparedModels.replacements.get(file);
+        const verifiedFile = ({ file }: { file: File }) => {
+          const retained = preparedModels.verifiedFiles.get(file);
           if (!retained) {
             throw new Error('Model file was not verified');
           }
           return retained;
         };
+        for (const { repositoryKey, hostSource, files } of selectedCandidates) {
+          for (const { relativePath, file } of files) {
+            const verified = verifiedFile({ file });
+            rememberManagedImageFile({
+              file: verified.file,
+              verifiedSha256: verified.sha256,
+              location: imageModelLocation({ repositoryKey, hostSource, relativePath }),
+            });
+          }
+        }
         // Request is our private validated snapshot; replace only the verified File references.
         for (const model of request.models) {
-          model.file = retainedFile({ file: model.file });
+          model.file = verifiedFile({ file: model.file }).file;
           for (const companion of model.companions ?? []) {
-            companion.file = retainedFile({ file: companion.file });
+            companion.file = verifiedFile({ file: companion.file }).file;
           }
         }
         for (const lora of request.loras) {
-          lora.file = retainedFile({ file: lora.file });
+          lora.file = verifiedFile({ file: lora.file }).file;
         }
         stage = 'runtime-init';
         reason = 'runtime-unavailable';

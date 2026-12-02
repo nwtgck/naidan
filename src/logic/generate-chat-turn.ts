@@ -173,6 +173,7 @@ export async function generateChatTurn({ provider, debug, model, parameters, too
   // The callback holds the runtime lane while the common layer owns tool waits
   // and persistence. No feature-specific tool loop or second history is needed.
   await provider.runChatOperation({
+    modelId: model,
     signal: abortController.signal,
     operation: async ({ chat, signal }) => {
       if (entered) {

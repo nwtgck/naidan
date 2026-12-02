@@ -19,6 +19,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorkerApi } from "./api";
 import type { WorkerGenerateCall } from "./types";
 import type { generate } from "./generation";
+import type { createLiveSessionController } from './live-session';
+import type { SharedWorkerServerConnection } from '@/utils/shared-worker-connection';
+import { createSharedLlamaOwner } from './shared-owner';
+import type { WorkerResolvedModel } from './model-transport-schema';
 
 import { importModelGraphRegistrations, setModelGraphUseRule } from '@/features/llama-cpp-browser/model-graph/registry';
 import { modelGraphRequestRegistrations } from '@/features/llama-cpp-browser/model-graph/request-registry';
@@ -43,12 +47,24 @@ const result = { content: '', reasoningContent: '', toolCalls: [], finishReason:
 const completed = () => ({ ...result, toolCalls: [] });
 
 const calls = vi.hoisted(() => ({ prepare: vi.fn<typeof prepareSession>(), prepareAudio: vi.fn<typeof prepareAudioSession>(), audio: vi.fn<typeof generateAudio>(), probe: vi.fn(), generate: vi.fn<typeof generate>(), release: vi.fn(), releaseSession: vi.fn(), remove: vi.fn(), mutation: vi.fn(), list: vi.fn(), import: vi.fn(), importDirectory: vi.fn() }));
+const liveCalls = vi.hoisted(() => ({
+  execute: vi.fn<ReturnType<typeof createLiveSessionController>['execute']>(),
+  ownsSession: vi.fn<ReturnType<typeof createLiveSessionController>['ownsSession']>(() => false),
+  interrupt: vi.fn(),
+}));
 vi.mock('@/features/llama-cpp-browser/runtime/model-mutation-lock', () => ({ withModelMutationLock: calls.mutation }));
 vi.mock("@/features/llama-cpp-browser/runtime/detect-profile", () => ({ probeRuntimeProfiles: calls.probe }));
 vi.mock("../runtime/model-directory", () => ({ importModelDirectory: calls.importDirectory }));
 vi.mock("./audio-generation", () => ({ generateAudio: calls.audio }));
 vi.mock("./generation", () => ({ generate: calls.generate }));
-vi.mock("./session", () => ({ prepareSession: calls.prepare, prepareAudioSession: calls.prepareAudio, invalidateStoredModel: calls.release, releaseSession: calls.releaseSession }));
+vi.mock('./live-session', () => ({ createLiveSessionController: () => liveCalls }));
+vi.mock("./session", () => ({
+  prepareSession: calls.prepare,
+  prepareAudioSession: calls.prepareAudio,
+  invalidateStoredModel: calls.release,
+  releaseSession: calls.releaseSession,
+  releaseMediaSession: () => calls.releaseSession({ releaseRuntime: false }),
+}));
 vi.mock("../runtime/model-store", () => ({
   withModelStoreLock: async ({ operation }: { operation: () => Promise<unknown> }) => operation(),
   importStoredModel: calls.import,
@@ -86,6 +102,8 @@ beforeEach(() => {
   graphCalls.prepare.mockReset();
   graphCalls.generate.mockReset();
   graphCalls.release.mockReset();
+  liveCalls.execute.mockReset();
+  liveCalls.ownsSession.mockReset();
   calls.releaseSession.mockReset();
   calls.prepareAudio.mockReset();
   calls.audio.mockReset();
@@ -94,6 +112,144 @@ beforeEach(() => {
   calls.remove.mockResolvedValue(undefined);
   calls.release.mockResolvedValue(undefined);
   calls.mutation.mockImplementation(async ({ operation }: { operation: () => Promise<unknown> }) => operation());
+});
+
+it('releases a newly opened live session when the opening progress acknowledgement fails', async () => {
+  const acknowledgement = Promise.withResolvers<void>();
+  const openingProgressSent = Promise.withResolvers<void>();
+  const api = createWorkerApi();
+  const sessionId = 'live-session';
+  const { generationId, ...prepare } = preparation({ generationId: 1 });
+  liveCalls.execute.mockImplementationOnce(async ({ onProgress }) => {
+    onProgress({ progress: { phase: 'initializing', completed: 0, total: 1 } });
+    liveCalls.ownsSession.mockReturnValue(true);
+    return { type: 'opened', sessionId, inputSampleRate: 16000, outputSampleRate: 24000, vision: 'unavailable', contextTokens: 1024 };
+  }).mockImplementationOnce(async () => {
+    liveCalls.ownsSession.mockReturnValue(false);
+    return { type: 'accepted' };
+  });
+
+  const opening = api.live({ generationId, request: { type: 'open', sessionId, prepare, instructions: '', tools: [] } },
+    async () => {}, async () => {
+      openingProgressSent.resolve();
+      await acknowledgement.promise;
+    });
+  await openingProgressSent.promise;
+  const failed = expect(opening).rejects.toThrow('llama.cpp browser: worker-failed');
+  acknowledgement.reject(new Error('Port closed'));
+  await failed;
+  expect(liveCalls.execute).toHaveBeenLastCalledWith(expect.objectContaining({
+    request: { type: 'command', sessionId, command: { type: 'close' } },
+  }));
+  await expect(api.release()).resolves.toBeUndefined();
+});
+
+function testConnection({ connectionId, lifetime, isOwnerAlive }: {
+  connectionId: string, lifetime: AbortController, isOwnerAlive: () => Promise<boolean>,
+}): SharedWorkerServerConnection {
+  return {
+    connectionId,
+    endpoint: new EventTarget() as MessagePort,
+    signal: lifetime.signal,
+    isOwnerAlive,
+    revoke: () => lifetime.abort(),
+  };
+}
+
+function temporarySnapshot({ sourceScopeId }: { sourceScopeId: string }): WorkerResolvedModel {
+  const entry = {
+    storageKind: 'temp' as const,
+    file: new File(['model'], 'model.gguf'),
+    relativePath: 'model.gguf',
+    registrationRevision: 1,
+    snapshotId: `${sourceScopeId}:1`,
+    sourceScopeId,
+  };
+  return {
+    modelId: 'temp/Model',
+    location: { kind: 'temp', rootPath: 'temp/Model' },
+    directory: { files: [entry], primaryFile: entry, projectorFile: undefined },
+  };
+}
+
+it('does not unload a Shared runtime with another live owner and releases when the last owner disconnects', async () => {
+  const first = new AbortController();
+  const second = new AbortController();
+  const released = Promise.withResolvers<void>();
+  const release = vi.fn(async () => released.resolve());
+  const owner = createSharedLlamaOwner({
+    api: { ...createWorkerApi(), generate: async () => completed(), release },
+    retire: vi.fn(),
+    releaseTemporarySourceScope: async () => {},
+  });
+  const pageA = owner.forConnection({ connection: testConnection({ connectionId: 'a', lifetime: first, isOwnerAlive: async () => true }) });
+  const pageB = owner.forConnection({ connection: testConnection({ connectionId: 'b', lifetime: second, isOwnerAlive: async () => true }) });
+
+  await pageA.generate({ ...request({ generationId: 1 }), assetBaseURL: new URL('/profiles/', location.href).href }, async () => {}, () => {});
+  await expect(pageA.release()).rejects.toThrow('llama.cpp browser: busy');
+  first.abort();
+  expect(release).not.toHaveBeenCalled();
+  second.abort();
+  await released.promise;
+  expect(release).toHaveBeenCalledOnce();
+  await expect(pageB.release()).rejects.toMatchObject({ name: 'AbortError' });
+});
+
+it('closes the live session of a detached page before another page restarts the Shared runtime', async () => {
+  const first = new AbortController();
+  const second = new AbortController();
+  let firstOwnerAlive = true;
+  const api = createWorkerApi();
+  const sessionId = 'live-session';
+  const connectionId = crypto.randomUUID();
+  const model = temporarySnapshot({ sourceScopeId: connectionId });
+  const live = vi.fn<typeof api.live>()
+    .mockResolvedValueOnce({ type: 'opened', sessionId, inputSampleRate: 16000, outputSampleRate: 24000, vision: 'unavailable', contextTokens: 1024 })
+    .mockResolvedValueOnce({ type: 'accepted' });
+  const release = vi.fn(async () => {});
+  const releaseTemporarySourceScope = vi.fn(async () => {});
+  const owner = createSharedLlamaOwner({ api: { ...api, live, release }, retire: vi.fn(), releaseTemporarySourceScope });
+  const pageA = owner.forConnection({ connection: testConnection({ connectionId, lifetime: first, isOwnerAlive: async () => firstOwnerAlive }) });
+  const pageB = owner.forConnection({ connection: testConnection({ connectionId: 'b', lifetime: second, isOwnerAlive: async () => true }) });
+  const { generationId, ...prepare } = preparation({ generationId: 1 });
+  const assetBaseURL = new URL('/profiles/', location.href).href;
+
+  await pageA.live({
+    generationId,
+    request: { type: 'open', sessionId, prepare: { ...prepare, modelId: model.modelId, resolvedModel: model, assetBaseURL }, instructions: '', tools: [] },
+  }, async () => {}, () => {});
+  firstOwnerAlive = false;
+  await expect(pageB.release()).resolves.toBeUndefined();
+  expect(first.signal.aborted).toBe(true);
+  expect(live).toHaveBeenLastCalledWith(
+    expect.objectContaining({ request: { type: 'command', sessionId, command: { type: 'close' } } }),
+    expect.any(Function), expect.any(Function),
+  );
+  expect(live.mock.invocationCallOrder.at(-1)).toBeLessThan(release.mock.invocationCallOrder[0]!);
+  expect(releaseTemporarySourceScope).toHaveBeenCalledExactlyOnceWith({ sourceScopeId: connectionId });
+  second.abort();
+});
+
+it('reclaims a proven dead page’s temporary residents on an ordinary Shared generation', async () => {
+  const first = new AbortController();
+  const second = new AbortController();
+  let firstOwnerAlive = true;
+  const connectionId = crypto.randomUUID();
+  const model = temporarySnapshot({ sourceScopeId: connectionId });
+  const generate = vi.fn(async () => completed());
+  const releaseTemporarySourceScope = vi.fn(async () => {});
+  const owner = createSharedLlamaOwner({ api: { ...createWorkerApi(), generate }, retire: vi.fn(), releaseTemporarySourceScope });
+  const pageA = owner.forConnection({ connection: testConnection({ connectionId, lifetime: first, isOwnerAlive: async () => firstOwnerAlive }) });
+  const pageB = owner.forConnection({ connection: testConnection({ connectionId: 'b', lifetime: second, isOwnerAlive: async () => true }) });
+  const assetBaseURL = new URL('/profiles/', location.href).href;
+
+  await pageA.generate({ ...request({ generationId: 1 }), modelId: model.modelId, resolvedModel: model, assetBaseURL }, async () => {}, () => {});
+  firstOwnerAlive = false;
+  await pageB.generate({ ...request({ generationId: 2 }), assetBaseURL }, async () => {}, () => {});
+  expect(first.signal.aborted).toBe(true);
+  expect(releaseTemporarySourceScope).toHaveBeenCalledExactlyOnceWith({ sourceScopeId: connectionId });
+  expect(releaseTemporarySourceScope.mock.invocationCallOrder[0]).toBeLessThan(generate.mock.invocationCallOrder[1]!);
+  second.abort();
 });
 
 afterEach(() => vi.unstubAllGlobals());

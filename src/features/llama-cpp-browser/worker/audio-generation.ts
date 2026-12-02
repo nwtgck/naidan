@@ -4,7 +4,7 @@ import { validateAudioWav } from '@/features/audio-generation/wav';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
 import { LlamaCppBrowserError, type Progress } from '@/features/llama-cpp-browser/types';
 import { logFailure, logOperation, type DiagnosticStage } from '@/features/llama-cpp-browser/debug-log';
-import { prepareAudioSession, releaseSession } from './session';
+import { prepareAudioSession, releaseMediaSession } from './session';
 import { createAudioCooperator } from './audio-cooperate';
 import { readAudioField, readAudioScalar } from './audio-memory';
 import type { WorkerAudioInput } from './types';
@@ -55,7 +55,7 @@ export async function generateAudio({ request, onProgress, cancellationSignal, s
     const { core, context, projector } = await prepareAudioSession({ request, contextTokens: request.contextTokens, audioBackend: request.audioBackend, onProgress, signal: cancellationSignal });
     return await synthesizeAudio({ core, context, projector, request, onProgress, cancellationSignal, shouldComplete, preview });
   } finally {
-    await releaseSession({ releaseRuntime: false });
+    await releaseMediaSession();
   }
 }
 

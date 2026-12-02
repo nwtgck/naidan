@@ -280,6 +280,7 @@ export const trialSchema = z.object({
   modelIndex: z.number().int().nonnegative(),
   lane: measurementLaneSchema.optional(),
   status: z.enum(['running', 'succeeded', 'failed', 'cancelled', 'skipped', 'interrupted']),
+  workerMode: z.enum(['dedicated', 'shared']).optional(),
   interruption: interruptionSchema.optional(),
   // Segment is local to model/lane. Omitted in older archives (segment zero).
   runtimeSegment: z.number().int().nonnegative().optional(),

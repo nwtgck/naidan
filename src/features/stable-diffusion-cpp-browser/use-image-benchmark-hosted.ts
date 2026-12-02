@@ -31,7 +31,7 @@ export function useImageBenchmark({ generation }: { generation: ImageGenerationV
   const busy = computed(() => form.state.value === 'running');
   const targets = computed(() => generation.library.benchmarkTargets({ selections: form.componentSelections.value }));
   const runner = createBenchmarkRunner({
-    createClient: () => createImageEngineClient({ onReleased: undefined }),
+    createClient: () => createImageEngineClient({ onReleased: undefined, workerMode: 'dedicated' }),
     now: () => performance.now(),
     date: () => new Date().toISOString(),
     observeVisibility({ changed }) {

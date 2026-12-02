@@ -9,7 +9,7 @@ import type { SpeechInvestigationEvent } from '@/features/speech-cpp-browser/inv
 export function createSpeechSession({ openModel, observers, maxQueuedSeconds }: {
   openModel: ({ file, signal, onProgress, investigation }: { file: File, signal: AbortSignal, onProgress: ({ progress }: { progress: SpeechLoadProgress }) => void, investigation?: SpeechInvestigationContext }) => Promise<SpeechModelPort>,
   observers: SpeechObservers, maxQueuedSeconds: number,
-}): SpeechClient & { waitForInput(): Promise<void> } {
+}): SpeechClient & { waitForInput(): Promise<void>, cancelModelLoad(): void } {
   if (!Number.isFinite(maxQueuedSeconds) || maxQueuedSeconds <= 0 || maxQueuedSeconds > 10) {
     throw new RangeError('Invalid speech audio queue bound');
   }
@@ -150,6 +150,7 @@ export function createSpeechSession({ openModel, observers, maxQueuedSeconds }: 
   return {
     capability: { kind: 'available' },
     waitForInput: () => lane,
+    cancelModelLoad: () => loadController?.abort(),
     getState,
     async loadModel({ file, investigation }) {
       requireUsable();

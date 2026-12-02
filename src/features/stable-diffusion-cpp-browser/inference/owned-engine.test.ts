@@ -14,12 +14,12 @@ function fixture() {
     dispose: vi.fn(),
     inspectEngine: vi.fn<ImageClient['inspectEngine']>(async () => ({ status: 'unavailable', reason: 'not-loaded' })),
   };
-  const factory = vi.fn(() => raw);
+  const factory = vi.fn<Parameters<typeof createOwnedImageEngine>[0]['createClient']>(() => raw);
   const engine = createOwnedImageEngine({ createClient: factory });
   const a = engine.createOwner({ onReleased: undefined }), b = engine.createOwner({ onReleased: undefined });
   const args = { request: {} as Request, signal: new AbortController().signal, onProgress() {} };
   const output: WorkerResult = { cancelled: true, modelResident: true };
-  return { gate, raw, factory, a, b, args, output };
+  return { engine, gate, raw, factory, a, b, args, output };
 }
 
 it('is lazy and prevents concurrent native work before it starts', async () => {
@@ -30,6 +30,26 @@ it('is lazy and prevents concurrent native work before it starts', async () => {
   expect(raw.generate).toHaveBeenCalledTimes(1);
   gate.resolve(output);
   await pending;
+  a.dispose();
+  b.dispose();
+});
+
+it('switches a cold benchmark to a Dedicated client without giving up the page reservation', async () => {
+  const { engine, a, b, factory, raw, args, gate, output } = fixture();
+  const first = a.generate(args);
+  gate.resolve(output);
+  await first;
+  const benchmark = engine.createOwner({ onReleased: undefined, workerMode: 'dedicated' });
+  const reservation = benchmark.reserve!({ signal: args.signal });
+  await expect(b.generate(args)).rejects.toBeInstanceOf(ImageEngineBusyError);
+  await benchmark.generate(args);
+  expect(raw.dispose).toHaveBeenCalledOnce();
+  expect(factory.mock.calls.map(([input]) => input.workerMode)).toEqual([undefined, 'dedicated']);
+  await expect(b.generate(args)).rejects.toBeInstanceOf(ImageEngineBusyError);
+  reservation.release();
+  await b.generate(args);
+  expect(factory.mock.calls.map(([input]) => input.workerMode)).toEqual([undefined, 'dedicated', undefined]);
+  benchmark.dispose();
   a.dispose();
   b.dispose();
 });

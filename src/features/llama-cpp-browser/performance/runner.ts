@@ -273,6 +273,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                           modelIndex,
                           lane,
                           status: 'running',
+                          workerMode: scope.workerMode,
                           runtimeSegment,
                           startedAt: date(),
                           startedMs: elapsed(),

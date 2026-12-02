@@ -111,6 +111,28 @@ it('reads only speech metadata until its verified Wasm bytes are requested', asy
   expect(result.files.has(`speech-cpp-runtime/${fixture.commit}/host/index.mjs`)).toBe(true);
 });
 
+it('gives the Hosted Worker graph the same speech configuration without emitting its assets twice', () => {
+  using fixture = artifactFixture({ profiles: ['webgpu-wasm32-jspi'], pointerBytes: 4 });
+  const { plugin, workerConfigurationPlugin } = createSpeechCppBrowserBuild({ rootDir: fixture.root, mode: 'hosted' });
+  const { resolveId, load } = workerConfigurationPlugin;
+  if (typeof resolveId !== 'function' || typeof load !== 'function' || typeof plugin.load !== 'function') {
+    throw new Error('Expected app and Worker speech configuration hooks');
+  }
+
+  const virtualId = 'virtual:speech-cpp-browser/config';
+  const resolved = '\0' + virtualId;
+  expect(Reflect.apply(resolveId, {}, [virtualId])).toBe(resolved);
+  const workerModule = load.call({} as never, resolved);
+  expect(workerModule).toBe(plugin.load.call({} as never, resolved));
+  expect(workerModule).toContain(`speech-cpp-runtime/${fixture.commit}/`);
+  expect(workerConfigurationPlugin.generateBundle).toBeUndefined();
+  expect(workerConfigurationPlugin.configureServer).toBeUndefined();
+
+  const config = readFileSync(new URL('../../../vite.config.ts', import.meta.url), 'utf8');
+  const workerConfig = config.slice(config.indexOf('    worker: {'), config.indexOf('    plugins: [', config.indexOf('    worker: {')));
+  expect(workerConfig).toContain('...(!isStandalone ? [speechBuild.workerConfigurationPlugin] : [])');
+});
+
 it('delivers the installed speech artifact through HTTP and emission with identical verified gzip bytes', async () => {
   const rootDir = process.cwd();
   const { configuration } = readSpeechArtifacts({ rootDir, mode: 'hosted' });

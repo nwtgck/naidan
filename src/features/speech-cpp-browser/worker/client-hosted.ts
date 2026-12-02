@@ -1,13 +1,14 @@
 import configuration from 'virtual:speech-cpp-browser/config';
-import { releaseWorkerRemote, postWorkerNotification, subscribeWorkerNotifications, wrapWorkerRemote, type WorkerRemote } from '@/utils/worker-transport';
+import { postWorkerNotification, subscribeWorkerNotifications, wrapWorkerRemote } from '@/utils/worker-transport';
 import { SpeechRuntimeError, speechError, speechFailure, type SpeechState, type SpeechPushResult, type SpeechFailure } from '@/features/speech-cpp-browser/types';
 import { speechFrameEnvelopeSchema, speechStateEnvelopeSchema, speechStopSchema, decodeSpeechState, type SpeechWorker } from './protocol';
 import { createUnavailableSpeechClient } from './client-unavailable';
 import type { SpeechClient, SpeechObservers } from './types';
 import { speechInvestigationEnvelopeSchema } from './investigation-protocol';
 import { speechHostedUnavailableReason } from '@/features/speech-cpp-browser/runtime/hosted-capability';
+import { createDedicatedSpeechTransport, openSharedSpeechDialogueTransport, openSpeechHostedTransport, recordSpeechWorkerTransport, speechTransportNeedsRebind, type BoundSpeechWorkerTransport } from './hosted-transport';
 
-type WorkerState = { worker: Worker, remote: WorkerRemote<SpeechWorker>, controller: AbortController, unsubscribe: (() => void)[], investigationCleanup?: () => void };
+type WorkerState = BoundSpeechWorkerTransport<SpeechWorker> & { file: File, controller: AbortController, unsubscribe: (() => void)[], investigationCleanup?: () => void };
 
 /** Lazy hosted Worker; microphone PCM is bounded before it reaches Comlink. */
 export function createSpeechClient({ observers }: { observers: SpeechObservers }): SpeechClient {
@@ -42,7 +43,7 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
     }
     current.investigationCleanup?.();
     const unsubscribe = subscribeWorkerNotifications({
-      endpoint: current.worker,
+      endpoint: current.endpoint,
       schema: speechInvestigationEnvelopeSchema,
       listener({ value }) {
         if (workerState === current && !disposed) {
@@ -70,10 +71,7 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
     for (const unsubscribe of target.unsubscribe) {
       unsubscribe();
     }
-    try {
-      Promise.resolve(releaseWorkerRemote({ remote: target.remote })).catch(() => undefined);
-    } catch { /* Physical termination always follows. */ }
-    target.worker.terminate();
+    target.close();
     if (workerState === target) {
       workerState = undefined;
       queue.length = 0;
@@ -175,14 +173,14 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
     queue.length = 0;
     notify();
   }
-  async function releaseCurrentModel(): Promise<void> {
+  async function releaseCurrentModel({ unload }: { unload: boolean }): Promise<void> {
     stopping = true;
     finishingInput = false;
     discardQueued();
     const target = workerState;
     try {
-      if (target !== undefined) {
-        postWorkerNotification({ endpoint: target.worker, schema: speechStopSchema, value: { mode: 'cancel' } });
+      if (target !== undefined && (unload || target.isolated)) {
+        target.cancel();
         await boundedShutdown({ target, task: target.remote.releaseModel() });
       }
     } finally {
@@ -194,7 +192,7 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
     }
   }
 
-  return {
+  const client: SpeechClient = {
     capability: { kind: 'available' },
     getState: () => ({ ...state, queuedSamples: retainedSamples }),
     async loadModel({ file, investigation }) {
@@ -203,36 +201,44 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
         throw speechError({ code: 'invalid_state', message: 'Speech client is disposed' });
       }
       try {
-        await releaseCurrentModel();
-      } catch { /* The old worker was physically retired. */ }
+        await releaseCurrentModel({ unload: false });
+      } catch { /* The old transport was closed. */ }
       if (disposed || ownGeneration !== generation) {
         throw speechError({ code: 'invalid_state', message: 'Speech client is disposed' });
       }
       state = { phase: 'loading_model', model: undefined, queuedSamples: 0, completion: undefined, failure: undefined, loadProgress: { stage: 'preparing_runtime' } };
       notify();
-      let worker: Worker;
+      let transport: BoundSpeechWorkerTransport<SpeechWorker>;
       try {
-        worker = new Worker(new URL('./entry.ts', import.meta.url), { type: 'module', name: 'speech-cpp-browser' });
+        transport = await openSpeechHostedTransport({
+          dedicated() {
+            const worker = new Worker(new URL('./entry.ts', import.meta.url), { type: 'module', name: 'speech-cpp-browser' });
+            return createDedicatedSpeechTransport<SpeechWorker>({
+              worker,
+              wrap: () => wrapWorkerRemote<SpeechWorker>({ endpoint: worker }),
+              cancel: () => postWorkerNotification({ endpoint: worker, schema: speechStopSchema, value: { mode: 'cancel' } }),
+            });
+          },
+          shared: () => openSharedSpeechDialogueTransport({ isolated: investigation !== undefined }),
+        });
       } catch (error) {
-        state = { ...state, phase: 'failed', failure: speechFailure({ error }), loadProgress: undefined };
-        notify();
+        if (!disposed && ownGeneration === generation) {
+          state = { ...state, phase: 'failed', failure: speechFailure({ error }), loadProgress: undefined };
+          notify();
+        }
         throw error;
       }
-      let remote: WorkerRemote<SpeechWorker>;
-      try {
-        remote = wrapWorkerRemote<SpeechWorker>({ endpoint: worker });
-      } catch (error) {
-        worker.terminate();
-        state = { ...state, phase: 'failed', failure: speechFailure({ error }), loadProgress: undefined };
-        notify();
-        throw error;
+      if (disposed || ownGeneration !== generation) {
+        transport.close();
+        throw speechError({ code: 'invalid_state', message: 'Speech model load was superseded' });
       }
-      const target: WorkerState = { worker, remote, controller: new AbortController(), unsubscribe: [] };
+      const target: WorkerState = { ...transport, file, controller: new AbortController(), unsubscribe: [] };
       workerState = target;
+      recordSpeechWorkerTransport({ investigation, observer: observers.onInvestigation, transport: target });
       try {
 
         target.unsubscribe.push(subscribeWorkerNotifications({
-          endpoint: worker,
+          endpoint: target.endpoint,
           schema: speechStateEnvelopeSchema,
           listener: ({ value }) => {
             if (workerState !== target) {
@@ -251,7 +257,7 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
           },
         }));
         target.unsubscribe.push(subscribeWorkerNotifications({
-          endpoint: worker,
+          endpoint: target.endpoint,
           schema: speechFrameEnvelopeSchema,
           listener: ({ value }) => {
             if (workerState !== target || disposed) {
@@ -267,12 +273,7 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
             retire({ target, failure: { code: 'runtime_failed', message: 'Speech worker failed', nativeStatus: undefined, nativeInput: undefined } });
           }
         };
-        worker.addEventListener('error', crashed);
-        worker.addEventListener('messageerror', crashed);
-        target.unsubscribe.push(() => {
-          worker.removeEventListener('error', crashed);
-          worker.removeEventListener('messageerror', crashed);
-        });
+        target.unsubscribe.push(target.subscribeFailure({ listener: crashed }));
         const unobserve = investigation === undefined ? undefined : observeInvestigation({ current: target });
         try {
           await operation({ target, task: target.remote.loadModel({ file, artifact, baseUrl: new URL(import.meta.env.BASE_URL, location.href).href, ...(investigation === undefined ? {} : { investigation }) }) });
@@ -290,7 +291,7 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
       }
     },
     async start({ options, investigation }) {
-      const target = requireWorker();
+      const current = requireWorker();
       switch (state.phase) {
       case 'ready': case 'completed': break;
       case 'unloaded': case 'loading_model': case 'starting': case 'running': case 'stopping': case 'failed': case 'disposed': throw speechError({ code: 'invalid_state', message: 'Speech model is not ready for a new session' });
@@ -299,12 +300,17 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
         throw new Error(String(exhaustive));
       }
       }
+      if (speechTransportNeedsRebind({ transport: current, investigation })) {
+        await client.loadModel({ file: current.file, ...(investigation === undefined ? {} : { investigation }) });
+      }
+      const target = requireWorker();
       if (state.model === undefined || !Number.isSafeInteger(options.inputSampleRate) || options.inputSampleRate < 8000 || options.inputSampleRate > 192000) {
         throw speechError({ code: 'invalid_audio', message: 'Invalid speech input sample rate or model frame metadata' });
       }
       if (investigation !== undefined) {
         observeInvestigation({ current: target });
       }
+      recordSpeechWorkerTransport({ investigation, observer: observers.onInvestigation, transport: target });
       stopping = false;
       finishingInput = false;
       inputSampleRate = options.inputSampleRate;
@@ -314,7 +320,12 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
       try {
         await operation({ target, task: target.remote.start({ options, ...(investigation === undefined ? {} : { investigation }) }) });
       } catch (error) {
-        retire({ target, failure: state.failure ?? speechFailure({ error }) });
+        const failure = state.failure ?? speechFailure({ error });
+        if (!target.shared || failure.code !== 'invalid_state') {
+          retire({ target, failure });
+        } else {
+          target.investigationCleanup?.();
+        }
         throw error;
       }
     },
@@ -337,6 +348,11 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
     },
     async stop({ mode }) {
       stopping = true;
+      if (mode === 'cancel' && state.phase === 'loading_model') {
+        generation++;
+        await releaseCurrentModel({ unload: false });
+        return;
+      }
       const target = workerState;
       if (target === undefined) {
         return;
@@ -345,7 +361,7 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
       case 'cancel':
         finishingInput = false;
         discardQueued();
-        postWorkerNotification({ endpoint: target.worker, schema: speechStopSchema, value: { mode } });
+        target.cancel();
         break;
       case 'finish':
         finishingInput = true;
@@ -370,18 +386,19 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
     },
     async releaseModel() {
       generation++;
-      await releaseCurrentModel();
+      await releaseCurrentModel({ unload: true });
     },
     async dispose() {
       disposed = true;
       generation++;
       try {
-        await releaseCurrentModel();
+        await releaseCurrentModel({ unload: false });
       } finally {
         retire({ target: workerState, failure: undefined });
       }
     },
   };
+  return client;
 }
 
 export const TEST_ONLY = {

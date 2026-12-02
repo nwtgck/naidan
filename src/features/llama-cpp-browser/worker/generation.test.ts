@@ -4,7 +4,7 @@ import * as graphCountersModule from './native-graph-counters';
 import * as chatPromptModule from './tokenize-chat-prompt';
 import { readDiagnostics } from '@/features/llama-cpp-browser/test-utils/diagnostics.test-support';
 import { File as NodeFile } from 'node:buffer';
-import { invalidateStoredModel, prepareSession, releaseSession, TEST_ONLY as sessionTesting } from './session';
+import { configureModelResidency, invalidateStoredModel, prepareSession, releaseSession, TEST_ONLY as sessionTesting } from './session';
 import * as sessionModule from './session';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFile } from 'node:fs/promises';
@@ -4740,3 +4740,34 @@ describe('isolated operation diagnostics with real native evaluation', () => {
     expect(diagnosticSchema.parse(reports[1]).performance?.nativeGraphCounters?.before).toBeUndefined();
   }, 30000);
 });
+
+it('runs A, B and A with two resident native models in one Wasm runtime', async () => {
+  await releaseSession({ releaseRuntime: true });
+  configureModelResidency({ mode: 'multiple', fileAccess: 'default' });
+  await using _cleanup = {
+    async [Symbol.asyncDispose]() {
+      await releaseSession({ releaseRuntime: true });
+      configureModelResidency({ mode: 'single', fileAccess: 'default' });
+    },
+  };
+  host.companion = false;
+  host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
+  const a = request({ messages: [{ role: 'user', content: 'first' }] });
+  const b = { ...a, modelId: 'user/another', resolvedModel: capturedModel({ modelId: 'user/another' }) };
+  const generateFor = ({ input }: { input: WorkerGenerateInput }) => generate({ request: input, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+  const prepare = ({ input }: { input: WorkerGenerateInput }) => prepareSession({ request: input, signal: undefined, onProgress: () => {} });
+  const first = await generateFor({ input: a });
+  const initial = await prepare({ input: a });
+  using load = vi.spyOn(initial.core.api, 'llama_model_load_from_file');
+  await generateFor({ input: b });
+  const other = await prepare({ input: b });
+  expect(other.core).toBe(initial.core);
+  expect(other.model).not.toBe(initial.model);
+  expect(other.context).not.toBe(initial.context);
+  await invalidateStoredModel({ modelId: b.modelId });
+  expectSameGenerationResult({ actual: await generateFor({ input: a }), expected: first });
+  const reused = await prepare({ input: a });
+  expect(reused.cache).toBe(initial.cache);
+  expect(reused.context).toBe(initial.context);
+  expect(load).toHaveBeenCalledOnce();
+}, 30000);

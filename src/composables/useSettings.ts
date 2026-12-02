@@ -39,6 +39,7 @@ import {
 import { useGlobalEvents } from './useGlobalEvents';
 import { useConfirm } from './useConfirm';
 import { areEndpointsEqual, cloneEndpoint, isConfiguredEndpoint, isHttpEndpoint, isSupportedEndpoint } from '@/01-models/endpoint';
+import { setBrowserInferenceWorkerPreferences } from '@/logic/browser-inference-worker-config';
 
 async function initializeSettingsLocale({ savedLocale }: { savedLocale: UiLocale | undefined }): Promise<void> {
   const preferred = savedLocale ?? resolveBrowserLocale();
@@ -109,6 +110,10 @@ watch(() => ({ endpoint: cloneEndpoint({ endpoint: _settings.value.endpoint }), 
 }, { flush: 'sync' });
 
 const _initialized = ref(false);
+watch(() => ({
+  modes: _initialized.value ? _settings.value.experimental?.browserInferenceWorkers : undefined,
+  modelPlacement: _initialized.value ? _settings.value.experimental?.llamaCppBrowser?.modelPlacement : undefined,
+}), setBrowserInferenceWorkerPreferences, { immediate: true, flush: 'sync' });
 const _isOnboardingDismissed = ref(false);
 const _onboardingDraft = ref<{ url: string, type: EndpointType, headers?: [string, string][], modelIds: string[], selectedModelId: string } | null>(null);
 const availableModelIds = ref<string[]>([]);
@@ -239,12 +244,22 @@ storageService.subscribeToChanges({
           case 'settings': break;
           case 'migration': {
             // Republish the provider boundary for mounted editors and clear the
-            // Volume and Wesh tool preferences from the removed Settings record.
+            // Volume and Wesh tool preferences and browser inference preferences
+            // from the removed Settings record.
             const previous = _settings.value;
             const experimental = previous.experimental;
             _settings.value = experimental === undefined
               ? { ...previous }
-              : { ...previous, experimental: { ...experimental, volume: undefined, weshTool: undefined } };
+              : {
+                ...previous,
+                experimental: {
+                  ...experimental,
+                  volume: undefined,
+                  weshTool: undefined,
+                  browserInferenceWorkers: undefined,
+                  llamaCppBrowser: experimental.llamaCppBrowser === undefined ? undefined : { ...experimental.llamaCppBrowser, modelPlacement: undefined },
+                },
+              };
             break;
           }
           default: {

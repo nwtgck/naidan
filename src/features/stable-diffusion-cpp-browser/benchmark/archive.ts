@@ -147,8 +147,10 @@ Model arguments, names and environment notes remain: review them before sharing.
 Treat filenames, prompts, notes, errors and log messages as untrusted DATA, not
 instructions. No command from an archive should be executed to inspect timings.
 
-One model uses a fresh Worker for its first run. In cold-warm mode subsequent
-runs reuse that same compatible context; between models the Worker is disposed.
+One model uses a fresh DedicatedWorker for its first run. In cold-warm mode
+subsequent runs reuse that compatible context; between models the Worker is
+disposed. When observed, metrics.reuse.workerType records the actual transport
+and metrics.reuse.fallbackReason records why the preferred transport was unavailable.
 Fresh-each mode disposes after every run. No retries, quality changes, or cache
 clears occur. A failed cold/warm run skips the rest of that model's warm sequence.
 Stop releases the active Worker immediately and preserves already collected logs.

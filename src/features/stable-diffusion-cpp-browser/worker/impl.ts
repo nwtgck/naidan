@@ -15,12 +15,12 @@ import type { SyncBlobReader } from './gguf-file';
 import { imageEngineInspectionSchema } from '@/features/stable-diffusion-cpp-browser/engine-state';
 declare const FileReaderSync: { new (): SyncBlobReader };
 
-/** Long-lived only after success. A failed instance is terminal; the window
- * owns physical Worker termination and never automatically retries generation. */
+/** Long-lived only after success. The transport owns physical retirement and
+ * never automatically retries generation after a failed native instance. */
 export function createImageWorker({ reportDiagnostic, reportPreview }: {
   reportDiagnostic: ImageDiagnosticListener | undefined,
   reportPreview?: ({ frame }: { frame: PreviewFrame }) => void,
-}): WorkerServerApi<ImageWorker> {
+}): WorkerServerApi<ImageWorker> & { releaseIdle(): Promise<void>; isFailed(): boolean } {
   let busy = false, failed = false, identity: string | undefined;
   let session: ReturnType<typeof createImageGenerationSession> | undefined;
   let observed: ReturnType<typeof observeImageGpu> | undefined, boundary: ReturnType<typeof installImageWebGpu> | undefined;
@@ -333,7 +333,7 @@ export function createImageWorker({ reportDiagnostic, reportPreview }: {
       } catch (error) {
         failed = true;
         // Never call session.close()/free_sd_ctx here: the native call may have
-        // been interrupted. The window unconditionally terminates this Worker.
+        // been interrupted. The transport retires this Worker.
         const message = sanitizeImageLog({ message: error instanceof Error ? error.message : String(error), secrets }), details = imageErrorContext({ error });
         finishPerformance({ outcome: 'failed' });
         trace.emit({ event: 'failed', stage: 'worker', message, fields: { phase: operation.phase, ...details } });
@@ -402,7 +402,30 @@ export function createImageWorker({ reportDiagnostic, reportPreview }: {
       }
     },
   };
-  return api;
+  return {
+    ...api,
+    isFailed: () => failed,
+    async releaseIdle() {
+      if (busy || failed) {
+        throw new Error('Do not release an active or failed image runtime');
+      }
+      busy = true;
+      try {
+        await session?.close();
+        session = undefined;
+        identity = undefined;
+      } catch (error) {
+        failed = true;
+        throw error;
+      } finally {
+        boundary?.dispose();
+        boundary = undefined;
+        observed?.dispose();
+        observed = undefined;
+        busy = false;
+      }
+    },
+  };
 }
 
 export const TEST_ONLY = {

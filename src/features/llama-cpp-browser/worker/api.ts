@@ -1,4 +1,4 @@
-import { liveControlSchema, liveEventSchema, liveResultSchema } from '@/features/llama-cpp-browser/live-types';
+import { isLiveCloseCommand, liveControlSchema, liveEventSchema, liveResultSchema } from '@/features/llama-cpp-browser/live-types';
 import { liveRequestSchema } from './live-protocol';
 import { createLiveSessionController } from './live-session';
 import type { VisionDiagnostic } from '@/features/llama-cpp-browser/performance/vision-diagnostic-schema';
@@ -17,26 +17,28 @@ import { captureNativeErrorContext } from '@/features/llama-cpp-browser/error-de
 import { z } from "zod";
 import type { WorkerServerApi } from "@/utils/worker-transport";
 import { errorCode, progressSchema, modelDirectoryInputSchema, generationResultSchema, generationEventSchema, LlamaCppBrowserError, modelSchema, modelsSchema, type LocalModel, type Progress } from "@/features/llama-cpp-browser/types";
-import { importStoredModel, listStoredModels, removeStoredModel, withModelStoreLock } from "@/features/llama-cpp-browser/runtime/model-store";
+import { importStoredModel, listStoredModels, removeStoredModel, withModelReadLocks, withModelStoreLock } from "@/features/llama-cpp-browser/runtime/model-store";
 import { withModelMutationLock } from '@/features/llama-cpp-browser/runtime/model-mutation-lock';
-import { invalidateStoredModel, releaseSession, prepareSession } from "./session";
+import { configureModelResidency, invalidateStoredModel, releaseSession, prepareSession } from "./session";
 import { generate } from "./generation";
-import { workerAudioCallSchema, workerPrepareCallSchema, workerGenerateCallSchema, type LlamaCppWorkerApi, type WorkerPrepareInput } from "./types";
+import { workerAudioCallSchema, workerPrepareCallSchema, workerGenerateCallSchema, workerResidencySchema, type LlamaCppWorkerApi, type WorkerPrepareInput } from "./types";
+import type { WorkerResolvedModel } from './model-transport-schema';
 
-async function guarded<T>({ operation }: { operation: () => Promise<T> }): Promise<T> {
+type ModelRead = { model: WorkerResolvedModel, signal: AbortSignal };
+
+async function guarded<T>({ operation, read }: { operation: () => Promise<T>, read?: ModelRead }): Promise<T> {
   try {
-    return await withModelStoreLock({
-      operation: async () => {
-        const capture = captureNativeErrorContext();
-        try {
-          return await operation();
-        } catch (error) {
-          throw new LlamaCppBrowserError({ code: errorCode({ error }), cause: error, details: capture.describe({ error }) });
-        } finally {
-          capture.stop();
-        }
-      },
-    });
+    const report = async () => {
+      const capture = captureNativeErrorContext();
+      try {
+        return await operation();
+      } catch (error) {
+        throw new LlamaCppBrowserError({ code: errorCode({ error }), cause: error, details: capture.describe({ error }) });
+      } finally {
+        capture.stop();
+      }
+    };
+    return await (read ? withModelReadLocks({ ...read, operation: report }) : withModelStoreLock({ operation: report }));
   } catch (error) {
     logFailure({ stage: 'worker-operation', error });
     throw new LlamaCppBrowserError({ code: errorCode({ error }), cause: error });
@@ -75,8 +77,13 @@ function eventQueue() {
   };
 }
 
-export function createWorkerApi(): WorkerServerApi<LlamaCppWorkerApi> {
+export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coordinatedReads?: true } = {}): WorkerServerApi<LlamaCppWorkerApi> {
   const live = createLiveSessionController();
+  let coordinatedReads = useCoordinatedReads === true;
+  let liveModel: WorkerResolvedModel | undefined;
+  function readModel({ model, signal }: { model: WorkerResolvedModel | undefined, signal: AbortSignal }): ModelRead | undefined {
+    return coordinatedReads && model ? { model, signal } : undefined;
+  }
   let modelGraphs: typeof import('@/features/llama-cpp-browser/model-graph/worker-router') | undefined;
   const graphRouter = async ({ request }: { request: WorkerPrepareInput }) => {
     if (request.modelGraphRegistrations?.length && !modelGraphs) {
@@ -144,6 +151,13 @@ export function createWorkerApi(): WorkerServerApi<LlamaCppWorkerApi> {
     }
   }
   return {
+    async configureResidency({ mode, fileAccess }) {
+      if (active || live.ownsSession()) {
+        throw new LlamaCppBrowserError({ code: 'busy' });
+      }
+      configureModelResidency(workerResidencySchema.parse({ mode, fileAccess }));
+      coordinatedReads = fileAccess === 'snapshot-opfs';
+    },
     // eslint-disable-next-line local-rules-named-args/require-named-args -- Direct Comlink boundary with top-level event proxies.
     async live(call, onEvent, onProgress) {
       const { request, generationId } = z.object({ request: liveRequestSchema, generationId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().parse(call);
@@ -153,8 +167,21 @@ export function createWorkerApi(): WorkerServerApi<LlamaCppWorkerApi> {
       const controller = new AbortController();
       active = { generationId, controller };
       const events = eventQueue();
+      const model = (() => {
+        switch (request.type) {
+        case 'open': return request.prepare.resolvedModel;
+        case 'command': return liveModel;
+        default: {
+          const exhaustive: never = request;
+          throw new Error(String(exhaustive));
+        }
+        }
+      })();
+      let opened = false;
+      let responseReady = false;
       try {
-        return liveResultSchema.parse(await guarded({
+        const nativeResult = await guarded({
+          read: readModel({ model: request.type === 'command' && isLiveCloseCommand({ command: request.command }) ? undefined : model, signal: controller.signal }),
           operation: async () => {
             switch (request.type) {
             case 'open': {
@@ -187,11 +214,36 @@ export function createWorkerApi(): WorkerServerApi<LlamaCppWorkerApi> {
               },
             });
           },
-        }));
+        });
+        opened = request.type === 'open' && nativeResult.type === 'opened';
+        const result = liveResultSchema.parse(nativeResult);
+        liveModel = live.ownsSession() ? model : undefined;
+        responseReady = true;
+        return result;
       } finally {
         try {
-          await events.finish();
+          let acknowledged = false;
+          try {
+            await events.finish();
+            acknowledged = true;
+          } finally {
+            // No client owns a newly opened session if its open response could
+            // not be delivered. Finish closing it before releasing this slot.
+            if (opened && (!responseReady || !acknowledged)) {
+              await live.execute({
+                request: { type: 'command', sessionId: request.sessionId, command: { type: 'close' } },
+                signal: undefined,
+                onEvent: async () => {},
+                onProgress: () => {},
+              }).catch(error => {
+                throw new LlamaCppBrowserError({ code: 'runtime-error', cause: error });
+              });
+            }
+          }
         } finally {
+          if (!live.ownsSession()) {
+            liveModel = undefined;
+          }
           active = undefined;
         }
       }
@@ -210,6 +262,7 @@ export function createWorkerApi(): WorkerServerApi<LlamaCppWorkerApi> {
       const events = eventQueue();
       try {
         return await guarded({
+          read: readModel({ model: accepted.resolvedModel, signal: controller.signal }),
           operation: async () => {
             const router = await graphRouter({ request: accepted });
             await router?.prepare({ request: accepted, signal: controller.signal, onProgress: ({ progress }) => events.send({ operation: () => onProgress(progress) }), purpose: 'vision' });
@@ -243,6 +296,7 @@ export function createWorkerApi(): WorkerServerApi<LlamaCppWorkerApi> {
       const events = eventQueue();
       try {
         await guarded({
+          read: readModel({ model: accepted.resolvedModel, signal: controller.signal }),
           operation: async () => {
             await prepareRoutedSession({
               request: accepted,
@@ -300,6 +354,7 @@ export function createWorkerApi(): WorkerServerApi<LlamaCppWorkerApi> {
       });
       try {
         const result = audioGenerationResultSchema.parse(await guarded({
+          read: readModel({ model: accepted.resolvedModel, signal: controller.signal }),
           operation: async () => {
             const router = await graphRouter({ request: accepted });
             await router?.prepare({ request: accepted, signal: controller.signal, onProgress: ({ progress }) => events.send({ operation: () => onProgress(progress) }), purpose: 'audio' });
@@ -501,6 +556,7 @@ export function createWorkerApi(): WorkerServerApi<LlamaCppWorkerApi> {
         }
         }
         const result = await guarded({
+          read: readModel({ model: accepted.resolvedModel, signal: controller.signal }),
           operation: () => generateRouted({
             request: accepted,
             signal: controller.signal,

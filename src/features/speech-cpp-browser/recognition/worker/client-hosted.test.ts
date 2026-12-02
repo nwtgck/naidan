@@ -3,6 +3,7 @@ import type { SpeechRecognitionWorker } from './protocol';
 import { createSpeechRecognitionClient } from './client-hosted';
 import { recognitionInfo } from '@/features/speech-cpp-browser/recognition/recognition.test-support';
 import { createSpeechRecognitionController } from '@/features/speech-cpp-browser/recognition/controller';
+import { setBrowserInferenceWorkerPreferences } from '@/logic/browser-inference-worker-config';
 
 const selectedProfile = vi.hoisted(() => ({ value: 'webgpu-wasm64-jspi' }));
 const transport = vi.hoisted(() => ({ remotes: [] as SpeechRecognitionWorker[], post: vi.fn(), transfers: vi.fn() }));
@@ -78,6 +79,25 @@ it('accepts wasm32 without Memory64 while preserving the selected wasm64 and JSP
   vi.stubGlobal('WebAssembly', { validate });
   await using noJspi = clientFixture();
   expect(noJspi.client.capability).toEqual({ kind: 'unavailable', reason: 'jspi_unavailable' });
+});
+
+it('rebinds a loaded model at the next recognition when the preference changes and keeps its fallback binding', async () => {
+  vi.stubGlobal('SharedWorker', undefined);
+  using preference = { [Symbol.dispose]: () => setBrowserInferenceWorkerPreferences({ modes: undefined, modelPlacement: undefined }) };
+  const initial = remoteFixture(), fallback = remoteFixture();
+  transport.remotes.push(initial, fallback);
+  await using fixture = clientFixture();
+  const file = new File([], 'model.gguf');
+  await fixture.client.loadModel({ file });
+
+  setBrowserInferenceWorkerPreferences({ modes: { speechCppBrowser: 'shared' }, modelPlacement: undefined });
+  await fixture.client.transcribe({ samples: new Float32Array([0]), sampleRate: 16000, language: undefined });
+  await fixture.client.transcribe({ samples: new Float32Array([0]), sampleRate: 16000, language: undefined });
+  expect(initial.transcribe).not.toHaveBeenCalled();
+  expect(fallback.loadModel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ file }));
+  expect(fallback.transcribe).toHaveBeenCalledTimes(2);
+  expect(workers).toHaveLength(2);
+  void preference;
 });
 
 it('transfers PCM ownership once and physically retires the previous heap before loading another model', async () => {

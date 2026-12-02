@@ -13,7 +13,22 @@ import { z } from 'zod';
 import type { ProfileCapabilities } from '@/features/llama-cpp-browser/runtime/profile-capabilities';
 import { generateInputSchema, profileSchema, runtimeOptionsSchema } from '@/features/llama-cpp-browser/types';
 import type { WorkerProxy, WorkerCapability } from '@/utils/worker-transport';
-import type { ModelDirectoryInput, GenerateInput, GenerationResult, GenerationCallback, GenerationEvent, LocalModel, Progress } from '@/features/llama-cpp-browser/types';
+import type { ModelDirectoryInput, GenerateInput, GenerationResult, GenerationCallback, GenerationEvent, LocalModel, Progress, RuntimeOptions } from '@/features/llama-cpp-browser/types';
+
+export const llamaCppSharedWorkerEngine = 'llamaCppBrowser';
+export const llamaCppSharedWorkerRole = 'inference';
+export const llamaCppSharedMultiResidentRole = 'multiple-models';
+
+export type LlamaCppWorkerRoute = {
+  type: 'dedicated' | 'shared',
+  modelId: string | undefined,
+  residency: 'single' | 'multiple',
+  fileAccess: 'default' | 'snapshot-opfs',
+};
+export const workerResidencySchema = z.strictObject({
+  mode: z.enum(['single', 'multiple']),
+  fileAccess: z.enum(['default', 'snapshot-opfs']),
+});
 
 const workerMeasurementSchema = z.object({
   sequence: z.enum(['fresh', 'continue']),
@@ -55,6 +70,7 @@ export type PortableLiveCall = {
 };
 
 export interface LlamaCppWorkerApi {
+  configureResidency({ mode, fileAccess }: { mode: LlamaCppWorkerRoute['residency'], fileAccess: LlamaCppWorkerRoute['fileAccess'] }): Promise<void>;
   // eslint-disable-next-line local-rules-named-args/require-named-args -- Direct Comlink boundary with top-level event proxies.
   live(call: WorkerCapability<{ request: LiveRequest, generationId: number }, typeof FILE_SYSTEM_HANDLE_CLONING_REQUIRES_SUCCESSFUL_RUNTIME_FEATURE_DETECTION> | PortableLiveCall, onEvent: WorkerProxy<(event: LiveEvent) => Promise<void>>, onProgress: WorkerProxy<(progress: Progress) => void>): Promise<LiveResult>;
   interruptLive({ sessionId, turnId }: { sessionId: string, turnId: string }): Promise<void>;
@@ -86,7 +102,7 @@ export interface LlamaCppWorkerClient {
   prepareModel({ request, onProgress, signal }: { request: WorkerPrepareInput, onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined }): Promise<void>;
   generateAudio({ request, onProgress, cancellationSignal, completionSignal, preview }: { request: AcceptedAudioInput, onProgress: ({ progress }: { progress: Progress }) => void, cancellationSignal: AbortSignal | undefined, completionSignal?: AbortSignal, preview?: AudioPreviewDelivery }): Promise<AudioGenerationResult>;
   subscribeDisposed({ listener }: { listener: () => void }): () => void;
-  probeProfiles({ signal }: { signal: AbortSignal | undefined }): Promise<ProfileCapabilities>;
+  probeProfiles({ signal, preferredProfile }: { signal: AbortSignal | undefined, preferredProfile?: RuntimeOptions['profile'] }): Promise<ProfileCapabilities>;
   canReuse(): boolean;
   releaseRuntime({ signal }: { signal: AbortSignal | undefined }): Promise<void>;
   listModelEntries({ signal }: { signal: AbortSignal | undefined }): Promise<LocalModel[]>;

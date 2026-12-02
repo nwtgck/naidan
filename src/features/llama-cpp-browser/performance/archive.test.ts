@@ -128,6 +128,7 @@ ordinary chat tok/s`);
     const zip = await JSZip.loadAsync(await archive.arrayBuffer());
     const records = await zip.file('trials.jsonl')!.async('string');
     expect(JSON.parse(records).input).toBeUndefined();
+    expect(JSON.parse(records)).not.toHaveProperty('workerMode');
     expect(records).not.toContain('answer');
     expect(JSON.parse(await zip.file('outputs/attempt_one.json')!.async('string')).output.content).toBe('answer');
     const exportedPlan = JSON.parse(await zip.file('plan.json')!.async('string'));
@@ -137,6 +138,19 @@ ordinary chat tok/s`);
     expect(Object.keys(zip.files).some(name => name.endsWith('.gguf'))).toBe(false);
     expect(source.trials[0]?.output?.content).toBe('answer');
     expect(zip.file('q8-kernel-diagnostic.json')).toBeNull();
+  });
+
+  it('exports the observed Worker kind for model trials and the separate Q8 diagnostic', async () => {
+    const source = snapshot();
+    source.trials[0]!.workerMode = 'dedicated';
+    source.q8KernelDiagnostic = { status: 'unavailable', startedMs: 500, elapsedMs: 1, hiddenObserved: false, result: { status: 'unavailable', reason: 'native-exports', workerMode: 'dedicated' } };
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    expect(JSON.parse(await zip.file('trials.jsonl')!.async('string')).workerMode).toBe('dedicated');
+    expect(JSON.parse(await zip.file('summary.json')!.async('string'))[0].workerMode).toBe('dedicated');
+    expect(JSON.parse(await zip.file('q8-kernel-diagnostic.json')!.async('string')).result.workerMode).toBe('dedicated');
+    const [header, trial] = (await zip.file('summary.csv')!.async('string')).trim().split(/\r?\n/);
+    expect(header).toMatch(/,"worker_mode"$/);
+    expect(trial).toMatch(/,"dedicated"$/);
   });
 
   it('exports exact tool requests alongside continuation timing and cache decisions', async () => {

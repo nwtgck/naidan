@@ -1,6 +1,6 @@
 import { liveInfoSchema, type LiveAnswer, type LiveEventHandler, type LiveInfo, type LiveRequest, type LiveResult } from '@/features/llama-cpp-browser/live-types';
 import { LlamaCppBrowserError, type Progress } from '@/features/llama-cpp-browser/types';
-import { prepareLiveSession, releaseSession } from './session';
+import { prepareLiveSession, releaseMediaSession } from './session';
 import { readAudioField } from './audio-memory';
 import { createAudioCooperator } from './audio-cooperate';
 import { captureLiveCheckpoint, createLiveAllocations, freeLiveCheckpoint, restoreLiveCheckpoint, type LiveCheckpoint, type LiveNative } from './live-memory';
@@ -57,7 +57,7 @@ export function createLiveSessionController() {
       try {
         freeLiveCheckpoint({ native: current.native, checkpoint: current.turn?.checkpoint });
       } finally {
-        await releaseSession({ releaseRuntime: false });
+        await releaseMediaSession();
       }
     }
   };
@@ -159,7 +159,7 @@ export function createLiveSessionController() {
           };
           return info;
         } catch (error) {
-          await releaseSession({ releaseRuntime: false });
+          await releaseMediaSession();
           throw error;
         }
       }

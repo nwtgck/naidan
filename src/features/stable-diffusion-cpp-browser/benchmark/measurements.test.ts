@@ -8,10 +8,10 @@ it('reads the actual perfVersion=1 metrics; unknown/missing fields are not fabri
   expect(measure.snapshot().metrics.runWall).toBeUndefined();
   expect(measure.snapshot().metrics.fileRead).toBeUndefined();
   measure.append({ diagnostic: metricFixture({ metric: 'run-wall', fields: { sampling: 158, milliseconds: 170 } }) });
-  measure.append({ diagnostic: metricFixture({ metric: 'worker-selection', fields: { reusedWorker: true, reason: 'same' } }) });
+  measure.append({ diagnostic: metricFixture({ metric: 'worker-selection', fields: { reusedWorker: true, reason: 'same', workerType: 'dedicated', fallbackReason: 'missing-api' } }) });
   const snapshot = measure.snapshot();
   expect(snapshot.metrics.runWall?.sampling).toBe(158);
-  expect(snapshot.metrics.reuse?.reusedWorker).toBe(true);
+  expect(snapshot.metrics.reuse).toEqual({ reusedWorker: true, reason: 'same', workerType: 'dedicated', fallbackReason: 'missing-api' });
 });
 
 it('deduplicates file summaries and step reports, and excludes legacy cumulative reads', () => {

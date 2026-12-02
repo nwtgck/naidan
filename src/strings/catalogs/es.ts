@@ -185,6 +185,22 @@ import { BrowserConnectionSelection__unavailable_in_this_environment } from '@/s
 import { BrowserConnectionSelection__use_browser_managed_model } from '@/strings/messages/BrowserConnectionSelection__use_browser_managed_model/es';
 import { BrowserConnectionSelection__use_openai_ollama_and_more } from '@/strings/messages/BrowserConnectionSelection__use_openai_ollama_and_more/es';
 import { BrowserConnectionSelection__use_this_connection } from '@/strings/messages/BrowserConnectionSelection__use_this_connection/es';
+import { BrowserInferenceWorkerSettings__could_not_save_inference_settings } from '@/strings/messages/BrowserInferenceWorkerSettings__could_not_save_inference_settings/es';
+import { BrowserInferenceWorkerSettings__could_not_start_sharing_across_tabs } from '@/strings/messages/BrowserInferenceWorkerSettings__could_not_start_sharing_across_tabs/es';
+import { BrowserInferenceWorkerSettings__currently_using_inference_mode } from '@/strings/messages/BrowserInferenceWorkerSettings__currently_using_inference_mode/es';
+import { BrowserInferenceWorkerSettings__dedicatedworker_and_sharedworker } from '@/strings/messages/BrowserInferenceWorkerSettings__dedicatedworker_and_sharedworker/es';
+import { BrowserInferenceWorkerSettings__how_browser_inference_runs } from '@/strings/messages/BrowserInferenceWorkerSettings__how_browser_inference_runs/es';
+import { BrowserInferenceWorkerSettings__how_to_use_llama_cpp_models } from '@/strings/messages/BrowserInferenceWorkerSettings__how_to_use_llama_cpp_models/es';
+import { BrowserInferenceWorkerSettings__inference_settings_differ_by_engine } from '@/strings/messages/BrowserInferenceWorkerSettings__inference_settings_differ_by_engine/es';
+import { BrowserInferenceWorkerSettings__keep_loaded_models_or_use_them_together } from '@/strings/messages/BrowserInferenceWorkerSettings__keep_loaded_models_or_use_them_together/es';
+import { BrowserInferenceWorkerSettings__preset_applies_to_engines_that_can_share } from '@/strings/messages/BrowserInferenceWorkerSettings__preset_applies_to_engines_that_can_share/es';
+import { BrowserInferenceWorkerSettings__reuse_loaded_models_across_tabs } from '@/strings/messages/BrowserInferenceWorkerSettings__reuse_loaded_models_across_tabs/es';
+import { BrowserInferenceWorkerSettings__run_in_each_tab } from '@/strings/messages/BrowserInferenceWorkerSettings__run_in_each_tab/es';
+import { BrowserInferenceWorkerSettings__share_across_tabs } from '@/strings/messages/BrowserInferenceWorkerSettings__share_across_tabs/es';
+import { BrowserInferenceWorkerSettings__switch_between_models } from '@/strings/messages/BrowserInferenceWorkerSettings__switch_between_models/es';
+import { BrowserInferenceWorkerSettings__tab_sharing_unavailable } from '@/strings/messages/BrowserInferenceWorkerSettings__tab_sharing_unavailable/es';
+import { BrowserInferenceWorkerSettings__tab_sharing_unavailable_in_standalone } from '@/strings/messages/BrowserInferenceWorkerSettings__tab_sharing_unavailable_in_standalone/es';
+import { BrowserInferenceWorkerSettings__use_different_models_at_the_same_time } from '@/strings/messages/BrowserInferenceWorkerSettings__use_different_models_at_the_same_time/es';
 import { BrowserModelDialog__close } from '@/strings/messages/BrowserModelDialog__close/es';
 import { BrowserModelFileSelection__model_settings } from '@/strings/messages/BrowserModelFileSelection__model_settings/es';
 import { BrowserModelPreparation__automatic } from '@/strings/messages/BrowserModelPreparation__automatic/es';
@@ -4747,6 +4763,22 @@ export const catalog = {
   BrowserConnectionSelection__use_browser_managed_model,
   BrowserConnectionSelection__use_openai_ollama_and_more,
   BrowserConnectionSelection__use_this_connection,
+  BrowserInferenceWorkerSettings__could_not_save_inference_settings,
+  BrowserInferenceWorkerSettings__could_not_start_sharing_across_tabs,
+  BrowserInferenceWorkerSettings__currently_using_inference_mode,
+  BrowserInferenceWorkerSettings__dedicatedworker_and_sharedworker,
+  BrowserInferenceWorkerSettings__how_browser_inference_runs,
+  BrowserInferenceWorkerSettings__how_to_use_llama_cpp_models,
+  BrowserInferenceWorkerSettings__inference_settings_differ_by_engine,
+  BrowserInferenceWorkerSettings__keep_loaded_models_or_use_them_together,
+  BrowserInferenceWorkerSettings__preset_applies_to_engines_that_can_share,
+  BrowserInferenceWorkerSettings__reuse_loaded_models_across_tabs,
+  BrowserInferenceWorkerSettings__run_in_each_tab,
+  BrowserInferenceWorkerSettings__share_across_tabs,
+  BrowserInferenceWorkerSettings__switch_between_models,
+  BrowserInferenceWorkerSettings__tab_sharing_unavailable,
+  BrowserInferenceWorkerSettings__tab_sharing_unavailable_in_standalone,
+  BrowserInferenceWorkerSettings__use_different_models_at_the_same_time,
   BrowserModelDialog__close,
   BrowserModelFileSelection__model_settings,
   BrowserModelPreparation__automatic,

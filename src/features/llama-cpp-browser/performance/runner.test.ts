@@ -32,7 +32,7 @@ function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, 
           order.push('release');
         },
       };
-      await operation({ scope: { options, signal: signal ?? new AbortController().signal, generate } });
+      await operation({ scope: { options, workerMode: 'dedicated', signal: signal ?? new AbortController().signal, generate } });
     }),
   };
   const waitUntilVisible = vi.fn(async ({ signal }: { signal: AbortSignal }) => {
@@ -476,7 +476,7 @@ describe('measurement ownership and surviving failure evidence', () => {
   it('stops a hidden-page wait when the owning service cancels, and never starts the next model', async () => {
     const test = setup({ models: 2 });
     const owner = new AbortController();
-    test.service.runPerformanceOperation.mockImplementationOnce(async ({ options, operation }) => operation({ scope: { options, signal: owner.signal, generate: test.generate } }));
+    test.service.runPerformanceOperation.mockImplementationOnce(async ({ options, operation }) => operation({ scope: { options, workerMode: 'dedicated', signal: owner.signal, generate: test.generate } }));
     test.waitUntilVisible.mockImplementationOnce(async () => {});
     test.waitUntilVisible.mockImplementationOnce(({ signal }) => new Promise((_, reject) => {
       signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
@@ -499,7 +499,7 @@ describe('measurement ownership and surviving failure evidence', () => {
           owner.abort();
         },
       };
-      await operation({ scope: { options, signal: owner.signal, generate: test.generate } });
+      await operation({ scope: { options, workerMode: 'dedicated', signal: owner.signal, generate: test.generate } });
     });
     await test.start();
     expect(test.runner.snapshot()?.status).toBe('completed');
@@ -826,7 +826,7 @@ describe('interrupt only the current performance trial', () => {
           test.order.push('retired');
         },
       };
-      await operation({ scope: { options, signal: signal!, generate: test.generate } });
+      await operation({ scope: { options, workerMode: 'dedicated', signal: signal!, generate: test.generate } });
     });
     const pending = test.start();
     await aborted.promise;

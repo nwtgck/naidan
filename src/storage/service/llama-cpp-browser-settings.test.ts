@@ -46,7 +46,7 @@ describe('persisted llama.cpp browser destination preferences', () => {
     const restored = await reopenedProvider.loadSettings();
 
     expect(restored).not.toBeNull();
-    expect(restored?.experimental?.llamaCppBrowser).toStrictEqual({ modelDownloadDestination, contextTokens: undefined, visionBf16Storage: undefined });
+    expect(restored?.experimental?.llamaCppBrowser).toStrictEqual({ modelDownloadDestination, contextTokens: undefined, visionBf16Storage: undefined, modelPlacement: undefined });
     expect(restored?.experimental?.browserImageGeneration).toMatchObject(settings.experimental!.browserImageGeneration!);
     expect(restored?.experimental?.hostModelDirectories).toStrictEqual(settings.experimental!.hostModelDirectories);
     expect(restored?.experimental?.locale).toBe('ja');
@@ -79,10 +79,37 @@ describe('persisted experimental chat capacity', () => {
     expect(JSON.parse(raw).experimental.llamaCppBrowser).toStrictEqual({ contextTokens: 131072, modelDownloadDestination: { kind: 'opfs' } });
     const reopened = new LocalStorageProvider();
     const restored = await reopened.loadSettings();
-    expect(restored?.experimental?.llamaCppBrowser).toStrictEqual({ ...settings.experimental!.llamaCppBrowser, visionBf16Storage: undefined });
+    expect(restored?.experimental?.llamaCppBrowser).toStrictEqual({ ...settings.experimental!.llamaCppBrowser, visionBf16Storage: undefined, modelPlacement: undefined });
     expect(restored?.experimental?.locale).toBe('ja');
     expect(restored?.experimental?.browserImageGeneration?.width).toBe(768);
     await reopened.saveSettings({ settings: restored! });
     expect(localStorage.getItem(settingsKey)).toBe(raw);
   });
+});
+
+it('persists independent worker preferences and model placement through the normal settings record', async () => {
+  using cleanup = {
+    [Symbol.dispose]() {
+      localStorage.removeItem(settingsKey);
+    },
+  };
+  const provider = new LocalStorageProvider();
+  const browserInferenceWorkers = { llamaCppBrowser: 'shared', stableDiffusionCppBrowser: 'dedicated', speechCppBrowser: 'shared' } as const;
+  await provider.saveSettings({
+    settings: {
+      ...DEFAULT_SETTINGS,
+      endpoint: { type: 'llama_cpp_browser' },
+      storageType: 'local',
+      experimental: { browserInferenceWorkers, llamaCppBrowser: { modelPlacement: 'per_model' } },
+    },
+  });
+  const raw = localStorage.getItem(settingsKey)!;
+  expect(JSON.parse(raw).experimental).toStrictEqual({ browserInferenceWorkers, llamaCppBrowser: { modelPlacement: 'per_model' } });
+  const reopened = new LocalStorageProvider();
+  const restored = await reopened.loadSettings();
+  expect(restored?.experimental?.browserInferenceWorkers).toStrictEqual(browserInferenceWorkers);
+  expect(restored?.experimental?.llamaCppBrowser?.modelPlacement).toBe('per_model');
+  await reopened.saveSettings({ settings: restored! });
+  expect(localStorage.getItem(settingsKey)).toBe(raw);
+  void cleanup;
 });

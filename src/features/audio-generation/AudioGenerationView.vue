@@ -280,7 +280,7 @@ async function restartRuntime(): Promise<void> {
   const controller = new AbortController();
   recovery.value = controller;
   try {
-    await llamaCppBrowserService.restartRuntime({ signal: controller.signal });
+    await llamaCppBrowserService.restartRuntime({ modelId: modelId.value, signal: controller.signal });
     if (!disposed && !controller.signal.aborted) {
       failure.value = undefined;
       stopped.value = false;

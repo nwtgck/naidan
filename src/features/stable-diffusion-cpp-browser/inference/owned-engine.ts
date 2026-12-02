@@ -7,15 +7,16 @@ export class ImageEngineBusyError extends Error {
   }
 }
 
-type Owner = { stop: AbortController, onReleased: (() => void) | undefined };
+type Owner = { stop: AbortController, onReleased: (() => void) | undefined, workerMode: 'dedicated' | undefined };
 
 /** One native engine, independent client owners. A late cleanup from one view
  * must never cancel, inspect or release a different owner's generation. */
 export function createOwnedImageEngine({ createClient }: {
-  createClient: ({ onReleased }: { onReleased: () => void }) => ImageClient,
+  createClient: ({ onReleased, workerMode }: { onReleased: () => void, workerMode: 'dedicated' | undefined }) => ImageClient,
 }) {
   const owners = new Set<Owner>();
   let client: ImageClient | undefined;
+  let clientMode: Owner['workerMode'];
   let active: { owner: Owner } | undefined;
   let resident: Owner | undefined;
   let reservation: { owner: Owner, token: object, close(): void } | undefined;
@@ -36,18 +37,21 @@ export function createOwnedImageEngine({ createClient }: {
       notify({ owner: active?.owner });
     }
   }
-  function collect(): void {
-    if (owners.size || active || reservation) {
-      return;
-    }
+  function retireClient(): void {
     const retired = client;
     nativeGeneration++;
     client = undefined;
+    clientMode = undefined;
     resident = undefined;
     retired?.dispose();
   }
-  function createOwner({ onReleased }: { onReleased: (() => void) | undefined }): ImageClient {
-    const owner: Owner = { stop: new AbortController(), onReleased };
+  function collect(): void {
+    if (owners.size === 0 && !active && !reservation) {
+      retireClient();
+    }
+  }
+  function createOwner({ onReleased, workerMode }: { onReleased: (() => void) | undefined, workerMode?: 'dedicated' }): ImageClient {
+    const owner: Owner = { stop: new AbortController(), onReleased, workerMode };
     owners.add(owner);
     return {
       reserve({ signal }) {
@@ -91,6 +95,9 @@ export function createOwnedImageEngine({ createClient }: {
           notify({ owner: previous });
         }
         try {
+          if (client && clientMode !== owner.workerMode) {
+            retireClient();
+          }
           if (!client) {
             const generation = ++nativeGeneration;
             client = createClient({
@@ -101,7 +108,9 @@ export function createOwnedImageEngine({ createClient }: {
                   released();
                 }
               },
+              workerMode: owner.workerMode,
             });
+            clientMode = owner.workerMode;
           }
           const result = await client.generate({
             request,

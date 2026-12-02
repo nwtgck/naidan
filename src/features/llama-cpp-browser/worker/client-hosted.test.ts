@@ -1,6 +1,6 @@
 vi.mock('../model-graph/request-settings', () => ({ readModelGraphRequestSettings: vi.fn(async () => []) }));
 import { installHandleCloneProbe } from '@/utils/worker-capability-probe.test-support';
-import { TEST_ONLY as capabilityTest } from '@/utils/worker-transport';
+import { TEST_ONLY as capabilityTest, wrapWorkerRemote } from '@/utils/worker-transport';
 import { MockFileSystemDirectoryHandle } from '@/features/wesh/mocks/InMemoryFileSystem';
 import type { DeletionPlan } from '@/features/llama-cpp-browser/runtime/deletion-plan';
 import { resolvedModelFixture } from './test-utils/resolved-model.test-support';
@@ -16,12 +16,13 @@ import type { Progress } from '@/features/llama-cpp-browser/types';
 import { readDiagnostics } from '@/features/llama-cpp-browser/test-utils/diagnostics.test-support';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
-import type { AcceptedGenerateInput, AcceptedAudioInput } from './types';
+import type { AcceptedGenerateInput, AcceptedAudioInput, LlamaCppWorkerApi } from './types';
 import { visionAdmission } from '@/features/llama-cpp-browser/performance/vision.test-support';
 import { performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
 import type { Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import { createLlamaCppWorkerClient } from './client-hosted';
-const transport = vi.hoisted(() => ({ remote: { release: vi.fn(), prepareVision: vi.fn(), prepareModel: vi.fn(), requestAudioPreview: vi.fn(async () => {}), finishAudioGeneration: vi.fn(), generateAudio: vi.fn(), probeProfiles: vi.fn(), listModelEntries: vi.fn(), importModel: vi.fn(), importDirectory: vi.fn(), removeModel: vi.fn(), generate: vi.fn(), cancelGeneration: vi.fn() }, release: vi.fn() }));
+import { createLlamaCppWorkerSessionClient } from './client-session';
+const transport = vi.hoisted(() => ({ remote: { release: vi.fn(), prepareVision: vi.fn(), prepareModel: vi.fn(), requestAudioPreview: vi.fn(async () => {}), finishAudioGeneration: vi.fn(), generateAudio: vi.fn(), probeProfiles: vi.fn(), listModelEntries: vi.fn(), importModel: vi.fn(), importDirectory: vi.fn(), removeModel: vi.fn(), generate: vi.fn(), cancelGeneration: vi.fn(), interruptLive: vi.fn() }, release: vi.fn() }));
 vi.mock('@/utils/worker-transport', async importOriginal => ({
   ...await importOriginal<typeof import('@/utils/worker-transport')>(),
   wrapWorkerRemote: () => transport.remote,
@@ -77,6 +78,25 @@ async function waitForCall({ received }: { received: () => boolean }): Promise<v
 }
 
 describe('hosted Worker lifetime', () => {
+  it('rejects a pending live interruption when its shared port closes', async () => {
+    const worker = new TestWorker() as unknown as Worker;
+    const lifetime = new AbortController();
+    const reply = Promise.withResolvers<void>();
+    transport.remote.interruptLive.mockReturnValueOnce(reply.promise);
+    const client = createLlamaCppWorkerSessionClient({
+      worker,
+      remote: wrapWorkerRemote<LlamaCppWorkerApi>({ endpoint: worker }),
+      disposeTransport: () => {},
+      getAssetBaseURL: () => undefined,
+      transportSignal: lifetime.signal,
+    });
+    const interrupted = client.interruptLive({ sessionId: 'live-session', turnId: 'turn' });
+    const failed = expect(interrupted).rejects.toThrow('llama.cpp browser: worker-failed');
+    lifetime.abort();
+    await failed;
+    expect(transport.remote.interruptLive).toHaveBeenCalledOnce();
+  });
+
   it('passively receives memory checkpoints without calling the worker API', () => {
     const client = createLlamaCppWorkerClient();
     const worker = TestWorker.instances[0]!;
