@@ -7,6 +7,7 @@ import path from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import type { PluginContext } from 'rolldown';
 import { runtimeAssetMiddleware } from '../../../build/runtime-asset-middleware.test-support';
+import { createStandaloneFacadeAliases } from '../../../build/standalone-facades.js';
 import { createSpeechCppBrowserBuild, readSpeechArtifacts } from './build-runtime';
 import { speechPointerBytes, type SpeechArtifact } from './artifacts';
 
@@ -72,7 +73,7 @@ it('prefers wasm32 when both compiled profiles are present and rejects a mismatc
   expect(() => readSpeechArtifacts({ rootDir: mismatched.root, mode: 'hosted' })).toThrow('Speech ABI schema');
 });
 
-it('allows standalone model classification while excluding hosted speech code and assets', async () => {
+it('allows standalone speech facades and model classification while excluding hosted code and assets', async () => {
   const rootDir = process.cwd();
   const { plugin, getNativeLicenseSource } = createSpeechCppBrowserBuild({ rootDir, mode: 'standalone' });
   const load = plugin.load;
@@ -81,10 +82,20 @@ it('allows standalone model classification while excluding hosted speech code an
     throw new Error('Expected speech boundary hooks');
   }
   expect(getNativeLicenseSource()).toBeUndefined();
-  for (const file of ['models.ts', 'worker/model-file.ts', 'worker/client-standalone.ts', 'recognition/models.ts', 'recognition/controller.ts', 'recognition/worker/client-standalone.ts', 'investigation/types.ts', 'investigation/recorder.ts', 'investigation/collection.ts', 'investigation/archive.ts']) {
+  for (const file of ['models.ts', 'worker/model-file.ts', 'recognition/models.ts', 'recognition/controller.ts', 'investigation/types.ts', 'investigation/recorder.ts', 'investigation/collection.ts', 'investigation/archive.ts']) {
     expect(load.call({} as never, path.join(rootDir, 'src/features/speech-cpp-browser', file))).toBeUndefined();
   }
-  for (const file of ['worker/client-hosted.ts', 'worker/entry.ts', 'worker/native-memory.ts', 'worker/native-log-router.ts', 'worker/native-observation.ts', 'recognition/worker/client-hosted.ts', 'recognition/worker/entry.ts', 'recognition/worker/native-model.ts']) {
+  const aliases = createStandaloneFacadeAliases({ resolvePath: relative => path.resolve(rootDir, relative) });
+  const facadeModules = Object.fromEntries(
+    aliases
+      .filter(({ replacement }) => replacement.startsWith(path.resolve(rootDir, 'src/features/speech-cpp-browser') + path.sep))
+      .map(({ replacement }) => [replacement, {}]),
+  );
+  expect(Object.keys(facadeModules)).toContain(path.resolve(rootDir, 'src/features/speech-cpp-browser/resources-standalone.ts'));
+  for (const id of Object.keys(facadeModules)) {
+    expect(load.call({} as never, id)).toBeUndefined();
+  }
+  for (const file of ['resources.ts', 'worker/client-hosted.ts', 'worker/entry.ts', 'worker/native-memory.ts', 'worker/native-log-router.ts', 'worker/native-observation.ts', 'recognition/worker/client-hosted.ts', 'recognition/worker/entry.ts', 'recognition/worker/native-model.ts']) {
     expect(() => load.call({} as never, path.join(rootDir, 'src/features/speech-cpp-browser', file))).toThrow('Hosted speech runtime');
   }
   const emitted: unknown[] = [];
@@ -92,7 +103,9 @@ it('allows standalone model classification while excluding hosted speech code an
     emitted.push(file);
     return 'unexpected';
   };
-  await generateBundle.call({ emitFile } as never, {} as never, {} as never, false);
+  await generateBundle.call({ emitFile } as never, {} as never, {
+    'speech.js': { type: 'chunk', fileName: 'speech.js', modules: facadeModules },
+  } as never, false);
   expect(emitted).toEqual([]);
 });
 

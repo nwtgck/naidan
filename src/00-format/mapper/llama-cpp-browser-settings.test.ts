@@ -147,7 +147,7 @@ describe('experimental chat context persistence', () => {
 });
 
 describe('experimental resident model limit persistence', () => {
-  it.each([undefined, 4, 7, 'unlimited'] as const)('roundtrips %s across unrelated settings saves', maxResidentModels => {
+  it.each([undefined, 2, 4, 7, 'unlimited'] as const)('roundtrips %s across unrelated settings saves', maxResidentModels => {
     const experimental = { llamaCppBrowser: { maxResidentModels }, locale: 'ja' } as const;
     const stored = JSON.stringify(settingsToDto({ domain: { ...base, experimental } }));
     const restored = settingsToDomain({ dto: SettingsDtoSchema.parse(JSON.parse(stored)) });

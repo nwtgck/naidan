@@ -515,20 +515,20 @@ describe('ExperimentalFeaturesSettings.vue', () => {
     const value = group.get<HTMLInputElement>('[data-testid="browser-inference-resident-model-limit-value"]');
     const error = group.get('[data-testid="browser-inference-resident-model-limit-save-failed"]');
     expect(defaults.attributes('aria-pressed')).toBe('true');
-    expect(value.attributes('placeholder')).toBe('4');
-    expect(group.text()).toContain('Default (4)');
+    expect(value.attributes('placeholder')).toBe('2');
+    expect(group.text()).toContain('Default (2)');
     expect(mockUpdateExperimentalForStorage).not.toHaveBeenCalled();
 
-    await value.setValue('4');
+    await value.setValue('2');
     await flushPromises();
-    expect(mockSettings.value.experimental?.llamaCppBrowser?.maxResidentModels).toBe(4);
+    expect(mockSettings.value.experimental?.llamaCppBrowser?.maxResidentModels).toBe(2);
     expect(group.get('[data-testid="browser-inference-resident-model-limit-value"]').element).toBe(value.element);
     value.element.value = '6';
     await value.trigger('input');
     setBrowserInferenceWorkerActualMode({ engine: 'llamaCppBrowser', owner: modeOwner, mode: 'shared', reason: undefined });
     await flushPromises();
     expect(value.element.value).toBe('6');
-    expect(mockSettings.value.experimental?.llamaCppBrowser?.maxResidentModels).toBe(4);
+    expect(mockSettings.value.experimental?.llamaCppBrowser?.maxResidentModels).toBe(2);
     await value.trigger('keydown', { key: 'Enter' });
     await flushPromises();
     expect(mockSettings.value.experimental?.llamaCppBrowser?.maxResidentModels).toBe(6);

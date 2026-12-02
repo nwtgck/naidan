@@ -116,16 +116,20 @@ describe('multiple native resident models', () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
-  it.each([undefined, 4])('evicts the least recently used model at the four-model limit with preference %s', async maxResidentModels => {
+  it.each([
+    { maxResidentModels: undefined, limit: 2 },
+    { maxResidentModels: 4, limit: 4 },
+  ])('evicts the least recently used model at the $limit-model limit with preference $maxResidentModels', async ({ maxResidentModels, limit }) => {
+    const otherModels = ['B', 'C', 'D'].slice(0, limit - 1);
     const first = await prepare({ modelId: 'A', maxResidentModels });
-    await prepare({ modelId: 'B', maxResidentModels });
-    await prepare({ modelId: 'C', maxResidentModels });
-    await prepare({ modelId: 'D', maxResidentModels });
+    for (const modelId of otherModels) {
+      await prepare({ modelId, maxResidentModels });
+    }
     expect((await prepare({ modelId: 'A', maxResidentModels: 1 })).cache).toBe(first.cache);
-    expect(host.core!.api.llama_model_load_from_file).toHaveBeenCalledTimes(4);
+    expect(host.core!.api.llama_model_load_from_file).toHaveBeenCalledTimes(limit);
     expect(host.core!.api.llama_model_free).not.toHaveBeenCalled();
     await prepare({ modelId: 'E', maxResidentModels });
-    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 4, modelIds: ['A', 'C', 'D', 'E'] });
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: limit, modelIds: ['A', ...otherModels.slice(1), 'E'] });
     expect(host.core!.api.llama_model_free).toHaveBeenCalledOnce();
     expect((await prepare({ modelId: 'A', maxResidentModels })).cache).toBe(first.cache);
   });
@@ -147,7 +151,7 @@ describe('multiple native resident models', () => {
   it('awaits an eviction and stops the remaining evictions when admission is cancelled', async () => {
     await prepare({ modelId: 'A' });
     await prepare({ modelId: 'B' });
-    await prepare({ modelId: 'C' });
+    await prepare({ modelId: 'C', maxResidentModels: 'unlimited' });
     const core = host.core!;
     const controller = new AbortController();
     const destructor = Promise.withResolvers<void>();

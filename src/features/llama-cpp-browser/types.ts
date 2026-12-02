@@ -30,7 +30,7 @@ export const minimumChatContextTokens = 512;
 export const maximumChatContextTokens = 1048576;
 export const chatContextTokensSchema = z.number().int().min(minimumChatContextTokens).max(maximumChatContextTokens);
 export const defaultChatContextTokens = 32768;
-export const defaultMaxResidentModels = 4;
+export const defaultMaxResidentModels = 2;
 export const maxResidentModelsSchema = z.union([z.number().int().positive(), z.literal('unlimited')]);
 export const visionBf16StorageSchema = z.enum(['legacy-expand', 'retain-checked']);
 
