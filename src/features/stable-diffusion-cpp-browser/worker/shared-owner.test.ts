@@ -210,23 +210,23 @@ it('reports loading and running model activity to attached ports and replays cur
   await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
 
   using observer = attach({ owner, connectionId: 'observer' });
-  const activity: [boolean, string | undefined, string | undefined, string | undefined][] = [];
+  const activity: [boolean, string | undefined, string | undefined, string | undefined, number | undefined][] = [];
   observer.notices.addEventListener('message', event => {
     const update = sharedImageActivitySchema.safeParse(event.data);
     if (update.success) {
-      const { active, resourceId, loadingResourceId, runningResourceId } = update.data;
-      activity.push([active, resourceId, loadingResourceId, runningResourceId]);
+      const { active, resourceId, loadingResourceId, runningResourceId, wasmCapacityBytes } = update.data;
+      activity.push([active, resourceId, loadingResourceId, runningResourceId, wasmCapacityBytes]);
     }
   });
   observer.notices.start();
   await observer.api.probe({ file: new File([new Uint8Array([42])], 'probe'), profile: 'webgpu-wasm32-asyncify' });
-  await vi.waitFor(() => expect(activity).toEqual([[true, undefined, undefined, undefined]]));
+  await vi.waitFor(() => expect(activity).toEqual([[true, undefined, undefined, undefined, undefined]]));
   const resourceId = crypto.randomUUID();
   expect(mocks.reportModelActivity).toBeTypeOf('function');
   mocks.reportModelActivity?.({ activity: { loadingResourceId: resourceId } });
-  await vi.waitFor(() => expect(activity.at(-1)).toEqual([true, undefined, resourceId, undefined]));
+  await vi.waitFor(() => expect(activity.at(-1)).toEqual([true, undefined, resourceId, undefined, undefined]));
   mocks.reportModelActivity?.({ activity: { resourceId, runningResourceId: resourceId } });
-  await vi.waitFor(() => expect(activity.at(-1)).toEqual([true, resourceId, undefined, resourceId]));
+  await vi.waitFor(() => expect(activity.at(-1)).toEqual([true, resourceId, undefined, resourceId, undefined]));
 
   using late = attach({ owner, connectionId: 'late' });
   const current = Promise.withResolvers<unknown>();
@@ -234,12 +234,12 @@ it('reports loading and running model activity to attached ports and replays cur
   late.notices.start();
   await late.api.probe({ file: new File([new Uint8Array([42])], 'probe'), profile: 'webgpu-wasm32-asyncify' });
   await expect(current.promise).resolves.toMatchObject({ active: true, resourceId, runningResourceId: resourceId });
-  mocks.reportModelActivity?.({ activity: { resourceId } });
+  mocks.reportModelActivity?.({ activity: { resourceId, wasmCapacityBytes: 65536 } });
   native.resolve(result);
   await generation;
-  await vi.waitFor(() => expect(activity.at(-1)).toEqual([false, resourceId, undefined, undefined]));
+  await vi.waitFor(() => expect(activity.at(-1)).toEqual([false, resourceId, undefined, undefined, 65536]));
   await expect(producer.api.releaseResources(releaseRequest({ resourceId }))).resolves.toBe('released');
-  await vi.waitFor(() => expect(activity.at(-1)).toEqual([false, undefined, undefined, undefined]));
+  await vi.waitFor(() => expect(activity.at(-1)).toEqual([false, undefined, undefined, undefined, undefined]));
 });
 
 it('only stops the selected Shared model, including while another model replaces it', async () => {

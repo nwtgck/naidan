@@ -28,6 +28,7 @@ export type SpeechRecognitionClient = {
 export type SpeechRecognitionObservers = { onState: ({ state }: { state: SpeechRecognitionState }) => void, onInvestigation?: SpeechInvestigationWireObserver };
 export type SpeechRecognitionModelPort = {
   info: SpeechRecognitionModelInfo,
+  readWasmCapacityBytes?(): number | undefined,
   transcribe({ samples, sampleRate, language, onProgress, investigation }: { samples: Float32Array<ArrayBuffer>, sampleRate: number, language: string | undefined, onProgress: ({ progress }: { progress: number }) => void, investigation?: SpeechInvestigationObserver }): Promise<SpeechRecognitionResult>,
   cancel(): void,
   release(): Promise<void>,

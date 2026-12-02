@@ -1,0 +1,1 @@
+export const EngineResourcesPanel__webgpu_buffer_capacity_note = (): string => 'Los valores de WebGPU indican la capacidad de los búferes medidos. La cantidad de memoria física liberada puede variar.';

@@ -285,6 +285,68 @@ it('inspects only the retained idle runtime and omits saturated device buffer co
   b.dispose();
 });
 
+it('reads only the matching passive image heap snapshot without inspecting or reserving the engine', async () => {
+  const { a, b, args, engine, raw, gate, output, factory } = fixture();
+  const resourceId = '00000000-0000-4000-8000-000000000001';
+  const replacement = '00000000-0000-4000-8000-000000000002';
+  let currentResourceId = resourceId;
+  raw.getLoadedModelResourceId = () => currentResourceId;
+  raw.getNativeModelActivity = () => ({ resourceId, wasmCapacityBytes: 65536 });
+  await expect(engine.resources.readMemorySnapshot?.()).resolves.toBeUndefined();
+  expect(factory).not.toHaveBeenCalled();
+  const generating = a.generate(args);
+  await expect(engine.resources.readMemorySnapshot?.()).resolves.toBeUndefined();
+  gate.resolve(output);
+  await generating;
+  const reading = engine.resources.readMemorySnapshot?.();
+  const next = b.generate(args);
+  await expect(reading).resolves.toEqual({ wasmCapacityBytes: 65536 });
+  await expect(next).resolves.toEqual(output);
+  currentResourceId = replacement;
+  await expect(engine.resources.readMemorySnapshot?.()).resolves.toBeUndefined();
+  expect(raw.inspectEngine).not.toHaveBeenCalled();
+  a.dispose();
+  b.dispose();
+});
+
+it('reuses the previous manual device-buffer sample only for the same image resource', async () => {
+  const { a, b, args, engine, raw, gate, output, factory } = fixture();
+  let resourceId = '00000000-0000-4000-8000-000000000001';
+  const wasmCapacityBytes = 65536;
+  raw.getLoadedModelResourceId = () => resourceId;
+  raw.getNativeModelActivity = () => ({ resourceId, wasmCapacityBytes });
+
+  const generating = a.generate(args);
+  gate.resolve(output);
+  await generating;
+
+  const snapshot = engineSnapshotFixture();
+  vi.mocked(raw.inspectEngine).mockResolvedValueOnce({ status: 'ready', snapshot });
+  await engine.resources.inspectMemory?.();
+  await b.generate(args);
+  const previous = {
+    wasmCapacityBytes,
+    runtimeProfiles: [snapshot.profile],
+    trackedDeviceBufferBytes: snapshot.memory.managerDeviceBufferBytes,
+  };
+  await expect(engine.resources.readMemorySnapshot?.()).resolves.toEqual(previous);
+  vi.mocked(raw.inspectEngine).mockRejectedValueOnce(new Error('Inspection transport failed'));
+  await expect(engine.resources.inspectMemory?.()).rejects.toThrow('Inspection transport failed');
+  await expect(engine.resources.readMemorySnapshot?.()).resolves.toEqual(previous);
+
+  vi.mocked(raw.inspectEngine).mockResolvedValueOnce({ status: 'unavailable', reason: 'unsupported' });
+  await expect(engine.resources.inspectMemory?.()).resolves.toBeUndefined();
+  await expect(engine.resources.readMemorySnapshot?.()).resolves.toEqual({ wasmCapacityBytes });
+
+  vi.mocked(raw.inspectEngine).mockResolvedValueOnce({ status: 'ready', snapshot });
+  await engine.resources.inspectMemory?.();
+  resourceId = '00000000-0000-4000-8000-000000000002';
+  factory.mock.calls[0]![0].onResourcesChanged();
+  await expect(engine.resources.readMemorySnapshot?.()).resolves.toEqual({ wasmCapacityBytes });
+  a.dispose();
+  b.dispose();
+});
+
 it('bounds a panel inspection without releasing the native client on timeout', async () => {
   vi.useFakeTimers();
   const { a, b, args, engine, raw, gate, output } = fixture();

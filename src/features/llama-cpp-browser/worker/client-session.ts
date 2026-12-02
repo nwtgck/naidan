@@ -12,12 +12,12 @@ import { deletionPlanSchema, deletionResultSchema } from '@/features/llama-cpp-b
 import { classifyFailure, diagnosticSchema, dispatchLimitDetails, logDiagnostic, logFailure, type Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import { errorDetails } from '@/features/llama-cpp-browser/error-details';
 import { prepareWorkerCapability, subscribeWorkerNotifications, workerProxy, type WorkerRemote } from '@/utils/worker-transport';
-import { errorCode, generationEventSchema, generationResultSchema, LlamaCppBrowserError, modelSchema, modelsSchema, progressSchema, type LocalModel, type Progress } from '@/features/llama-cpp-browser/types';
+import { errorCode, generationEventSchema, generationResultSchema, LlamaCppBrowserError, RuntimeControlTimeoutError, modelSchema, modelsSchema, progressSchema, type LocalModel, type Progress } from '@/features/llama-cpp-browser/types';
 import { modelReleaseAdmissionMs, releaseLoadedModelResultSchema, runtimeControlNow, workerAudioCallSchema, workerPrepareCallSchema, workerGenerateCallSchema, workerModelResourceNoticeSchema, workerRuntimeMemorySchema, type PortableLiveCall, type LlamaCppWorkerApi, type LlamaCppWorkerClient, type WorkerLoadedModels, type WorkerModelActivity } from './types';
 
 export async function waitForRuntimeControl<T>({ result }: { result: Promise<T> }): Promise<T> {
   const timeout = Promise.withResolvers<never>();
-  const timer = setTimeout(() => timeout.reject(new LlamaCppBrowserError({ code: 'worker-failed' })), 10000);
+  const timer = setTimeout(() => timeout.reject(new RuntimeControlTimeoutError()), 10000);
   try {
     return await Promise.race([result, timeout.promise]);
   } finally {
@@ -114,6 +114,7 @@ export function createLlamaCppWorkerSessionClient({ worker, remote, disposeTrans
   let nextGenerationId = 0;
   let rejectActive: (() => void) | undefined;
   let workerFailure: unknown;
+  let pendingMemoryReads = 0;
   let disposal: Promise<void> | undefined;
   const dispose = (): Promise<void> => {
     if (disposal) {
@@ -129,7 +130,7 @@ export function createLlamaCppWorkerSessionClient({ worker, remote, disposeTrans
     debugEnabled = false;
     stopWaiting();
     pendingOperations.clear();
-    const active = rejectActive !== undefined;
+    const active = rejectActive !== undefined || pendingMemoryReads > 0;
     rejectActive?.();
     worker.removeEventListener('error', onError);
     worker.removeEventListener('messageerror', onMessageError);
@@ -416,7 +417,14 @@ export function createLlamaCppWorkerSessionClient({ worker, remote, disposeTrans
       if (disposed || rejectActive) {
         return undefined;
       }
-      const snapshot = await waitForRuntimeControl({ result: remote.inspectRuntimeMemory({ sourceScopeId: undefined }) });
+      const reading = remote.inspectRuntimeMemory({ sourceScopeId: undefined });
+      pendingMemoryReads++;
+      // A response timeout leaves the RPC outstanding. In that case disposal
+      // must terminate the dedicated runtime without waiting for a release RPC.
+      const tracked = reading.finally(() => {
+        pendingMemoryReads--;
+      });
+      const snapshot = await waitForRuntimeControl({ result: tracked });
       return disposed ? undefined : workerRuntimeMemorySchema.optional().parse(snapshot);
     },
     async releaseLoadedModel({ modelId }) {

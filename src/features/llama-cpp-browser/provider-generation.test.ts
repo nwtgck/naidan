@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { GenerationMetrics } from '@/01-models/generation-metrics';
+import type { ContextUsage } from '@/01-models/context-usage';
 import type { AssistantMessageNode } from '@/01-models/types';
 import type { ChatGenerationItem, ToolCallDraft } from '@/01-models/lm';
 import { toMessageId } from '@/01-models/ids';
@@ -35,6 +36,46 @@ const call = { id: 'call1', type: 'function' as const, function: { name: 'lookup
 const called = (): GenerationResult => ({ ...finalText({ text: '' }), toolCalls: [call] });
 
 describe('native llama.cpp events into common parts', () => {
+  it.each(['stop', 'length', 'stop_sequence'] as const)('carries context usage in the terminal result for %s', async finishReason => {
+    const controller = new AbortController();
+    const contextUsage: ContextUsage = {
+      contextCapacityTokens: 128,
+      inputTokens: 48,
+      inputContextSlots: 64,
+      maximumOutputTokens: 32,
+      reusedInputTokens: 0,
+      mediaInputTokens: 24,
+      outputTokens: 1,
+      modelAllocation: { runtimeId: 'runtime', allocationId: 'model' },
+    };
+    const generate: LlamaCppBrowserService['generate'] = async ({ onEvent }) =>
+      deliverNativeResult({ result: { ...finalText({ text: 'completed' }), finishReason, contextUsage }, onEvent });
+    const observed = observation({ items: source({ generate, controller }), controller });
+    const result = await observed.result;
+    expect(result).toMatchObject({ type: finishReason === 'stop' ? 'finished' : 'interrupted', contextUsage });
+    expect(observed.node).not.toHaveProperty('contextUsage');
+  });
+
+  it('drops malformed context usage without affecting the generated text or completion', async () => {
+    const controller = new AbortController();
+    const generate: LlamaCppBrowserService['generate'] = async ({ onEvent }) => deliverNativeResult({
+      result: {
+        ...finalText({ text: 'completed' }),
+        contextUsage: {
+          contextCapacityTokens: 128,
+          inputTokens: 65,
+          inputContextSlots: 64,
+          maximumOutputTokens: 32,
+          reusedInputTokens: 0,
+        },
+      },
+      onEvent,
+    });
+    const observed = observation({ items: source({ generate, controller }), controller });
+    expect(await observed.result).toEqual({ type: 'finished', next: 'user' });
+    expect(observed.node.parts).toEqual([{ type: 'text', text: 'completed', completeness: 'complete' }]);
+  });
+
   it.each(['observe', 'throw'] as const)('isolates live telemetry (%s) and preserves final native metrics', async mode => {
     const metrics: GenerationMetrics = { nOutputTokens: 3, speed: { unit: 'tokens', measurement: 'worker_sample_interval', perSecond: 1, interval: { nUnits: 2, durationMs: 2000 } } };
     const controller = new AbortController();

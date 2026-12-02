@@ -194,9 +194,9 @@ describe('combined text and image workload', () => {
     expect(zip.file('vision-fixture.json')).toBeTruthy();
     const csv = (await zip.file('summary.csv')!.async('string')).trim().split('\r\n');
     expect(csv[0]).toContain('"workload","image_residency","worker_mode"');
-    expect(csv[1]).toMatch(/,"text","","dedicated"$/);
-    expect(csv.at(-3)).toMatch(/,"image","cold","dedicated"$/);
-    expect(csv.at(-1)).toMatch(/,"image","warm","dedicated"$/);
+    expect(csv[1]).toContain(',"text","","dedicated",');
+    expect(csv.at(-3)).toContain(',"image","cold","dedicated",');
+    expect(csv.at(-1)).toContain(',"image","warm","dedicated",');
     const scenarios = summarizePerformance({ snapshot }).map(group => group.scenario);
     expect(scenarios).toEqual(expect.arrayContaining(['short', 'image-cold', 'image-warm', 'tool-continuation']));
   });

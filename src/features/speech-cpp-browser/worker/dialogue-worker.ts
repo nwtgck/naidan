@@ -48,8 +48,8 @@ export function createSpeechDialogueWorker({ endpoint, onState }: { endpoint: ()
       onFrame({ frame }) {
         postWorkerNotification({ endpoint: endpoint(), schema: speechFrameEnvelopeSchema, value: { type: 'naidan_speech_frame_v1', frame } });
       },
-      onState({ state }) {
-        postWorkerNotification({ endpoint: endpoint(), schema: speechStateEnvelopeSchema, value: { type: 'naidan_speech_state_v1', state } });
+      onState({ state, wasmCapacityBytes }) {
+        postWorkerNotification({ endpoint: endpoint(), schema: speechStateEnvelopeSchema, value: { type: 'naidan_speech_state_v1', state, ...(wasmCapacityBytes === undefined ? {} : { wasmCapacityBytes }) } });
         onState?.({ state });
       },
     },
@@ -93,7 +93,7 @@ export function createSpeechDialogueWorker({ endpoint, onState }: { endpoint: ()
       await session.releaseModel();
     },
   };
-  return { api, getState: session.getState, waitForInput: session.waitForInput, cancelModelLoad: session.cancelModelLoad };
+  return { api, getState: session.getState, waitForInput: session.waitForInput, cancelModelLoad: session.cancelModelLoad, readWasmCapacityBytes: session.readWasmCapacityBytes };
 }
 
 export const TEST_ONLY = {

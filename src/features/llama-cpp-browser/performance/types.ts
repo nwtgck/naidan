@@ -1,6 +1,6 @@
 import { visionAdmissionSchema } from './vision-admission-schema';
 import { combinedProtocol, visionFixtureSchema, visionPrompt, visionProtocol, visionTrialSchema } from './vision-plan';
-import { memoryDiagnosticsSchema } from './memory-schema';
+import { memoryDiagnosticsSchema, trialResidentMemorySchema } from './memory-schema';
 import { q8DiagnosticObservationSchema } from './q8-diagnostic-observation';
 import { z } from 'zod';
 import { diagnosticSchema } from '@/features/llama-cpp-browser/debug-log';
@@ -306,8 +306,9 @@ export const trialSchema = z.object({
   hiddenObserved: z.boolean(),
   summary: diagnosticSchema.optional(),
   memoryDiagnostics: memoryDiagnosticsSchema.optional(),
+  residentMemory: trialResidentMemorySchema.optional(),
   error: z.string().optional(),
-  warnings: z.array(z.enum(['incomplete-parent', 'placement-layout-only', 'placement-missing', 'placement-incomplete', 'gpu-profile-missing', 'gpu-profile-incomplete', 'runtime-restarted', 'vision-residency-unconfirmed'])),
+  warnings: z.array(z.enum(['incomplete-parent', 'placement-layout-only', 'placement-missing', 'placement-incomplete', 'gpu-profile-missing', 'gpu-profile-incomplete', 'runtime-restarted', 'vision-residency-unconfirmed', 'memory-worker-unresponsive'])),
   exclusion: z.array(z.enum(['page-hidden', 'missing-summary', 'incomplete-summary', 'unexpected-reuse', 'incomplete-output', 'failed', 'instrumented', 'interrupted', 'dependency-unavailable', 'residency-unconfirmed'])),
 }).strict();
 const intervalSchema = z.object({

@@ -12,6 +12,8 @@ import WelcomeScreen from './WelcomeScreen.vue';
 import { createRouter, createWebHistory } from 'vue-router';
 import { useChatDraft } from '@/composables/useChatDraft';
 import { useImageGeneration } from '@/composables/useImageGeneration';
+import { contextUsageState } from '@/composables/chat/global/context-usage-state';
+import { llamaCppBrowserResources } from '@/features/llama-cpp-browser';
 import { setupScrollToMock } from '@/utils/utils.test-support';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import type { WeshMount } from '@/features/wesh/types';
@@ -1084,6 +1086,101 @@ describe('ChatPane UI States', () => {
 
     expect(wrapper.findComponent({ name: 'ContextCompactSettingsDialog' }).exists()).toBe(true);
     expect(mockCompactCurrentBranch).not.toHaveBeenCalled();
+  });
+
+  it('shows the context dialog for a branch with no measured request and closes it on navigation', async () => {
+    wrapper = mountChatPane({ global: { plugins: [router], stubs: { teleport: true } } });
+    await wrapper.get('[data-testid="more-actions-button"]').trigger('click');
+    expect(wrapper.find('[data-testid="context-usage-menu-percent"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="open-context-usage-button"]').trigger('click');
+    await import('./ContextUsageDialog.vue');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="context-usage-dialog"]').find('[role="status"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="context-usage-window"]').exists()).toBe(false);
+
+    await wrapper.setProps({ chatId: toChatId({ raw: 'different-chat' }) });
+    expect(wrapper.find('[data-testid="context-usage-dialog"]').exists()).toBe(false);
+  });
+
+  it('keeps KV capacity from the exact measured allocation during the next request', async () => {
+    const chat = mockCurrentChat.value!;
+    const assistant = {
+      ...createTextNode({ id: toMessageId({ raw: 'context-assistant' }), role: 'assistant', text: 'Reply', createdAt: 1 }),
+      role: 'assistant' as const,
+      interruption: undefined,
+      modelId: 'local/model',
+    };
+    chat.root.items = [assistant];
+    chat.currentLeafId = assistant.id;
+    mockActiveMessages.value = [assistant];
+    using _usage = { [Symbol.dispose]: () => contextUsageState.clearChat({ chatId: chat.id }) };
+    const owner = new AbortController().signal;
+    contextUsageState.start({ chatId: chat.id, owner });
+    contextUsageState.observe({ chatId: chat.id, owner, node: assistant, event: { type: 'started', messageId: assistant.id } });
+    contextUsageState.observe({
+      chatId: chat.id,
+      owner,
+      node: assistant,
+      event: {
+        type: 'finished',
+        messageId: assistant.id,
+        result: {
+          type: 'finished',
+          next: 'user',
+          contextUsage: {
+            inputTokens: 64,
+            inputContextSlots: 64,
+            contextCapacityTokens: 256,
+            maximumOutputTokens: 32,
+            reusedInputTokens: 40,
+            modelAllocation: { runtimeId: 'runtime', allocationId: 'allocation' },
+          },
+        },
+      },
+    });
+    contextUsageState.finish({ chatId: chat.id, owner });
+    using status = vi.spyOn(llamaCppBrowserResources, 'getStatus').mockReturnValue('resident');
+    using read = vi.spyOn(llamaCppBrowserResources, 'readMemorySnapshot').mockResolvedValue({
+      allocations: [
+        { resourceId: assistant.modelId, runtimeId: 'other-runtime', allocationId: 'allocation', webGpu: { status: 'measured', trackedBytes: '1048576', kvCacheBytes: '1048576' } },
+        { resourceId: assistant.modelId, runtimeId: 'runtime', allocationId: 'other-allocation', webGpu: { status: 'measured', trackedBytes: '2097152', kvCacheBytes: '2097152' } },
+        { resourceId: assistant.modelId, runtimeId: 'runtime', allocationId: 'allocation', webGpu: { status: 'measured', trackedBytes: '26214400', kvCacheBytes: '26214400' } },
+      ],
+    });
+    wrapper = mountChatPane({ global: { plugins: [router], stubs: { teleport: true } } });
+    expect(read).not.toHaveBeenCalled();
+    await wrapper.get('[data-testid="more-actions-button"]').trigger('click');
+    expect(wrapper.get('[data-testid="context-usage-menu-percent"]').text()).toBe('25%');
+    expect(read).not.toHaveBeenCalled();
+    await wrapper.get('[data-testid="open-context-usage-button"]').trigger('click');
+    await import('./ContextUsageDialog.vue');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="context-usage-kv-cache"]').text()).toBe('25 MiB');
+    expect(read).toHaveBeenCalledOnce();
+
+    const pending = {
+      ...createTextNode({ id: toMessageId({ raw: 'pending-assistant' }), role: 'assistant', text: '', createdAt: 3 }),
+      role: 'assistant' as const,
+      interruption: undefined,
+      modelId: assistant.modelId,
+    };
+    const user = createTextNode({ id: toMessageId({ raw: 'next-prompt' }), role: 'user', text: 'Continue', createdAt: 2 });
+    user.replies.items.push(pending);
+    assistant.replies.items.push(user);
+    chat.currentLeafId = pending.id;
+    status.mockReturnValue('busy');
+    const nextOwner = new AbortController().signal;
+    contextUsageState.start({ chatId: chat.id, owner: nextOwner });
+    contextUsageState.prepare({ chatId: chat.id, owner: nextOwner, node: pending });
+    await flushPromises();
+    const dialog = wrapper.get('[data-testid="context-usage-dialog"]');
+    expect(dialog.get('[role="status"]').text()).toBe('Usage updates when this request finishes.');
+    expect(dialog.get('[data-testid="context-usage-kv-cache"]').text()).toBe('25 MiB');
+    expect(read).toHaveBeenCalledOnce();
+    await wrapper.get('[data-testid="context-usage-close"]').trigger('click');
+    await wrapper.get('[data-testid="more-actions-button"]').trigger('click');
+    expect(wrapper.get('[data-testid="context-usage-menu-percent"]').text()).toBe('25%');
+    expect(read).toHaveBeenCalledOnce();
   });
 
   it('runs compact context after confirming the settings dialog', async () => {

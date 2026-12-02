@@ -1,4 +1,5 @@
 import type { GenerationMetrics, GenerationMetricsObserver } from './generation-metrics';
+import type { ContextUsage } from './context-usage';
 import type { ChatMessage, LmParameters, ToolCall } from '@/01-models/types';
 import type { BinaryObjectId } from '@/01-models/ids';
 
@@ -101,11 +102,12 @@ export type ToolCallDraft = {
 
 /** Runtime control information; do not persist an Error or copy it into text. */
 export type ChatGenerationResult =
-  | { type: 'finished', next: 'user' | 'tool_results', generationMetrics?: GenerationMetrics }
+  | { type: 'finished', next: 'user' | 'tool_results', generationMetrics?: GenerationMetrics, contextUsage?: ContextUsage }
   | {
       type: 'interrupted',
       reason: 'aborted' | 'limit' | 'stop_sequence' | 'unknown',
       generationMetrics?: GenerationMetrics,
+      contextUsage?: ContextUsage,
     }
   | { type: 'error', error: Error };
 

@@ -25,6 +25,7 @@ export function observeMeasurementMemory({ worker, now }: { worker: Pick<Worker,
       if (stopped) {
         return;
       }
+      state.wasmCapacityMaxObservedBytes = Math.max(state.wasmCapacityMaxObservedBytes ?? 0, diagnostic.capacityBytes);
       state.samples.push({ ...diagnostic, gpuRequests: diagnostic.gpuRequests ? { ...diagnostic.gpuRequests } : undefined });
       if (state.samples.length > 128) {
         state.samples.splice(16, 1);

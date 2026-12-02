@@ -23,6 +23,8 @@ import { probeNewContextSequenceRemoval, type SequenceRemoval } from './cache-ca
 import { disposePromptCheckpoint, type PromptCheckpoint } from './prompt-checkpoint';
 import { prefillBatchTokens, prefillMicroBatchTokens } from './prefill-config';
 import { inspectQ2Placement, resolveQ2BaselineBuffer, resolveQ2PlacementDevice, setQ2PlacementOverrides } from './q2-placement';
+import { createMemoryAllocationIdentity } from './memory-identity';
+import type { BrowserInferenceAllocationIdentity, BrowserInferenceWebGpuBufferCapacity } from '@/01-models/browser-inference-resources';
 
 export type PromptCache = { tokens: number[], validity: 'valid' | 'invalid', checkpoint: PromptCheckpoint | undefined,
   // A one-use proof, published only after the new-context probe has cleared
@@ -32,7 +34,7 @@ export type PromptCache = { tokens: number[], validity: 'valid' | 'invalid', che
 
 type SwaCacheMode = NonNullable<WorkerGenerateInput['measurement']>['swaCacheMode'];
 type ResidentChatMetadata = { requestedContextTokens: number, vocab: bigint, contextTokens: number, memory: bigint, nativeRollbackTokens: number, prefillBatchTokens: number };
-type ResidentModel = { releaseFiles: (() => void) | undefined, descriptor?: LoadedModelDescriptor, census?: ReturnType<typeof createBackendCensus>, model: bigint, context: bigint, sequenceRemoval: SequenceRemoval | undefined, slidingWindow: number, cache: PromptCache, modelId: string, sourceId: string | undefined, files: ModelFile[], projector: ResidentProjector | undefined, chatMetadata: ResidentChatMetadata | undefined, contextProjector: 'absent' | 'present' | undefined, contextSwaCacheMode: SwaCacheMode, q2Placement: NonNullable<WorkerGenerateInput['measurement']>['q2Placement'] };
+type ResidentModel = { modelAllocation: BrowserInferenceAllocationIdentity, releaseFiles: (() => void) | undefined, descriptor?: LoadedModelDescriptor, census?: ReturnType<typeof createBackendCensus>, model: bigint, context: bigint, sequenceRemoval: SequenceRemoval | undefined, slidingWindow: number, cache: PromptCache, modelId: string, sourceId: string | undefined, files: ModelFile[], projector: ResidentProjector | undefined, chatMetadata: ResidentChatMetadata | undefined, contextProjector: 'absent' | 'present' | undefined, contextSwaCacheMode: SwaCacheMode, q2Placement: NonNullable<WorkerGenerateInput['measurement']>['q2Placement'] };
 type ResidentSlot = { resident: ResidentModel | undefined, mountDirectory: string | undefined, sourceScopeId: string | undefined };
 type ResidencyMode = 'single' | 'multiple';
 let runtime: { core: Core, profile: LlamaCppProfile, requestedProfile: RuntimeOptions['profile'], assetBaseURL: string | undefined } | undefined;
@@ -57,6 +59,32 @@ export function readRuntimeMemory(): Pick<WorkerRuntimeMemory, 'wasmCapacityByte
   return runtime === undefined
     ? { wasmCapacityBytes: 0, runtimeProfiles: [] }
     : { wasmCapacityBytes: runtime.core.module.HEAPU8.buffer.byteLength, runtimeProfiles: [runtime.profile] };
+}
+
+export function readNativeModelMemory() {
+  const residentRuntime = runtime;
+  if (residentRuntime === undefined || releasingResidents.size > 0) {
+    return [];
+  }
+  const { core, profile } = residentRuntime;
+  return [singleSlot, mediaSlot, ...modelSlots.values()].flatMap(({ resident }) => {
+    if (resident === undefined) {
+      return [];
+    }
+    let webGpu: BrowserInferenceWebGpuBufferCapacity;
+    if (!usesWebGpu({ profile })) {
+      webGpu = { status: 'not_used' };
+    } else if (core.readWebGpuMemory === undefined) {
+      webGpu = { status: 'unsupported' };
+    } else {
+      try {
+        webGpu = core.readWebGpuMemory({ model: resident.model, context: resident.context, hasProjector: resident.projector !== undefined });
+      } catch {
+        webGpu = { status: 'unavailable' };
+      }
+    }
+    return [{ ...resident.modelAllocation, resourceId: resident.modelId, files: resident.files, webGpu }];
+  });
 }
 
 /** Configure the Worker before it owns native resources. The native gate still
@@ -852,7 +880,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
           }
         };
       }
-      slot.resident = { releaseFiles, model, projector: undefined, context: 0n, sequenceRemoval: undefined, slidingWindow: 0, cache: { tokens: [], validity: 'invalid', checkpoint: undefined, initialMemoryState: 'unknown' }, modelId: request.modelId, sourceId, files: directory.files, chatMetadata: undefined, contextProjector: undefined, contextSwaCacheMode: undefined, q2Placement };
+      slot.resident = { modelAllocation: createMemoryAllocationIdentity(), releaseFiles, model, projector: undefined, context: 0n, sequenceRemoval: undefined, slidingWindow: 0, cache: { tokens: [], validity: 'invalid', checkpoint: undefined, initialMemoryState: 'unknown' }, modelId: request.modelId, sourceId, files: directory.files, chatMetadata: undefined, contextProjector: undefined, contextSwaCacheMode: undefined, q2Placement };
       model = 0n;
       sampleMemoryDiagnostics({ core, checkpoint: 'model-loaded' });
       onProgress({ progress: { phase: "loading", completed: 1, total: 1 } });
@@ -1216,7 +1244,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     logDiagnostic({ diagnostic: { event: 'native-info', stage: 'session', slidingWindowTokens: current.slidingWindow } });
   }
   current.census?.reset();
-  return { core, census: current.census, model: current.model, context: current.context, sequenceRemoval: current.sequenceRemoval, slidingWindow: current.slidingWindow, cache: current.cache, projector: useProjector ? current.projector?.pointer ?? 0n : 0n, projectorStorage: useProjector ? current.projector?.visionStorage : undefined, chatMetadata: current.chatMetadata, preparation };
+  return { core, census: current.census, model: current.model, modelAllocation: current.modelAllocation, context: current.context, sequenceRemoval: current.sequenceRemoval, slidingWindow: current.slidingWindow, cache: current.cache, projector: useProjector ? current.projector?.pointer ?? 0n : 0n, projectorStorage: useProjector ? current.projector?.visionStorage : undefined, chatMetadata: current.chatMetadata, preparation };
 }
 
 export const TEST_ONLY = {

@@ -570,11 +570,24 @@ describe('model-scoped worker routing', () => {
     const notice = { name: `${llamaCppSharedWorkerPageNamePrefix()}${'a'.repeat(64)}`, role: llamaCppSharedMultiResidentRole };
     const first = Promise.withResolvers<never>();
     const snapshot = { resident: true, busy: false, models: { loadedModelCount: 1, modelIds: ['user/already-loaded'] }, activity: { loadingModelIds: [], runningModelIds: [] } };
+    const remote = {
+      readResourceSnapshot: vi.fn(async () => snapshot),
+      inspectRuntimeMemory: vi.fn(async () => ({
+        ...snapshot.models,
+        wasmCapacityBytes: 4096,
+        runtimeProfiles: ['webgpu-wasm64-jspi'],
+        memory: {
+          runtimeId: 'shared-runtime',
+          revision: 1,
+          allocations: [{ resourceId: 'user/already-loaded', allocationId: 'shared-allocation', webGpu: { status: 'measured', trackedBytes: '1234' } }],
+        },
+      })),
+    };
     openSharedConnection.mockReturnValueOnce(first.promise).mockResolvedValueOnce({
       endpoint: new EventTarget(),
       signal: new AbortController().signal,
       close: vi.fn(),
-      call: async () => snapshot,
+      call: ({ operation }: { operation(input: { remote: typeof remote }): Promise<unknown> }) => operation({ remote }),
     });
     listener(notice);
     await vi.waitFor(() => expect(openSharedConnection).toHaveBeenCalledOnce());
@@ -582,6 +595,10 @@ describe('model-scoped worker routing', () => {
     first.reject(new Error('The first port timed out'));
     await vi.waitFor(() => expect(resources.getLoadedModels()).toEqual(snapshot.models));
     expect(openSharedConnection).toHaveBeenCalledTimes(2);
+    await expect(resources.readMemorySnapshot()).resolves.toMatchObject({
+      wasmCapacityBytes: 4096,
+      models: [{ resourceId: 'user/already-loaded', webGpu: { status: 'measured', trackedBytes: '1234' } }],
+    });
   });
 
   it('stops active and queued inference on manual release without opening a worker', async () => {
@@ -1432,6 +1449,100 @@ describe('preparation progress ownership', () => {
 });
 
 describe('measured generation operation ownership', () => {
+  it('reads the dedicated Worker only for the matching successful measured output', async () => {
+    const allocation = { runtimeId: 'runtime', allocationId: 'current' };
+    const webGpu = { status: 'measured', trackedBytes: '2147483648', weightsBytes: '2147483648' } as const;
+    const request = input();
+    worker.generate.mockResolvedValue({
+      content: 'output',
+      reasoningContent: '',
+      toolCalls: [],
+      finishReason: 'stop',
+      contextUsage: {
+        contextCapacityTokens: 256,
+        inputTokens: 64,
+        inputContextSlots: 64,
+        maximumOutputTokens: 32,
+        reusedInputTokens: 0,
+        modelAllocation: allocation,
+      },
+    });
+    const snapshot = {
+      wasmCapacityBytes: 65_536,
+      runtimeProfiles: ['webgpu-wasm64-jspi'] as const,
+      loadedModelCount: 1,
+      modelIds: [request.modelId],
+      memory: {
+        runtimeId: allocation.runtimeId,
+        revision: 1,
+        allocations: [{ allocationId: allocation.allocationId, resourceId: request.modelId, webGpu }],
+      },
+    };
+    resourceWorker.inspectRuntimeMemory.mockResolvedValueOnce({ ...snapshot, runtimeProfiles: [...snapshot.runtimeProfiles] });
+    resourceWorker.inspectRuntimeMemory.mockResolvedValueOnce({ ...snapshot, runtimeProfiles: [...snapshot.runtimeProfiles], memory: { ...snapshot.memory, runtimeId: 'another-worker' } });
+    await service.runPerformanceOperation({
+      options: { profile: 'webgpu-wasm64-jspi' },
+      signal: undefined,
+      operation: async ({ scope }) => {
+        const args = { input: request, sequence: 'fresh' as const, onEvent: () => {}, onSummary: () => {}, signal: scope.signal };
+        const first = await scope.generate(args);
+        const second = await scope.generate(args);
+        expect(second.contextUsage?.modelAllocation).toBeUndefined();
+        expect(resourceWorker.inspectRuntimeMemory).not.toHaveBeenCalled();
+        await expect(scope.readTrialResidentMemory?.({ output: first })).resolves.toBeUndefined();
+        await expect(scope.readTrialResidentMemory?.({ output: second })).resolves.toEqual({ wasmCapacityBytes: 65_536, webGpu });
+        await expect(scope.readTrialResidentMemory?.({ output: second })).resolves.toBeUndefined();
+        const third = await scope.generate(args);
+        await expect(scope.readTrialResidentMemory?.({ output: third })).resolves.toBeUndefined();
+        expect(resourceWorker.inspectRuntimeMemory).toHaveBeenCalledTimes(2);
+        expect(worker.releaseRuntime).not.toHaveBeenCalled();
+      },
+    });
+    expect(worker.releaseRuntime).toHaveBeenCalledOnce();
+  });
+
+  it('discards a late capacity read when Stop cancels the measurement lane', async () => {
+    const entered = Promise.withResolvers<void>();
+    const reply = Promise.withResolvers<Awaited<ReturnType<NonNullable<LlamaCppWorkerClient['inspectRuntimeMemory']>>>>();
+    const controller = new AbortController();
+    resourceWorker.inspectRuntimeMemory.mockImplementationOnce(() => {
+      entered.resolve();
+      return reply.promise;
+    });
+    const measured = service.runPerformanceOperation({
+      options: { profile: 'cpu-wasm32' },
+      signal: controller.signal,
+      operation: async ({ scope }) => {
+        const output = await scope.generate({ input: input(), sequence: 'fresh', onEvent: () => {}, onSummary: () => {}, signal: scope.signal });
+        await expect(scope.readTrialResidentMemory?.({ output })).resolves.toBeUndefined();
+      },
+    });
+    await entered.promise;
+    controller.abort();
+    await measured.catch(error => expect(error).toMatchObject({ code: 'aborted' }));
+    expect(worker.releaseRuntime).not.toHaveBeenCalled();
+    expect(worker.dispose).toHaveBeenCalledOnce();
+    reply.resolve(undefined);
+  });
+
+  it('retires an unresponsive measurement Worker without queuing more native work', async () => {
+    const { RuntimeControlTimeoutError } = await import('./types');
+    resourceWorker.inspectRuntimeMemory.mockRejectedValueOnce(new RuntimeControlTimeoutError());
+    await service.runPerformanceOperation({
+      options: { profile: 'cpu-wasm32' },
+      signal: undefined,
+      operation: async ({ scope }) => {
+        const args = { input: input(), sequence: 'fresh' as const, onEvent: () => {}, onSummary: () => {}, signal: scope.signal };
+        const output = await scope.generate(args);
+        await expect(scope.readTrialResidentMemory?.({ output })).rejects.toThrow('worker-failed');
+        expect(() => scope.generate(args)).toThrow('worker-failed');
+      },
+    });
+    expect(worker.generate).toHaveBeenCalledOnce();
+    expect(worker.releaseRuntime).not.toHaveBeenCalled();
+    expect(worker.dispose).toHaveBeenCalledOnce();
+  });
+
   it('uses one fresh Worker per measured model, preserves within-model continuation, and leaves ordinary options unchanged', async () => {
     const order: string[] = [];
     worker.releaseRuntime.mockImplementation(async () => {

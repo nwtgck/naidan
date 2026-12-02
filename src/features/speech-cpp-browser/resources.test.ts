@@ -153,3 +153,33 @@ it('discovers both speech roles from the resource panel before the page uses spe
   expect(speechCppBrowserResources.getLoadedModels?.()).toEqual({ loadedModelCount: 0, models: [] });
   void cleanup;
 });
+
+it('aggregates idle Wasm capacity across unique shared roles and dedicated runtimes', async () => {
+  const workerInstanceId = '00000000-0000-4000-8000-000000000001';
+  let connected = true;
+  const initial = { workerInstanceId, revision: 1, running: false, loadedModelCount: 2, dialogueModelGeneration: 1, recognitionModelGeneration: 2, dialogueWasmCapacityBytes: 65536, recognitionWasmCapacityBytes: 131072 };
+  const first = { sharedWorkerName: 'speech', snapshot: initial };
+  let second: SharedSpeechModelCount = { sharedWorkerName: 'speech', snapshot: { ...initial, revision: 2, recognitionWasmCapacityBytes: 196608 } };
+  const firstOwner = createSpeechResourceOwner({ role: 'dialogue', getStatus: () => 'idle', hasSharedControl: () => connected, getModelState: () => first, getModelActivity: () => ({}), stopAndRelease: async () => 'idle', stopAndReleaseSharedModel: async () => 'idle' });
+  const secondOwner = createSpeechResourceOwner({ role: 'recognition', getStatus: () => 'idle', hasSharedControl: () => connected, getModelState: () => second, getModelActivity: () => ({}), stopAndRelease: async () => 'idle', stopAndReleaseSharedModel: async () => 'idle' });
+  const dedicatedOwner = createSpeechResourceOwner({ role: 'recognition', getStatus: () => connected ? 'resident' : 'idle', hasSharedControl: () => false, getModelState: () => 1, getModelActivity: () => ({}), getWasmCapacityBytes: () => 262144, stopAndRelease: async () => 'idle', stopAndReleaseSharedModel: async () => 'idle' });
+  using cleanup = {
+    [Symbol.dispose]() {
+      connected = false;
+      firstOwner.refresh();
+      secondOwner.refresh();
+      dedicatedOwner.refresh();
+    },
+  };
+  firstOwner.refresh();
+  secondOwner.refresh();
+  dedicatedOwner.refresh();
+  await expect(speechCppBrowserResources.readMemorySnapshot?.()).resolves.toEqual({ wasmCapacityBytes: 524288 });
+  second = { ...second, snapshot: { ...initial, revision: 3, running: true, recognitionRunningModelGeneration: 2, recognitionWasmCapacityBytes: undefined } };
+  secondOwner.refresh();
+  await expect(speechCppBrowserResources.readMemorySnapshot?.()).resolves.toBeUndefined();
+  second = { ...second, snapshot: { ...initial, revision: 4, loadedModelCount: 1, recognitionModelGeneration: undefined, recognitionWasmCapacityBytes: undefined } };
+  secondOwner.refresh();
+  await expect(speechCppBrowserResources.readMemorySnapshot?.()).resolves.toEqual({ wasmCapacityBytes: 327680 });
+  void cleanup;
+});

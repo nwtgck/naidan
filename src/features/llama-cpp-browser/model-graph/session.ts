@@ -15,6 +15,8 @@ import { combineModelGraphGgufs, copyModelGraphVocabularyMetadata, inspectModelG
 import { selectModelGraphRegistration } from './registry';
 import { type ModelGraphRequestRegistration } from './request-registry';
 import type { ModelExecution } from '@/features/llama-cpp-browser/performance/model-execution-schema';
+import { createMemoryAllocationIdentity } from '@/features/llama-cpp-browser/worker/memory-identity';
+import type { BrowserInferenceAllocationIdentity } from '@/01-models/browser-inference-resources';
 
 export type RegisteredGraphSession = {
   core: Core,
@@ -23,6 +25,7 @@ export type RegisteredGraphSession = {
   engine: Awaited<ReturnType<typeof createModelGraphEngine>>,
   vocabularySize: number, contextSize: number, batchSize: number,
   execution: Extract<ModelExecution, { kind: 'registeredModelGraph' }>,
+  modelAllocation?: BrowserInferenceAllocationIdentity,
 };
 type Retained = { request: WorkerPrepareInput, registration: ModelGraphRequestRegistration, session: RegisteredGraphSession };
 let retained: Retained | undefined;
@@ -35,6 +38,19 @@ export function readRegisteredGraphModel({ sourceScopeId }: { sourceScopeId: str
   }
   const { modelId, resolvedModel } = current.request;
   return { modelId: canReportModelId({ files: resolvedModel.directory.files, sourceScopeId }) ? modelId : undefined };
+}
+
+export function readRegisteredGraphMemory() {
+  const current = retained;
+  if (!current?.session.modelAllocation || releasing !== undefined) {
+    return undefined;
+  }
+  return {
+    ...current.session.modelAllocation,
+    resourceId: current.request.modelId,
+    files: current.request.resolvedModel.directory.files,
+    webGpu: current.session.engine.readWebGpuMemory(),
+  };
 }
 
 export async function releaseRegisteredGraph(): Promise<void> {
@@ -199,7 +215,7 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
     });
     signal?.throwIfAborted();
     const execution: RegisteredGraphSession['execution'] = { kind: 'registeredModelGraph', registrationId: selected.id, label: selected.label, architecture, format: definition.format, definitionSha256: selected.sourceSha256, nativeExtensionSha256: boundary.schemaSha256 };
-    const session: RegisteredGraphSession = { core, boundary, vocabulary, engine, execution, vocabularySize, contextSize, batchSize };
+    const session: RegisteredGraphSession = { core, boundary, vocabulary, engine, execution, vocabularySize, contextSize, batchSize, modelAllocation: createMemoryAllocationIdentity() };
     retained = { request, registration: selected, session };
     transferred = true;
     logDiagnostic({ diagnostic: { event: 'context-ready', profile: request.options.profile, contextTokens: contextSize, batchTokens: batchSize, modelExecution: execution } });

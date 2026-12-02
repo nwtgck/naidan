@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { storedSpeechModelSourceSchema } from '@/features/speech-cpp-browser/model-source';
-import { speechFailureSchema, speechLoadSchema, type SpeechWorker } from './protocol';
+import { speechFailureSchema, speechLoadSchema, speechWasmCapacitySchema, type SpeechWorker } from './protocol';
 import type { SpeechFailure } from '@/features/speech-cpp-browser/types';
 import { recognitionLoadResultSchema, type SpeechRecognitionWorker } from '@/features/speech-cpp-browser/recognition/worker/protocol';
 
@@ -36,6 +36,8 @@ export const sharedSpeechResourceActivitySchema = z.object({
   recognitionLoadingModelGeneration: modelGeneration.optional(),
   dialogueRunningModelGeneration: modelGeneration.optional(),
   recognitionRunningModelGeneration: modelGeneration.optional(),
+  dialogueWasmCapacityBytes: speechWasmCapacitySchema.optional(),
+  recognitionWasmCapacityBytes: speechWasmCapacitySchema.optional(),
 }).strict();
 export const sharedSpeechResourceActivityNotificationSchema = sharedSpeechResourceActivitySchema.extend({ type: z.literal('naidan_shared_speech_resource_activity_v1') });
 export type SharedSpeechResourceActivity = z.infer<typeof sharedSpeechResourceActivitySchema>;

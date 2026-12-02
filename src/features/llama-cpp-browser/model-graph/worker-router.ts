@@ -2,9 +2,9 @@ import type { WorkerPrepareInput, WorkerGenerateInput } from '@/features/llama-c
 import type { Progress, GenerationCallback, GenerationResult } from '@/features/llama-cpp-browser/types';
 import type { Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import { releaseSession } from '@/features/llama-cpp-browser/worker/session';
-import { prepareRegisteredGraph, readRegisteredGraphModel, releaseRegisteredGraph } from './session';
+import { prepareRegisteredGraph, readRegisteredGraphMemory, readRegisteredGraphModel, releaseRegisteredGraph } from './session';
 import { generateWithRegisteredGraph as generateGraph } from './generation';
-export { readRegisteredGraphModel, releaseRegisteredGraph };
+export { readRegisteredGraphMemory, readRegisteredGraphModel, releaseRegisteredGraph };
 
 /** A trap or incomplete destruction invalidates the shared module, not merely
  * the current graph. Keep a bad heap out of subsequent native model requests. */

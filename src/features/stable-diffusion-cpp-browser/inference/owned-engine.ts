@@ -1,6 +1,6 @@
 import type { ImageClient } from '@/features/stable-diffusion-cpp-browser/worker/types';
 import type { BrowserInferenceResourceControl, BrowserInferenceResourceReleaseResult } from '@/01-models/browser-inference-resources';
-import { getImageResourceMemory } from '@/features/stable-diffusion-cpp-browser/engine-state';
+import { getImageResourceMemory, type ImageResourceMemory } from '@/features/stable-diffusion-cpp-browser/engine-state';
 import { sharedWorkerStartupTimeoutMs } from '@/utils/shared-worker-connection';
 
 export class ImageEngineBusyError extends Error {
@@ -39,10 +39,12 @@ export function createOwnedImageEngine({ createClient }: {
   let scopedRelease: Promise<void> | undefined;
   let nativeGeneration = 0;
   let cacheGeneration = 0;
+  let manualMemory: { source: ImageClient, resourceId: string, memory: ImageResourceMemory } | undefined;
   const resourceListeners = new Set<() => void>();
   let lastResourceStatus: ReturnType<BrowserInferenceResourceControl['getStatus']> = 'idle';
   let lastLoadedModelResourceId: string | undefined;
   let lastLoadingResourceId: string | undefined, lastRunningResourceId: string | undefined;
+  let lastWasmCapacityBytes: number | undefined;
 
   function getLoadedModelResourceId(): string | undefined {
     return client?.getLoadedModelResourceId?.();
@@ -61,12 +63,13 @@ export function createOwnedImageEngine({ createClient }: {
     }
     const status = getResourceStatus();
     const resourceId = getLoadedModelResourceId();
-    const { loadingResourceId, runningResourceId } = client?.getNativeModelActivity?.() ?? {};
-    if (status !== lastResourceStatus || resourceId !== lastLoadedModelResourceId || loadingResourceId !== lastLoadingResourceId || runningResourceId !== lastRunningResourceId) {
+    const { loadingResourceId, runningResourceId, wasmCapacityBytes } = client?.getNativeModelActivity?.() ?? {};
+    if (status !== lastResourceStatus || resourceId !== lastLoadedModelResourceId || loadingResourceId !== lastLoadingResourceId || runningResourceId !== lastRunningResourceId || wasmCapacityBytes !== lastWasmCapacityBytes) {
       lastResourceStatus = status;
       lastLoadedModelResourceId = resourceId;
       lastLoadingResourceId = loadingResourceId;
       lastRunningResourceId = runningResourceId;
+      lastWasmCapacityBytes = wasmCapacityBytes;
       for (const listener of resourceListeners) {
         try {
           listener();
@@ -82,6 +85,7 @@ export function createOwnedImageEngine({ createClient }: {
   }
   function released(): void {
     cacheGeneration++;
+    manualMemory = undefined;
     const previous = resident?.owner;
     resident = undefined;
     notify({ owner: previous });
@@ -93,6 +97,9 @@ export function createOwnedImageEngine({ createClient }: {
 
   function reconcileResident(): void {
     const currentResourceId = getLoadedModelResourceId();
+    if (manualMemory !== undefined && (manualMemory.source !== client || manualMemory.resourceId !== currentResourceId)) {
+      manualMemory = undefined;
+    }
     if (!active && resident?.resourceId !== undefined && resident.resourceId !== currentResourceId &&
       (currentResourceId !== undefined || !client?.getSharedInferenceActive?.())) {
       released();
@@ -107,6 +114,7 @@ export function createOwnedImageEngine({ createClient }: {
     client = undefined;
     clientMode = undefined;
     resident = undefined;
+    manualMemory = undefined;
     retired?.dispose();
   }
   function collect(): void {
@@ -367,13 +375,34 @@ export function createOwnedImageEngine({ createClient }: {
       if (resourceListeners.size === 0) {
         lastResourceStatus = getResourceStatus();
         lastLoadedModelResourceId = getLoadedModelResourceId();
-        ({ loadingResourceId: lastLoadingResourceId, runningResourceId: lastRunningResourceId } = client?.getNativeModelActivity?.() ?? {});
+        ({ loadingResourceId: lastLoadingResourceId, runningResourceId: lastRunningResourceId, wasmCapacityBytes: lastWasmCapacityBytes } = client?.getNativeModelActivity?.() ?? {});
       }
       resourceListeners.add(listener);
       return () => resourceListeners.delete(listener);
     },
     release: () => releaseResources({ resourceId: undefined }),
     releaseModel: ({ resourceId }) => releaseResources({ resourceId }),
+    async readMemorySnapshot() {
+      const status = getResourceStatus();
+      switch (status) {
+      case 'resident': break;
+      case 'idle': case 'busy': case 'unavailable': return undefined;
+      default: {
+        const exhaustive: never = status;
+        throw new Error(String(exhaustive));
+      }
+      }
+      const activity = client?.getNativeModelActivity?.();
+      if (activity?.resourceId === undefined || activity.resourceId !== getLoadedModelResourceId() || activity.wasmCapacityBytes === undefined) {
+        return undefined;
+      }
+      const previous = manualMemory?.source === client && manualMemory?.resourceId === activity.resourceId ? manualMemory.memory : undefined;
+      return {
+        wasmCapacityBytes: activity.wasmCapacityBytes,
+        ...(previous === undefined ? {} : { runtimeProfiles: previous.runtimeProfiles }),
+        ...(previous?.trackedDeviceBufferBytes === undefined ? {} : { trackedDeviceBufferBytes: previous.trackedDeviceBufferBytes }),
+      };
+    },
     async inspectMemory() {
       const source = client;
       if (getResourceStatus() !== 'resident' || !source) {
@@ -383,12 +412,17 @@ export function createOwnedImageEngine({ createClient }: {
       const resourceId = getLoadedModelResourceId();
       const timeout = Promise.withResolvers<never>();
       const timer = setTimeout(() => timeout.reject(new Error('Image engine memory inspection timed out')), sharedWorkerStartupTimeoutMs);
+      const sameResident = () => client === source && generation === cacheGeneration && resourceId === getLoadedModelResourceId();
       try {
         const pending = resourceId !== undefined && source.inspectResourceMemory !== undefined
           ? source.inspectResourceMemory({ resourceId })
           : source.inspectEngine().then(inspection => getImageResourceMemory({ inspection }));
         const memory = await Promise.race([pending, timeout.promise]);
-        return getResourceStatus() === 'resident' && client === source && generation === cacheGeneration ? memory : undefined;
+        if (getResourceStatus() !== 'resident' || !sameResident()) {
+          return undefined;
+        }
+        manualMemory = memory !== undefined && resourceId !== undefined ? { source, resourceId, memory } : undefined;
+        return memory;
       } finally {
         clearTimeout(timer);
       }

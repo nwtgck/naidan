@@ -6,7 +6,7 @@ import { audioResult } from '@/features/audio-generation/test-utils/wav.test-sup
 import { audioNativeFixture } from '@/features/audio-generation/test-utils/native.test-support';
 import { defaultAudioParameters } from '@/features/audio-generation/types';
 import type { generateAudio } from './audio-generation';
-import type { prepareAudioSession, prepareSession } from './session';
+import type { prepareAudioSession, prepareSession, readNativeModelMemory } from './session';
 import { modelReleaseAdmissionMs, runtimeControlNow, type WorkerPrepareCall } from './types';
 import type { WorkerAudioCall } from './types';
 import { readDiagnostics } from '@/features/llama-cpp-browser/test-utils/diagnostics.test-support';
@@ -30,7 +30,8 @@ import { importModelGraphRegistrations, setModelGraphUseRule } from '@/features/
 import { modelGraphRequestRegistrations } from '@/features/llama-cpp-browser/model-graph/request-registry';
 import { llamaGraphFixture } from '@/features/llama-cpp-browser/model-graph/fixtures.test-support';
 const graphCalls = vi.hoisted(() => ({ prepare: vi.fn(), generate: vi.fn(), release: vi.fn() }));
-vi.mock('../model-graph/worker-router', () => ({ prepare: graphCalls.prepare, generateWithRegisteredGraph: graphCalls.generate, releaseRegisteredGraph: graphCalls.release, readRegisteredGraphModel: () => undefined }));
+const readModelMemory = vi.hoisted(() => vi.fn<typeof readNativeModelMemory>(() => []));
+vi.mock('../model-graph/worker-router', () => ({ prepare: graphCalls.prepare, generateWithRegisteredGraph: graphCalls.generate, releaseRegisteredGraph: graphCalls.release, readRegisteredGraphModel: () => undefined, readRegisteredGraphMemory: () => undefined }));
 
 const visionCreated = vi.hoisted(() => vi.fn());
 vi.mock('./vision-measurement', async importOriginal => {
@@ -65,6 +66,7 @@ vi.mock("./session", () => ({
   prepareAudioSession: calls.prepareAudio,
   invalidateStoredModel: calls.release,
   readNativeLoadedModels: () => ({ loadedModelCount: 1, modelIds: ['user/local.gguf'] }),
+  readNativeModelMemory: readModelMemory,
   readRuntimeMemory: () => ({ wasmCapacityBytes: 2 ** 30, runtimeProfiles: ['cpu-wasm32'] }),
   releaseSession: calls.releaseSession,
   releaseMediaSession: () => calls.releaseSession({ releaseRuntime: false }),
@@ -103,6 +105,8 @@ function deferred() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  readModelMemory.mockReset();
+  readModelMemory.mockReturnValue([]);
   graphCalls.prepare.mockReset();
   graphCalls.generate.mockReset();
   graphCalls.release.mockReset();
@@ -116,6 +120,30 @@ beforeEach(() => {
   calls.remove.mockResolvedValue(undefined);
   calls.release.mockResolvedValue(undefined);
   calls.mutation.mockImplementation(async ({ operation }: { operation: () => Promise<unknown> }) => operation());
+});
+
+it('shares idle memory collection between ports without exposing another port’s temporary allocation', async () => {
+  const api = createWorkerApi();
+  const publicFile = resolvedModelFixture({ modelId: 'user/local.gguf' }).directory.primaryFile;
+  const resource = { runtimeId: 'engine', resourceId: 'user/local.gguf', webGpu: { status: 'measured', trackedBytes: '120795955200' } } as const;
+  readModelMemory.mockReturnValue([
+    { ...resource, allocationId: 'public', files: [publicFile] },
+    { ...resource, allocationId: 'private', files: [{ relativePath: publicFile.relativePath, file: publicFile.file, storageKind: 'temp', registrationRevision: 1, sourceScopeId: 'right-port', snapshotId: 'right-port:1' }] },
+  ]);
+  const other = await api.inspectRuntimeMemory({ sourceScopeId: 'other-port' });
+  const owner = await api.inspectRuntimeMemory({ sourceScopeId: 'right-port' });
+  expect(other?.memory?.allocations.map(allocation => allocation.allocationId)).toEqual(['public']);
+  expect(owner?.memory?.allocations.map(allocation => allocation.allocationId)).toEqual(['public', 'private']);
+  expect(owner?.memory?.revision).toBe(other?.memory?.revision);
+  expect(readModelMemory).toHaveBeenCalledTimes(1);
+
+  const released = Promise.withResolvers<void>();
+  calls.releaseSession.mockReturnValueOnce(released.promise);
+  const releasing = api.release();
+  await expect(api.inspectRuntimeMemory({ sourceScopeId: 'right-port' })).resolves.toBeUndefined();
+  expect(readModelMemory).toHaveBeenCalledTimes(1);
+  released.resolve();
+  await releasing;
 });
 
 it('releases a newly opened live session when the opening progress acknowledgement fails', async () => {
@@ -459,7 +487,7 @@ it('reports Shared activity to other ports and only reads memory after the nativ
   await running;
   expect(postMessage).toHaveBeenLastCalledWith({ kind: 'naidan-llama-cpp-runtime-activity', busy: false });
   expect(joiningPostMessage).toHaveBeenLastCalledWith({ kind: 'naidan-llama-cpp-runtime-activity', busy: false });
-  await expect(pageB.inspectRuntimeMemory({ sourceScopeId: 'a' })).resolves.toEqual({ wasmCapacityBytes: 2 ** 30, runtimeProfiles: ['cpu-wasm32'], loadedModelCount: 1, modelIds: ['user/local.gguf'] });
+  await expect(pageB.inspectRuntimeMemory({ sourceScopeId: 'a' })).resolves.toMatchObject({ wasmCapacityBytes: 2 ** 30, runtimeProfiles: ['cpu-wasm32'], loadedModelCount: 1, modelIds: ['user/local.gguf'] });
   expect(inspectRuntimeMemory).toHaveBeenCalledExactlyOnceWith({ sourceScopeId: 'b' });
   await expect(pageB.readLoadedModels({ sourceScopeId: 'a' })).resolves.toEqual({ loadedModelCount: 1, modelIds: ['user/local.gguf'] });
   expect(readLoadedModels).toHaveBeenLastCalledWith({ sourceScopeId: 'b' });
@@ -909,6 +937,7 @@ describe('audio RPC ownership', () => {
       core: native.core,
       census: undefined,
       model: 10n,
+      modelAllocation: { runtimeId: 'audio-runtime', allocationId: 'audio-model' },
       context: 20n,
       sequenceRemoval: undefined,
       slidingWindow: 0,

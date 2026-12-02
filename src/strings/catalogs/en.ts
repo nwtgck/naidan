@@ -663,6 +663,23 @@ import { ContextCompactProgressStrip__abort_compact } from '@/strings/messages/C
 import { ContextCompactProgressStrip__hide_request } from '@/strings/messages/ContextCompactProgressStrip__hide_request/en';
 import { ContextCompactProgressStrip__live_output } from '@/strings/messages/ContextCompactProgressStrip__live_output/en';
 import { ContextCompactProgressStrip__show_request } from '@/strings/messages/ContextCompactProgressStrip__show_request/en';
+import { ContextUsageDialog__at_the_start_of_the_last_measured_request } from '@/strings/messages/ContextUsageDialog__at_the_start_of_the_last_measured_request/en';
+import { ContextUsageDialog__close } from '@/strings/messages/ContextUsageDialog__close/en';
+import { ContextUsageDialog__context_usage } from '@/strings/messages/ContextUsageDialog__context_usage/en';
+import { ContextUsageDialog__image_input_tokens } from '@/strings/messages/ContextUsageDialog__image_input_tokens/en';
+import { ContextUsageDialog__input_tokens } from '@/strings/messages/ContextUsageDialog__input_tokens/en';
+import { ContextUsageDialog__maximum_output_tokens } from '@/strings/messages/ContextUsageDialog__maximum_output_tokens/en';
+import { ContextUsageDialog__measured_part_of_models_webgpu_kv_cache } from '@/strings/messages/ContextUsageDialog__measured_part_of_models_webgpu_kv_cache/en';
+import { ContextUsageDialog__models_webgpu_kv_cache_capacity } from '@/strings/messages/ContextUsageDialog__models_webgpu_kv_cache_capacity/en';
+import { ContextUsageDialog__no_usage_has_been_recorded_for_this_branch } from '@/strings/messages/ContextUsageDialog__no_usage_has_been_recorded_for_this_branch/en';
+import { ContextUsageDialog__no_usage_was_recorded_for_this_interrupted_request } from '@/strings/messages/ContextUsageDialog__no_usage_was_recorded_for_this_interrupted_request/en';
+import { ContextUsageDialog__output_tokens } from '@/strings/messages/ContextUsageDialog__output_tokens/en';
+import { ContextUsageDialog__remaining_context_capacity } from '@/strings/messages/ContextUsageDialog__remaining_context_capacity/en';
+import { ContextUsageDialog__reused_input_tokens } from '@/strings/messages/ContextUsageDialog__reused_input_tokens/en';
+import { ContextUsageDialog__usage_is_unavailable_for_this_request } from '@/strings/messages/ContextUsageDialog__usage_is_unavailable_for_this_request/en';
+import { ContextUsageDialog__usage_updates_when_this_request_finishes } from '@/strings/messages/ContextUsageDialog__usage_updates_when_this_request_finishes/en';
+import { ContextUsageDialog__used_of_capacity_context_positions } from '@/strings/messages/ContextUsageDialog__used_of_capacity_context_positions/en';
+import { ContextUsageDialog__used_of_capacity_tokens } from '@/strings/messages/ContextUsageDialog__used_of_capacity_tokens/en';
 import { ConversationOutlineOverlay__ai } from '@/strings/messages/ConversationOutlineOverlay__ai/en';
 import { ConversationOutlineOverlay__close_conversation_outline } from '@/strings/messages/ConversationOutlineOverlay__close_conversation_outline/en';
 import { ConversationOutlineOverlay__conversation_outline } from '@/strings/messages/ConversationOutlineOverlay__conversation_outline/en';
@@ -910,22 +927,32 @@ import { EditorV4__word_wrap } from '@/strings/messages/EditorV4__word_wrap/en';
 import { EndpointPresetButtons__connection_presets } from '@/strings/messages/EndpointPresetButtons__connection_presets/en';
 import { EngineResourcesPanel__about_memory_sampling } from '@/strings/messages/EngineResourcesPanel__about_memory_sampling/en';
 import { EngineResourcesPanel__by_engine } from '@/strings/messages/EngineResourcesPanel__by_engine/en';
+import { EngineResourcesPanel__compute_buffers } from '@/strings/messages/EngineResourcesPanel__compute_buffers/en';
 import { EngineResourcesPanel__could_not_release_engine } from '@/strings/messages/EngineResourcesPanel__could_not_release_engine/en';
 import { EngineResourcesPanel__could_not_release_model } from '@/strings/messages/EngineResourcesPanel__could_not_release_model/en';
 import { EngineResourcesPanel__could_not_stop_engine_yet } from '@/strings/messages/EngineResourcesPanel__could_not_stop_engine_yet/en';
 import { EngineResourcesPanel__dedicated_worker } from '@/strings/messages/EngineResourcesPanel__dedicated_worker/en';
+import { EngineResourcesPanel__engine_wide_webgpu_buffers } from '@/strings/messages/EngineResourcesPanel__engine_wide_webgpu_buffers/en';
 import { EngineResourcesPanel__image_model } from '@/strings/messages/EngineResourcesPanel__image_model/en';
 import { EngineResourcesPanel__inference_running } from '@/strings/messages/EngineResourcesPanel__inference_running/en';
+import { EngineResourcesPanel__inference_state } from '@/strings/messages/EngineResourcesPanel__inference_state/en';
+import { EngineResourcesPanel__kv_cache } from '@/strings/messages/EngineResourcesPanel__kv_cache/en';
+import { EngineResourcesPanel__kv_cache_within_state } from '@/strings/messages/EngineResourcesPanel__kv_cache_within_state/en';
 import { EngineResourcesPanel__loaded_models } from '@/strings/messages/EngineResourcesPanel__loaded_models/en';
 import { EngineResourcesPanel__loading_model } from '@/strings/messages/EngineResourcesPanel__loading_model/en';
 import { EngineResourcesPanel__memory_data_unavailable } from '@/strings/messages/EngineResourcesPanel__memory_data_unavailable/en';
+import { EngineResourcesPanel__memory_details } from '@/strings/messages/EngineResourcesPanel__memory_details/en';
 import { EngineResourcesPanel__memory_not_measured } from '@/strings/messages/EngineResourcesPanel__memory_not_measured/en';
 import { EngineResourcesPanel__memory_sample_note } from '@/strings/messages/EngineResourcesPanel__memory_sample_note/en';
 import { EngineResourcesPanel__model_list_unavailable } from '@/strings/messages/EngineResourcesPanel__model_list_unavailable/en';
 import { EngineResourcesPanel__model_manager_device_buffers } from '@/strings/messages/EngineResourcesPanel__model_manager_device_buffers/en';
+import { EngineResourcesPanel__model_projector } from '@/strings/messages/EngineResourcesPanel__model_projector/en';
+import { EngineResourcesPanel__model_webgpu_buffers } from '@/strings/messages/EngineResourcesPanel__model_webgpu_buffers/en';
+import { EngineResourcesPanel__model_weights } from '@/strings/messages/EngineResourcesPanel__model_weights/en';
 import { EngineResourcesPanel__no_loaded_models } from '@/strings/messages/EngineResourcesPanel__no_loaded_models/en';
 import { EngineResourcesPanel__nothing_loaded } from '@/strings/messages/EngineResourcesPanel__nothing_loaded/en';
 import { EngineResourcesPanel__other_loaded_models } from '@/strings/messages/EngineResourcesPanel__other_loaded_models/en';
+import { EngineResourcesPanel__partial_memory_capacity } from '@/strings/messages/EngineResourcesPanel__partial_memory_capacity/en';
 import { EngineResourcesPanel__processing } from '@/strings/messages/EngineResourcesPanel__processing/en';
 import { EngineResourcesPanel__refresh_information } from '@/strings/messages/EngineResourcesPanel__refresh_information/en';
 import { EngineResourcesPanel__release } from '@/strings/messages/EngineResourcesPanel__release/en';
@@ -943,6 +970,10 @@ import { EngineResourcesPanel__unavailable } from '@/strings/messages/EngineReso
 import { EngineResourcesPanel__voice_conversation_model } from '@/strings/messages/EngineResourcesPanel__voice_conversation_model/en';
 import { EngineResourcesPanel__wasm_bar_scale } from '@/strings/messages/EngineResourcesPanel__wasm_bar_scale/en';
 import { EngineResourcesPanel__wasm_linear_memory } from '@/strings/messages/EngineResourcesPanel__wasm_linear_memory/en';
+import { EngineResourcesPanel__webgpu_buffer_capacity_note } from '@/strings/messages/EngineResourcesPanel__webgpu_buffer_capacity_note/en';
+import { EngineResourcesPanel__webgpu_buffers_to_release } from '@/strings/messages/EngineResourcesPanel__webgpu_buffers_to_release/en';
+import { EngineResourcesPanel__webgpu_measurement_unsupported } from '@/strings/messages/EngineResourcesPanel__webgpu_measurement_unsupported/en';
+import { EngineResourcesPanel__webgpu_not_in_use } from '@/strings/messages/EngineResourcesPanel__webgpu_not_in_use/en';
 import { ExperimentalFeatureRow__details } from '@/strings/messages/ExperimentalFeatureRow__details/en';
 import { ExperimentalFeatureRow__details_for } from '@/strings/messages/ExperimentalFeatureRow__details_for/en';
 import { ExperimentalFeatureRow__disabled } from '@/strings/messages/ExperimentalFeatureRow__disabled/en';
@@ -3819,6 +3850,10 @@ import { llamaCppPerformance__measure_both } from '@/strings/messages/llamaCppPe
 import { llamaCppPerformance__measure_both_help } from '@/strings/messages/llamaCppPerformance__measure_both_help/en';
 import { llamaCppPerformance__measure_saved_models } from '@/strings/messages/llamaCppPerformance__measure_saved_models/en';
 import { llamaCppPerformance__measurement_mode } from '@/strings/messages/llamaCppPerformance__measurement_mode/en';
+import { llamaCppPerformance__memory_and_context } from '@/strings/messages/llamaCppPerformance__memory_and_context/en';
+import { llamaCppPerformance__memory_and_context_details } from '@/strings/messages/llamaCppPerformance__memory_and_context_details/en';
+import { llamaCppPerformance__memory_and_context_metric } from '@/strings/messages/llamaCppPerformance__memory_and_context_metric/en';
+import { llamaCppPerformance__memory_checkpoints } from '@/strings/messages/llamaCppPerformance__memory_checkpoints/en';
 import { llamaCppPerformance__model_input } from '@/strings/messages/llamaCppPerformance__model_input/en';
 import { llamaCppPerformance__model_input_help } from '@/strings/messages/llamaCppPerformance__model_input_help/en';
 import { llamaCppPerformance__no_saved_models } from '@/strings/messages/llamaCppPerformance__no_saved_models/en';
@@ -3828,9 +3863,11 @@ import { llamaCppPerformance__open_speed_investigation } from '@/strings/message
 import { llamaCppPerformance__operation_diagnostic } from '@/strings/messages/llamaCppPerformance__operation_diagnostic/en';
 import { llamaCppPerformance__operation_diagnostic_help } from '@/strings/messages/llamaCppPerformance__operation_diagnostic_help/en';
 import { llamaCppPerformance__output_preview } from '@/strings/messages/llamaCppPerformance__output_preview/en';
+import { llamaCppPerformance__partially_measured_capacity } from '@/strings/messages/llamaCppPerformance__partially_measured_capacity/en';
 import { llamaCppPerformance__per_request_timeout_minutes } from '@/strings/messages/llamaCppPerformance__per_request_timeout_minutes/en';
 import { llamaCppPerformance__planned_calls } from '@/strings/messages/llamaCppPerformance__planned_calls/en';
 import { llamaCppPerformance__preparation_or_measurement } from '@/strings/messages/llamaCppPerformance__preparation_or_measurement/en';
+import { llamaCppPerformance__profile_checkpoint } from '@/strings/messages/llamaCppPerformance__profile_checkpoint/en';
 import { llamaCppPerformance__profiling_requires_hosted_mode } from '@/strings/messages/llamaCppPerformance__profiling_requires_hosted_mode/en';
 import { llamaCppPerformance__profiling_runtime_not_installed } from '@/strings/messages/llamaCppPerformance__profiling_runtime_not_installed/en';
 import { llamaCppPerformance__refresh_models } from '@/strings/messages/llamaCppPerformance__refresh_models/en';
@@ -3856,6 +3893,8 @@ import { llamaCppPerformance__text } from '@/strings/messages/llamaCppPerformanc
 import { llamaCppPerformance__trial_status } from '@/strings/messages/llamaCppPerformance__trial_status/en';
 import { llamaCppPerformance__wait_for_other_work } from '@/strings/messages/llamaCppPerformance__wait_for_other_work/en';
 import { llamaCppPerformance__waiting_for_visible_page } from '@/strings/messages/llamaCppPerformance__waiting_for_visible_page/en';
+import { llamaCppPerformance__webgpu_buffer_requests_since_previous_checkpoint } from '@/strings/messages/llamaCppPerformance__webgpu_buffer_requests_since_previous_checkpoint/en';
+import { llamaCppPerformance__webgpu_capacity_unavailable } from '@/strings/messages/llamaCppPerformance__webgpu_capacity_unavailable/en';
 import { llamaCppPerformance__workload } from '@/strings/messages/llamaCppPerformance__workload/en';
 import { modelGraphDefinitionRegistry__add_files } from '@/strings/messages/modelGraphDefinitionRegistry__add_files/en';
 import { modelGraphDefinitionRegistry__architecture_is_already_in_use } from '@/strings/messages/modelGraphDefinitionRegistry__architecture_is_already_in_use/en';
@@ -5280,6 +5319,23 @@ export const catalog = {
   ContextCompactProgressStrip__hide_request,
   ContextCompactProgressStrip__live_output,
   ContextCompactProgressStrip__show_request,
+  ContextUsageDialog__at_the_start_of_the_last_measured_request,
+  ContextUsageDialog__close,
+  ContextUsageDialog__context_usage,
+  ContextUsageDialog__image_input_tokens,
+  ContextUsageDialog__input_tokens,
+  ContextUsageDialog__maximum_output_tokens,
+  ContextUsageDialog__measured_part_of_models_webgpu_kv_cache,
+  ContextUsageDialog__models_webgpu_kv_cache_capacity,
+  ContextUsageDialog__no_usage_has_been_recorded_for_this_branch,
+  ContextUsageDialog__no_usage_was_recorded_for_this_interrupted_request,
+  ContextUsageDialog__output_tokens,
+  ContextUsageDialog__remaining_context_capacity,
+  ContextUsageDialog__reused_input_tokens,
+  ContextUsageDialog__usage_is_unavailable_for_this_request,
+  ContextUsageDialog__usage_updates_when_this_request_finishes,
+  ContextUsageDialog__used_of_capacity_context_positions,
+  ContextUsageDialog__used_of_capacity_tokens,
   ConversationOutlineOverlay__ai,
   ConversationOutlineOverlay__close_conversation_outline,
   ConversationOutlineOverlay__conversation_outline,
@@ -5527,22 +5583,32 @@ export const catalog = {
   EndpointPresetButtons__connection_presets,
   EngineResourcesPanel__about_memory_sampling,
   EngineResourcesPanel__by_engine,
+  EngineResourcesPanel__compute_buffers,
   EngineResourcesPanel__could_not_release_engine,
   EngineResourcesPanel__could_not_release_model,
   EngineResourcesPanel__could_not_stop_engine_yet,
   EngineResourcesPanel__dedicated_worker,
+  EngineResourcesPanel__engine_wide_webgpu_buffers,
   EngineResourcesPanel__image_model,
   EngineResourcesPanel__inference_running,
+  EngineResourcesPanel__inference_state,
+  EngineResourcesPanel__kv_cache,
+  EngineResourcesPanel__kv_cache_within_state,
   EngineResourcesPanel__loaded_models,
   EngineResourcesPanel__loading_model,
   EngineResourcesPanel__memory_data_unavailable,
+  EngineResourcesPanel__memory_details,
   EngineResourcesPanel__memory_not_measured,
   EngineResourcesPanel__memory_sample_note,
   EngineResourcesPanel__model_list_unavailable,
   EngineResourcesPanel__model_manager_device_buffers,
+  EngineResourcesPanel__model_projector,
+  EngineResourcesPanel__model_webgpu_buffers,
+  EngineResourcesPanel__model_weights,
   EngineResourcesPanel__no_loaded_models,
   EngineResourcesPanel__nothing_loaded,
   EngineResourcesPanel__other_loaded_models,
+  EngineResourcesPanel__partial_memory_capacity,
   EngineResourcesPanel__processing,
   EngineResourcesPanel__refresh_information,
   EngineResourcesPanel__release,
@@ -5560,6 +5626,10 @@ export const catalog = {
   EngineResourcesPanel__voice_conversation_model,
   EngineResourcesPanel__wasm_bar_scale,
   EngineResourcesPanel__wasm_linear_memory,
+  EngineResourcesPanel__webgpu_buffer_capacity_note,
+  EngineResourcesPanel__webgpu_buffers_to_release,
+  EngineResourcesPanel__webgpu_measurement_unsupported,
+  EngineResourcesPanel__webgpu_not_in_use,
   ExperimentalFeatureRow__details,
   ExperimentalFeatureRow__details_for,
   ExperimentalFeatureRow__disabled,
@@ -8436,6 +8506,10 @@ export const catalog = {
   llamaCppPerformance__measure_both_help,
   llamaCppPerformance__measure_saved_models,
   llamaCppPerformance__measurement_mode,
+  llamaCppPerformance__memory_and_context,
+  llamaCppPerformance__memory_and_context_details,
+  llamaCppPerformance__memory_and_context_metric,
+  llamaCppPerformance__memory_checkpoints,
   llamaCppPerformance__model_input,
   llamaCppPerformance__model_input_help,
   llamaCppPerformance__no_saved_models,
@@ -8445,9 +8519,11 @@ export const catalog = {
   llamaCppPerformance__operation_diagnostic,
   llamaCppPerformance__operation_diagnostic_help,
   llamaCppPerformance__output_preview,
+  llamaCppPerformance__partially_measured_capacity,
   llamaCppPerformance__per_request_timeout_minutes,
   llamaCppPerformance__planned_calls,
   llamaCppPerformance__preparation_or_measurement,
+  llamaCppPerformance__profile_checkpoint,
   llamaCppPerformance__profiling_requires_hosted_mode,
   llamaCppPerformance__profiling_runtime_not_installed,
   llamaCppPerformance__refresh_models,
@@ -8473,6 +8549,8 @@ export const catalog = {
   llamaCppPerformance__trial_status,
   llamaCppPerformance__wait_for_other_work,
   llamaCppPerformance__waiting_for_visible_page,
+  llamaCppPerformance__webgpu_buffer_requests_since_previous_checkpoint,
+  llamaCppPerformance__webgpu_capacity_unavailable,
   llamaCppPerformance__workload,
   modelGraphDefinitionRegistry__add_files,
   modelGraphDefinitionRegistry__architecture_is_already_in_use,

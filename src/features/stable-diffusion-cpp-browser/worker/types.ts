@@ -29,12 +29,15 @@ const imageModelActivityFields = {
   resourceId: modelResourceIdSchema.optional(),
   loadingResourceId: modelResourceIdSchema.optional(),
   runningResourceId: modelResourceIdSchema.optional(),
+  wasmCapacityBytes: z.number().int().nonnegative().safe().optional(),
 };
 const imageModelActivitySchema = z.object(imageModelActivityFields);
 export type ImageWorkerModelActivity = z.infer<typeof imageModelActivitySchema>;
 
-function validModelActivity({ resourceId, loadingResourceId, runningResourceId }: { resourceId?: string | undefined, loadingResourceId?: string | undefined, runningResourceId?: string | undefined }): boolean {
-  return (loadingResourceId === undefined || resourceId === undefined) && (runningResourceId === undefined || runningResourceId === resourceId);
+function validModelActivity({ resourceId, loadingResourceId, runningResourceId, wasmCapacityBytes }: { resourceId?: string | undefined, loadingResourceId?: string | undefined, runningResourceId?: string | undefined, wasmCapacityBytes?: number | undefined }): boolean {
+  return (loadingResourceId === undefined || resourceId === undefined)
+    && (runningResourceId === undefined || runningResourceId === resourceId)
+    && (wasmCapacityBytes === undefined || (resourceId !== undefined && runningResourceId === undefined));
 }
 
 export const imageWorkerActivitySchema = z.object({

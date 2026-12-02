@@ -876,7 +876,7 @@ export function createImageGenerationSession({ core, helpers, reader, onModelLoa
       fileReadCache.clear();
     }
   }
-  return { generate, cancel, updatePreview, inspectEngine, close };
+  return { generate, cancel, updatePreview, inspectEngine, close, readWasmCapacityBytes: () => core.module.HEAPU8?.byteLength };
 }
 
 /** One-shot convenience uses the same ownership implementation as retained runs. */

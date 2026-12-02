@@ -19,11 +19,13 @@ import type { WorkerServerApi } from "@/utils/worker-transport";
 import { errorCode, progressSchema, modelDirectoryInputSchema, generationResultSchema, generationEventSchema, LlamaCppBrowserError, modelSchema, modelsSchema, type LocalModel, type Progress } from "@/features/llama-cpp-browser/types";
 import { importStoredModel, listStoredModels, removeStoredModel, withModelReadLocks, withModelStoreLock } from "@/features/llama-cpp-browser/runtime/model-store";
 import { withModelMutationLock } from '@/features/llama-cpp-browser/runtime/model-mutation-lock';
-import { configureModelResidency, invalidateStoredModel, readNativeLoadedModels, readRuntimeMemory, releaseNativeLoadedModel, releaseSession, prepareSession } from "./session";
+import { configureModelResidency, invalidateStoredModel, readNativeLoadedModels, readNativeModelMemory, readRuntimeMemory, releaseNativeLoadedModel, releaseSession, prepareSession } from "./session";
 import { generate } from "./generation";
 import { releaseLoadedModelRequestSchema, runtimeControlNow, workerAudioCallSchema, workerPrepareCallSchema, workerGenerateCallSchema, workerResidencySchema, workerRuntimeModelIdsSchema, type LlamaCppWorkerApi, type WorkerLoadedModels, type WorkerPrepareInput } from "./types";
-import type { WorkerResolvedModel } from './model-transport-schema';
+import { canReportModelId, type WorkerResolvedModel } from './model-transport-schema';
 import { clearWorkerModelActivity } from './model-activity';
+import { getWorkerLoadedModelsRevision } from './loaded-model-events';
+import { getMemoryRuntimeId } from './memory-identity';
 
 type ModelRead = { model: WorkerResolvedModel, signal: AbortSignal };
 
@@ -86,6 +88,8 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
     return coordinatedReads && model ? { model, signal } : undefined;
   }
   let modelGraphs: typeof import('@/features/llama-cpp-browser/model-graph/worker-router') | undefined;
+  let memoryRevision = 0;
+  let sampledMemory: { inventoryRevision: number, runtime: ReturnType<typeof readRuntimeMemory>, allocations: ReturnType<typeof readNativeModelMemory> } | undefined;
   function loadedModelsForScope({ sourceScopeId }: { sourceScopeId: string | undefined }): WorkerLoadedModels {
     const scope = z.string().min(1).max(256).optional().parse(sourceScopeId);
     const native = readNativeLoadedModels({ sourceScopeId: scope });
@@ -139,6 +143,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
       throw new LlamaCppBrowserError({ code: 'busy' });
     }
     const controller = new AbortController();
+    sampledMemory = undefined;
     active = { generationId, controller };
     const events = eventQueue();
     try {
@@ -179,6 +184,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
         throw new LlamaCppBrowserError({ code: 'busy' });
       }
       const controller = new AbortController();
+      sampledMemory = undefined;
       active = { generationId, controller };
       const events = eventQueue();
       const model = (() => {
@@ -273,6 +279,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
         throw new LlamaCppBrowserError({ code: 'busy' });
       }
       const controller = new AbortController();
+      sampledMemory = undefined;
       active = { generationId, controller };
       const events = eventQueue();
       try {
@@ -308,6 +315,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
         throw new LlamaCppBrowserError({ code: 'busy' });
       }
       const controller = new AbortController();
+      sampledMemory = undefined;
       active = { generationId, controller };
       const events = eventQueue();
       try {
@@ -347,6 +355,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
       const controller = new AbortController();
       let finishRequested = false;
       let previewVersion = 0;
+      sampledMemory = undefined;
       active = {
         generationId,
         controller,
@@ -430,7 +439,29 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
       if (isBusy()) {
         return undefined;
       }
-      return { ...readRuntimeMemory(), ...loadedModelsForScope({ sourceScopeId }) };
+      const models = loadedModelsForScope({ sourceScopeId });
+      const inventoryRevision = getWorkerLoadedModelsRevision();
+      // Every connected tab may ask after the same idle transition. Read the
+      // native metadata once, then project through each caller's visibility.
+      if (sampledMemory === undefined || sampledMemory.inventoryRevision !== inventoryRevision) {
+        // Read the Wasm heap before native inspection can allocate scratch space.
+        const runtime = readRuntimeMemory();
+        const graph = modelGraphs?.readRegisteredGraphMemory();
+        const allocations = readNativeModelMemory();
+        sampledMemory = { inventoryRevision, runtime, allocations: graph === undefined ? allocations : [...allocations, graph] };
+        memoryRevision++;
+      }
+      const visible = new Set(models.modelIds);
+      return {
+        ...sampledMemory.runtime,
+        ...models,
+        memory: {
+          runtimeId: getMemoryRuntimeId(),
+          revision: memoryRevision,
+          allocations: sampledMemory.allocations.filter(({ resourceId, files }) => visible.has(resourceId) && canReportModelId({ files, sourceScopeId }))
+            .map(({ allocationId, resourceId, webGpu }) => ({ allocationId, resourceId, webGpu })),
+        },
+      };
     },
     async releaseLoadedModel({ modelId, sourceScopeId, expiresAt }) {
       const target = releaseLoadedModelRequestSchema.parse({ modelId, sourceScopeId, expiresAt });
@@ -438,6 +469,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
         return 'busy';
       }
       releasingLoadedModel = true;
+      sampledMemory = undefined;
       try {
         const graph = modelGraphs?.readRegisteredGraphModel({ sourceScopeId: target.sourceScopeId });
         const releaseGraph = graph?.modelId === target.modelId;
@@ -456,19 +488,25 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
       }
       // A failing graph destructor must not keep the shared runtime alive.
       // Preserve the first cleanup error while attempting both owners.
-      let failure: unknown;
+      sampledMemory = undefined;
+      releasingLoadedModel = true;
       try {
-        await modelGraphs?.releaseRegisteredGraph();
-      } catch (error) {
-        failure = error;
-      }
-      try {
-        await releaseSession({ releaseRuntime: true });
-      } catch (error) {
-        failure ??= error;
-      }
-      if (failure !== undefined) {
-        throw failure;
+        let failure: unknown;
+        try {
+          await modelGraphs?.releaseRegisteredGraph();
+        } catch (error) {
+          failure = error;
+        }
+        try {
+          await releaseSession({ releaseRuntime: true });
+        } catch (error) {
+          failure ??= error;
+        }
+        if (failure !== undefined) {
+          throw failure;
+        }
+      } finally {
+        releasingLoadedModel = false;
       }
     },
     listModelEntries: () => guarded({ operation: async () => modelsSchema.parse(await listStoredModels()) }),
@@ -489,19 +527,25 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
           if (isBusy()) {
             throw new LlamaCppBrowserError({ code: 'busy' });
           }
-          await modelGraphs?.releaseRegisteredGraph();
-          const { plan } = z.object({ plan: deletionPlanSchema }).strict().parse(request);
-          switch (plan.target.kind) {
-          case 'model': await invalidateStoredModel({ modelId: plan.target.modelId });
-            break;
-          case 'repository': await releaseSession({ releaseRuntime: false });
-            break;
-          default: {
-            const exhaustive: never = plan.target;
-            throw new Error(String(exhaustive));
+          sampledMemory = undefined;
+          releasingLoadedModel = true;
+          try {
+            await modelGraphs?.releaseRegisteredGraph();
+            const { plan } = z.object({ plan: deletionPlanSchema }).strict().parse(request);
+            switch (plan.target.kind) {
+            case 'model': await invalidateStoredModel({ modelId: plan.target.modelId });
+              break;
+            case 'repository': await releaseSession({ releaseRuntime: false });
+              break;
+            default: {
+              const exhaustive: never = plan.target;
+              throw new Error(String(exhaustive));
+            }
+            }
+            return await removeStoredModel({ plan });
+          } finally {
+            releasingLoadedModel = false;
           }
-          }
-          return removeStoredModel({ plan });
         },
       }),
     }),
@@ -542,6 +586,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
         throw new LlamaCppBrowserError({ code: "busy" });
       }
       const controller = new AbortController();
+      sampledMemory = undefined;
       active = { generationId, controller };
       const events = eventQueue();
       const progressQueue = createProgressQueue({ signal: controller.signal, deliver: ({ progress }) => onProgress(progress) });

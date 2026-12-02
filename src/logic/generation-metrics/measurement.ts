@@ -49,6 +49,9 @@ export function createTokenSpeedMeter() {
   let first = 0;
   let last = 0;
   return {
+    get outputTokens() {
+      return nOutputTokens;
+    },
     sample({ now }: { now: number }): void {
       if (nOutputTokens++ === 0) {
         first = now;

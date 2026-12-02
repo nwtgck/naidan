@@ -13,6 +13,14 @@ export function createSpeechRecognitionWorker({ endpoint }: { endpoint: () => Me
   let model: SpeechRecognitionModelPort | undefined;
   let active: Promise<unknown> | undefined;
   let loadingController: AbortController | undefined;
+  function readWasmCapacityBytes(): number | undefined {
+    // Idle metadata only. A resource observation never enters the native lane.
+    try {
+      return active === undefined ? model?.readWasmCapacityBytes?.() : undefined;
+    } catch {
+      return undefined;
+    }
+  }
   const api: WorkerServerApi<SpeechRecognitionWorker> = {
     async loadModel({ file: inputFile, artifact: inputArtifact, baseUrl: inputBaseUrl, investigation: inputInvestigation }) {
       if (model !== undefined || active !== undefined) {
@@ -42,7 +50,9 @@ export function createSpeechRecognitionWorker({ endpoint }: { endpoint: () => Me
         active = loading;
         const loaded = await loading;
         completed = true;
-        return { kind: 'loaded', model: loaded.info };
+        active = undefined;
+        const wasmCapacityBytes = readWasmCapacityBytes();
+        return { kind: 'loaded', model: loaded.info, ...(wasmCapacityBytes === undefined ? {} : { wasmCapacityBytes }) };
       } catch (error) {
         return { kind: 'failed', failure: speechFailure({ error }) };
       } finally {
@@ -67,7 +77,10 @@ export function createSpeechRecognitionWorker({ endpoint }: { endpoint: () => Me
           },
         });
         active = recognizing;
-        return { kind: 'recognized', result: await recognizing };
+        const result = await recognizing;
+        active = undefined;
+        const wasmCapacityBytes = readWasmCapacityBytes();
+        return { kind: 'recognized', result, ...(wasmCapacityBytes === undefined ? {} : { wasmCapacityBytes }) };
       } catch (error) {
         return { kind: 'failed', failure: speechFailure({ error }) };
       } finally {
@@ -86,7 +99,7 @@ export function createSpeechRecognitionWorker({ endpoint }: { endpoint: () => Me
     loadingController?.abort();
     model?.cancel();
   }
-  return { api, cancel, getModel: () => model?.info };
+  return { api, cancel, getModel: () => model?.info, readWasmCapacityBytes };
 }
 
 export const TEST_ONLY = {

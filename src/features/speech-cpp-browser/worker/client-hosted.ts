@@ -9,7 +9,7 @@ import { speechHostedUnavailableReason } from '@/features/speech-cpp-browser/run
 import { createSpeechResourceOwner } from '@/features/speech-cpp-browser/resources';
 import { createDedicatedSpeechTransport, openSharedSpeechDialogueTransport, openSpeechHostedTransport, recordSpeechWorkerTransport, speechTransportNeedsRebind, type BoundSpeechWorkerTransport } from './hosted-transport';
 
-type WorkerState = BoundSpeechWorkerTransport<SpeechWorker> & { file: File, modelGeneration: number, controller: AbortController, unsubscribe: (() => void)[], investigationCleanup?: () => void };
+type WorkerState = BoundSpeechWorkerTransport<SpeechWorker> & { file: File, modelGeneration: number, controller: AbortController, unsubscribe: (() => void)[], wasmCapacityBytes?: number, investigationCleanup?: () => void };
 
 /** Lazy hosted Worker; microphone PCM is bounded before it reaches Comlink. */
 export function createSpeechClient({ observers }: { observers: SpeechObservers }): SpeechClient {
@@ -39,6 +39,7 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
     role: 'dialogue',
     hasSharedControl: () => workerState?.resourceControl !== undefined && !workerState.controller.signal.aborted,
     getModelState: () => workerState?.resourceControl?.getModelCount() ?? (state.model === undefined ? undefined : workerState?.modelGeneration),
+    getWasmCapacityBytes: () => workerState?.wasmCapacityBytes,
     getModelActivity() {
       switch (state.phase) {
       case 'loading_model': return { loadingModelGeneration };
@@ -323,6 +324,9 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
             }
             if (next.completion !== undefined) {
               target.investigationCleanup?.();
+            }
+            if (value.wasmCapacityBytes !== undefined) {
+              target.wasmCapacityBytes = value.wasmCapacityBytes;
             }
             state = next;
             notify();

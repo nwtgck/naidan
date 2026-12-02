@@ -1,0 +1,18 @@
+export const llamaCppPerformance__profile_checkpoint = ({ stage }: { stage: 'runtime-ready' | 'before-model-load' | 'model-loaded' | 'model-load-failed' | 'context-ready' | 'prefill-start' | 'prefill-complete' | 'decode' | 'generation-complete' | 'generation-interrupted' | 'generation-cleaned' | 'model-released' | 'runtime-released' | 'prefill' | 'checkpoint' | 'other' }): string => ({
+  'runtime-ready': "运行时就绪",
+  'before-model-load': "加载模型前",
+  'model-loaded': "模型已加载",
+  'model-load-failed': "模型加载失败",
+  'context-ready': "上下文就绪",
+  'prefill-start': "预填充开始",
+  'prefill-complete': "预填充完成",
+  decode: "解码",
+  'generation-complete': "生成完成",
+  'generation-interrupted': "生成中断",
+  'generation-cleaned': "清理完成",
+  'model-released': "模型已释放",
+  'runtime-released': "运行时已释放",
+  prefill: "预填充",
+  checkpoint: "缓存检查点",
+  other: "其他",
+}[stage]);

@@ -46,7 +46,7 @@ export function createSharedImageOwner({ shutdown, onInferenceSettled }: { shutd
   }
 
   function getActivity({ receiver }: { receiver: SharedWorkerServerConnection }): Awaited<ReturnType<SharedImageWorker['getResourceActivity']>> {
-    const { resourceId, loadingResourceId, runningResourceId } = resident?.activity ?? {};
+    const { resourceId, loadingResourceId, runningResourceId, wasmCapacityBytes } = resident?.activity ?? {};
     const currentUsesResident = generation !== undefined && generation.worker === resident?.worker;
     return {
       type: 'naidan-image-shared-activity-v1',
@@ -54,6 +54,7 @@ export function createSharedImageOwner({ shutdown, onInferenceSettled }: { shutd
       resourceId,
       loadingResourceId: currentUsesResident ? loadingResourceId : undefined,
       runningResourceId: currentUsesResident ? runningResourceId : undefined,
+      ...(wasmCapacityBytes === undefined ? {} : { wasmCapacityBytes }),
     };
   }
 

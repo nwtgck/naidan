@@ -15,6 +15,7 @@ type Owner = {
   role: SharedSpeechWorkerRole,
   models: SpeechModelState,
   activity: SpeechModelActivity,
+  wasmCapacityBytes: number | undefined,
   release({ modelGeneration }: { modelGeneration: number | undefined }): Promise<ReleaseResult>,
   releaseSharedModel({ request }: { request: SharedSpeechModelResource }): Promise<ReleaseResult>,
 };
@@ -141,7 +142,7 @@ function publish(): void {
   }
 }
 
-export function createSpeechResourceOwner({ role, getStatus, hasSharedControl, getModelState, getModelActivity, stopAndRelease, stopAndReleaseSharedModel }: { role: SharedSpeechWorkerRole, getStatus: () => Status, hasSharedControl: () => boolean, getModelState: () => SpeechModelState, getModelActivity: () => SpeechModelActivity, stopAndRelease: ({ modelGeneration }: { modelGeneration: number | undefined }) => Promise<ReleaseResult>, stopAndReleaseSharedModel: ({ request }: { request: SharedSpeechModelResource }) => Promise<ReleaseResult> }) {
+export function createSpeechResourceOwner({ role, getStatus, hasSharedControl, getModelState, getModelActivity, getWasmCapacityBytes, stopAndRelease, stopAndReleaseSharedModel }: { role: SharedSpeechWorkerRole, getStatus: () => Status, hasSharedControl: () => boolean, getModelState: () => SpeechModelState, getModelActivity: () => SpeechModelActivity, getWasmCapacityBytes?: () => number | undefined, stopAndRelease: ({ modelGeneration }: { modelGeneration: number | undefined }) => Promise<ReleaseResult>, stopAndReleaseSharedModel: ({ request }: { request: SharedSpeechModelResource }) => Promise<ReleaseResult> }) {
   const identity = ++nextOwnerId;
   let active = 0;
   let releasing: Promise<ReleaseResult> | undefined;
@@ -167,8 +168,9 @@ export function createSpeechResourceOwner({ role, getStatus, hasSharedControl, g
     const previous = owners.get(identity);
     const models = getModelState();
     const activity = getModelActivity();
-    if (previous?.status !== status || previous.models !== models || previous.activity.loadingModelGeneration !== activity.loadingModelGeneration || previous.activity.runningModelGeneration !== activity.runningModelGeneration) {
-      owners.set(identity, { status, role, models, activity, release, releaseSharedModel: stopAndReleaseSharedModel });
+    const wasmCapacityBytes = typeof models === 'number' ? getWasmCapacityBytes?.() : undefined;
+    if (previous?.status !== status || previous.models !== models || previous.activity.loadingModelGeneration !== activity.loadingModelGeneration || previous.activity.runningModelGeneration !== activity.runningModelGeneration || previous.wasmCapacityBytes !== wasmCapacityBytes) {
+      owners.set(identity, { status, role, models, activity, wasmCapacityBytes, release, releaseSharedModel: stopAndReleaseSharedModel });
       publish();
     }
   }
@@ -240,27 +242,29 @@ function collectSharedWorkers() {
   return { sharedWorkers, pendingSnapshot: [...pendingNames].some(name => !knownNames.has(name)) };
 }
 
-function collectModels(): { model: BrowserInferenceLoadedModel, release(): Promise<ReleaseResult> }[] | undefined {
+function collectModels(): { model: BrowserInferenceLoadedModel, wasmCapacityBytes: number | undefined, release(): Promise<ReleaseResult> }[] | undefined {
   const engine = sharedSpeechWorkerEngine;
   const { sharedWorkers, pendingSnapshot } = collectSharedWorkers();
   if (pendingSnapshot || (sharedWorkers.size === 0 && getBrowserInferenceWorkerMode({ engine }) === 'shared' && getBrowserInferenceWorkerActualMode({ engine })?.mode !== 'dedicated')) {
     return undefined;
   }
-  const results: { model: BrowserInferenceLoadedModel, release(): Promise<ReleaseResult> }[] = [];
+  const results: { model: BrowserInferenceLoadedModel, wasmCapacityBytes: number | undefined, release(): Promise<ReleaseResult> }[] = [];
   for (const [ownerId, owner] of owners) {
-    const { role, models } = owner;
+    const { role, models, wasmCapacityBytes } = owner;
     if (typeof models === 'number') {
-      results.push({ model: { resourceId: dedicatedModelResourceId({ ownerId, modelGeneration: models }), role: modelRoles[role] }, release: () => owner.release({ modelGeneration: models }) });
+      results.push({ model: { resourceId: dedicatedModelResourceId({ ownerId, modelGeneration: models }), role: modelRoles[role] }, wasmCapacityBytes, release: () => owner.release({ modelGeneration: models }) });
     }
   }
   for (const { snapshot, owner } of sharedWorkers.values()) {
-    const { workerInstanceId, dialogueModelGeneration, recognitionModelGeneration } = snapshot;
+    const { workerInstanceId, dialogueModelGeneration, recognitionModelGeneration, dialogueWasmCapacityBytes, recognitionWasmCapacityBytes } = snapshot;
     const generations = { dialogue: dialogueModelGeneration, recognition: recognitionModelGeneration };
+    const capacity = { dialogue: dialogueWasmCapacityBytes, recognition: recognitionWasmCapacityBytes };
     for (const role of ['dialogue', 'recognition'] as const) {
       const modelGeneration = generations[role];
       if (modelGeneration !== undefined) {
         results.push({
           model: { resourceId: sharedModelResourceId({ workerInstanceId, role, modelGeneration }), role: modelRoles[role] },
+          wasmCapacityBytes: capacity[role],
           release: () => owner.releaseSharedModel({ request: { workerInstanceId, role, modelGeneration } }),
         });
       }
@@ -305,6 +309,22 @@ export const speechCppBrowserResources: BrowserInferenceResourceControl = {
   getLoadedModels() {
     const resources = collectModels();
     return resources === undefined ? undefined : { loadedModelCount: resources.length, models: resources.map(({ model }) => model) };
+  },
+  async readMemorySnapshot() {
+    const models = collectModels();
+    if (!models?.length || [...owners.values()].some(({ status }) => status === 'busy')) {
+      return undefined;
+    }
+    // Shared ports can observe the same Worker. The existing model inventory
+    // already counts each independently owned runtime once.
+    let wasmCapacityBytes = 0;
+    for (const model of models) {
+      if (model.wasmCapacityBytes === undefined) {
+        return undefined;
+      }
+      wasmCapacityBytes += model.wasmCapacityBytes;
+    }
+    return Number.isSafeInteger(wasmCapacityBytes) ? { wasmCapacityBytes } : undefined;
   },
   getModelActivity() {
     const loadingModels: BrowserInferenceLoadedModel[] = [];

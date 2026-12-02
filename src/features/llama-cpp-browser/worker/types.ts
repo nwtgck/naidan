@@ -1,3 +1,4 @@
+import { webGpuBufferCapacitySchema } from '@/01-models/browser-inference-resources';
 import { modelGraphRequestRegistrationsSchema } from '@/features/llama-cpp-browser/model-graph/request-registry';
 import { FILE_SYSTEM_HANDLE_CLONING_REQUIRES_SUCCESSFUL_RUNTIME_FEATURE_DETECTION } from '@/utils/worker-transport-capabilities';
 import type { LiveRequest, LiveResult, LiveEvent, LiveEventHandler } from '@/features/llama-cpp-browser/live-types';
@@ -75,11 +76,18 @@ export const sharedResourceSnapshotSchema = z.strictObject({ resident: z.boolean
 export type SharedResourceSnapshot = z.infer<typeof sharedResourceSnapshotSchema>;
 export const sharedProfileSnapshotSchema = sharedResourceSnapshotSchema.omit({ resident: true }).extend({ capabilities: profileCapabilitiesSchema });
 export type SharedProfileSnapshot = z.infer<typeof sharedProfileSnapshotSchema>;
+const workerMemoryAllocationSchema = z.strictObject({ allocationId: z.string().min(1).max(64), resourceId: z.string().min(1).max(4096), webGpu: webGpuBufferCapacitySchema });
 export const workerRuntimeMemorySchema = workerLoadedModelsSchema.extend({
   wasmCapacityBytes: z.number().int().nonnegative(),
   runtimeProfiles: z.array(profileSchema).max(1),
+  memory: z.strictObject({
+    runtimeId: z.string().min(1).max(64),
+    revision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+    allocations: z.array(workerMemoryAllocationSchema).max(512),
+  }).optional(),
 });
 export type WorkerRuntimeMemory = z.infer<typeof workerRuntimeMemorySchema>;
+export type ClientRuntimeMemory = WorkerRuntimeMemory & { runtimes?: readonly WorkerRuntimeMemory[] };
 export const releaseLoadedModelRequestSchema = z.strictObject({ modelId: z.string().min(1).max(4096), sourceScopeId: z.string().min(1).max(256).optional(), expiresAt: z.number().positive() });
 export const releaseLoadedModelResultSchema = z.enum(['released', 'idle', 'busy']);
 export type ReleaseLoadedModelResult = z.infer<typeof releaseLoadedModelResultSchema>;
@@ -187,7 +195,7 @@ export interface LlamaCppWorkerClient {
   getLoadedModels?(): WorkerLoadedModels | undefined;
   getModelActivity?(): WorkerModelActivity | undefined;
   subscribeModelResources?({ listener }: { listener(): void }): void;
-  inspectRuntimeMemory?(): Promise<WorkerRuntimeMemory | undefined>;
+  inspectRuntimeMemory?(): Promise<ClientRuntimeMemory | undefined>;
   releaseLoadedModel?({ modelId }: { modelId: string }): Promise<ReleaseLoadedModelResult>;
   releaseSharedLoadedModel?({ modelId }: { modelId: string }): Promise<ReleaseLoadedModelResult>;
   listModelEntries({ signal }: { signal: AbortSignal | undefined }): Promise<LocalModel[]>;

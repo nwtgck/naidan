@@ -8,7 +8,7 @@ import { speechInvestigationEnvelopeSchema } from '@/features/speech-cpp-browser
 import { createDedicatedSpeechTransport, openSharedSpeechRecognitionTransport, openSpeechHostedTransport, recordSpeechWorkerTransport, speechTransportNeedsRebind, type BoundSpeechWorkerTransport } from '@/features/speech-cpp-browser/worker/hosted-transport';
 import { createSpeechResourceOwner } from '@/features/speech-cpp-browser/resources';
 
-type WorkerState = BoundSpeechWorkerTransport<SpeechRecognitionWorker> & { file: File, modelGeneration: number, lifetime: AbortController, unsubscribe: (() => void)[], investigationCleanup?: () => void };
+type WorkerState = BoundSpeechWorkerTransport<SpeechRecognitionWorker> & { file: File, modelGeneration: number, lifetime: AbortController, unsubscribe: (() => void)[], wasmCapacityBytes?: number, investigationCleanup?: () => void };
 
 export function createSpeechRecognitionClient({ observers }: { observers: SpeechRecognitionObservers }): SpeechRecognitionClient {
   switch (configuration.kind) {
@@ -43,6 +43,7 @@ export function createSpeechRecognitionClient({ observers }: { observers: Speech
     role: 'recognition',
     hasSharedControl: () => target?.resourceControl !== undefined && !target.lifetime.signal.aborted,
     getModelState: () => target?.resourceControl?.getModelCount() ?? (state.model === undefined ? undefined : target?.modelGeneration),
+    getWasmCapacityBytes: () => target?.wasmCapacityBytes,
     getModelActivity() {
       switch (state.phase) {
       case 'loading_model': return { loadingModelGeneration };
@@ -269,6 +270,9 @@ export function createSpeechRecognitionClient({ observers }: { observers: Speech
         if (disposed || ownGeneration !== generation || target !== current) {
           throw speechError({ code: 'invalid_state', message: 'Recognition model load was superseded' });
         }
+        if (result.wasmCapacityBytes !== undefined) {
+          current.wasmCapacityBytes = result.wasmCapacityBytes;
+        }
         state = { ...state, phase: 'ready', model: result.model, loadProgress: undefined, failure: undefined };
         notify();
       } catch (error) {
@@ -317,6 +321,9 @@ export function createSpeechRecognitionClient({ observers }: { observers: Speech
         }
         }
         if (target === current) {
+          if (result.wasmCapacityBytes !== undefined) {
+            current.wasmCapacityBytes = result.wasmCapacityBytes;
+          }
           state = { ...state, phase: 'ready', progress: undefined };
           notify();
         }

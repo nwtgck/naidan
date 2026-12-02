@@ -47,6 +47,7 @@ export type SpeechDialoguePort = {
 };
 export type SpeechModelPort = {
   info: SpeechModelInfo;
+  readWasmCapacityBytes?(): number | undefined;
   start({ options, onFrame, investigation }: { options: SpeechStartOptions, onFrame: ({ samples, text }: { samples: Float32Array, text: string }) => 'continue' | 'stop', investigation?: SpeechInvestigationObserver }): Promise<SpeechDialoguePort>;
   /** Synchronous control only. The SDK adapter must bypass its busy async gate
    * for a registered cancellation leaf; dialogue callbacks also observe it. */

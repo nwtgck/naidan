@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import ModelExecutionBadge from './ModelExecutionBadge.vue';
+import PerformanceTrialResources from './PerformanceTrialResources.vue';
 import { observedModelExecution } from '@/features/llama-cpp-browser/performance/model-execution';
 import { useRouter } from 'vue-router';
 import { useDiagnosticsQuery } from '@/features/llama-cpp-browser/composables/useDiagnosticsQuery';
@@ -14,6 +15,7 @@ import { lazyStrings } from '@/strings';
 import { useLlamaCppDiagnostics } from '@/features/llama-cpp-browser/composables/useLlamaCppDiagnostics';
 import { selectableProfiles } from '@/features/llama-cpp-browser/runtime/profile-policy';
 import { trialRates } from '@/features/llama-cpp-browser/performance/summary';
+import { isGpuProfileTrial } from '@/features/llama-cpp-browser/performance/gpu-profile-summary';
 import type { PerformanceTrial } from '@/features/llama-cpp-browser/performance/types';
 
 const workerModeLabels = { dedicated: 'DedicatedWorker', shared: 'SharedWorker' } satisfies Record<NonNullable<PerformanceTrial['workerMode']>, string>;
@@ -392,11 +394,12 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: { view } }) || {}) })
             <summary tw-class="cursor-pointer text-sm font-medium">{{ lazyStrings.llamaCppPerformance__result_details() }}</summary>
             <div tw-class="mt-3 overflow-x-auto rounded-xl border border-gray-200/70 dark:border-gray-800">
               <table tw-class="w-full border-collapse bg-white/60 text-left text-xs leading-5 tabular-nums dark:bg-gray-900/20 [&_th]:bg-gray-50 [&_th]:font-medium [&_th]:text-gray-500 dark:[&_th]:bg-gray-800/40 dark:[&_th]:text-gray-400">
-                <thead><tr tw-class="border-b border-gray-200 dark:border-gray-800"><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__saved_models() }}</th><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__standard_measurement() }}</th><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__first_received_ms() }}</th><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__generation_tokens_per_second() }}</th><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__elapsed_ms() }}</th><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__gpu_pass_time_ms() }}</th></tr></thead>
+                <thead><tr tw-class="border-b border-gray-200 dark:border-gray-800"><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__saved_models() }}</th><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__standard_measurement() }}</th><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__first_received_ms() }}</th><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__generation_tokens_per_second() }}</th><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__elapsed_ms() }}</th><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__gpu_pass_time_ms() }}</th><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__memory_and_context() }}</th></tr></thead>
                 <tbody><tr v-for="trial in visibleTrials" :key="trial.id" tw-class="border-b border-gray-100 align-top dark:border-gray-900">
                   <td tw-class="max-w-56 break-words p-2">{{ snapshot.plan.models[trial.modelIndex]?.modelId }}<div tw-class="mt-1.5"><ModelExecutionBadge :execution="observedModelExecution({ summary: trial.summary })" /></div></td>
                   <td tw-class="p-2"><template v-if="stepFor({ trial })">{{ trial.vision ? lazyStrings.llamaCppPerformance__image_residency({ value: trial.vision.residency }) : lazyStrings.llamaCppPerformance__initial_short_long_or_continuation({ value: stepFor({ trial })!.scenario }) }} ({{ stepFor({ trial })!.position }}) · {{ lazyStrings.llamaCppPerformance__preparation_or_measurement({ value: stepFor({ trial })!.role }) }}</template><br />{{ measurementLaneLabel({ lane: trial.lane }) }}<span v-if="trial.workerMode" data-testid="llama-performance-worker-mode"> · {{ workerModeLabels[trial.workerMode] }}</span><br />{{ lazyStrings.llamaCppPerformance__trial_status({ value: trial.status }) }}<span v-if="trial.error || trial.exclusion.length || trial.warnings.length" tw-class="block max-w-64 break-words text-amber-700 dark:text-amber-400">{{ trial.skipReason === 'missing-projector' || trial.skipReason === 'native-no-vision' ? lazyStrings.llamaCppPerformance__image_skip_reason({ value: trial.skipReason }) : trial.error }} {{ trial.exclusion.join(', ') }} {{ trial.warnings.join(', ') }}</span></td>
                   <td tw-class="p-2">{{ numberText({ value: trial.firstReceivedMs }) }}</td><td tw-class="p-2">{{ trial.exclusion.includes('instrumented') ? '—' : numberText({ value: trialRates({ trial }).generationTokensPerSecond }) }}</td><td tw-class="p-2">{{ numberText({ value: trial.elapsedMs }) }}</td><td tw-class="p-2">{{ numberText({ value: trial.summary?.performance?.gpuProfile?.status === 'unavailable' ? undefined : trial.summary?.performance?.gpuProfile?.totalGpuMs }) }}</td>
+                  <td tw-class="p-2"><PerformanceTrialResources :trial="trial" :gpu-profile="isGpuProfileTrial({ trial, snapshot, stepsById })" /></td>
                 </tr></tbody>
               </table>
             </div>

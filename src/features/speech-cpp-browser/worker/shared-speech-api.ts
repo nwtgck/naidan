@@ -86,10 +86,13 @@ export function createSharedSpeechApi({ artifact, baseUrl, advertiseResources, r
     const recognitionLoadingModelGeneration = recognitionRole.getLoadingModelGeneration();
     const dialogueRunningModelGeneration = dialogueRole.getRunningModelGeneration();
     const recognitionRunningModelGeneration = recognitionRole.getRunningModelGeneration();
+    const dialogueWasmCapacityBytes = dialogueModelGeneration !== undefined && dialogueRole.active() === undefined ? dialogue.readWasmCapacityBytes() : undefined;
+    const recognitionWasmCapacityBytes = recognitionModelGeneration !== undefined && recognitionRole.active() === undefined ? recognition.readWasmCapacityBytes() : undefined;
     if (activity.running === running
       && activity.dialogueModelGeneration === dialogueModelGeneration && activity.recognitionModelGeneration === recognitionModelGeneration
       && activity.dialogueLoadingModelGeneration === dialogueLoadingModelGeneration && activity.recognitionLoadingModelGeneration === recognitionLoadingModelGeneration
-      && activity.dialogueRunningModelGeneration === dialogueRunningModelGeneration && activity.recognitionRunningModelGeneration === recognitionRunningModelGeneration) {
+      && activity.dialogueRunningModelGeneration === dialogueRunningModelGeneration && activity.recognitionRunningModelGeneration === recognitionRunningModelGeneration
+      && activity.dialogueWasmCapacityBytes === dialogueWasmCapacityBytes && activity.recognitionWasmCapacityBytes === recognitionWasmCapacityBytes) {
       return;
     }
     const wasBusy = activity.running || activity.dialogueLoadingModelGeneration !== undefined || activity.recognitionLoadingModelGeneration !== undefined;
@@ -104,6 +107,8 @@ export function createSharedSpeechApi({ artifact, baseUrl, advertiseResources, r
       ...(recognitionLoadingModelGeneration === undefined ? {} : { recognitionLoadingModelGeneration }),
       ...(dialogueRunningModelGeneration === undefined ? {} : { dialogueRunningModelGeneration }),
       ...(recognitionRunningModelGeneration === undefined ? {} : { recognitionRunningModelGeneration }),
+      ...(dialogueWasmCapacityBytes === undefined ? {} : { dialogueWasmCapacityBytes }),
+      ...(recognitionWasmCapacityBytes === undefined ? {} : { recognitionWasmCapacityBytes }),
     };
     for (const { endpoint } of [...connections, ...resourceObservers]) {
       postWorkerNotification({ endpoint, schema: sharedSpeechResourceActivityNotificationSchema, value: { type: 'naidan_shared_speech_resource_activity_v1', ...activity } });

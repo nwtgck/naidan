@@ -14,10 +14,12 @@ import { DEFAULT_LLAMA_CPP_BROWSER_MODEL_PLACEMENT, getBrowserInferenceWorkerAva
 import { observeSharedInferenceWorkers } from '@/logic/shared-inference-worker-discovery';
 import type { createSharedLlamaResourceClient } from '@/features/llama-cpp-browser/worker/shared-resource-client';
 import { combineWorkerLoadedModels, combineWorkerModelActivity, isDiscoverableLlamaCppSharedWorkerName, llamaCppSharedMultiResidentRole, llamaCppSharedWorkerEngine, llamaCppSharedWorkerPageNamePrefix, llamaCppSharedWorkerRole, modelReleaseAdmissionMs, type AcceptedGenerateInput, type LlamaCppWorkerClient, type LlamaCppWorkerRoute, type ReleaseLoadedModelResult } from './worker/types';
-import { errorCode, generateInputSchema, LlamaCppBrowserError, type EngineState, type Progress, type RuntimeOptions, type GenerateInput, type GenerationResult } from './types';
+import { errorCode, generateInputSchema, LlamaCppBrowserError, RuntimeControlTimeoutError, type EngineState, type Progress, type RuntimeOptions, type GenerateInput, type GenerationResult } from './types';
 import type { LlamaCppBrowserService, LlamaCppPerformanceScope } from './service-contract';
 import { logDiagnostic, logFailure } from './debug-log';
 import type { BrowserInferenceResourceControl, BrowserInferenceResourceStatus } from '@/01-models/browser-inference-resources';
+import { combineRuntimeMemory } from './worker/resource-memory';
+import { performanceContextUsage, readTrialResidentMemory } from './performance/observations';
 
 /** Capture concrete file resources before an operation waits for its lane. */
 function acceptModelRequest<T extends { modelId: string }>({ request, signal }: {
@@ -952,16 +954,23 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
           let open = true;
           let pending: Promise<GenerationResult> | undefined;
           let failure: { error: unknown } | undefined;
+          let completed: { output: GenerationResult, modelId: string, allocation: NonNullable<GenerationResult['contextUsage']>['modelAllocation'] } | undefined;
+          let readingMemory = false;
+          let discardMeasurementWorker = false;
           const generate: LlamaCppPerformanceScope['generate'] = ({ input, sequence, observation, q2Placement, swaCacheMode, onVisionAdmission, onEvent, onSummary, onMemoryDiagnostics, onProgress, signal }) => {
             if (!open) {
               throw new Error('The performance operation is closed.');
             }
-            if (pending) {
+            if (pending || readingMemory) {
               throw new LlamaCppBrowserError({ code: 'busy' });
+            }
+            if (discardMeasurementWorker) {
+              throw new LlamaCppBrowserError({ code: 'worker-failed' });
             }
             if (failure) {
               throw failure.error;
             }
+            completed = undefined;
             const acceptedInput = generateInputSchema.parse({ ...input, options: concreteOptions });
             const requestOptions = optionCapture.forMessages({ messages: acceptedInput.messages });
             const acceptedRequest = acceptModelRequest({ request: acceptedInput, signal });
@@ -980,7 +989,7 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
                 local.signal.throwIfAborted();
                 const request = await acceptedRequest;
                 local.signal.throwIfAborted();
-                return await worker.generate({
+                const result = await worker.generate({
                   request: {
                     ...request,
                     options: { ...await requestOptions, profile: concreteOptions.profile },
@@ -1001,6 +1010,11 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
                   },
                   signal: local.signal,
                 });
+                const output = { ...result, contextUsage: performanceContextUsage({ contextUsage: result.contextUsage }) };
+                if (!local.signal.aborted) {
+                  completed = { output, modelId: request.modelId, allocation: result.contextUsage?.modelAllocation };
+                }
+                return output;
               } catch (error) {
                 failure = { error };
                 throw error;
@@ -1015,8 +1029,41 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
             void pending.catch(() => {});
             return pending;
           };
+          const readCompletedMemory: LlamaCppPerformanceScope['readTrialResidentMemory'] = async ({ output }) => {
+            const attempt = completed;
+            if (!open || pending || readingMemory || controller.signal.aborted || attempt?.output !== output || !worker.canReuse()) {
+              return undefined;
+            }
+            completed = undefined;
+            readingMemory = true;
+            const stopped = Promise.withResolvers<undefined>();
+            const stop = () => {
+              discardMeasurementWorker = true;
+              stopped.resolve(undefined);
+            };
+            controller.signal.addEventListener('abort', stop, { once: true });
+            try {
+              // Reuse the transport's bounded idle query. The trial clock has
+              // already stopped and neither this query nor Stop waits on the GPU.
+              const snapshot = await Promise.race([worker.inspectRuntimeMemory?.(), stopped.promise]);
+              return open && !controller.signal.aborted && worker.canReuse()
+                ? readTrialResidentMemory({ snapshot, modelId: attempt.modelId, allocation: attempt.allocation })
+                : undefined;
+            } catch (error) {
+              if (error instanceof RuntimeControlTimeoutError && !controller.signal.aborted) {
+                // The idle RPC may outlive its response deadline. Its Worker
+                // cannot safely receive another timed call.
+                discardMeasurementWorker = true;
+                throw error;
+              }
+              return undefined;
+            } finally {
+              controller.signal.removeEventListener('abort', stop);
+              readingMemory = false;
+            }
+          };
           try {
-            await operation({ scope: { signal: controller.signal, options: concreteOptions, workerMode: 'dedicated', generate } });
+            await operation({ scope: { signal: controller.signal, options: concreteOptions, workerMode: 'dedicated', generate, readTrialResidentMemory: readCompletedMemory } });
             if (failure) {
               throw failure.error;
             }
@@ -1030,7 +1077,7 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
             await pending?.catch(() => {});
             // Cleanup is outside trial timing. It is bounded by the client and
             // cannot overlap the next model, even when the user has pressed Stop.
-            if (worker.canReuse()) {
+            if (!discardMeasurementWorker && worker.canReuse()) {
               await worker.releaseRuntime({ signal: undefined });
             }
           }
@@ -1463,6 +1510,31 @@ function updateSharedResourceDiscovery(): void {
   };
 }
 
+function canReadResourceMemory(): boolean {
+  const status = getResourceStatus();
+  switch (status) {
+  case 'resident': return true;
+  case 'unavailable': case 'idle': case 'busy': return false;
+  default: {
+    const exhaustive: never = status;
+    throw new Error(String(exhaustive));
+  }
+  }
+}
+
+async function readResourceMemory() {
+  if (!canReadResourceMemory()) {
+    return undefined;
+  }
+  const workers = getResourceWorkers().filter(worker => worker.hasClient());
+  const snapshots = await Promise.all(workers.map(worker => worker.inspectRuntimeMemory()));
+  const measured = snapshots.filter(snapshot => snapshot !== undefined);
+  if (measured.length !== snapshots.length || !canReadResourceMemory()) {
+    return undefined;
+  }
+  return combineRuntimeMemory({ snapshots: measured });
+}
+
 export const llamaCppBrowserResources = {
   getStatus: getResourceStatus,
   getLoadedModels() {
@@ -1521,28 +1593,8 @@ export const llamaCppBrowserResources = {
     }
     return releases.some(result => result.status === 'fulfilled' && result.value === 'released') ? 'released' : 'idle';
   },
-  async inspectMemory() {
-    const status = getResourceStatus();
-    switch (status) {
-    case 'resident': break;
-    case 'unavailable': case 'idle': case 'busy': return undefined;
-    default: {
-      const exhaustive: never = status;
-      return exhaustive;
-    }
-    }
-    const workers = getResourceWorkers().filter(worker => worker.hasClient());
-    const snapshots = await Promise.all(workers.map(worker => worker.inspectRuntimeMemory()));
-    const measured = snapshots.filter(snapshot => snapshot !== undefined);
-    if (measured.length !== snapshots.length) {
-      return undefined;
-    }
-    return {
-      wasmCapacityBytes: measured.reduce((total, snapshot) => total + snapshot.wasmCapacityBytes, 0),
-      runtimeProfiles: [...new Set(measured.flatMap(snapshot => snapshot.runtimeProfiles))],
-      ...combineWorkerLoadedModels({ snapshots: measured }),
-    };
-  },
+  inspectMemory: readResourceMemory,
+  readMemorySnapshot: readResourceMemory,
 } satisfies BrowserInferenceResourceControl;
 
 function publishState({ next }: { next: EngineState }): void {

@@ -94,10 +94,10 @@ function request({ messages }: { messages: WorkerGenerateInput['messages'] }): W
   return { modelId: 'user/private-local-name-GGUF', resolvedModel: capturedModel({ modelId: 'user/private-local-name-GGUF' }), messages, temperature: 0, topP: 0.95, maxTokens: 5, presencePenalty: 0, frequencyPenalty: 0, stop: [], options: { profile: integrationProfile }, assetBaseURL: 'https://example.invalid/runtime/' };
 }
 
-// Independent native runs have different timings. Keep output, token counts and
-// measurement metadata in equivalence checks while leaving the real clocks intact.
+// Equivalence checks compare output and speed counts across different clocks,
+// cache histories, model allocations and measurement modes.
 function generationResultWithoutTiming({ result }: { result: GenerationResult }) {
-  const { generationMetrics, ...output } = result;
+  const { generationMetrics, contextUsage: _contextUsage, ...output } = result;
   if (generationMetrics === undefined) {
     return output;
   }
@@ -365,6 +365,15 @@ describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
     expect(tokenize.mock.calls[0]![3]).not.toBe(0n);
     expect(decode).toHaveBeenCalledOnce(); // Prefill only, no terminal decode.
     expect(session.cache.tokens).toHaveLength('privatePerformancePrompt'.length + 1);
+    expect(result.contextUsage).toEqual({
+      contextCapacityTokens: session.contextTokens,
+      inputTokens: session.cache.tokens.length,
+      inputContextSlots: session.cache.tokens.length,
+      maximumOutputTokens: 1,
+      reusedInputTokens: 0,
+      outputTokens: 1,
+      modelAllocation: session.modelAllocation,
+    });
     expect(await sequencePosition()).toBe(session.cache.tokens.length - 1);
     expect(session.cache.validity).toBe('valid');
     const reports = readDiagnostics({ calls: debug.mock.calls }).filter(item => item.event === 'generation-performance').map(item => diagnosticSchema.parse(item));
@@ -962,7 +971,7 @@ describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
         remove.mockRestore();
       },
     };
-    await expect(generate({ request: first, signal: undefined, onEvent: () => {}, onProgress: () => {} })).resolves.toEqual({
+    await expect(generate({ request: first, signal: undefined, onEvent: () => {}, onProgress: () => {} })).resolves.toMatchObject({
       content: '',
       reasoningContent: '',
       toolCalls: [],
@@ -2544,8 +2553,9 @@ ${prefix ? `{%- if add_generation_prompt -%}${header}{%- endif -%}` : ''}`;
         events.push(event);
       },
     });
-    const { generationMetrics, ...output } = result;
+    const { generationMetrics, contextUsage, ...output } = result;
     expect(output).toEqual({ content: 'Answer  ', reasoningContent: 'Reason', finishReason: 'stop', toolCalls: [] });
+    expect(contextUsage?.outputTokens).toBe(generated.length);
     // Count native reasoning and visible tokens, excluding the final EOG token.
     // Wall time varies, but the reported rate must match its measured interval.
     expect(generationMetrics).toEqual({
@@ -3348,7 +3358,12 @@ describe('final-only prefill outputs with real native decoding', () => {
     for (const [index, req] of requests.entries()) {
       const result = await generate({ request: req, signal: undefined, onProgress: () => {}, onEvent: () => {} });
       const session = await prepareSession({ request: req, signal: undefined, onProgress: () => {} });
-      expect({ result, snapshot: await snapshot({ session }) }).toEqual(expected[index]);
+      const reference = expected[index]!;
+      expectSameGenerationResult({ actual: result, expected: reference.result });
+      expect(await snapshot({ session })).toEqual(reference.snapshot);
+      const { modelAllocation: _modelAllocation, ...contextUsage } = result.contextUsage!;
+      const { modelAllocation: _referenceAllocation, ...referenceUsage } = reference.result.contextUsage!;
+      expect(contextUsage).toEqual(referenceUsage);
     }
   }, 30000);
 
@@ -4765,7 +4780,11 @@ it('runs A, B and A with two resident native models in one Wasm runtime', async 
   expect(other.model).not.toBe(initial.model);
   expect(other.context).not.toBe(initial.context);
   await invalidateStoredModel({ modelId: b.modelId });
-  expectSameGenerationResult({ actual: await generateFor({ input: a }), expected: first });
+  const next = await generateFor({ input: a });
+  expectSameGenerationResult({ actual: next, expected: first });
+  expect(first.contextUsage).toMatchObject({ reusedInputTokens: 0, modelAllocation: initial.modelAllocation });
+  expect(next.contextUsage?.modelAllocation).toEqual(first.contextUsage?.modelAllocation);
+  expect(next.contextUsage?.reusedInputTokens).toBeGreaterThan(0);
   const reused = await prepare({ input: a });
   expect(reused.cache).toBe(initial.cache);
   expect(reused.context).toBe(initial.context);

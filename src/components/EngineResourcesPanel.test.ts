@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BrowserInferenceResourceControl } from '@/01-models/browser-inference-resources';
+import type { BrowserInferenceResourceControl, BrowserInferenceResourceSnapshot } from '@/01-models/browser-inference-resources';
 import { setBrowserInferenceWorkerActualMode } from '@/logic/browser-inference-worker-config';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import EngineResourcesPanel from './EngineResourcesPanel.vue';
@@ -14,6 +14,7 @@ const engines = vi.hoisted(() => {
       subscribe: vi.fn<BrowserInferenceResourceControl['subscribe']>(),
       release: vi.fn<BrowserInferenceResourceControl['release']>(),
       releaseModel: vi.fn<NonNullable<BrowserInferenceResourceControl['releaseModel']>>(),
+      readMemorySnapshot: vi.fn<NonNullable<BrowserInferenceResourceControl['readMemorySnapshot']>>(),
       inspectMemory: vi.fn<NonNullable<BrowserInferenceResourceControl['inspectMemory']>>(),
     };
   }
@@ -22,6 +23,12 @@ const engines = vi.hoisted(() => {
 vi.mock('@/features/llama-cpp-browser', () => ({ llamaCppBrowserResources: engines.llama }));
 vi.mock('@/features/stable-diffusion-cpp-browser/inference/engine', () => ({ stableDiffusionCppBrowserResources: engines.image }));
 vi.mock('@/features/speech-cpp-browser/resources', () => ({ speechCppBrowserResources: engines.speech }));
+
+function notify({ engine }: { engine: typeof engines.llama }): void {
+  for (const [{ listener }] of engine.subscribe.mock.calls) {
+    listener();
+  }
+}
 
 describe('EngineResourcesPanel', () => {
   beforeEach(async () => {
@@ -57,7 +64,7 @@ describe('EngineResourcesPanel', () => {
     const stop = llama.get<HTMLButtonElement>('[data-testid="engine-resources-release-llamaCppBrowser"]');
     expect(stop.text()).toBe('Stop inference and release');
     expect(stop.element.disabled).toBe(false);
-    expect(wrapper.get<HTMLButtonElement>('[data-testid="engine-resources-refresh"]').element.disabled).toBe(true);
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="engine-resources-refresh"]').element.disabled).toBe(false);
     expect(engines.image.inspectMemory).not.toHaveBeenCalled();
 
     await stop.trigger('click');
@@ -160,7 +167,7 @@ describe('EngineResourcesPanel', () => {
 
     engines.llama.getLoadedModels.mockReturnValue({ loadedModelCount: 3, modelIds: ['user/pending', 'user/active', 'user/idle'] });
     engines.llama.getModelActivity.mockReturnValue({ runningResourceIds: ['user/pending'] });
-    engines.llama.subscribe.mock.calls[0]?.[0].listener();
+    notify({ engine: engines.llama });
     await wrapper.vm.$nextTick();
     expect(pending?.text()).not.toContain('Loading');
     expect(pending?.text()).toContain('Inference running');
@@ -182,27 +189,27 @@ describe('EngineResourcesPanel', () => {
 
     engines.llama.getStatus.mockReturnValue('busy');
     engines.llama.getModelActivity.mockReturnValue({ loadingModels: [{ resourceId: 'user/model-b', modelId: 'user/model-b' }] });
-    engines.llama.subscribe.mock.calls[0]?.[0].listener();
+    notify({ engine: engines.llama });
     await wrapper.vm.$nextTick();
     expect(displayedIds()).toEqual(['user/model-a', 'user/model-c', 'image/model', 'user/model-b']);
 
     engines.llama.getLoadedModels.mockReturnValue({ loadedModelCount: 3, modelIds: ['user/model-b', 'user/model-a', 'user/model-c'] });
     engines.llama.getModelActivity.mockReturnValue({ runningResourceIds: ['user/model-b'] });
-    engines.llama.subscribe.mock.calls[0]?.[0].listener();
+    notify({ engine: engines.llama });
     await wrapper.vm.$nextTick();
     expect(displayedIds()).toEqual(['user/model-a', 'user/model-c', 'image/model', 'user/model-b']);
 
     engines.llama.getLoadedModels.mockReturnValue(undefined);
     engines.llama.getModelActivity.mockReturnValue({ loadingModels: [{ resourceId: 'user/model-c', modelId: 'user/model-c' }] });
-    engines.llama.subscribe.mock.calls[0]?.[0].listener();
+    notify({ engine: engines.llama });
     await wrapper.vm.$nextTick();
     expect(displayedIds()).toEqual(['user/model-c', 'image/model']);
     engines.llama.getModelActivity.mockReturnValue(undefined);
-    engines.llama.subscribe.mock.calls[0]?.[0].listener();
+    notify({ engine: engines.llama });
     await wrapper.vm.$nextTick();
     expect(displayedIds()).toEqual(['image/model']);
     engines.llama.getLoadedModels.mockReturnValue({ loadedModelCount: 2, modelIds: ['user/model-b', 'user/model-c'] });
-    engines.llama.subscribe.mock.calls[0]?.[0].listener();
+    notify({ engine: engines.llama });
     await wrapper.vm.$nextTick();
     expect(displayedIds()).toEqual(['user/model-c', 'image/model', 'user/model-b']);
     void cleanup;
@@ -242,7 +249,7 @@ describe('EngineResourcesPanel', () => {
     engines.llama.getLoadedModels.mockReturnValue({ loadedModelCount: 1, modelIds: ['user/model-a'] });
     engines.llama.releaseModel.mockImplementation(async () => {
       engines.llama.getLoadedModels.mockReturnValue(undefined);
-      engines.llama.subscribe.mock.calls[0]?.[0].listener();
+      notify({ engine: engines.llama });
       return released.promise;
     });
     const wrapper = mount(EngineResourcesPanel);
@@ -281,13 +288,149 @@ describe('EngineResourcesPanel', () => {
     expect(list.text()).toBe('Model list unavailable');
 
     engines.llama.getLoadedModels.mockReturnValue({ loadedModelCount: 0 });
-    engines.llama.subscribe.mock.calls[0]?.[0].listener();
+    notify({ engine: engines.llama });
     await wrapper.vm.$nextTick();
     expect(list.text()).toBe('No models loaded');
     void cleanup;
   });
 
-  it('samples memory only on demand and retains the last sample during inference', async () => {
+  it('shows automatic model samples and keeps the shared engine buffers separate', async () => {
+    engines.llama.getStatus.mockReturnValue('resident');
+    engines.llama.getLoadedModels.mockReturnValue({ loadedModelCount: 4, modelIds: ['user/large', 'user/zero', 'user/cpu', 'user/unsupported'] });
+    engines.llama.readMemorySnapshot.mockResolvedValue({
+      wasmCapacityBytes: 512 * 1048576,
+      models: [
+        {
+          resourceId: 'user/large',
+          webGpu: { status: 'partial', trackedBytes: '120795955200', weightsBytes: '103079215104', stateBytes: '17179869184', kvCacheBytes: '8589934592', computeBytes: '536870912' },
+        },
+        { resourceId: 'user/zero', webGpu: { status: 'measured', trackedBytes: '0', weightsBytes: '0' } },
+        { resourceId: 'user/cpu', webGpu: { status: 'not_used' } },
+        { resourceId: 'user/unsupported', webGpu: { status: 'unsupported' } },
+      ],
+      webGpu: { status: 'measured', trackedBytes: '1073741824' },
+    });
+    engines.image.getStatus.mockReturnValue('busy');
+    const wrapper = mount(EngineResourcesPanel, { attachTo: document.body });
+    using cleanup = { [Symbol.dispose]: () => wrapper.unmount() };
+    await flushPromises();
+
+    const [large, zero, cpu, unsupported] = wrapper.findAll('[data-testid="engine-resources-model"]');
+    if (!large || !zero || !cpu || !unsupported) {
+      throw new Error('Expected four model rows');
+    }
+    expect(large.get('[data-testid="engine-resources-model-memory"]').text()).toBe('WebGPU buffers to release · 112.5 GiB (partial)');
+    expect(zero.get('[data-testid="engine-resources-model-memory"]').text()).toBe('WebGPU buffers to release · 0 B');
+    expect(cpu.get('[data-testid="engine-resources-model-memory"]').text()).toBe('WebGPU not in use');
+    expect(unsupported.get('[data-testid="engine-resources-model-memory"]').text()).toBe('WebGPU measurement unsupported');
+    expect(engines.image.readMemorySnapshot).not.toHaveBeenCalled();
+    expect(engines.llama.inspectMemory).not.toHaveBeenCalled();
+
+    const toggle = large.get<HTMLButtonElement>('[data-testid="engine-resources-memory-details-toggle"]');
+    const details = large.get<HTMLElement>(`#${toggle.attributes('aria-controls')}`);
+    expect(toggle.attributes('aria-expanded')).toBe('false');
+    expect(details.element.style.display).toBe('none');
+    await toggle.trigger('click');
+    expect(toggle.attributes('aria-expanded')).toBe('true');
+    expect(details.element.style.display).toBe('');
+    expect(details.findAll('dt').map(label => label.text())).toEqual(['Model weights', 'Inference state', 'KV cache within state', 'Compute buffers']);
+    expect(details.findAll('dd').map(value => value.text())).toEqual(['96 GiB', '16 GiB', '8 GiB', '512 MiB']);
+
+    await wrapper.get('[data-testid="engine-resources-by-engine"]').trigger('click');
+    const engine = wrapper.get('[data-testid="engine-resources-llamaCppBrowser"]');
+    expect(engine.get('[data-testid="engine-resources-webgpu-models"]').text()).toContain('112.5 GiB (partial)');
+    expect(engine.get('[data-testid="engine-resources-webgpu-common"]').text()).toContain('1 GiB');
+    await wrapper.get('[data-testid="engine-resources-by-engine"]').trigger('click');
+
+    const [firstAction, secondAction] = wrapper.findAll<HTMLButtonElement>('[data-testid="engine-resources-release-model"]');
+    if (!firstAction || !secondAction) {
+      throw new Error('Expected model release controls');
+    }
+    engines.llama.releaseModel.mockImplementationOnce(async () => {
+      engines.llama.getLoadedModels.mockReturnValue({ loadedModelCount: 3, modelIds: ['user/zero', 'user/cpu', 'user/unsupported'] });
+      notify({ engine: engines.llama });
+      return 'released';
+    });
+    firstAction.element.focus();
+    await firstAction.trigger('click');
+    await flushPromises();
+    expect(document.activeElement).toBe(secondAction.element);
+    void cleanup;
+  });
+
+  it('keeps the sample during a run and hides an old sample when the same model is loading again', async () => {
+    const modelId = 'user/reloading';
+    engines.llama.getStatus.mockReturnValue('resident');
+    engines.llama.getLoadedModels.mockReturnValue({ loadedModelCount: 1, modelIds: [modelId] });
+    engines.llama.readMemorySnapshot.mockResolvedValueOnce({
+      models: [{ resourceId: modelId, webGpu: { status: 'measured', trackedBytes: '1073741824' } }],
+    });
+    const wrapper = mount(EngineResourcesPanel);
+    using cleanup = { [Symbol.dispose]: () => wrapper.unmount() };
+    await flushPromises();
+    expect(wrapper.get('[data-testid="engine-resources-model-memory"]').text()).toContain('1 GiB');
+
+    engines.llama.getStatus.mockReturnValue('busy');
+    engines.llama.getModelActivity.mockReturnValue({ runningResourceIds: [modelId] });
+    notify({ engine: engines.llama });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="engine-resources-model-memory"]').text()).toContain('1 GiB');
+    expect(engines.llama.readMemorySnapshot).toHaveBeenCalledOnce();
+
+    engines.llama.getModelActivity.mockReturnValue({ loadingModels: [{ resourceId: modelId, modelId }] });
+    notify({ engine: engines.llama });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="engine-resources-model-memory"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="engine-resources-model"]').text()).toContain('Loading');
+
+    engines.llama.getStatus.mockReturnValue('resident');
+    engines.llama.getModelActivity.mockReturnValue(undefined);
+    const nextSample = Promise.withResolvers<BrowserInferenceResourceSnapshot>();
+    engines.llama.readMemorySnapshot.mockReturnValueOnce(nextSample.promise);
+    notify({ engine: engines.llama });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="engine-resources-model-memory"]').exists()).toBe(false);
+    nextSample.resolve({
+      models: [{ resourceId: modelId, webGpu: { status: 'measured', trackedBytes: '2147483648' } }],
+    });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="engine-resources-model-memory"]').text()).toContain('2 GiB');
+    expect(engines.llama.readMemorySnapshot).toHaveBeenCalledTimes(2);
+    expect(engines.llama.inspectMemory).not.toHaveBeenCalled();
+    void cleanup;
+  });
+
+  it('uses the covered allocation count when several allocations share one release action', async () => {
+    const modelId = 'user/multi-lane';
+    const allocation = { resourceId: modelId, webGpu: { status: 'measured', trackedBytes: '2147483648' } } as const;
+    const model = { resourceId: modelId, webGpu: { status: 'measured', trackedBytes: '4294967296' } } as const;
+    engines.llama.getStatus.mockReturnValue('resident');
+    engines.llama.getLoadedModels.mockReturnValue({ loadedModelCount: 2, modelIds: [modelId] });
+    engines.llama.readMemorySnapshot.mockResolvedValueOnce({
+      loadedModelCount: 2,
+      models: [model],
+      allocations: [
+        { ...allocation, runtimeId: 'runtime-a', allocationId: 'allocation-a' },
+        { ...allocation, runtimeId: 'runtime-b', allocationId: 'allocation-b' },
+      ],
+    });
+    const wrapper = mount(EngineResourcesPanel);
+    using cleanup = { [Symbol.dispose]: () => wrapper.unmount() };
+    await flushPromises();
+    expect(wrapper.findAll('[data-testid="engine-resources-model"]')).toHaveLength(1);
+    await wrapper.get('[data-testid="engine-resources-by-engine"]').trigger('click');
+    const subtotal = wrapper.get('[data-testid="engine-resources-webgpu-models"]');
+    expect(subtotal.text()).toContain('4 GiB');
+    expect(subtotal.text()).not.toContain('(partial)');
+
+    engines.llama.readMemorySnapshot.mockResolvedValueOnce({ loadedModelCount: 2, models: [model] });
+    notify({ engine: engines.llama });
+    await flushPromises();
+    expect(subtotal.text()).toContain('4 GiB (partial)');
+    void cleanup;
+  });
+
+  it('keeps detailed inspection manual and retains the last sample during inference', async () => {
     engines.llama.getStatus.mockReturnValue('resident');
     engines.llama.getLoadedModels.mockReturnValue({ loadedModelCount: 1, modelIds: ['user/model-a'] });
     engines.llama.inspectMemory.mockResolvedValue({ wasmCapacityBytes: 512 * 1048576, runtimeProfiles: ['cpu-wasm32'] });
@@ -300,7 +443,7 @@ describe('EngineResourcesPanel', () => {
     expect(engines.image.inspectMemory).not.toHaveBeenCalled();
     expect(wrapper.text()).toContain('user/model-a');
     engines.llama.getLoadedModels.mockReturnValue({ loadedModelCount: 3, modelIds: ['user/model-a', 'user/model-b'] });
-    engines.llama.subscribe.mock.calls[0]?.[0].listener();
+    notify({ engine: engines.llama });
     await wrapper.vm.$nextTick();
     expect(wrapper.text()).toContain('user/model-b');
     expect(wrapper.text()).toContain('Other loaded models: 2');
@@ -312,6 +455,8 @@ describe('EngineResourcesPanel', () => {
     await info.trigger('click');
     expect(info.attributes('aria-expanded')).toBe('true');
     expect(note.element.style.display).toBe('');
+    expect(note.text()).toContain('last manual sample for the same model');
+    expect(note.text()).toContain('amount of physical memory freed may differ');
     const llama = wrapper.get('[data-testid="engine-resources-llamaCppBrowser"]');
     const image = wrapper.get('[data-testid="engine-resources-stableDiffusionCppBrowser"]');
     const memory = llama.get('[data-testid="engine-resources-memory"]');
@@ -334,15 +479,18 @@ describe('EngineResourcesPanel', () => {
     expect(engines.speech.inspectMemory).not.toHaveBeenCalled();
 
     engines.llama.getStatus.mockReturnValue('busy');
-    engines.llama.subscribe.mock.calls[0]?.[0].listener();
+    notify({ engine: engines.llama });
     await wrapper.vm.$nextTick();
-    expect(refresh.element.disabled).toBe(true);
+    expect(refresh.element.disabled).toBe(false);
     expect(llama.get('meter').attributes('value')).toBe(String(512 * 1048576));
+    await refresh.trigger('click');
+    await flushPromises();
+    expect(engines.image.inspectMemory).toHaveBeenCalledTimes(2);
     expect(engines.llama.inspectMemory).toHaveBeenCalledOnce();
 
     engines.llama.getStatus.mockReturnValue('resident');
-    engines.llama.subscribe.mock.calls[0]?.[0].listener();
-    await wrapper.vm.$nextTick();
+    notify({ engine: engines.llama });
+    await flushPromises();
     expect(engines.llama.inspectMemory).toHaveBeenCalledOnce();
     await refresh.trigger('click');
     await flushPromises();

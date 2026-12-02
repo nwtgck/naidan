@@ -7,6 +7,7 @@ import { performanceProtocol, snapshotSchema, type PerformanceSnapshot } from '.
 import { summarizePerformance, performanceFindings, trialRates } from './summary';
 import { combinedProtocol, visionProtocol } from './vision-plan';
 import { swaCacheProtocol } from './swa-cache';
+import { gpuProfileMemoryCheckpoints, performanceContextUsage, wasmCapacityMaxObserved } from './observations';
 
 function archiveReadme({ protocol, q2Placement }: { protocol: PerformanceSnapshot['plan']['protocol'], q2Placement: PerformanceSnapshot['plan']['settings']['q2Placement'] }): string {
   const combined = protocol === combinedProtocol;
@@ -25,6 +26,11 @@ function archiveReadme({ protocol, q2Placement }: { protocol: PerformanceSnapsho
 - findings.json: same-workload before/after comparisons; observations, not causes.
 - summary.json: uninstrumented measurements partitioned by effective conditions.
 - trials.jsonl: all attempts, timings, exclusions, diagnostics, and partial failures.
+- Successful attempts can record contextUsage (input occupancy, limits, and reuse)
+  and residentMemory (the model's tracked WebGPU buffers and the Worker's Wasm
+  capacity after timing ended). The KV cache is part of stateBytes. Partial
+  WebGPU coverage, unsupported data, and a CPU-only runtime have distinct statuses.
+  wasmCapacityMaxObservedBytes summarizes the available Wasm observations.
 - memory/: canonical bounded raw memory observations, including partial failures;
   trials.jsonl links each available file and summarizes its retained/dropped counts.
 - backend-placement.json: operation metadata from separate diagnostic calls.
@@ -111,6 +117,11 @@ has no captured raw memory history; inspect summary.performance.memoryObservatio
 separately for any terminal heap/checkpoint measurements. Missing evidence is not
 zero memory use. Coverage
 counts describe retained and discarded records, not uninterrupted sampling.
+GPU profiling also reports memory checkpoints in gpu-profile.jsonl. Requested
+buffer bytes are the increase in cumulative GPUBuffer creation requests between
+the preceding and current retained checkpoints on the same runtime. A gap can
+span discarded samples. The values describe request traffic; residentMemory
+reports tracked allocations at the end of a successful trial.
 Archive output is streamed where supported; the buffered fallback can still use
 substantial memory. There is no fixed archive-output byte ceiling. Validation,
 JSON strings, ZIP output chunks and final Blob can coexist while exporting.
@@ -653,6 +664,7 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
         values: snapshot.trials.filter(trial => isGpuProfileTrial({ trial, snapshot, stepsById })),
         format: ({ value: trial }) => {
           const step = stepsById.get(trial.stepId);
+          const memoryCheckpoints = gpuProfileMemoryCheckpoints({ trial });
           return JSON.stringify({
             attemptId: trial.id,
             stepId: trial.stepId,
@@ -667,6 +679,7 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
             observedProfile: trial.summary?.profile,
             observationStatus: trial.summary?.performance?.gpuProfile?.status ?? 'missing',
             observation: trial.summary?.performance?.gpuProfile,
+            memoryCheckpoints: memoryCheckpoints.length === 0 ? undefined : memoryCheckpoints,
             warnings: trial.warnings,
             error: trial.error,
           });
@@ -676,22 +689,42 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
       await addLines({
         name: 'trials.jsonl',
         values: snapshot.trials,
-        format: ({ value: { input: _input, tools: _tools, output: _output, partialText: _text, partialReasoning: _reasoning, memoryDiagnostics, ...record } }) => {
+        format: ({ value: trial }) => {
+          const { input: _input, tools: _tools, output, partialText: _text, partialReasoning: _reasoning, memoryDiagnostics, ...record } = trial;
           const coverage = (() => {
             if (!memoryDiagnostics) {
               return undefined;
             }
-            const { samples, droppedSamples, nativeAllocations, droppedNativeAllocations, nativeSettings, droppedNativeSettings, ...unhandled } = memoryDiagnostics;
+            const { samples, droppedSamples, nativeAllocations, droppedNativeAllocations, nativeSettings, droppedNativeSettings, wasmCapacityMaxObservedBytes: _wasmMax, ...unhandled } = memoryDiagnostics;
             unhandled satisfies Record<PropertyKey, never>;
             return { samples: samples.length, droppedSamples, nativeAllocations: nativeAllocations.length, droppedNativeAllocations, nativeSettings: nativeSettings.length, droppedNativeSettings };
           })();
           const gpuProfile = record.summary?.performance?.gpuProfile;
           const { rows: _gpuRows, ...gpuCoverage } = gpuProfile ?? {};
           const summary = record.summary?.performance && gpuProfile ? { ...record.summary, performance: { ...record.summary.performance, gpuProfile: undefined } } : record.summary;
-          return JSON.stringify({ ...record, summary, gpuProfileFile: gpuProfile ? 'gpu-profile.jsonl' : undefined, gpuProfileCoverage: gpuProfile ? gpuCoverage : undefined, memoryDiagnosticsFile: memoryDiagnostics ? `memory/${record.id}.json` : undefined, memoryDiagnosticsCoverage: coverage });
+          return JSON.stringify({
+            ...record,
+            summary,
+            contextUsage: performanceContextUsage({ contextUsage: output?.contextUsage }),
+            wasmCapacityMaxObservedBytes: wasmCapacityMaxObserved({ trial }),
+            gpuProfileFile: isGpuProfileTrial({ trial, snapshot, stepsById }) ? 'gpu-profile.jsonl' : undefined,
+            gpuProfileCoverage: gpuProfile ? gpuCoverage : undefined,
+            memoryDiagnosticsFile: memoryDiagnostics ? `memory/${record.id}.json` : undefined,
+            memoryDiagnosticsCoverage: coverage,
+          });
         },
       });
-      const rows: (string | number | undefined)[][] = [['attempt', 'model', 'mode', 'lane', 'requested_profile', 'observed_profile', 'scenario', 'position', 'output_limit', 'role', 'status', 'warnings', 'exclusion', 'elapsed_ms', 'first_received_ms', 'first_text_ms', 'first_reasoning_ms', 'prefill_tokens_s', 'generation_tokens_s', 'prompt_tokens', 'reused_tokens', 'context_tokens', 'batch_tokens', 'finish_reason', 'parent_finish_reason', 'last_phase', 'last_progress_ms', 'error', 'gpu_profile_status', 'gpu_pass_total_ms', 'instrumented_prefill_tokens_s', 'instrumented_generation_tokens_s', 'runtime_segment', 'interrupt_requested_ms', 'interrupt_settled_ms', 'interrupt_recovery', 'skip_reason', 'model_execution', 'model_graph_sha256', 'model_graph_format', 'model_graph_native_schema_sha256', 'workload', 'image_residency', 'worker_mode']];
+      const rows: (string | number | undefined)[][] = [[
+        'attempt', 'model', 'mode', 'lane', 'requested_profile', 'observed_profile', 'scenario', 'position', 'output_limit', 'role',
+        'status', 'warnings', 'exclusion', 'elapsed_ms', 'first_received_ms', 'first_text_ms', 'first_reasoning_ms', 'prefill_tokens_s', 'generation_tokens_s',
+        'prompt_tokens', 'reused_tokens', 'context_tokens', 'batch_tokens', 'finish_reason', 'parent_finish_reason', 'last_phase', 'last_progress_ms',
+        'error', 'gpu_profile_status', 'gpu_pass_total_ms', 'instrumented_prefill_tokens_s', 'instrumented_generation_tokens_s',
+        'runtime_segment', 'interrupt_requested_ms', 'interrupt_settled_ms', 'interrupt_recovery', 'skip_reason', 'model_execution',
+        'model_graph_sha256', 'model_graph_format', 'model_graph_native_schema_sha256', 'workload', 'image_residency', 'worker_mode',
+        'input_context_slots', 'remaining_context_slots', 'effective_maximum_output_tokens', 'media_input_tokens', 'output_tokens', 'reused_input_percent',
+        'wasm_end_bytes', 'wasm_max_observed_bytes',
+        'webgpu_memory_status', 'webgpu_buffer_bytes', 'webgpu_weights_bytes', 'webgpu_state_bytes', 'webgpu_kv_cache_bytes', 'webgpu_compute_bytes', 'webgpu_projector_bytes',
+      ]];
       if (snapshot.plan.visionFixture) {
         await add({ name: 'vision-fixture.json', text: json({ value: { ...snapshot.plan.visionFixture, imageBytesIncluded: false, decodedRgbIdentity: 'not-observed', storagePolicy: 'see-trial-vision-storage', storageComparison: 'unavailable', pureLmPrefill: 'unavailable', physicalMemoryPeak: 'unavailable' } }) });
       }
@@ -701,6 +734,9 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
         }
         const step = stepsById.get(trial.stepId);
         const metrics = trial.summary?.performance, rates = trialRates({ trial });
+        const usage = performanceContextUsage({ contextUsage: trial.output?.contextUsage });
+        const webGpu = trial.residentMemory?.webGpu;
+        const capacity = webGpu?.status === 'measured' || webGpu?.status === 'partial' ? webGpu : undefined;
         const execution = observedModelExecution({ summary: trial.summary });
         const graph = (() => {
           switch (execution?.kind) {
@@ -730,8 +766,13 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
           metrics?.contextTokens, metrics?.prefillBatchTokens, trial.output?.finishReason,
           step?.dependsOn === undefined ? undefined : trialsByStep.get(step.dependsOn)?.output?.finishReason, trial.lastProgress?.phase, trial.lastProgressMs, trial.error, metrics?.gpuProfile?.status, gpuTotalMs,
           instrumented ? rates.prefillTokensPerSecond : undefined, instrumented ? rates.generationTokensPerSecond : undefined, trial.runtimeSegment, trial.interruption?.requestedMs, trial.interruption?.settledMs, trial.interruption?.recovery, trial.skipReason, execution?.kind ?? 'unobserved', graph?.definitionSha256, graph?.format, graph?.nativeExtensionSha256,
-          step ? (step.vision ? 'image' : 'text') : undefined, step?.vision?.residency, trial.workerMode]);
-        await add({ name: `outputs/${trial.id}.json`, text: json({ value: { attemptId: trial.id, status: trial.status, interruption: trial.interruption, runtimeSegment: trial.runtimeSegment, input: trial.input, tools: trial.tools, vision: trial.vision, output: trial.output, partialText: trial.partialText, partialReasoning: trial.partialReasoning } }) });
+          step ? (step.vision ? 'image' : 'text') : undefined, step?.vision?.residency, trial.workerMode,
+          usage?.inputContextSlots, usage === undefined ? undefined : usage.contextCapacityTokens - usage.inputContextSlots,
+          usage?.maximumOutputTokens, usage?.mediaInputTokens, usage?.outputTokens, usage === undefined ? undefined : usage.reusedInputTokens * 100 / usage.inputTokens,
+          trial.residentMemory?.wasmCapacityBytes, wasmCapacityMaxObserved({ trial }), webGpu?.status,
+          capacity?.trackedBytes, capacity?.weightsBytes, capacity?.stateBytes, capacity?.kvCacheBytes, capacity?.computeBytes, capacity?.projectorBytes]);
+        const output = trial.output === undefined ? undefined : { ...trial.output, contextUsage: usage };
+        await add({ name: `outputs/${trial.id}.json`, text: json({ value: { attemptId: trial.id, status: trial.status, interruption: trial.interruption, runtimeSegment: trial.runtimeSegment, input: trial.input, tools: trial.tools, vision: trial.vision, output, partialText: trial.partialText, partialReasoning: trial.partialReasoning } }) });
       }
       await addLines({ name: 'summary.csv', values: rows, format: ({ value: row }) => row.map(value => csvCell({ value })).join(',') + '\r' });
       await writer.finalize();

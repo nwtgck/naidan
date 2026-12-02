@@ -1,5 +1,7 @@
 // eslint-disable-next-line local-rules-imports/prefer-root-alias-imports -- Vite configuration imports these schemas before application aliases are available.
 import { parseGenerationMetrics } from '../../01-models/generation-metrics.ts';
+// eslint-disable-next-line local-rules-imports/prefer-root-alias-imports -- Vite configuration imports these schemas before application aliases are available.
+import { parseContextUsage } from '../../01-models/context-usage.ts';
 import { z } from 'zod';
 import { errorDetails, maximumErrorDetailsLength } from './error-details.ts';
 import { chatProfileSchema } from './chat-profiles.ts';
@@ -64,6 +66,12 @@ export class LlamaCppBrowserError extends Error {
   }
 }
 
+export class RuntimeControlTimeoutError extends LlamaCppBrowserError {
+  constructor() {
+    super({ code: 'worker-failed' });
+  }
+}
+
 export function errorCode({ error }: { error: unknown }): ErrorCode {
   if (error instanceof DOMException && error.name === 'AbortError') {
     return 'aborted';
@@ -115,6 +123,7 @@ export const generationResultSchema = z.object({
   toolCalls: z.array(toolCallSchema),
   finishReason: z.enum(['stop', 'length', 'stop_sequence']),
   generationMetrics: z.unknown().transform(value => parseGenerationMetrics({ value })).optional(),
+  contextUsage: z.unknown().transform(value => parseContextUsage({ value })).optional(),
 }).strict();
 // Draft arguments are native parser snapshots, which may normalize or revise
 // incomplete JSON. Suffix patches keep these previews separate from final calls.

@@ -2,7 +2,7 @@
 import { useTransformersJsDocumentTitle } from '@/features/transformers-js/composables/useTransformersJsDocumentTitle';
 import { downloadStream } from "@/utils/stream-download";
 import { createTextExportStream } from "@/utils/text-export-stream";
-import { ensureStrings, lazyStrings } from '@/strings';
+import { currentLocale, ensureStrings, lazyStrings } from '@/strings';
 import { cloneDownloadDestination } from '@/01-models/download';
 import { ref, watch, nextTick, computed, defineAsyncComponent, shallowRef } from 'vue';
 import { useRouter } from 'vue-router';
@@ -13,6 +13,7 @@ import { beginMessageEditForChat, commitMessageEditForChat, type MessageEditSubm
 import { toolNamesByResultMessage } from '@/logic/chat-tool-history';
 import { useChatBranches } from '@/composables/chat/useChatBranches';
 import { useChatCompaction } from '@/composables/chat/useChatCompaction';
+import { contextUsageState } from '@/composables/chat/global/context-usage-state';
 import { useChatGroups } from '@/composables/chat/useChatGroups';
 import { useChatModels } from '@/composables/chat/useChatModels';
 import { useChatTitle } from '@/composables/chat/useChatTitle';
@@ -34,6 +35,8 @@ import { prefetchImageGenerationRuntime, useImageGeneration } from '@/composable
 import { useSettings } from '@/composables/useSettings';
 import { useAppEntry } from '@/composables/useAppEntry';
 import { useLayout } from '@/composables/useLayout';
+import { useBrowserInferenceMemory } from '@/composables/useBrowserInferenceMemory';
+import { llamaCppBrowserResources } from '@/features/llama-cpp-browser';
 import { defineAsyncComponentAndLoadOnMounted } from '@/utils/vue';
 import { createModuleLoader } from '@/utils/module-loader';
 import { scheduleIdleTask } from '@/utils/idle-task';
@@ -78,6 +81,7 @@ import ChatChoicesPanel from '@/features/tools/components/chat-choices/ChatChoic
 import ChatPaneHeader from './ChatPaneHeader.vue';
 import ContextCompactProgressStrip from './ContextCompactProgressStrip.vue';
 import ContextCompactSettingsDialog from './ContextCompactSettingsDialog.vue';
+const ContextUsageDialog = defineAsyncComponent(() => import('./ContextUsageDialog.vue'));
 import TransformersJsLoadingIndicator from '@/features/transformers-js/components/TransformersJsLoadingIndicator.vue';
 import PromptApiStatus from '@/features/prompt-api/components/PromptApiStatus.vue';
 import { promptApiRuntimeState } from '@/features/prompt-api/runtime';
@@ -393,8 +397,57 @@ const activeApprovalRequest = computed(() => approval.getActiveApprovalRequest({
 const activeChoiceRequest = computed(() => choices.getActiveChoiceRequest({ chatId: props.chatId }).value);
 const isGeneratingTitle = computed(() => isChatGeneratingTitle({ chatId: props.chatId }));
 const showChatInspector = ref(false);
+const showContextUsage = ref(false);
+const contextUsageOpener = shallowRef<HTMLElement>();
+const contextUsagePresentation = computed(() => chat.value ? contextUsageState.presentation({ chat: chat.value }) : undefined);
+const displayedContextUsage = computed(() => {
+  const presentation = contextUsagePresentation.value;
+  switch (presentation?.status) {
+  case 'recorded': return presentation.contextUsage;
+  case 'pending': return presentation.previousMeasurement?.contextUsage;
+  case 'interrupted': case 'unavailable': case undefined: return undefined;
+  default: {
+    const exhaustive: never = presentation;
+    throw new Error(`Unhandled context usage presentation: ${exhaustive}`);
+  }
+  }
+});
+const contextUsagePercentFormat = computed(() => new Intl.NumberFormat(currentLocale.value, { style: 'percent', maximumFractionDigits: 1 }));
+const contextUsageMenuPercent = computed(() => {
+  const usage = displayedContextUsage.value;
+  return usage === undefined ? undefined : contextUsagePercentFormat.value.format(usage.inputContextSlots / usage.contextCapacityTokens);
+});
+const contextUsageAllocation = computed(() => showContextUsage.value ? displayedContextUsage.value?.modelAllocation : undefined);
+const { snapshots: contextUsageMemory } = useBrowserInferenceMemory({
+  controls: { llamaCppBrowser: llamaCppBrowserResources },
+  enabled: computed(() => contextUsageAllocation.value !== undefined),
+});
+const contextUsageKvCache = computed(() => {
+  const id = contextUsageAllocation.value;
+  if (id === undefined) {
+    return undefined;
+  }
+  const capacity = contextUsageMemory.llamaCppBrowser?.allocations?.find(({ runtimeId, allocationId }) =>
+    runtimeId === id.runtimeId && allocationId === id.allocationId)?.webGpu;
+  switch (capacity?.status) {
+  case 'measured': case 'partial':
+    return capacity.kvCacheBytes === undefined ? undefined : { bytes: BigInt(capacity.kvCacheBytes), status: capacity.status };
+  case 'not_used': case 'unsupported': case 'unavailable': case undefined: return undefined;
+  default: {
+    const exhaustive: never = capacity;
+    throw new Error(`Unhandled WebGPU capacity: ${exhaustive}`);
+  }
+  }
+});
+
+function openContextUsage({ opener }: { opener: HTMLElement | undefined }): void {
+  contextUsageOpener.value = opener;
+  showContextUsage.value = true;
+}
+
 watch(() => props.chatId, () => {
   showChatInspector.value = false;
+  showContextUsage.value = false;
 });
 const { generationMetrics } = useGenerationMetrics({ chat, chatFlow });
 
@@ -1988,6 +2041,7 @@ watch(
       @print="handlePrint"
       @search-chat="handleSearchChatFromHeader"
       @open-history="showHistoryModal = true"
+      @open-context-usage="openContextUsage({ opener: $event })"
       @compact-context="handleCompactContext()"
       @export-chat="exportChat"
       @toggle-media-shelf="toggleMediaShelf"
@@ -1997,7 +2051,11 @@ watch(
       @toggle-debug="handleToggleDebug()"
       @open-chat-inspector="showChatInspector = true"
       @delete-chat="handleDeleteChat()"
-    />
+    >
+      <template #context-usage-summary>
+        <span v-if="contextUsageMenuPercent" tw-class="ms-auto shrink-0 text-xs tabular-nums text-gray-500 dark:text-gray-400" data-testid="context-usage-menu-percent">{{ contextUsageMenuPercent }}</span>
+      </template>
+    </ChatPaneHeader>
 
     <!-- Empty chats use the full preparation presentation; history keeps its
          preparation controls beside the existing composer. -->
@@ -2046,6 +2104,13 @@ watch(
       :initial-instruction="initialContextCompactInstruction"
       @close="closeCompactSettings()"
       @confirm="({ keepCount, instruction }) => handleConfirmCompact({ keepCount, instruction })"
+    />
+    <ContextUsageDialog
+      v-if="showContextUsage"
+      :presentation="contextUsagePresentation"
+      :kv-cache="contextUsageKvCache"
+      :restore-focus-to="contextUsageOpener"
+      @close="showContextUsage = false"
     />
 
     <!-- Chat Wesh Terminal Modal -->

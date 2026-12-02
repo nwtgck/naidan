@@ -150,8 +150,8 @@ export function createImageClient({ onReleased, onSharedResourcesReleased, onRes
     return target;
   }
 
-  function updateResources({ target, foreignInferenceActive, activity: { resourceId, loadingResourceId, runningResourceId } }: { target: WorkerResources, foreignInferenceActive: boolean, activity: ImageWorkerModelActivity }): void {
-    if (target.foreignInferenceActive === foreignInferenceActive && target.resourceId === resourceId && target.loadingResourceId === loadingResourceId && target.runningResourceId === runningResourceId) {
+  function updateResources({ target, foreignInferenceActive, activity: { resourceId, loadingResourceId, runningResourceId, wasmCapacityBytes } }: { target: WorkerResources, foreignInferenceActive: boolean, activity: ImageWorkerModelActivity }): void {
+    if (target.foreignInferenceActive === foreignInferenceActive && target.resourceId === resourceId && target.loadingResourceId === loadingResourceId && target.runningResourceId === runningResourceId && target.wasmCapacityBytes === wasmCapacityBytes) {
       return;
     }
     const foreignInferenceDrained = target.foreignInferenceActive && !foreignInferenceActive;
@@ -159,6 +159,7 @@ export function createImageClient({ onReleased, onSharedResourcesReleased, onRes
     target.resourceId = resourceId;
     target.loadingResourceId = loadingResourceId;
     target.runningResourceId = runningResourceId;
+    target.wasmCapacityBytes = wasmCapacityBytes;
     if (state?.resources === target) {
       // The foreign run can replace the old context and then stop before loading its own.
       if (foreignInferenceDrained && resourceId === undefined && active === undefined) {

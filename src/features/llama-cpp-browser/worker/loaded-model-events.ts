@@ -1,8 +1,14 @@
 import type { WorkerLoadedModels } from './types';
 
 const listeners = new Set<() => void>();
+let revision = 0;
+
+export function getWorkerLoadedModelsRevision(): number {
+  return revision;
+}
 
 export function notifyWorkerLoadedModelsChanged(): void {
+  revision++;
   for (const listener of listeners) {
     try {
       listener();

@@ -7,6 +7,9 @@ export function createGenerationSpeedTracker({ onEvent }: { onEvent: GenerationC
   let lastPublished = -Infinity;
   let pending = false;
   return {
+    get outputTokens() {
+      return meter.outputTokens;
+    },
     sample({ sampledAt, endOfGeneration }: { sampledAt: number, endOfGeneration: boolean }): void {
       if (endOfGeneration) {
         return;

@@ -1,4 +1,5 @@
 import { generationMetricsState } from './generation-metrics-state';
+import { contextUsageState } from './context-usage-state';
 import { ref, toRaw, triggerRef } from 'vue';
 import { autoTitleScheduler, observeAutoTitleForeground } from './auto-title-runtime';
 import { type ContextCompactProgress } from '@/logic/context-compact';
@@ -61,6 +62,7 @@ export const chatDataStore = createChatDataStore({
   pruneVolatileAssistantErrorsForChat: ({ chat }) => {
     chatVolatileState.pruneVolatileAssistantErrorsForChat({ chat });
     generationMetricsState.prune({ chat });
+    contextUsageState.prune({ chat });
   },
   hasActiveGeneration: ({ chatId }) => chatRuntimeStore.activeGenerations.has(chatId),
   isTaskRunning,
@@ -75,6 +77,7 @@ export const chatDataStore = createChatDataStore({
   },
   onMigration: () => {
     generationMetricsState.clear();
+    contextUsageState.clear();
     autoTitleScheduler.reset();
     for (const controller of chatRuntimeStore.activeTitleGenerations.values()) {
       controller.abort();

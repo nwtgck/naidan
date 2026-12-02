@@ -473,6 +473,7 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
         wasmCapacityBytes: measured.reduce((total, snapshot) => total + snapshot.wasmCapacityBytes, 0),
         runtimeProfiles: [...new Set(measured.flatMap(snapshot => snapshot.runtimeProfiles))],
         ...combineWorkerLoadedModels({ snapshots: measured }),
+        runtimes: measured.flatMap(snapshot => snapshot.runtimes ?? [snapshot]),
       };
     },
     subscribeDisposed({ listener }) {

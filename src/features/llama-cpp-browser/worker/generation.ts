@@ -798,7 +798,8 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       await emitParsed({ parsed: parseOutput({ partial: true }) });
     };
     const position = multimodal ? alloc({ bytes: 4 }) : undefined;
-    const remaining = capacity - Math.max(tokenCount, nextPosition);
+    const inputContextSlots = Math.max(tokenCount, nextPosition);
+    const remaining = capacity - inputContextSlots;
     const maximum = request.maxTokens === undefined ? remaining : Math.min(request.maxTokens, remaining);
     measurements.counters.maximumTokens = maximum;
     logDiagnostic({ diagnostic: { event: 'generation-start', modelExecution: { kind: 'nativeArchitecture' }, imageCount: chat.images.length, tokens: tokenCount, pointerBytes: core.pointerBytes, toolCount: request.tools?.length ?? 0 } });
@@ -996,7 +997,19 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     cache.validity = !multimodal && memory !== 0n ? 'valid' : 'invalid';
     outcome = 'completed';
     const generationMetrics = speedTracker.finish();
-    return { ...parsed, finishReason, ...(generationMetrics === undefined ? {} : { generationMetrics }) };
+    // Report the existing inference counts once at completion. The display
+    // never retokenizes input or requests work from the GPU.
+    const contextUsage = {
+      contextCapacityTokens: capacity,
+      inputTokens: tokenCount,
+      inputContextSlots,
+      maximumOutputTokens: maximum,
+      reusedInputTokens: reusedTokens,
+      outputTokens: speedTracker.outputTokens,
+      ...(multimodal === undefined ? {} : { mediaInputTokens: tokenCount - multimodal.textTokens.length }),
+      ...(session.modelAllocation === undefined ? {} : { modelAllocation: session.modelAllocation }),
+    };
+    return { ...parsed, finishReason, contextUsage, ...(generationMetrics === undefined ? {} : { generationMetrics }) };
   } catch (error) {
     sampleMemoryDiagnostics({ core, checkpoint: 'generation-interrupted' });
     outcome = failureOutcome({ error });

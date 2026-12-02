@@ -149,8 +149,64 @@ ordinary chat tok/s`);
     expect(JSON.parse(await zip.file('summary.json')!.async('string'))[0].workerMode).toBe('dedicated');
     expect(JSON.parse(await zip.file('q8-kernel-diagnostic.json')!.async('string')).result.workerMode).toBe('dedicated');
     const [header, trial] = (await zip.file('summary.csv')!.async('string')).trim().split(/\r?\n/);
-    expect(header).toMatch(/,"worker_mode"$/);
-    expect(trial).toMatch(/,"dedicated"$/);
+    expect(header).toContain(',"worker_mode","input_context_slots"');
+    expect(trial).toContain(',"dedicated",');
+  });
+
+  it('exports per-trial capacity and context counts without the live allocation identity', async () => {
+    const source = snapshot();
+    source.plan = performancePlan({ mode: 'gpu-profile' });
+    const trial = source.trials[0]!;
+    trial.stepId = source.plan.steps[0]!.id;
+    trial.lane = 'gpu-profile';
+    trial.options = { profile: 'webgpu-wasm64-jspi-gpu-profile' };
+    trial.output!.contextUsage = {
+      contextCapacityTokens: 1024,
+      inputTokens: 384,
+      inputContextSlots: 400,
+      maximumOutputTokens: 128,
+      reusedInputTokens: 96,
+      mediaInputTokens: 16,
+      outputTokens: 40,
+      modelAllocation: { runtimeId: 'private-runtime', allocationId: 'private-allocation' },
+    };
+    trial.residentMemory = {
+      wasmCapacityBytes: 131_072,
+      webGpu: {
+        status: 'partial',
+        trackedBytes: '82678120448',
+        weightsBytes: '78383153152',
+        stateBytes: '4294967296',
+        kvCacheBytes: '4294967296',
+      },
+    };
+    const requests = { bufferCount: 1, bufferBytes: 2048, writeCount: 0, writeBytes: 0, largestWriteBytes: 0, writesAtLeast4MiB: 0 };
+    trial.memoryDiagnostics = {
+      samples: [
+        { kind: 'naidan-llama-cpp-memory', instanceId: 'core-a', profile: 'webgpu-wasm64-jspi-gpu-profile', checkpoint: 'model-loaded', capacityBytes: 65_536, timestamp: 1, gpuRequests: requests },
+        { kind: 'naidan-llama-cpp-memory', instanceId: 'core-a', profile: 'webgpu-wasm64-jspi-gpu-profile', checkpoint: 'context-ready', capacityBytes: 131_072, timestamp: 3, gpuRequests: { ...requests, bufferCount: 2, bufferBytes: 6144 } },
+        { kind: 'naidan-llama-cpp-memory', instanceId: 'core-b', profile: 'webgpu-wasm64-jspi-gpu-profile', checkpoint: 'generation-cleaned', capacityBytes: 131_072, timestamp: 5, gpuRequests: { ...requests, bufferCount: 3, bufferBytes: 8192 } },
+      ],
+      droppedSamples: 1,
+      wasmCapacityMaxObservedBytes: 196_608,
+      nativeAllocations: [],
+      droppedNativeAllocations: 0,
+      nativeSettings: [],
+      droppedNativeSettings: 0,
+    };
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    const record = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
+    expect(record.residentMemory).toEqual(trial.residentMemory);
+    expect(record.wasmCapacityMaxObservedBytes).toBe(196_608);
+    expect(record.contextUsage).toMatchObject({ inputContextSlots: 400, mediaInputTokens: 16, reusedInputTokens: 96 });
+    expect(record.contextUsage.modelAllocation).toBeUndefined();
+    expect(await zip.file(`outputs/${trial.id}.json`)!.async('string')).not.toContain('private-allocation');
+    expect(await zip.file('summary.csv')!.async('string')).toContain('"400","624","128","16","40","25","131072","196608","partial","82678120448"');
+    expect(JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string')).memoryCheckpoints).toEqual([
+      { checkpoint: 'model-loaded', sampledAtMs: 1, wasmCapacityBytes: 65_536 },
+      { checkpoint: 'context-ready', sampledAtMs: 3, wasmCapacityBytes: 131_072, gpuBufferRequestedBytesSincePreviousCheckpoint: 4096 },
+      { checkpoint: 'generation-cleaned', sampledAtMs: 5, wasmCapacityBytes: 131_072 },
+    ]);
   });
 
   it('exports exact tool requests alongside continuation timing and cache decisions', async () => {

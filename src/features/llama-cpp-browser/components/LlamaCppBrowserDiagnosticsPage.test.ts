@@ -940,6 +940,47 @@ describe('Diagnostics page URL contract', () => {
 });
 
 describe('Diagnostics page layout and start transaction', () => {
+  it('shows end capacities and the measured context of a completed trial', async () => {
+    mocks.runPerformanceOperation.mockImplementationOnce(async ({ options, signal, operation }) => {
+      await operation({
+        scope: {
+          options,
+          signal: signal ?? new AbortController().signal,
+          workerMode: 'dedicated',
+          generate: async ({ onSummary }) => {
+            onSummary({ diagnostic: performanceReport() });
+            return {
+              content: 'Answer',
+              reasoningContent: '',
+              toolCalls: [],
+              finishReason: 'stop',
+              contextUsage: { inputTokens: 384, inputContextSlots: 400, contextCapacityTokens: 1024, maximumOutputTokens: 128, reusedInputTokens: 96, mediaInputTokens: 16, outputTokens: 40 },
+            };
+          },
+          readTrialResidentMemory: async () => ({
+            wasmCapacityBytes: 2 ** 30,
+            webGpu: { status: 'partial', trackedBytes: '8589934592', weightsBytes: '6442450944', stateBytes: '2147483648', kvCacheBytes: '1073741824' },
+          }),
+        },
+      });
+    });
+    await router.replace('/llama-cpp-browser/diagnostics?mode=standard');
+    wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
+    await flushPromises();
+    await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
+    await vi.waitFor(() => expect(wrapper!.find('[data-testid="llama-diagnostics-results"]').exists()).toBe(true));
+    const trial = wrapper.get('tbody tr');
+    expect(trial.get('[data-testid="performance-webgpu-capacity"]').text()).toBe('8 GiB (partial)');
+    expect(trial.get('[data-testid="performance-wasm-capacity"]').text()).toBe('1 GiB');
+    expect(trial.get('[data-testid="performance-context-occupancy"]').text()).toBe('400 / 1,024');
+    const details = trial.get('[data-testid="performance-resource-details"]');
+    await details.trigger('click');
+    expect(details.attributes('aria-expanded')).toBe('true');
+    expect(trial.text()).toContain('Of which KV cache');
+    expect(trial.text()).toContain('96 · 25%');
+    expect(trial.text()).toContain('624');
+  });
+
   it('bounds one scrollable body between fixed header and actions when details expand', async () => {
     wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
     await flushPromises();

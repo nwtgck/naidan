@@ -219,6 +219,28 @@ it('keeps a valid activity notification when the initial snapshot fails', async 
   void subscription;
 });
 
+it('uses the shared idle Wasm snapshot without requesting a manual inspection', async () => {
+  const { resources, remote, endpoint } = setup();
+  const resourceId = crypto.randomUUID();
+  remote.getResourceActivity.mockResolvedValueOnce(activity({ active: false, resourceId, wasmCapacityBytes: 4096 }));
+  using subscription = { [Symbol.dispose]: resources.subscribe({ listener: vi.fn() }) };
+  announce();
+  await vi.waitFor(() => expect(resources.getStatus()).toBe('resident'));
+  await expect(resources.readMemorySnapshot?.()).resolves.toEqual({ loadedModelCount: 1, wasmCapacityBytes: 4096 });
+  expect(remote.inspectResourceMemory).not.toHaveBeenCalled();
+
+  remote.inspectResourceMemory.mockResolvedValueOnce({ loadedModelCount: 1, wasmCapacityBytes: 4096, runtimeProfiles: ['webgpu-wasm32-asyncify'], trackedDeviceBufferBytes: '1234' });
+  await expect(resources.inspectMemory?.()).resolves.toMatchObject({ trackedDeviceBufferBytes: '1234' });
+  remote.inspectResourceMemory.mockRejectedValueOnce(new Error('Temporary transport failure'));
+  await expect(resources.inspectMemory?.()).rejects.toThrow('Temporary transport failure');
+  endpoint.dispatchEvent(new MessageEvent('message', { data: activity({ active: false, resourceId, wasmCapacityBytes: 8192 }) }));
+  await expect(resources.readMemorySnapshot?.()).resolves.toMatchObject({ wasmCapacityBytes: 8192, trackedDeviceBufferBytes: '1234' });
+  endpoint.dispatchEvent(new MessageEvent('message', { data: activity({ active: false, resourceId: crypto.randomUUID(), wasmCapacityBytes: 2048 }) }));
+  await expect(resources.readMemorySnapshot?.()).resolves.toEqual({ loadedModelCount: 1, wasmCapacityBytes: 2048 });
+  expect(remote.inspectResourceMemory).toHaveBeenCalledTimes(2);
+  void subscription;
+});
+
 it('starts discovery only while subscribed with Shared configured and abandons a pending connection', async () => {
   const { resources, close, discoveryStop, connection } = setup();
   const pending = Promise.withResolvers<Awaited<ReturnType<typeof openSharedImageResourceObserver>>>();

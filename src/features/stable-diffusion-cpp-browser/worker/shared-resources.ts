@@ -4,7 +4,7 @@ import { observeSharedInferenceWorkers } from '@/logic/shared-inference-worker-d
 import { promiseAllKeyed } from '@/utils/promise';
 import { sharedWorkerStartupTimeoutMs, type SharedWorkerConnection } from '@/utils/shared-worker-connection';
 import { subscribeWorkerNotifications } from '@/utils/worker-transport';
-import { imageResourceMemorySchema } from '@/features/stable-diffusion-cpp-browser/engine-state';
+import { imageResourceMemorySchema, type ImageResourceMemory } from '@/features/stable-diffusion-cpp-browser/engine-state';
 import { getSharedImageWorkerName, openSharedImageResourceObserver } from './shared-connection';
 import { imageResourceReleaseSchema, sharedImageActivitySchema, sharedImageResourceRole, sharedImageWorkerEngine, type SharedImageResourceWorker } from './types';
 
@@ -13,6 +13,7 @@ type Observation = {
   ready: boolean,
   connection?: SharedWorkerConnection<SharedImageResourceWorker>,
   activity?: Awaited<ReturnType<SharedImageResourceWorker['getResourceActivity']>>,
+  manualMemory?: ImageResourceMemory | undefined,
   stop?: () => void,
 };
 
@@ -48,6 +49,9 @@ export function observeImageSharedResources({ local, hasSharedWorkerConnection }
   function updateActivity({ current, activity }: { current: Observation, activity: NonNullable<Observation['activity']> }): void {
     if (observation !== current) {
       return;
+    }
+    if (current.activity?.resourceId !== activity.resourceId) {
+      current.manualMemory = undefined;
     }
     current.activity = activity;
     setBrowserInferenceWorkerActualMode({
@@ -166,7 +170,7 @@ export function observeImageSharedResources({ local, hasSharedWorkerConnection }
     }
   }
 
-  async function inspectObserved(): Promise<BrowserInferenceResourceSnapshot | undefined> {
+  async function inspectObserved(): Promise<ImageResourceMemory | undefined> {
     const current = observation;
     const activity = current?.activity;
     const connection = current?.connection;
@@ -174,13 +178,67 @@ export function observeImageSharedResources({ local, hasSharedWorkerConnection }
       return undefined;
     }
     const { resourceId } = activity;
-    try {
-      const pending = connection.call({ operation: ({ remote }) => remote.inspectResourceMemory({ resourceId }) }).then(value => imageResourceMemorySchema.optional().parse(value));
-      const snapshot = await withTimeout({ pending, fallback: undefined });
-      return observation === current && current.activity === activity ? snapshot : undefined;
-    } catch {
+    const pending = connection.call({ operation: ({ remote }) => remote.inspectResourceMemory({ resourceId }) }).then(value => imageResourceMemorySchema.optional().parse(value));
+    const timedOut = Symbol();
+    const snapshot = await withTimeout<ImageResourceMemory | undefined | typeof timedOut>({ pending, fallback: timedOut });
+    if (observation !== current || current.activity !== activity) {
       return undefined;
     }
+    if (snapshot === timedOut) {
+      throw new Error('Shared image engine memory inspection timed out');
+    }
+    // An unavailable result clears the measurement. Transport failures leave
+    // the previous reading untouched, just as in the local ownership path.
+    current.manualMemory = snapshot;
+    return snapshot;
+  }
+
+  function readObservedMemory(): BrowserInferenceResourceSnapshot | undefined {
+    const activity = observation?.activity;
+    if (activity?.resourceId === undefined || activity.wasmCapacityBytes === undefined) {
+      return undefined;
+    }
+    // The Worker publishes the idle Wasm capacity with its state. Automatic
+    // refresh never sends a memory request or waits for the GPU.
+    return { ...observation?.manualMemory, loadedModelCount: 1, wasmCapacityBytes: activity.wasmCapacityBytes };
+  }
+
+  async function readMemory({ manual }: { manual: boolean }): Promise<BrowserInferenceResourceSnapshot | undefined> {
+    if (isBusy()) {
+      return undefined;
+    }
+    const readLocal = manual ? local.inspectMemory : local.readMemorySnapshot;
+    const status = local.getStatus();
+    switch (status) {
+    case 'idle': case 'unavailable': return manual ? inspectObserved() : readObservedMemory();
+    case 'busy': return undefined;
+    case 'resident': break;
+    default: {
+      const exhaustive: never = status;
+      throw new Error(String(exhaustive));
+    }
+    }
+    const observed = observation;
+    const activity = observed?.activity;
+    if (activity?.resourceId === undefined) {
+      return readLocal?.call(local);
+    }
+    const localSnapshot = await readLocal?.call(local);
+    if (isBusy() || observation !== observed || observed?.activity !== activity || localSnapshot?.wasmCapacityBytes === undefined) {
+      return undefined;
+    }
+    const sharedSnapshot = manual ? await inspectObserved() : readObservedMemory();
+    if (sharedSnapshot?.wasmCapacityBytes === undefined) {
+      return undefined;
+    }
+    const localBytes = localSnapshot.trackedDeviceBufferBytes;
+    const sharedBytes = sharedSnapshot.trackedDeviceBufferBytes;
+    return {
+      wasmCapacityBytes: localSnapshot.wasmCapacityBytes + sharedSnapshot.wasmCapacityBytes,
+      loadedModelCount: (localSnapshot.loadedModelCount ?? local.getLoadedModels?.()?.loadedModelCount ?? 0) + (sharedSnapshot.loadedModelCount ?? 0),
+      runtimeProfiles: [...new Set([...(localSnapshot.runtimeProfiles ?? []), ...(sharedSnapshot.runtimeProfiles ?? [])])],
+      trackedDeviceBufferBytes: localBytes === undefined || sharedBytes === undefined ? undefined : String(BigInt(localBytes) + BigInt(sharedBytes)),
+    };
   }
 
   return {
@@ -244,37 +302,8 @@ export function observeImageSharedResources({ local, hasSharedWorkerConnection }
       }
       return local.releaseModel?.({ resourceId }) ?? 'idle';
     },
-    async inspectMemory() {
-      if (isBusy()) {
-        return undefined;
-      }
-      const status = local.getStatus();
-      switch (status) {
-      case 'idle': case 'unavailable': return inspectObserved();
-      case 'busy': return undefined;
-      case 'resident': break;
-      default: {
-        const exhaustive: never = status;
-        throw new Error(String(exhaustive));
-      }
-      }
-      if (observation?.activity?.resourceId === undefined) {
-        return local.inspectMemory?.();
-      }
-      const localSnapshot = await local.inspectMemory?.();
-      const sharedSnapshot = await inspectObserved();
-      if (localSnapshot?.wasmCapacityBytes === undefined || sharedSnapshot?.wasmCapacityBytes === undefined) {
-        return undefined;
-      }
-      const localBytes = localSnapshot.trackedDeviceBufferBytes;
-      const sharedBytes = sharedSnapshot.trackedDeviceBufferBytes;
-      return {
-        wasmCapacityBytes: localSnapshot.wasmCapacityBytes + sharedSnapshot.wasmCapacityBytes,
-        loadedModelCount: (localSnapshot.loadedModelCount ?? 0) + (sharedSnapshot.loadedModelCount ?? 0),
-        runtimeProfiles: [...new Set([...(localSnapshot.runtimeProfiles ?? []), ...(sharedSnapshot.runtimeProfiles ?? [])])],
-        trackedDeviceBufferBytes: localBytes === undefined || sharedBytes === undefined ? undefined : String(BigInt(localBytes) + BigInt(sharedBytes)),
-      };
-    },
+    inspectMemory: () => readMemory({ manual: true }),
+    readMemorySnapshot: () => readMemory({ manual: false }),
   };
 }
 

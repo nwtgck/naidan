@@ -39,8 +39,17 @@ export function createImageWorker({ reportDiagnostic, reportPreview, reportModel
       }
       let activity: ImageWorkerModelActivity = {};
       if (resourceId !== undefined && !failed) {
-        activity = contextLoaded ? { resourceId, runningResourceId: busy ? resourceId : undefined }
-          : { loadingResourceId: busy ? resourceId : undefined };
+        if (contextLoaded) {
+          activity = busy ? { resourceId, runningResourceId: resourceId } : { resourceId };
+          // Publish existing heap metadata after the run. Automatic refresh
+          // must not reserve inference or call into the native image context.
+          const wasmCapacityBytes = busy ? undefined : session?.readWasmCapacityBytes();
+          if (wasmCapacityBytes !== undefined) {
+            activity.wasmCapacityBytes = wasmCapacityBytes;
+          }
+        } else {
+          activity = { loadingResourceId: busy ? resourceId : undefined };
+        }
       }
       reportModelActivity({ activity });
     } catch { /* Resource observers cannot interrupt inference. */ }

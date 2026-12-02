@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, reactive, ref, shallowRef, useId, watch } from 'vue';
 import { ActivityIcon, ChevronDownIcon, InfoIcon, PowerOffIcon, RefreshCwIcon } from 'lucide-vue-next';
-import type { BrowserInferenceLoadedModel, BrowserInferenceLoadedModels, BrowserInferenceResourceControl, BrowserInferenceResourceReleaseResult, BrowserInferenceResourceSnapshot } from '@/01-models/browser-inference-resources';
+import type { BrowserInferenceLoadedModel, BrowserInferenceLoadedModels, BrowserInferenceResourceControl, BrowserInferenceResourceReleaseResult, BrowserInferenceResourceSnapshot, BrowserInferenceWebGpuBufferCapacity } from '@/01-models/browser-inference-resources';
 import type { BrowserInferenceWorkerEngine } from '@/01-models/types';
+import { useBrowserInferenceMemory } from '@/composables/useBrowserInferenceMemory';
 import { llamaCppBrowserResources } from '@/features/llama-cpp-browser';
 import { speechCppBrowserResources } from '@/features/speech-cpp-browser/resources';
 import { stableDiffusionCppBrowserResources } from '@/features/stable-diffusion-cpp-browser/inference/engine';
@@ -22,40 +23,51 @@ const rows = BROWSER_INFERENCE_WORKER_ENGINES.map(engine => reactive({
   mode: getBrowserInferenceWorkerActualMode({ engine })?.mode,
   loadedModels: controls[engine].getLoadedModels?.(),
   modelActivity: controls[engine].getModelActivity?.(),
-  snapshot: undefined as BrowserInferenceResourceSnapshot | undefined,
-  memoryUnavailable: false,
   releaseResult: undefined as BrowserInferenceResourceReleaseResult | undefined,
   releasing: false,
-  revision: 0,
 }));
 type EngineRow = (typeof rows)[number];
 
-const refreshing = ref(false);
 const showEngines = ref(false);
 const showSampleNote = ref(false);
+const expandedMemory = reactive(new Set<string>());
 const releasingModels = reactive(new Set<string>());
 const failedModels = reactive(new Set<string>());
 const anyBusy = computed(() => rows.some(row => row.status === 'busy'));
 const anyInference = computed(() => rows.some(row => row.status === 'busy' && isInferenceRunning({ row })));
 const anyReleasing = computed(() => rows.some(row => row.releasing));
-const canRefresh = computed(() => !refreshing.value && !anyBusy.value && !rows.some(row => row.releasing)
-  && rows.some(row => row.status === 'resident' && controls[row.engine].inspectMemory !== undefined));
-const capacityScale = computed(() => {
-  const largest = Math.max(0, ...rows.map(row => row.snapshot?.wasmCapacityBytes ?? 0));
-  return 2 ** Math.ceil(Math.log2(Math.max(1048576, largest)));
-});
 const numberFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 
-function getDisplayModels({ row }: { row: EngineRow }): BrowserInferenceLoadedModels | undefined {
+for (const row of rows) {
+  onScopeDispose(controls[row.engine].subscribe({ listener: () => readStatus({ row }) }));
+}
+onScopeDispose(subscribeBrowserInferenceWorkerState({
+  listener: () => {
+    for (const row of rows) {
+      readStatus({ row });
+    }
+  },
+}));
+const { snapshots, pending, attempted, refresh } = useBrowserInferenceMemory({ controls });
+
+function getDisplayModels({ row, snapshot }: { row: EngineRow, snapshot: BrowserInferenceResourceSnapshot | undefined }): BrowserInferenceLoadedModels | undefined {
   if (controls[row.engine].getLoadedModels) {
     return row.loadedModels;
   }
-  const { loadedModelCount, modelIds } = row.snapshot ?? {};
+  const { loadedModelCount, modelIds } = snapshot ?? {};
   const count = loadedModelCount ?? modelIds?.length;
   return count === undefined ? undefined : { loadedModelCount: count, modelIds };
 }
 
-const displayedRows = computed(() => rows.map(row => ({ row, models: getDisplayModels({ row }) })));
+const displayedRows = computed(() => rows.map(row => {
+  const snapshot = row.status === 'idle' || row.status === 'unavailable' || row.releasing ? undefined : snapshots[row.engine];
+  const models = getDisplayModels({ row, snapshot });
+  return { row, snapshot, models, modelMemory: summarizeModelMemory({ snapshot, models }) };
+}));
+const capacityScale = computed(() => {
+  const largest = Math.max(0, ...displayedRows.value.map(({ snapshot }) => snapshot?.wasmCapacityBytes ?? 0));
+  return 2 ** Math.ceil(Math.log2(Math.max(1048576, largest)));
+});
 const modelGroups = computed(() => displayedRows.value.map(({ row, models }) => {
   const entries: readonly BrowserInferenceLoadedModel[] = models?.models ?? models?.modelIds?.map(modelId => ({ resourceId: modelId, modelId })) ?? [];
   return { row, entries, known: models !== undefined, unlistedCount: Math.max(0, (models?.loadedModelCount ?? 0) - entries.length) };
@@ -90,9 +102,13 @@ const hasUnknownInventory = computed(() => modelGroups.value.some(({ row, known 
 const modelOrder = shallowRef<{ key: string, engine: BrowserInferenceWorkerEngine, loaded: boolean }[]>([]);
 const modelRows = computed(() => {
   const byKey = new Map(currentModelRows.value.map(item => [item.key, item]));
+  const memoryByKey = new Map<string, BrowserInferenceWebGpuBufferCapacity>(displayedRows.value.flatMap(({ row, snapshot }) => (
+    snapshot?.models?.map(({ resourceId, webGpu }) => [`${row.engine}:${resourceId}`, webGpu] as const) ?? []
+  )));
   return modelOrder.value.flatMap(({ key }) => {
     const item = byKey.get(key);
-    return item ? [item] : [];
+    const memory = item?.loaded && !item.loading && !releasingModels.has(key) ? memoryByKey.get(key) : undefined;
+    return item ? [{ ...item, memory, memoryDetails: getMemoryDetails({ memory }) }] : [];
   });
 });
 
@@ -117,10 +133,96 @@ watch(currentModelRows, current => {
       failedModels.delete(key);
     }
   }
+  for (const key of expandedMemory) {
+    if (!keys.has(key)) {
+      expandedMemory.delete(key);
+    }
+  }
 }, { immediate: true });
 
 function formatCapacity({ bytes }: { bytes: number }): string {
   return `${numberFormat.format(bytes / 1048576)} MiB`;
+}
+
+function formatWebGpuCapacity({ bytes }: { bytes: bigint }): string {
+  const units = bytes >= 1073741824n ? { size: 1073741824n, label: 'GiB' }
+    : bytes >= 1048576n ? { size: 1048576n, label: 'MiB' }
+      : bytes >= 1024n ? { size: 1024n, label: 'KiB' }
+        : { size: 1n, label: 'B' };
+  const roundedTenths = (bytes * 10n + units.size / 2n) / units.size;
+  return `${numberFormat.format(Number(roundedTenths) / 10)} ${units.label}`;
+}
+
+function getMemoryDetails({ memory }: { memory: BrowserInferenceWebGpuBufferCapacity | undefined }) {
+  if (memory?.status !== 'measured' && memory?.status !== 'partial') {
+    return [];
+  }
+  const { weightsBytes, stateBytes, kvCacheBytes, computeBytes, projectorBytes } = memory;
+  const entries = [
+    { key: 'weights', bytes: weightsBytes, label: lazyStrings.EngineResourcesPanel__model_weights() },
+    { key: 'state', bytes: stateBytes === kvCacheBytes ? undefined : stateBytes, label: lazyStrings.EngineResourcesPanel__inference_state() },
+    { key: 'kv', bytes: kvCacheBytes, label: stateBytes !== undefined && stateBytes !== kvCacheBytes ? lazyStrings.EngineResourcesPanel__kv_cache_within_state() : lazyStrings.EngineResourcesPanel__kv_cache() },
+    { key: 'compute', bytes: computeBytes, label: lazyStrings.EngineResourcesPanel__compute_buffers() },
+    { key: 'projector', bytes: projectorBytes, label: lazyStrings.EngineResourcesPanel__model_projector() },
+  ];
+  return entries.flatMap(({ bytes, ...entry }) => bytes === undefined ? [] : [{ ...entry, capacity: formatWebGpuCapacity({ bytes: BigInt(bytes) }) }]);
+}
+
+function summarizeModelMemory({ snapshot, models }: { snapshot: BrowserInferenceResourceSnapshot | undefined, models: BrowserInferenceLoadedModels | undefined }): BrowserInferenceWebGpuBufferCapacity | undefined {
+  if (!snapshot?.models?.length) {
+    return undefined;
+  }
+  const loadedModelCount = snapshot.loadedModelCount ?? models?.loadedModelCount;
+  const inventoryIncomplete = loadedModelCount === undefined || loadedModelCount > (snapshot.allocations?.length ?? snapshot.models.length);
+  let total = 0n;
+  let hasMeasurement = false;
+  let missing = inventoryIncomplete;
+  const states = new Set<BrowserInferenceWebGpuBufferCapacity['status']>();
+  for (const { webGpu } of snapshot.models) {
+    states.add(webGpu.status);
+    if (webGpu.status === 'measured' || webGpu.status === 'partial') {
+      hasMeasurement = true;
+      total += BigInt(webGpu.trackedBytes);
+    }
+    missing ||= webGpu.status !== 'measured' && webGpu.status !== 'not_used';
+  }
+  if (hasMeasurement) {
+    return { status: missing ? 'partial' : 'measured', trackedBytes: total.toString() };
+  }
+  if (states.has('unavailable') || states.size > 1 || inventoryIncomplete) {
+    return { status: 'unavailable' };
+  }
+  return { status: states.has('not_used') ? 'not_used' : 'unsupported' };
+}
+
+function memoryValue({ memory }: { memory: BrowserInferenceWebGpuBufferCapacity }): string | undefined {
+  switch (memory.status) {
+  case 'measured': return formatWebGpuCapacity({ bytes: BigInt(memory.trackedBytes) });
+  case 'partial': return lazyStrings.EngineResourcesPanel__partial_memory_capacity({ capacity: formatWebGpuCapacity({ bytes: BigInt(memory.trackedBytes) }) });
+  case 'not_used': return lazyStrings.EngineResourcesPanel__webgpu_not_in_use();
+  case 'unsupported': return lazyStrings.EngineResourcesPanel__webgpu_measurement_unsupported();
+  case 'unavailable': return lazyStrings.EngineResourcesPanel__memory_data_unavailable();
+  default: {
+    const exhaustive: never = memory;
+    throw new Error(String(exhaustive));
+  }
+  }
+}
+
+function modelMemorySummary({ memory }: { memory: BrowserInferenceWebGpuBufferCapacity }): string | undefined {
+  const capacity = memoryValue({ memory });
+  if ((memory.status !== 'measured' && memory.status !== 'partial') || capacity === undefined) {
+    return capacity;
+  }
+  return lazyStrings.EngineResourcesPanel__webgpu_buffers_to_release({ capacity });
+}
+
+function toggleMemoryDetails({ key }: { key: string }): void {
+  if (expandedMemory.has(key)) {
+    expandedMemory.delete(key);
+  } else {
+    expandedMemory.add(key);
+  }
 }
 
 function isInferenceRunning({ row }: { row: EngineRow }): boolean {
@@ -185,59 +287,17 @@ function modelLabel({ role, engine }: { role: BrowserInferenceLoadedModel['role'
 function readStatus({ row }: { row: EngineRow }): void {
   row.loadedModels = controls[row.engine].getLoadedModels?.();
   row.modelActivity = controls[row.engine].getModelActivity?.();
-  const status = controls[row.engine].getStatus();
-  const mode = getBrowserInferenceWorkerActualMode({ engine: row.engine })?.mode;
-  if (row.status === status && row.mode === mode) {
-    return;
-  }
-  const modeChanged = row.mode !== mode;
-  row.status = status;
-  row.mode = mode;
-  row.revision++;
-  if (modeChanged || status === 'idle' || status === 'unavailable') {
-    row.snapshot = undefined;
-    row.memoryUnavailable = false;
-  }
+  row.status = controls[row.engine].getStatus();
+  row.mode = getBrowserInferenceWorkerActualMode({ engine: row.engine })?.mode;
 }
 
-for (const row of rows) {
-  onScopeDispose(controls[row.engine].subscribe({ listener: () => readStatus({ row }) }));
-}
-onScopeDispose(subscribeBrowserInferenceWorkerState({
-  listener: () => {
-    for (const row of rows) {
-      readStatus({ row });
-    }
-  },
-}));
-let disposed = false;
-onScopeDispose(() => {
-  disposed = true;
-});
+const refreshing = computed(() => rows.some(({ engine }) => pending[engine]));
+const refreshableRows = computed(() => rows.filter(row => row.status === 'resident'
+  && !row.releasing && !pending[row.engine] && (controls[row.engine].inspectMemory !== undefined || controls[row.engine].readMemorySnapshot !== undefined)
+  && ![...releasingModels].some(key => key.startsWith(`${row.engine}:`))));
 
 async function refreshMemory(): Promise<void> {
-  if (!canRefresh.value) {
-    return;
-  }
-  refreshing.value = true;
-  try {
-    await Promise.all(rows.map(async row => {
-      const readMemory = controls[row.engine].inspectMemory;
-      if (!readMemory || row.status !== 'resident') {
-        return;
-      }
-      const revision = row.revision;
-      const sample = await readMemory().then(snapshot => ({ snapshot }), () => undefined);
-      if (!disposed && revision === row.revision && !row.releasing) {
-        if (sample) {
-          row.snapshot = sample.snapshot;
-        }
-        row.memoryUnavailable = row.snapshot?.wasmCapacityBytes === undefined;
-      }
-    }));
-  } finally {
-    refreshing.value = false;
-  }
+  await Promise.all(refreshableRows.value.map(({ engine }) => refresh({ engine })));
 }
 
 function canRelease({ row }: { row: EngineRow }): boolean {
@@ -251,13 +311,8 @@ async function release({ row }: { row: EngineRow }): Promise<void> {
   }
   row.releasing = true;
   row.releaseResult = undefined;
-  row.revision++;
   try {
-    const result = await controls[row.engine].release();
-    row.releaseResult = result;
-    if (result === 'released' || result === 'idle') {
-      row.snapshot = undefined;
-    }
+    row.releaseResult = await controls[row.engine].release();
   } catch {
     row.releaseResult = 'failed';
   } finally {
@@ -278,17 +333,14 @@ async function releaseModel({ item, event }: { item: ModelRow, event: MouseEvent
   }
   const button = event.currentTarget;
   const modelItem = button instanceof HTMLButtonElement && document.activeElement === button ? button.closest('li') : undefined;
-  const adjacentAction = modelItem?.nextElementSibling?.querySelector('button') ?? modelItem?.previousElementSibling?.querySelector('button');
+  const releaseSelector = 'button[data-release-model]';
+  const adjacentAction = modelItem?.nextElementSibling?.querySelector<HTMLButtonElement>(releaseSelector) ?? modelItem?.previousElementSibling?.querySelector<HTMLButtonElement>(releaseSelector);
   releasingModels.add(key);
   failedModels.delete(key);
-  row.revision++;
   try {
     const result = await releaseResource({ resourceId: entry.resourceId });
     switch (result) {
-    case 'released':
-      row.snapshot = undefined;
-      break;
-    case 'idle': break;
+    case 'released': case 'idle': break;
     case 'failed': case 'busy':
       failedModels.add(key);
       break;
@@ -329,7 +381,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
       </button>
       <div tw-class="ml-auto flex flex-wrap gap-2">
         <button
-          v-if="showEngines" type="button" :disabled="!canRefresh" :aria-busy="refreshing" @click="refreshMemory"
+          v-if="showEngines" type="button" :disabled="refreshableRows.length === 0" :aria-busy="refreshing" @click="refreshMemory"
           data-testid="engine-resources-refresh"
           tw-class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium text-gray-600 transition-colors enabled:hover:bg-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 disabled:opacity-40 dark:text-gray-300 dark:enabled:hover:bg-gray-800"
         >
@@ -357,13 +409,14 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
       </button>
       <div v-show="showSampleNote" :id="`${paneId}-sample-note`" tw-class="max-w-xl space-y-1 px-1.5 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
         <p>{{ lazyStrings.EngineResourcesPanel__memory_sample_note() }}</p>
-        <template v-for="row in rows" :key="row.engine">
-          <p v-if="row.snapshot?.runtimeProfiles?.length" tw-class="break-words">{{ names[row.engine] }} · <code>{{ row.snapshot.runtimeProfiles.join(' · ') }}</code></p>
+        <p>{{ lazyStrings.EngineResourcesPanel__webgpu_buffer_capacity_note() }}</p>
+        <template v-for="{ row, snapshot } in displayedRows" :key="row.engine">
+          <p v-if="snapshot?.runtimeProfiles?.length" tw-class="break-words">{{ names[row.engine] }} · <code>{{ snapshot.runtimeProfiles.join(' · ') }}</code></p>
         </template>
       </div>
       <div tw-class="grid auto-rows-fr gap-2 md:grid-cols-3" data-testid="engine-resources-cards">
         <section
-          v-for="{ row, models } in displayedRows" :key="row.engine" :aria-labelledby="`${paneId}-${row.engine}`" :data-testid="`engine-resources-${row.engine}`"
+          v-for="{ row, snapshot, models, modelMemory } in displayedRows" :key="row.engine" :aria-labelledby="`${paneId}-${row.engine}`" :data-testid="`engine-resources-${row.engine}`"
           tw-class="flex min-w-0 flex-col gap-1.5 rounded-xl border border-gray-200/80 bg-white px-2.5 py-2 dark:border-gray-700/70 dark:bg-gray-800/30"
         >
           <div tw-class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -379,17 +432,27 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
           <div tw-class="tabular-nums" data-testid="engine-resources-memory">
             <div tw-class="flex h-4 min-w-0 items-baseline justify-between gap-2 text-[11px]">
               <span :id="`${paneId}-${row.engine}-wasm`" :title="lazyStrings.EngineResourcesPanel__wasm_linear_memory()" tw-class="truncate text-gray-500 dark:text-gray-400">{{ lazyStrings.EngineResourcesPanel__wasm_linear_memory() }}</span>
-              <strong v-if="row.snapshot?.wasmCapacityBytes !== undefined" tw-class="shrink-0 font-semibold text-gray-900 dark:text-gray-100">{{ formatCapacity({ bytes: row.snapshot.wasmCapacityBytes }) }}</strong>
-              <span v-else-if="row.status === 'resident' || row.status === 'busy'" tw-class="shrink-0 text-gray-500 dark:text-gray-400">{{ row.memoryUnavailable || controls[row.engine].inspectMemory === undefined ? lazyStrings.EngineResourcesPanel__memory_data_unavailable() : lazyStrings.EngineResourcesPanel__memory_not_measured() }}</span>
+              <strong v-if="snapshot?.wasmCapacityBytes !== undefined" tw-class="shrink-0 font-semibold text-gray-900 dark:text-gray-100">{{ formatCapacity({ bytes: snapshot.wasmCapacityBytes }) }}</strong>
+              <span v-else-if="row.status === 'resident' || row.status === 'busy'" tw-class="shrink-0 text-gray-500 dark:text-gray-400">{{ attempted[row.engine] || (controls[row.engine].inspectMemory === undefined && controls[row.engine].readMemorySnapshot === undefined) ? lazyStrings.EngineResourcesPanel__memory_data_unavailable() : lazyStrings.EngineResourcesPanel__memory_not_measured() }}</span>
               <span v-else aria-hidden="true" tw-class="text-gray-400">—</span>
             </div>
             <div tw-class="mt-0.5 h-1">
-              <meter v-if="row.snapshot?.wasmCapacityBytes !== undefined" :value="row.snapshot.wasmCapacityBytes" :max="capacityScale" :aria-labelledby="`${paneId}-${row.engine}-wasm`" class="engine-memory-meter" />
+              <meter v-if="snapshot?.wasmCapacityBytes !== undefined" :value="snapshot.wasmCapacityBytes" :max="capacityScale" :aria-labelledby="`${paneId}-${row.engine}-wasm`" class="engine-memory-meter" />
             </div>
             <div tw-class="h-4">
-              <div v-if="row.snapshot?.trackedDeviceBufferBytes !== undefined" tw-class="flex min-w-0 items-baseline justify-between gap-2 text-[11px] text-gray-500 dark:text-gray-400">
+              <div v-if="modelMemory" tw-class="flex min-w-0 items-baseline justify-between gap-2 text-[11px] text-gray-500 dark:text-gray-400" data-testid="engine-resources-webgpu-models">
+                <span :title="lazyStrings.EngineResourcesPanel__model_webgpu_buffers()" tw-class="truncate">{{ lazyStrings.EngineResourcesPanel__model_webgpu_buffers() }}</span>
+                <span tw-class="shrink-0">{{ memoryValue({ memory: modelMemory }) }}</span>
+              </div>
+              <div v-else-if="snapshot?.trackedDeviceBufferBytes !== undefined" tw-class="flex min-w-0 items-baseline justify-between gap-2 text-[11px] text-gray-500 dark:text-gray-400">
                 <span :title="lazyStrings.EngineResourcesPanel__model_manager_device_buffers()" tw-class="truncate">{{ lazyStrings.EngineResourcesPanel__model_manager_device_buffers() }}</span>
-                <span tw-class="shrink-0">{{ formatCapacity({ bytes: Number(row.snapshot.trackedDeviceBufferBytes) }) }}</span>
+                <span tw-class="shrink-0">{{ formatWebGpuCapacity({ bytes: BigInt(snapshot.trackedDeviceBufferBytes) }) }}</span>
+              </div>
+            </div>
+            <div tw-class="h-4">
+              <div v-if="snapshot?.webGpu" tw-class="flex min-w-0 items-baseline justify-between gap-2 text-[11px] text-gray-500 dark:text-gray-400" data-testid="engine-resources-webgpu-common">
+                <span :title="lazyStrings.EngineResourcesPanel__engine_wide_webgpu_buffers()" tw-class="truncate">{{ lazyStrings.EngineResourcesPanel__engine_wide_webgpu_buffers() }}</span>
+                <span tw-class="shrink-0">{{ memoryValue({ memory: snapshot.webGpu }) }}</span>
               </div>
             </div>
           </div>
@@ -411,7 +474,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
           </button>
         </section>
       </div>
-      <p tw-class="h-4 text-[11px] text-gray-500 dark:text-gray-400"><template v-if="rows.some(row => row.snapshot?.wasmCapacityBytes !== undefined)">{{ lazyStrings.EngineResourcesPanel__wasm_bar_scale({ capacity: formatCapacity({ bytes: capacityScale }) }) }}</template></p>
+      <p tw-class="h-4 text-[11px] text-gray-500 dark:text-gray-400"><template v-if="displayedRows.some(({ snapshot }) => snapshot?.wasmCapacityBytes !== undefined)">{{ lazyStrings.EngineResourcesPanel__wasm_bar_scale({ capacity: formatCapacity({ bytes: capacityScale }) }) }}</template></p>
     </div>
     <div v-else data-testid="engine-resources-model-list">
       <p v-if="modelRows.length === 0 && unlistedModels === 0" role="status" tw-class="rounded-xl border border-dashed border-gray-200 px-3 py-4 text-center text-gray-500 dark:border-gray-700 dark:text-gray-400">
@@ -432,14 +495,32 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
               <span v-if="item.row.mode === 'shared'">{{ lazyStrings.EngineResourcesPanel__shared_worker() }}</span>
               <span v-else-if="item.row.mode === 'mixed'">{{ lazyStrings.EngineResourcesPanel__shared_and_dedicated_workers() }}</span>
             </p>
+            <div v-if="item.memory" tw-class="flex flex-wrap items-center gap-x-2 text-[11px] text-gray-500 dark:text-gray-400">
+              <p tw-class="tabular-nums" data-testid="engine-resources-model-memory">{{ modelMemorySummary({ memory: item.memory }) }}</p>
+              <button
+                v-if="item.memoryDetails.length" type="button" :aria-expanded="expandedMemory.has(item.key)" :aria-controls="`${paneId}-memory-details-${index}`"
+                :aria-labelledby="`${paneId}-memory-label-${index} ${paneId}-model-name-${index}`" @click="toggleMemoryDetails({ key: item.key })"
+                tw-class="inline-flex min-h-6 items-center gap-1 rounded px-1.5 text-gray-600 hover:bg-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 dark:text-gray-300 dark:hover:bg-gray-700/50"
+                data-testid="engine-resources-memory-details-toggle"
+              >
+                <span :id="`${paneId}-memory-label-${index}`">{{ lazyStrings.EngineResourcesPanel__memory_details() }}</span>
+                <ChevronDownIcon aria-hidden="true" :tw-class="['h-3 w-3 transition-transform motion-reduce:transition-none', expandedMemory.has(item.key) ? 'rotate-180' : '']" />
+              </button>
+            </div>
+            <dl v-if="item.memoryDetails.length" v-show="expandedMemory.has(item.key)" :id="`${paneId}-memory-details-${index}`" tw-class="grid max-w-xs grid-cols-[minmax(0,1fr)_auto] gap-x-3 gap-y-0.5 py-1 pr-2 text-[11px] text-gray-500 dark:text-gray-400">
+              <template v-for="detail in item.memoryDetails" :key="detail.key">
+                <dt>{{ detail.label }}</dt>
+                <dd tw-class="text-right tabular-nums">{{ detail.capacity }}</dd>
+              </template>
+            </dl>
             <p v-if="failedModels.has(item.key)" role="alert" tw-class="text-[11px] text-amber-800 dark:text-amber-300">{{ lazyStrings.EngineResourcesPanel__could_not_release_model() }}</p>
           </div>
           <button
             v-if="item.loaded && controls[item.row.engine].releaseModel" type="button" :disabled="item.row.releasing || releasingModels.has(item.key)"
             :aria-labelledby="`${paneId}-model-action-${index} ${paneId}-model-name-${index}`"
             :aria-busy="releasingModels.has(item.key)" @click="releaseModel({ item, event: $event })"
-            tw-class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-gray-50 px-2.5 py-1.5 font-medium text-gray-700 transition-colors enabled:hover:bg-amber-50 enabled:hover:text-amber-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-300 dark:enabled:hover:bg-amber-950/40 dark:enabled:hover:text-amber-300"
-            data-testid="engine-resources-release-model"
+            tw-class="inline-flex shrink-0 items-center gap-1.5 self-start rounded-lg bg-gray-50 px-2.5 py-1.5 font-medium text-gray-700 transition-colors enabled:hover:bg-amber-50 enabled:hover:text-amber-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-300 dark:enabled:hover:bg-amber-950/40 dark:enabled:hover:text-amber-300"
+            data-release-model data-testid="engine-resources-release-model"
           >
             <PowerOffIcon aria-hidden="true" tw-class="h-3.5 w-3.5 shrink-0" />
             <span :id="`${paneId}-model-action-${index}`">{{ releasingModels.has(item.key) ? lazyStrings.EngineResourcesPanel__releasing() : lazyStrings.EngineResourcesPanel__release() }}</span>

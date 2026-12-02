@@ -293,7 +293,22 @@ export async function generateWithRegisteredGraph({ request, signal, onEvent, on
     const generationMetrics = speed.finish();
     outcome = 'completed';
     logDiagnostic({ diagnostic: { event: 'generation-complete', modelExecution: execution, tokens: measured.counters.sampledTokens } });
-    result = { ...parsed, finishReason, ...(generationMetrics === undefined ? {} : { generationMetrics }) };
+    const contextUsage = {
+      contextCapacityTokens: contextSize,
+      inputTokens: promptTokens.length,
+      inputContextSlots: promptTokens.length,
+      maximumOutputTokens: maximum,
+      // Each graph call resets its sequence state before prefill.
+      reusedInputTokens: 0,
+      outputTokens: speed.outputTokens,
+      ...(session.modelAllocation === undefined ? {} : { modelAllocation: session.modelAllocation }),
+    };
+    result = {
+      ...parsed,
+      finishReason,
+      contextUsage,
+      ...(generationMetrics === undefined ? {} : { generationMetrics }),
+    };
   } catch (caught) {
     let error = caught;
     if (errorCode({ error }) === 'aborted' && !deliveryFailed && flushAccepted) {
