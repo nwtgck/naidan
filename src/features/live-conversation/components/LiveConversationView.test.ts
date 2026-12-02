@@ -31,7 +31,7 @@ import { downloadSpeechInvestigation } from '@/features/speech-cpp-browser/inves
 import type { SpeechInvestigationSnapshot } from '@/features/speech-cpp-browser/investigation/types';
 
 const confirm = vi.hoisted(() => vi.fn(async () => true));
-const captureModelFiles = vi.hoisted(() => vi.fn());
+const inspectModelFiles = vi.hoisted(() => vi.fn());
 const speechInspection: Awaited<ReturnType<typeof inspectStoredSpeechModel>> = { kind: 'speech', info: { name: 'model', architecture: 'haru', task: 'dialogue', bytes: 1, sampleRate: 24000, frameSamples: 3200, requiredVersion: 'test' } };
 const recognitionInspection: Awaited<ReturnType<typeof inspectStoredSpeechRecognitionModel>> = { kind: 'recognition', info: { name: 'ASR model', bytes: 1, architecture: 'qwen3-asr', task: 'recognition', sampleRate: 16000, requiredVersion: 'test' } };
 const residentPanels = [['speech', 'conversation'], ['speech', 'diagnostics'], ['llama', 'conversation'], ['llama', 'diagnostics']] as const;
@@ -43,7 +43,7 @@ vi.mock('@/features/llama-cpp-browser/composables/model-inventory', async import
   ...await importOriginal<typeof import('@/features/llama-cpp-browser/composables/model-inventory')>(),
   listModelInventory: vi.fn(async () => [{ modelId: 'user/live', size: 1, importedAt: 0 }]),
 }));
-vi.mock('@/features/llama-cpp-browser/model-files', () => ({ llamaCppBrowserModelFiles: { subscribeModelList: vi.fn(() => vi.fn()), captureModelFiles } }));
+vi.mock('@/features/llama-cpp-browser/model-files', () => ({ llamaCppBrowserModelFiles: { subscribeModelList: vi.fn(() => vi.fn()), inspectModelFiles } }));
 vi.mock('@/features/llama-cpp-browser/model-launch/acquire-repository-model', () => ({ acquireRepositoryModel: vi.fn() }));
 vi.mock('@/features/llama-cpp-browser/components/LlamaCppBrowserRepositoryPicker.vue', () => ({
   __esModule: true,
@@ -90,7 +90,7 @@ vi.mock('@/features/llama-cpp-browser/components/LlamaCppBrowserManager.vue', ()
 
 beforeEach(async () => {
   vi.clearAllMocks();
-  captureModelFiles.mockReset();
+  inspectModelFiles.mockReset();
   speechCapability = { kind: 'available' };
   managerInventory = [{ modelId: 'user/live', size: 1, importedAt: 0 }];
   vi.mocked(acquireRepositoryModel).mockReset();
@@ -1910,7 +1910,7 @@ describe('independent live conversation workspace', () => {
   it('classifies an actual Haru header in standalone and keeps it out of the LM engine', async () => {
     const header = speechModelHeader({ architecture: 'haru', frameSamples: 3200 });
     const file = new NativeFile([new Uint8Array(await header.arrayBuffer())], 'arbitrary-model.gguf');
-    captureModelFiles.mockResolvedValue({ primaryRelativePath: file.name, files: [{ relativePath: file.name, file }] });
+    inspectModelFiles.mockResolvedValue({ location: { kind: 'temp', rootPath: 'fixture' }, directory: { primaryFile: { relativePath: file.name, file, storageKind: 'temp', registrationRevision: 1 }, files: [{ relativePath: file.name, file }] } });
     const facade = '@/features/speech-cpp-browser/models';
     const aliases = createStandaloneFacadeAliases({ resolvePath: path => `${process.cwd()}/${path}` });
     const replacement = aliases.find(({ find }) => find instanceof RegExp && find.test(facade))?.replacement ?? facade;
@@ -1919,7 +1919,7 @@ describe('independent live conversation workspace', () => {
     const standalone = createStandaloneSpeechClient({ observers: { onFrame() {}, onState() {} } });
     speechCapability = standalone.capability;
     await using f = await fixture();
-    expect(captureModelFiles).toHaveBeenCalledWith(expect.objectContaining({ modelId: 'user/live' }));
+    expect(inspectModelFiles).toHaveBeenCalledWith(expect.objectContaining({ modelId: 'user/live' }));
     expect(f.wrapper.get('[data-testid="live-speech-unavailable"]').text()).toContain('hosted version');
     expect(f.wrapper.get('[data-testid="live-start"]').attributes('disabled')).toBeDefined();
     expect(f.wrapper.get('[data-testid="live-speech-start"]').attributes('disabled')).toBeDefined();

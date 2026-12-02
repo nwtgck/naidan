@@ -88,6 +88,7 @@ describe('registered graph generation with real CPU execution and native samplin
       engine,
       vocabularySize: 259,
       contextSize: 256,
+      modelAllocation: { runtimeId: 'test-runtime', allocationId: 'test-graph' },
       batchSize: 128,
       vocabulary: { owner: model, vocab, close() {} },
       boundary: bindModelGraphBoundary({ core }),
@@ -117,11 +118,21 @@ describe('registered graph generation with real CPU execution and native samplin
     expect(first.content.length).toBeGreaterThan(0);
     expect(deltas.join('')).toBe(first.content);
     expect(first.finishReason).toBe('length');
+    expect(first.contextUsage).toMatchObject({
+      contextCapacityTokens: 256,
+      inputTokens: summaries[0]?.performance?.promptTokens,
+      inputContextSlots: summaries[0]?.performance?.promptTokens,
+      maximumOutputTokens: 4,
+      outputTokens: 4,
+      reusedInputTokens: 0,
+      modelAllocation: { runtimeId: 'test-runtime', allocationId: 'test-graph' },
+    });
     expect(summaries[0]?.modelExecution?.kind).toBe('registeredModelGraph');
     expect(summaries[0]?.performance?.registeredGraphTiming?.reuseHits).toBeGreaterThan(0);
     expect(summaries[0]?.performance?.decodedTokens).toBe(3);
     const second = await generateWithRegisteredGraph({ request, signal: undefined, onEvent: async () => {}, onProgress() {}, onSummary: undefined, native });
     expect(second.content).toBe(first.content);
+    expect(second.contextUsage).toEqual(first.contextUsage);
     expect(native).not.toHaveBeenCalled();
   }, 30000);
 

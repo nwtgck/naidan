@@ -19,9 +19,9 @@ it('sends only a bounded typed notification for an explicit operation and sends 
       vi.unstubAllGlobals();
     },
   };
-  expect(createWorkerSpeechInvestigationObserver({ context: undefined })).toBeUndefined();
+  expect(createWorkerSpeechInvestigationObserver({ context: undefined, endpoint: undefined })).toBeUndefined();
   expect(post).not.toHaveBeenCalled();
-  const observer = createWorkerSpeechInvestigationObserver({ context: { operationId: 'active-run', source: 'investigation' } })!;
+  const observer = createWorkerSpeechInvestigationObserver({ context: { operationId: 'active-run', source: 'investigation' }, endpoint: undefined })!;
   observer({ event: { kind: 'wasm_heap', capacityBytes: 65536 } });
   expect(post).toHaveBeenCalledWith({ type: 'naidan_speech_investigation_v1', context: { operationId: 'active-run', source: 'investigation' }, event: { kind: 'wasm_heap', capacityBytes: 65536 } });
   void globals;

@@ -152,6 +152,20 @@ it('partitions a restarted cold request from later warm requests in the same seg
   expect(performanceFindings({ snapshot })[1]?.afterToBeforeRatio).toBe(1);
 });
 
+it('keeps DedicatedWorker and SharedWorker measurements in separate conditions', () => {
+  const snapshot = warmSnapshot({ models: 1, repeats: 2 });
+  snapshot.trials[0]!.workerMode = 'dedicated';
+  for (const trial of snapshot.trials.slice(1)) {
+    trial.workerMode = 'shared';
+  }
+  const before = summarizePerformance({ snapshot }).filter(group => group.position === 'before');
+  expect(before.map(group => group.workerMode)).toEqual(['dedicated', 'shared']);
+  expect(performanceFindings({ snapshot })).toMatchObject([
+    { reasons: ['different-or-unconfirmed-worker-mode'], afterToBeforeRatio: undefined },
+    { reasons: [], afterToBeforeRatio: 1 },
+  ]);
+});
+
 describe('model execution identity', () => {
   const graph = { kind: 'registeredModelGraph' as const, registrationId: 'registration-one', label: 'Fixture', architecture: 'llama', format: 'experimental-1', definitionSha256: 'a'.repeat(64), nativeExtensionSha256: 'b'.repeat(64) };
 

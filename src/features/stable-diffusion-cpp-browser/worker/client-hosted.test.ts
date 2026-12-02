@@ -85,6 +85,39 @@ it('cancels a permanently suspended native call and terminates its worker', asyn
   expect(mocks.release).toHaveBeenCalled();
 });
 
+it('manually stops and releases the current Dedicated Worker without creating another', async () => {
+  const resourceId = '00000000-0000-4000-8000-000000000001';
+  const onResourcesChanged = vi.fn();
+  const client = createImageClient({ onResourcesChanged });
+  using lifetime = {
+    [Symbol.dispose]() {
+      client.dispose();
+    },
+  };
+  expect(await client.releaseResources!()).toBe('idle');
+  expect(mocks.constructed).not.toHaveBeenCalled();
+  mocks.generate.mockImplementationOnce(() => new Promise(() => undefined));
+  const pending = client.generate({ request: request(), signal: new AbortController().signal, onProgress: vi.fn() });
+  const stopped = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  expect(client.getLoadedModelResourceId!()).toBeUndefined();
+  mocks.workers[0]!.dispatchEvent(new MessageEvent('message', { data: { type: 'naidan-image-model-activity-v1', loadingResourceId: resourceId } }));
+  expect(client.getNativeModelActivity!()).toMatchObject({ loadingResourceId: resourceId });
+  expect(client.getLoadedModelResourceId!()).toBeUndefined();
+  await expect(client.releaseModel!({ resourceId })).resolves.toBe('idle');
+  mocks.workers[0]!.dispatchEvent(new MessageEvent('message', { data: { type: 'naidan-image-model-activity-v1', resourceId, runningResourceId: resourceId } }));
+  expect(client.getLoadedModelResourceId!()).toBe(resourceId);
+  expect(client.getNativeModelActivity!()).toMatchObject({ loadingResourceId: undefined, runningResourceId: resourceId });
+  expect(onResourcesChanged).toHaveBeenCalledTimes(2);
+  expect(await client.releaseModel!({ resourceId: '00000000-0000-4000-8000-000000000002' })).toBe('idle');
+  expect(mocks.terminate).not.toHaveBeenCalled();
+  expect(await client.releaseModel!({ resourceId })).toBe('released');
+  await stopped;
+  expect(client.getLoadedModelResourceId!()).toBeUndefined();
+  expect(mocks.constructed).toHaveBeenCalledOnce();
+  expect(mocks.terminate).toHaveBeenCalledOnce();
+  void lifetime;
+});
+
 it('disposal rejects a pending request even when the proxy never acknowledges release', async () => {
   mocks.generate.mockImplementation(() => new Promise(() => undefined));
   mocks.release.mockImplementation(() => new Promise(() => undefined));

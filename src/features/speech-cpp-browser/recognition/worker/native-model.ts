@@ -133,6 +133,7 @@ export async function openNativeSpeechRecognitionModel({ file, signal, core, hel
   }
   return {
     info: { ...candidate.info, languages, languageSelection },
+    readWasmCapacityBytes: () => released ? undefined : core.module.HEAPU8?.byteLength,
     cancel() {
       cancelled = true;
       if (request !== 0n) {

@@ -1,4 +1,5 @@
 import { loadedModelDescriptorSchema } from '@/features/llama-cpp-browser/loaded-model-descriptor';
+import { webGpuBufferCapacitySchema } from '@/01-models/browser-inference-resources';
 import { z } from 'zod';
 import { nativeFlashAttentionSchema } from '@/features/llama-cpp-browser/debug-log';
 import { memoryDiagnosticSchema } from '@/features/llama-cpp-browser/memory-diagnostics';
@@ -8,6 +9,7 @@ import { memoryDiagnosticSchema } from '@/features/llama-cpp-browser/memory-diag
 export const memoryDiagnosticsSchema = z.object({
   samples: z.array(memoryDiagnosticSchema).max(128),
   droppedSamples: z.number().int().nonnegative(),
+  wasmCapacityMaxObservedBytes: z.number().int().nonnegative().optional(),
   nativeAllocations: z.array(z.object({
     observedMs: z.number().finite().nonnegative(),
     nativeMetric: z.enum(['model_buffer_mib', 'kv_buffer_mib', 'recurrent_buffer_mib', 'compute_buffer_mib']),
@@ -43,5 +45,11 @@ export const memoryDiagnosticsSchema = z.object({
   droppedNativeSettings: z.number().int().nonnegative(),
 }).strict();
 export type MemoryDiagnostics = z.infer<typeof memoryDiagnosticsSchema>;
+
+export const trialResidentMemorySchema = z.strictObject({
+  wasmCapacityBytes: z.number().int().nonnegative(),
+  webGpu: webGpuBufferCapacitySchema,
+});
+export type TrialResidentMemory = z.infer<typeof trialResidentMemorySchema>;
 export const TEST_ONLY = {
 };

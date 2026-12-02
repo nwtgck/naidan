@@ -55,6 +55,7 @@ export function useTranslationSession({ service, inspectModel }: {
       // A new request does not imply that model weights are loading.
       phase.value = 'prefill';
       await service.runGenerationOperation({
+        modelId: accepted.modelId,
         signal: controller.signal,
         onProgress: ({ progress: next }) => {
           if (!current() || controller.signal.aborted) {

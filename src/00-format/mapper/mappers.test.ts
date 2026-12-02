@@ -784,10 +784,12 @@ describe('Settings Mapping', () => {
         hostModelDirectories: undefined,
         liveConversationModelId: undefined,
         translation: undefined,
+        browserInferenceWorkers: undefined,
         llamaCppBrowser: undefined,
         browserImageGeneration: undefined,
         naidanRpc: undefined,
         generationSpeed: undefined,
+        debugPanelTab: undefined,
         fileExplorer: undefined,
       },
     };

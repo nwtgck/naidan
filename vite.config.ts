@@ -232,6 +232,7 @@ export default defineConfig(({ mode, command }) => {
           ...(mode === 'test' && command !== 'build' ? [] : [createTestOnlyBoundaryPlugin(), createNodeEnvBoundaryPlugin({ rootDir: import.meta.dirname })]),
           ...transformersJsFixes.worker.plugins(),
           llamaWorker.corePlugin,
+          ...(!isStandalone ? [speechBuild.workerConfigurationPlugin] : []),
           ...(!isStandalone ? [pwaBuild.workerAssetsPlugin({ profileForModule: llamaWorker.profileForModule })] : []),
         ];
       },

@@ -8,7 +8,7 @@ import { defaultAudioParameters, type AudioGenerationPreview } from '@/features/
 import type { WorkerAudioInput } from './types';
 
 const session = vi.hoisted(() => ({ prepare: vi.fn(), release: vi.fn(async () => {}) }));
-vi.mock('./session', () => ({ prepareAudioSession: session.prepare, releaseSession: session.release }));
+vi.mock('./session', () => ({ prepareAudioSession: session.prepare, releaseMediaSession: session.release }));
 
 function request(): WorkerAudioInput {
   return { ...defaultAudioParameters(), modelId: 'user/voice', resolvedModel: resolvedModelFixture({ modelId: 'user/voice' }), text: 'こんにちは', options: { profile: 'cpu-wasm32' }, debug: 'off' };
@@ -293,7 +293,7 @@ describe.each([4, 8] as const)('audio native orchestration with %i-byte pointers
 it('releases session resources even when model preparation fails', async () => {
   session.prepare.mockRejectedValueOnce(new Error('load failed'));
   await expect(generateAudio({ request: request(), onProgress: () => {}, cancellationSignal: undefined })).rejects.toThrow('load failed');
-  expect(session.release).toHaveBeenCalledExactlyOnceWith({ releaseRuntime: false });
+  expect(session.release).toHaveBeenCalledExactlyOnceWith();
 });
 
 describe('reviewed preview boundaries', () => {

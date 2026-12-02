@@ -4,7 +4,8 @@ import { validateAudioWav } from '@/features/audio-generation/wav';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
 import { LlamaCppBrowserError, type Progress } from '@/features/llama-cpp-browser/types';
 import { logFailure, logOperation, type DiagnosticStage } from '@/features/llama-cpp-browser/debug-log';
-import { prepareAudioSession, releaseSession } from './session';
+import { prepareAudioSession, releaseMediaSession } from './session';
+import { setWorkerModelActivity } from './model-activity';
 import { createAudioCooperator } from './audio-cooperate';
 import { readAudioField, readAudioScalar } from './audio-memory';
 import type { WorkerAudioInput } from './types';
@@ -55,7 +56,7 @@ export async function generateAudio({ request, onProgress, cancellationSignal, s
     const { core, context, projector } = await prepareAudioSession({ request, contextTokens: request.contextTokens, audioBackend: request.audioBackend, onProgress, signal: cancellationSignal });
     return await synthesizeAudio({ core, context, projector, request, onProgress, cancellationSignal, shouldComplete, preview });
   } finally {
-    await releaseSession({ releaseRuntime: false });
+    await releaseMediaSession();
   }
 }
 
@@ -66,7 +67,7 @@ export async function synthesizeAudio({ core, context, projector, request, onPro
   onProgress: ({ progress }: { progress: Progress }) => void, cancellationSignal: AbortSignal | undefined, shouldComplete?: () => boolean, preview?: NativeAudioPreview,
 }): Promise<AudioGenerationResult> {
   // The wire schema also includes transport-only fields; validate the model input separately.
-  const { assetBaseURL: _assetBaseURL, resolvedModel: _resolvedModel, modelGraphRegistrations: _modelGraphRegistrations, ...input } = request;
+  const { assetBaseURL: _assetBaseURL, resolvedModel: _resolvedModel, modelGraphRegistrations: _modelGraphRegistrations, maxResidentModels: _maxResidentModels, ...input } = request;
   const accepted = audioGenerationInputSchema.parse(exactObject<AudioGenerationInput>()(input));
   const api = core.api;
   let stage: DiagnosticStage = 'audio-info';
@@ -162,6 +163,7 @@ export async function synthesizeAudio({ core, context, projector, request, onPro
       throw new LlamaCppBrowserError({ code: 'runtime-error' });
     }
     stage = 'audio-prompt';
+    setWorkerModelActivity({ model: request.resolvedModel, phase: 'running' });
     let processed = 0;
     while (true) {
       await yieldControl({ force: false });

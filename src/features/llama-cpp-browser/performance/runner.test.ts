@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { LlamaCppBrowserService, LlamaCppPerformanceScope } from '@/features/llama-cpp-browser/service-contract';
-import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
+import { LlamaCppBrowserError, RuntimeControlTimeoutError } from '@/features/llama-cpp-browser/types';
 import { performanceEnvironment, performancePlan, performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
 import { createPerformanceRunner } from './runner';
 import { createPerformancePlan } from './plan';
@@ -32,7 +32,7 @@ function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, 
           order.push('release');
         },
       };
-      await operation({ scope: { options, signal: signal ?? new AbortController().signal, generate } });
+      await operation({ scope: { options, workerMode: 'dedicated', signal: signal ?? new AbortController().signal, generate } });
     }),
   };
   const waitUntilVisible = vi.fn(async ({ signal }: { signal: AbortSignal }) => {
@@ -476,7 +476,7 @@ describe('measurement ownership and surviving failure evidence', () => {
   it('stops a hidden-page wait when the owning service cancels, and never starts the next model', async () => {
     const test = setup({ models: 2 });
     const owner = new AbortController();
-    test.service.runPerformanceOperation.mockImplementationOnce(async ({ options, operation }) => operation({ scope: { options, signal: owner.signal, generate: test.generate } }));
+    test.service.runPerformanceOperation.mockImplementationOnce(async ({ options, operation }) => operation({ scope: { options, workerMode: 'dedicated', signal: owner.signal, generate: test.generate } }));
     test.waitUntilVisible.mockImplementationOnce(async () => {});
     test.waitUntilVisible.mockImplementationOnce(({ signal }) => new Promise((_, reject) => {
       signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
@@ -499,7 +499,7 @@ describe('measurement ownership and surviving failure evidence', () => {
           owner.abort();
         },
       };
-      await operation({ scope: { options, signal: owner.signal, generate: test.generate } });
+      await operation({ scope: { options, workerMode: 'dedicated', signal: owner.signal, generate: test.generate } });
     });
     await test.start();
     expect(test.runner.snapshot()?.status).toBe('completed');
@@ -609,6 +609,43 @@ it('retains diagnostic capability and truncation warnings despite successful gen
   expect(snapshot.trials.slice(0, -1).every(trial => !trial.warnings.length)).toBe(true);
 });
 
+it('reads each successful trial’s owned memory after the trial clock has stopped', async () => {
+  const test = setup();
+  const entered = Promise.withResolvers<void>();
+  const memory = Promise.withResolvers<{ wasmCapacityBytes: number, webGpu: { status: 'not_used' } }>();
+  const readTrialResidentMemory = vi.fn<NonNullable<LlamaCppPerformanceScope['readTrialResidentMemory']>>()
+    .mockImplementationOnce(() => {
+      entered.resolve();
+      return memory.promise;
+    })
+    .mockRejectedValue(new Error('Observation unavailable'));
+  test.service.runPerformanceOperation.mockImplementation(async ({ options, operation, signal }) => {
+    await operation({
+      scope: {
+        options,
+        signal: signal ?? new AbortController().signal,
+        workerMode: 'dedicated',
+        generate: test.generate,
+        readTrialResidentMemory,
+      },
+    });
+  });
+  const run = test.start();
+  await entered.promise;
+  const first = test.runner.snapshot()!.trials[0]!;
+  expect(test.generate).toHaveBeenCalledOnce();
+  expect(first.elapsedMs).toBe(200);
+  expect(test.runner.canInterruptCurrent({ trialId: first.id })).toBe(false);
+  test.advance(10_000);
+  memory.resolve({ wasmCapacityBytes: 65_536, webGpu: { status: 'not_used' } });
+  await run;
+
+  const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  expect(snapshot.trials[0]).toMatchObject({ status: 'succeeded', elapsedMs: 200, residentMemory: { wasmCapacityBytes: 65_536, webGpu: { status: 'not_used' } } });
+  expect(snapshot.trials.slice(1).every(trial => trial.status === 'succeeded' && trial.residentMemory === undefined)).toBe(true);
+  expect(readTrialResidentMemory).toHaveBeenCalledTimes(snapshot.trials.length);
+});
+
 it('retains failed-attempt memory and rejects late evidence from the previous model', async () => {
   const test = setup({ models: 2 });
   let late: Parameters<LlamaCppPerformanceScope['generate']>[0] | undefined;
@@ -626,6 +663,35 @@ it('retains failed-attempt memory and rejects late evidence from the previous mo
   late!.onMemoryDiagnostics?.({ memory: { ...memory, droppedSamples: 99 } });
   expect(trials[0]?.memoryDiagnostics?.droppedSamples).toBe(0);
   expect(trials.filter(trial => trial.modelIndex === 1).every(trial => trial.memoryDiagnostics === undefined)).toBe(true);
+});
+
+it('opens a fresh runtime before the next trial after a memory observation loses its Worker', async () => {
+  const test = setup();
+  const readTrialResidentMemory = vi.fn<NonNullable<LlamaCppPerformanceScope['readTrialResidentMemory']>>()
+    .mockRejectedValueOnce(new RuntimeControlTimeoutError())
+    .mockResolvedValue(undefined);
+  test.service.runPerformanceOperation.mockImplementation(async ({ options, operation, signal }) => {
+    test.order.push('acquire');
+    await operation({
+      scope: {
+        options,
+        signal: signal ?? new AbortController().signal,
+        workerMode: 'dedicated',
+        generate: test.generate,
+        readTrialResidentMemory,
+      },
+    });
+    test.order.push('release');
+  });
+  await test.start();
+
+  const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  expect(test.order.slice(0, 4)).toEqual(['acquire', 'user/m0', 'release', 'acquire']);
+  expect(test.service.runPerformanceOperation).toHaveBeenCalledTimes(2);
+  expect(snapshot.trials[0]).toMatchObject({ elapsedMs: 200, status: 'succeeded', warnings: ['memory-worker-unresponsive'] });
+  expect(snapshot.trials[0]?.residentMemory).toBeUndefined();
+  expect(snapshot.trials[1]).toMatchObject({ runtimeSegment: 1, status: 'succeeded', warnings: ['runtime-restarted'] });
+  expect(snapshot.modelErrors).toEqual([]);
 });
 
 it.each(['errors', 'skippedNodes', 'unattributedNodes', 'unfinishedNodes', 'untimed'] as const)('excludes and marks incomplete diagnostic completion timing with %s', failure => {
@@ -826,7 +892,7 @@ describe('interrupt only the current performance trial', () => {
           test.order.push('retired');
         },
       };
-      await operation({ scope: { options, signal: signal!, generate: test.generate } });
+      await operation({ scope: { options, workerMode: 'dedicated', signal: signal!, generate: test.generate } });
     });
     const pending = test.start();
     await aborted.promise;

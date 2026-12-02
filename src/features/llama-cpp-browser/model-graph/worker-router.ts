@@ -1,14 +1,17 @@
 import type { WorkerPrepareInput, WorkerGenerateInput } from '@/features/llama-cpp-browser/worker/types';
-import type { Progress, GenerationCallback, GenerationResult } from '@/features/llama-cpp-browser/types';
+import { ResidentModelLimitError, type Progress, type GenerationCallback, type GenerationResult } from '@/features/llama-cpp-browser/types';
 import type { Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import { releaseSession } from '@/features/llama-cpp-browser/worker/session';
-import { prepareRegisteredGraph, releaseRegisteredGraph } from './session';
+import { prepareRegisteredGraph, readRegisteredGraphMemory, readRegisteredGraphModel, releaseRegisteredGraph } from './session';
 import { generateWithRegisteredGraph as generateGraph } from './generation';
-export { releaseRegisteredGraph };
+export { readRegisteredGraphMemory, readRegisteredGraphModel, releaseRegisteredGraph };
 
 /** A trap or incomplete destruction invalidates the shared module, not merely
  * the current graph. Keep a bad heap out of subsequent native model requests. */
 async function retireFailure({ error }: { error: unknown }): Promise<void> {
+  if (error instanceof ResidentModelLimitError) {
+    return;
+  }
   let discardRuntime = error instanceof WebAssembly.RuntimeError;
   try {
     await releaseRegisteredGraph();

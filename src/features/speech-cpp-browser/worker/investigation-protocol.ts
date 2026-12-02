@@ -32,11 +32,11 @@ const eventSchema: z.ZodType<SpeechInvestigationEvent> = z.union([
 export const speechInvestigationEnvelopeSchema = z.object({ type: z.literal('naidan_speech_investigation_v1'), context: speechInvestigationContextSchema, event: eventSchema });
 
 /** Callback stays inside this Worker. Only bounded typed data crosses IPC. */
-export function createWorkerSpeechInvestigationObserver({ context }: { context: SpeechInvestigationContext | undefined }): SpeechInvestigationObserver | undefined {
+export function createWorkerSpeechInvestigationObserver({ context, endpoint }: { context: SpeechInvestigationContext | undefined, endpoint: MessagePort | undefined }): SpeechInvestigationObserver | undefined {
   if (context === undefined) {
     return undefined;
   }
-  return ({ event }) => postWorkerNotification({ endpoint: undefined, schema: speechInvestigationEnvelopeSchema, value: { type: 'naidan_speech_investigation_v1', context, event } });
+  return ({ event }) => postWorkerNotification({ endpoint, schema: speechInvestigationEnvelopeSchema, value: { type: 'naidan_speech_investigation_v1', context, event } });
 }
 
 export const TEST_ONLY = {

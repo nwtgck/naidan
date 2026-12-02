@@ -198,7 +198,7 @@ describe('ChatPaneHeader', () => {
     expect(menu.findAll('button').map(button => button.attributes('data-testid'))).toEqual([
       'open-chat-settings-button',
       'search-in-chat-button', 'toggle-media-gallery-button',
-      'super-edit-button', 'compact-context-button',
+      'super-edit-button', 'open-context-usage-button', 'compact-context-button',
       'print-chat-button', 'export-markdown-button', 'export-url-button',
       'open-chat-file-explorer-button', 'open-chat-wesh-terminal-button',
       'toggle-debug-button', 'open-chat-inspector-button', 'delete-chat-button',
@@ -206,8 +206,9 @@ describe('ChatPaneHeader', () => {
     expect(menu.get('[data-testid="toggle-media-gallery-button"]').attributes('aria-pressed')).toBe('false');
     expect(menu.get('[data-testid="open-chat-wesh-terminal-button"]').attributes('aria-pressed')).toBe('false');
     await wrapper.setProps({ mediaShelfVisibility: 'visible', isChatWeshTerminalOpen: true });
-    expect(menu.get('[data-testid="toggle-media-gallery-button"]').attributes('aria-pressed')).toBe('true');
-    expect(menu.get('[data-testid="open-chat-wesh-terminal-button"]').attributes('aria-pressed')).toBe('true');
+    const updatedMenu = wrapper.get('[data-testid="chat-header-more-menu"]');
+    expect(updatedMenu.get('[data-testid="toggle-media-gallery-button"]').attributes('aria-pressed')).toBe('true');
+    expect(updatedMenu.get('[data-testid="open-chat-wesh-terminal-button"]').attributes('aria-pressed')).toBe('true');
   });
 
   it.each([
@@ -338,6 +339,18 @@ describe('ChatPaneHeader', () => {
     await wrapper.find('[data-testid="compact-context-button"]').trigger('click');
 
     expect(wrapper.emitted('compact-context')).toEqual([[]]);
+  });
+
+  it('opens context usage with the more menu trigger as the focus return target', async () => {
+    const wrapper = mountHeader({ renderMode: 'inline', chat: makeChat(), groups: [] });
+    const trigger = wrapper.get('[data-testid="more-actions-button"]');
+    await trigger.trigger('click');
+    const action = wrapper.get('[data-testid="open-context-usage-button"]');
+    expect(action.text()).toBe('Context usage');
+    await action.trigger('click');
+
+    expect(wrapper.emitted('open-context-usage')).toEqual([[trigger.element]]);
+    expect(wrapper.find('[data-testid="chat-header-more-menu"]').exists()).toBe(false);
   });
 
   it('keeps the more menu open on mouseleave and closes it on outside click', async () => {

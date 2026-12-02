@@ -5,7 +5,7 @@ import { requestFixture } from '@/features/stable-diffusion-cpp-browser/test-fix
 import type { CoreFactory } from './core-types';
 import type { createImageGenerationSession } from './session';
 import type { PreviewControl } from '@/features/stable-diffusion-cpp-browser/types';
-const mocks = vi.hoisted(() => ({ inspect: vi.fn(), load: vi.fn(), generate: vi.fn<ReturnType<typeof createImageGenerationSession>['generate']>(), createSession: vi.fn(), updatePreview: vi.fn(), close: vi.fn(), cancel: vi.fn(), encode: vi.fn() }));
+const mocks = vi.hoisted(() => ({ inspect: vi.fn(), load: vi.fn(), generate: vi.fn<ReturnType<typeof createImageGenerationSession>['generate']>(), createSession: vi.fn<typeof createImageGenerationSession>(), updatePreview: vi.fn(), close: vi.fn(), cancel: vi.fn(), encode: vi.fn(), readWasmCapacityBytes: vi.fn<() => number>() }));
 vi.mock('./core-loader', () => ({ loadCoreFactory: mocks.load }));
 vi.mock('./session', () => ({ createImageGenerationSession: mocks.createSession }));
 vi.mock('./image-output', () => ({ encodeImagePixels: mocks.encode }));
@@ -14,7 +14,7 @@ beforeEach(() => {
   vi.resetAllMocks();
   vi.stubGlobal('FileReaderSync', class {});
   vi.stubGlobal('navigator', { gpu: { requestAdapter: vi.fn() } });
-  mocks.createSession.mockReturnValue({ inspectEngine: mocks.inspect, generate: mocks.generate, updatePreview: mocks.updatePreview, close: mocks.close, cancel: mocks.cancel });
+  mocks.createSession.mockReturnValue({ inspectEngine: mocks.inspect, generate: mocks.generate, updatePreview: mocks.updatePreview, close: mocks.close, cancel: mocks.cancel, readWasmCapacityBytes: mocks.readWasmCapacityBytes });
   mocks.encode.mockImplementation(async ({ image }) => ({ width: image.width, height: image.height, png: new Blob(['png'], { type: 'image/png' }) }));
 });
 
@@ -34,6 +34,30 @@ function loaded() {
 function pixels() {
   return { pixels: new Uint8ClampedArray(256 * 256 * 4), width: 256, height: 256, modelVersion: 'fixture', uniformOutput: false };
 }
+
+it('keeps a provisional image context ID through loading, generation, retention, and release', async () => {
+  loaded();
+  const finished = Promise.withResolvers<ReturnType<typeof pixels>>();
+  mocks.generate.mockReturnValueOnce(finished.promise);
+  mocks.readWasmCapacityBytes.mockReturnValue(65536);
+  const reportModelActivity = vi.fn<NonNullable<Parameters<typeof createImageWorker>[0]['reportModelActivity']>>();
+  const worker = createImageWorker({ reportDiagnostic: undefined, reportModelActivity });
+  const running = worker.generate(requestFixture(), vi.fn());
+  const resourceId = reportModelActivity.mock.calls[0]![0].activity.loadingResourceId;
+  expect(resourceId).toEqual(expect.any(String));
+  expect(reportModelActivity).toHaveBeenLastCalledWith({ activity: { loadingResourceId: resourceId } });
+  await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
+  mocks.createSession.mock.calls[0]![0].onModelLoaded?.();
+  expect(reportModelActivity).toHaveBeenLastCalledWith({ activity: { resourceId, runningResourceId: resourceId } });
+  expect(mocks.readWasmCapacityBytes).not.toHaveBeenCalled();
+  finished.resolve(pixels());
+  await running;
+  expect(reportModelActivity).toHaveBeenLastCalledWith({ activity: { resourceId, wasmCapacityBytes: 65536 } });
+  expect(mocks.readWasmCapacityBytes).toHaveBeenCalledOnce();
+  expect(mocks.inspect).not.toHaveBeenCalled();
+  await worker.releaseIdle();
+  expect(reportModelActivity).toHaveBeenLastCalledWith({ activity: {} });
+});
 
 it('never initializes a runtime for inspection and keeps active or failed Workers out of the getter', async () => {
   const worker = createImageWorker({ reportDiagnostic: undefined });

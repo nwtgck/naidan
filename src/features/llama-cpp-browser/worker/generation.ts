@@ -4,6 +4,7 @@ import { gpuProfilingProfile } from '@/features/llama-cpp-browser/types';
 import type { GpuProfileMeasurement } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
 import { createNativeGraphCounters } from './native-graph-counters';
 import { sampleMemoryDiagnostics } from '@/features/llama-cpp-browser/runtime/memory-diagnostics';
+import { setWorkerModelActivity } from './model-activity';
 import { createCheckpointPerformance } from './checkpoint-performance';
 import { copyNativeUtf8 } from '@/features/llama-cpp-browser/runtime/native-utf8';
 import { createDeliveryDecode } from './delivery-decode';
@@ -32,7 +33,7 @@ function failureOutcome({ error }: { error: unknown }): 'aborted' | 'failed' {
   case 'aborted': return 'aborted';
   case 'unavailable': case 'invalid-gguf': case 'duplicate-model': case 'missing-model':
   case 'storage-error': case 'runtime-error': case 'template-unsupported': case 'reasoning-unsupported': case 'context-full':
-  case 'unsupported-input': case 'busy': case 'worker-failed': case 'audio-model-unsupported':
+  case 'unsupported-input': case 'resident-model-limit': case 'busy': case 'worker-failed': case 'audio-model-unsupported':
   case 'audio-reference-required': case 'audio-reference-invalid': case 'audio-output-empty': return 'failed';
   default: {
     const exhaustive: never = code;
@@ -570,6 +571,9 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     }
     const prefillYield = createPrefillYieldPacing({ now: () => performance.now() });
     setStage({ value: 'prefill-decode' });
+    if (multimodal || reusedTokens < tokenCount) {
+      setWorkerModelActivity({ model: request.resolvedModel, phase: 'running' });
+    }
     if (multimodal) {
       checkCancelled();
       nextPosition = await multimodal.evaluate({ context, capacity });
@@ -794,7 +798,8 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       await emitParsed({ parsed: parseOutput({ partial: true }) });
     };
     const position = multimodal ? alloc({ bytes: 4 }) : undefined;
-    const remaining = capacity - Math.max(tokenCount, nextPosition);
+    const inputContextSlots = Math.max(tokenCount, nextPosition);
+    const remaining = capacity - inputContextSlots;
     const maximum = request.maxTokens === undefined ? remaining : Math.min(request.maxTokens, remaining);
     measurements.counters.maximumTokens = maximum;
     logDiagnostic({ diagnostic: { event: 'generation-start', modelExecution: { kind: 'nativeArchitecture' }, imageCount: chat.images.length, tokens: tokenCount, pointerBytes: core.pointerBytes, toolCount: request.tools?.length ?? 0 } });
@@ -877,6 +882,9 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       }
     }
     const speedTracker = createGenerationSpeedTracker({ onEvent });
+    if (generated < maximum) {
+      setWorkerModelActivity({ model: request.resolvedModel, phase: 'running' });
+    }
     for (; generated < maximum; generated++) {
       checkCancelled();
       setStage({ value: 'native-sample' });
@@ -989,7 +997,19 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     cache.validity = !multimodal && memory !== 0n ? 'valid' : 'invalid';
     outcome = 'completed';
     const generationMetrics = speedTracker.finish();
-    return { ...parsed, finishReason, ...(generationMetrics === undefined ? {} : { generationMetrics }) };
+    // Report the existing inference counts once at completion. The display
+    // never retokenizes input or requests work from the GPU.
+    const contextUsage = {
+      contextCapacityTokens: capacity,
+      inputTokens: tokenCount,
+      inputContextSlots,
+      maximumOutputTokens: maximum,
+      reusedInputTokens: reusedTokens,
+      outputTokens: speedTracker.outputTokens,
+      ...(multimodal === undefined ? {} : { mediaInputTokens: tokenCount - multimodal.textTokens.length }),
+      ...(session.modelAllocation === undefined ? {} : { modelAllocation: session.modelAllocation }),
+    };
+    return { ...parsed, finishReason, contextUsage, ...(generationMetrics === undefined ? {} : { generationMetrics }) };
   } catch (error) {
     sampleMemoryDiagnostics({ core, checkpoint: 'generation-interrupted' });
     outcome = failureOutcome({ error });

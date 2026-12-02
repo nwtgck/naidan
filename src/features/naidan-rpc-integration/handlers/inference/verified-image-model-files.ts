@@ -36,13 +36,13 @@ export function createVerifiedImageModelFiles() {
     },
     async prepare({ files, signal }: { files: readonly ModelFileInput[]; signal: AbortSignal }) {
       const next = new Map<string, VerifiedFile>();
-      const replacements = new Map<File, File>();
+      const verifiedFiles = new Map<File, VerifiedFile>();
       for (const { key, file, expectedSha256, ...rest } of files) {
         rest satisfies Record<PropertyKey, never>;
         signal.throwIfAborted();
         const duplicate = next.get(key);
         if (duplicate) {
-          if (duplicate.file !== replacements.get(file)) {
+          if (duplicate.file !== verifiedFiles.get(file)?.file) {
             throw new Error('Conflicting model file selection');
           }
           continue;
@@ -73,12 +73,13 @@ export function createVerifiedImageModelFiles() {
           // Blob slicing keeps this a file-backed value; no whole-file byte array is created.
           selected = new File([file.slice(0, file.size)], file.name, { type: file.type, lastModified: file.lastModified });
         }
-        next.set(key, { file: selected, sha256 });
-        replacements.set(file, selected);
+        const verified = { file: selected, sha256 };
+        next.set(key, verified);
+        verifiedFiles.set(file, verified);
       }
       signal.throwIfAborted();
       return {
-        replacements,
+        verifiedFiles,
         commit(): void {
           signal.throwIfAborted();
           retained = next;

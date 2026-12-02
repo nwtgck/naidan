@@ -26,7 +26,7 @@ async function snapshotFixture(): Promise<BenchmarkSnapshot> {
       let count = 0;
       return {
         async generate({ request, onDiagnostic }) {
-          onDiagnostic?.({ diagnostic: metricFixture({ metric: 'worker-selection', fields: { reusedWorker: count++ > 0, reason: 'fixture' } }) });
+          onDiagnostic?.({ diagnostic: metricFixture({ metric: 'worker-selection', fields: { reusedWorker: count++ > 0, reason: 'fixture', workerType: 'dedicated' } }) });
           return { png: new Blob(['PNG-test'], { type: 'image/png' }), width: request.parameters.width, height: request.parameters.height, modelVersion: 'fixture', uniformOutput: false };
         },
         async inspectEngine() {
@@ -70,6 +70,7 @@ it('exports validated immutable settings, per-model directories and real PNG byt
   const manifest = manifestSchema.parse(JSON.parse(manifestText));
   expect(manifest.models).toHaveLength(2);
   expect(manifest.runs).toHaveLength(4);
+  expect(manifest.runs.every(run => run.metrics.reuse?.workerType === 'dedicated')).toBe(true);
   expect(manifestText).not.toContain('private prompt');
   expect(manifestText).not.toContain('private negative');
   expect(manifestText).not.toContain('do-not-export');
@@ -82,6 +83,7 @@ it('exports validated immutable settings, per-model directories and real PNG byt
     expect(JSON.parse(await zip.file(`${root}/settings.json`)!.async('string')).request.parameters.bf16WeightType).toBe(index === 1 ? 'f16' : 'f32');
     for (const ri of [1, 2]) {
       expect(await zip.file(`${root}/runs/r00${ri}/result.png`)!.async('string')).toBe('PNG-test');
+      expect(JSON.parse(await zip.file(`${root}/runs/r00${ri}/result.json`)!.async('string')).metrics.reuse.workerType).toBe('dedicated');
       expect(await zip.file(`${root}/runs/r00${ri}/diagnostics.jsonl`)!.async('string')).toContain('worker-selection');
     }
   }

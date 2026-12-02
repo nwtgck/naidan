@@ -6,7 +6,7 @@ import { createAudioPreviewRequests } from '@/features/audio-generation/preview-
 import { audioResult } from '@/features/audio-generation/test-utils/wav.test-support';
 import { defaultAudioParameters } from '@/features/audio-generation/types';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
+import { LlamaCppBrowserError, RuntimeControlTimeoutError } from '@/features/llama-cpp-browser/types';
 import type { AcceptedGenerateInput } from './types';
 import { createLlamaCppWorkerClient } from './client-standalone';
 
@@ -25,6 +25,7 @@ const calls = vi.hoisted(() => ({
     importDirectory: vi.fn(),
     removeModel: vi.fn(),
     generate: vi.fn(),
+    inspectRuntimeMemory: vi.fn(),
     cancelGeneration: vi.fn(),
     release: vi.fn(),
     verifyStorage: vi.fn(),
@@ -69,6 +70,28 @@ afterEach(() => {
 });
 
 describe('standalone llama Worker lifetime', () => {
+  it.each(['pending', 'timed-out'] as const)('terminates with a %s idle memory RPC without attempting native release', async state => {
+    vi.useFakeTimers();
+    const reply = Promise.withResolvers<undefined>();
+    calls.remote.inspectRuntimeMemory.mockReturnValueOnce(reply.promise);
+    const client = createLlamaCppWorkerClient();
+    await client.listModelEntries({ signal: undefined });
+    const reading = client.inspectRuntimeMemory!();
+    const settled = reading.catch(error => error);
+    if (state === 'timed-out') {
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(await settled).toBeInstanceOf(RuntimeControlTimeoutError);
+    }
+
+    await client.dispose();
+    expect(calls.remote.release).not.toHaveBeenCalled();
+    expect(worker.terminate).toHaveBeenCalledOnce();
+    reply.resolve(undefined);
+    if (state === 'pending') {
+      expect(await settled).toBeUndefined();
+    }
+  });
+
   it('collects memory only from an already started standalone worker', async () => {
     const client = createLlamaCppWorkerClient();
     expect(calls.factory).not.toHaveBeenCalled();

@@ -114,9 +114,10 @@ export function createLlamaCppGeneration({ request, generate }: {
           return { type: 'interrupted', reason: 'aborted' };
         }
         const metrics = result.generationMetrics === undefined ? {} : { generationMetrics: result.generationMetrics };
+        const contextUsage = result.contextUsage === undefined ? {} : { contextUsage: result.contextUsage };
         switch (result.finishReason) {
-        case 'length': return { type: 'interrupted', reason: 'limit', ...metrics };
-        case 'stop_sequence': return { type: 'interrupted', reason: 'stop_sequence', ...metrics };
+        case 'length': return { type: 'interrupted', reason: 'limit', ...metrics, ...contextUsage };
+        case 'stop_sequence': return { type: 'interrupted', reason: 'stop_sequence', ...metrics, ...contextUsage };
         case 'stop':
           if (reserved !== result.toolCalls.length || completed.size !== reserved || result.toolCalls.some((call, index) => completed.get(index) !== JSON.stringify(call))) {
             throw new Error('Native result does not match completed calls.');
@@ -126,7 +127,7 @@ export function createLlamaCppGeneration({ request, generate }: {
           if (!replayable) {
             throw new LlamaCppBrowserError({ code: 'unsupported-input' });
           }
-          return { type: 'finished', next: result.toolCalls.length ? 'tool_results' : 'user', ...metrics };
+          return { type: 'finished', next: result.toolCalls.length ? 'tool_results' : 'user', ...metrics, ...contextUsage };
         default: {
           const exhaustive: never = result.finishReason;
           throw new Error(`Unknown finish reason: ${exhaustive}`);
@@ -142,7 +143,7 @@ export function createLlamaCppGeneration({ request, generate }: {
         case 'reasoning-unsupported': throw new UnsupportedReasoningError({ message: 'This model template does not support the requested thinking control.' });
         case 'unavailable': case 'invalid-gguf': case 'duplicate-model': case 'missing-model': case 'storage-error':
         case 'runtime-error': case 'template-unsupported': case 'context-full': case 'unsupported-input':
-        case 'busy': case 'worker-failed': case 'audio-model-unsupported': case 'audio-reference-required':
+        case 'resident-model-limit': case 'busy': case 'worker-failed': case 'audio-model-unsupported': case 'audio-reference-required':
         case 'audio-reference-invalid': case 'audio-output-empty': throw error;
         default: {
           const exhaustive: never = code;

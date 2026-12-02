@@ -31,6 +31,23 @@ describe('optionalExperimentalFieldDtoSchema', () => {
     expect(OptionalExperimentalSettingsDtoSchema.parse(undefined)).toBeUndefined();
   });
 
+  it('reads each browser inference worker mode and the llama.cpp model placement independently', () => {
+    const parsed = OptionalExperimentalSettingsDtoSchema.parse({
+      browserInferenceWorkers: {
+        llamaCppBrowser: 'shared',
+        stableDiffusionCppBrowser: 'future_mode',
+        speechCppBrowser: 'dedicated',
+      },
+      llamaCppBrowser: { contextTokens: 4096, modelPlacement: 'per_model' },
+    });
+
+    expect(JSON.parse(JSON.stringify(parsed))).toEqual({
+      browserInferenceWorkers: { llamaCppBrowser: 'shared', speechCppBrowser: 'dedicated' },
+      llamaCppBrowser: { contextTokens: 4096, modelPlacement: 'per_model' },
+    });
+    expect(parsed?.browserInferenceWorkers?.unreadable).toEqual({ stableDiffusionCppBrowser: 'future_mode' });
+  });
+
   it('keeps readable fields and records only unreadable entries', () => {
     const parsed = OptionalExperimentalSettingsDtoSchema.parse({
       markdownRendering: 'future_renderer',

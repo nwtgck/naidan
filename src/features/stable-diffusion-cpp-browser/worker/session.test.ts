@@ -320,7 +320,8 @@ it('opens a new graph diagnostic window per retained request and never toggles i
   const h = harness({ pointerBytes: 8, outcome: 'success', channels: 3 });
   const request = requestFixture();
   request.sessionId = 'retained';
-  const session = createImageGenerationSession(h);
+  const onModelLoaded = vi.fn();
+  const session = createImageGenerationSession({ ...h, onModelLoaded });
   const callsDuringCallbacks: number[][] = [];
   for (const [index, debug] of (['on', 'on', 'off'] as const).entries()) {
     const observed: number[] = [];
@@ -338,6 +339,7 @@ it('opens a new graph diagnostic window per retained request and never toggles i
   expect(callsDuringCallbacks.map(calls => [...new Set(calls)])).toEqual([[1], [3], [5]]);
   expect(vi.mocked(h.api.sd_set_graph_diagnostics).mock.calls).toEqual([[1], [0], [1], [0], [0], [0]]);
   expect(h.api.new_sd_ctx).toHaveBeenCalledOnce();
+  expect(onModelLoaded).toHaveBeenCalledOnce();
   await session.close();
 });
 

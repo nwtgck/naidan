@@ -1,0 +1,1 @@
+export const BrowserInferenceWorkerSettings__reuse_loaded_models_across_tabs = (): string => 'Sharing lets tabs on the same Naidan build reuse loaded models and reduce memory use. Changes apply after ongoing work finishes.';

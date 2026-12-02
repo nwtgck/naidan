@@ -153,6 +153,7 @@ const standaloneUiFiles = new Set([
   'components/ImageEngineState.vue',
   'form-options.ts',
   'component-label.ts',
+  'inference/engine-standalone.ts',
   'worker/client-standalone.ts',
 ]);
 

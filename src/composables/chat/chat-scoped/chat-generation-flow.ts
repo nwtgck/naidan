@@ -1,5 +1,6 @@
 import { sameLocalModelBinding } from '@/storage/service/local-model-references';
 import { generationMetricsState } from '@/composables/chat/global/generation-metrics-state';
+import { contextUsageState } from '@/composables/chat/global/context-usage-state';
 import type { ChatContentWrite } from '@/storage/service';
 import { readChatContentWrite } from '@/storage/service/chat-content-binding';
 import { getImageGenerationToolsForChat } from '@/features/image-generation/session/assistant-registry';
@@ -651,6 +652,10 @@ async function generateResponseWithContentWrite({ bindingOperation, chat, assist
   }
 
   try {
+    if (!originalImageRequest) {
+      contextUsageState.start({ chatId: mutableChat.id, owner: controller.signal });
+      contextUsageState.prepare({ chatId: mutableChat.id, owner: controller.signal, node: assistantNode });
+    }
     // A started turn retains its endpoint/model/parameters. A later settings
     // change affects the next turn, not persistence of this answer.
     const resolved = target ?? resolveGenerationSettings({ chat: mutableChat });
@@ -785,6 +790,7 @@ async function generateResponseWithContentWrite({ bindingOperation, chat, assist
           ownedLeaf = node;
           activeAssistant = node;
           mutableChat.currentLeafId = node.id;
+          contextUsageState.prepare({ chatId: mutableChat.id, owner: controller.signal, node });
           bindingGeneration?.recordAssistant({ messageId: node.id });
           notifyChatChanged({ chatId: mutableChat.id });
           return node;
@@ -833,6 +839,16 @@ async function generateResponseWithContentWrite({ bindingOperation, chat, assist
             return;
           }
           generationMetricsState.observe({ chatId: mutableChat.id, owner: controller.signal, node: activeAssistant, event });
+          switch (event.type) {
+          case 'started': case 'finished':
+            contextUsageState.observe({ chatId: mutableChat.id, owner: controller.signal, node: activeAssistant, event });
+            break;
+          case 'sample': break;
+          default: {
+            const exhaustive: never = event;
+            throw new Error(`Unhandled generation telemetry: ${exhaustive}`);
+          }
+          }
         },
         onToolCallDraftsChange: ({ messageId, drafts }) => {
           // Only the live operation may publish or clear its transient previews.
@@ -913,6 +929,7 @@ async function generateResponseWithContentWrite({ bindingOperation, chat, assist
   } finally {
     signalReady();
     generationMetricsState.finish({ chatId: mutableChat.id, owner: controller.signal, completed: metricsCompleted });
+    contextUsageState.finish({ chatId: mutableChat.id, owner: controller.signal });
     for (const messageId of draftMessages) {
       // A replacement operation may already own this message's previews.
       chatVolatileState.setToolCallDrafts({ chatId: mutableChat.id, messageId, owner: controller.signal, drafts: [] });

@@ -5,6 +5,7 @@ import { createSpeechClient } from './client-hosted';
 import type { z } from 'zod';
 import { createSpeechFileRun } from '@/features/live-conversation/logic/speech-file-run';
 import type { SpeechObservers } from './types';
+import { setBrowserInferenceWorkerPreferences } from '@/logic/browser-inference-worker-config';
 
 const selectedProfile = vi.hoisted(() => ({ value: 'webgpu-wasm64-jspi' }));
 const transport = vi.hoisted(() => ({
@@ -158,6 +159,33 @@ it('removes model ownership atomically when its Worker crashes', async () => {
   expect(workers[0]!.terminate).toHaveBeenCalledOnce();
 });
 
+it('applies a changed Worker preference at the next dialogue and keeps its fallback binding', async () => {
+  vi.stubGlobal('SharedWorker', undefined);
+  using preference = { [Symbol.dispose]: () => setBrowserInferenceWorkerPreferences({ modes: undefined, modelPlacement: undefined }) };
+  const readiness = Promise.withResolvers<void>();
+  const first = remoteFixture({ load: undefined, push: undefined });
+  const fallback = remoteFixture({ load: readiness.promise, push: undefined });
+  transport.remotes.push(first, fallback);
+  await using fixture = clientFixture();
+  const file = new File([], 'model.gguf');
+  await fixture.client.loadModel({ file });
+  emitState({ remote: first, phase: 'ready', model: info });
+
+  setBrowserInferenceWorkerPreferences({ modes: { speechCppBrowser: 'shared' }, modelPlacement: undefined });
+  const options = { inputSampleRate: 24000, maxSeconds: 1, language: 'en', persona: undefined, name: undefined, seed: undefined };
+  const starting = fixture.client.start({ options });
+  await vi.waitFor(() => expect(fallback.loadModel).toHaveBeenCalledWith(expect.objectContaining({ file })));
+  emitState({ remote: fallback, phase: 'ready', model: info });
+  readiness.resolve();
+  await starting;
+  expect(first.start).not.toHaveBeenCalled();
+  await fixture.client.start({ options });
+  expect(fallback.start).toHaveBeenCalledTimes(2);
+  expect(fallback.loadModel).toHaveBeenCalledOnce();
+  expect(workers).toHaveLength(2);
+  void preference;
+});
+
 it('sends investigation context as data and drops notifications from a retired Worker', async () => {
   const remote = remoteFixture({ load: undefined, push: undefined });
   transport.remotes.push(remote);
@@ -171,6 +199,7 @@ it('sends investigation context as data and drops notifications from a retired W
   const context = { operationId: 'attempt', source: 'investigation' as const };
   await client.loadModel({ file: new File([], 'model.gguf'), investigation: context });
   expect(remote.loadModel).toHaveBeenCalledWith(expect.objectContaining({ investigation: context }));
+  expect(received).toHaveBeenCalledWith({ context, event: expect.objectContaining({ stage: 'worker_transport', details: { workerKind: 'dedicated', isolated: true, fallbackReason: undefined } }) });
   emitState({ remote, phase: 'ready', model: info });
   await client.start({ options: { inputSampleRate: 24000, maxSeconds: 10, language: 'ja', persona: undefined, name: undefined, seed: undefined }, investigation: context });
   const listeners = [...transport.listeners.get(transport.assigned.get(remote)!)!];
@@ -178,13 +207,13 @@ it('sends investigation context as data and drops notifications from a retired W
   for (const listener of listeners) {
     listener({ value: { type: 'naidan_speech_investigation_v1', context, event } });
   }
-  expect(received).toHaveBeenCalledOnce();
+  expect(received).toHaveBeenCalledTimes(3);
   expect(received).toHaveBeenCalledWith({ context, event });
   await client.releaseModel();
   for (const listener of listeners) {
     listener({ value: { type: 'naidan_speech_investigation_v1', context, event } });
   }
-  expect(received).toHaveBeenCalledOnce();
+  expect(received).toHaveBeenCalledTimes(3);
   void cleanup;
 });
 

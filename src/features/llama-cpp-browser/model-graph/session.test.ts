@@ -4,13 +4,14 @@ import type { WorkerPrepareInput } from '@/features/llama-cpp-browser/worker/typ
 import { resolvedModelFixture } from '@/features/llama-cpp-browser/worker/test-utils/resolved-model.test-support';
 import { createPositionSensitiveGguf } from '@/features/llama-cpp-browser/worker/test-utils/synthetic-gguf.test-support';
 import { prepareRegisteredGraph, releaseRegisteredGraph } from './session';
+import { prepare as prepareThroughRouter } from './worker-router';
 import { importModelGraphRegistrations, setModelGraphUseRule } from './registry';
 import { modelGraphRequestRegistrations } from './request-registry';
 import { llamaGraphFixture } from './fixtures.test-support';
 
-const calls = vi.hoisted(() => ({ open: vi.fn(), runtime: vi.fn(), releaseNative: vi.fn(), bind: vi.fn(), engine: vi.fn() }));
+const calls = vi.hoisted(() => ({ open: vi.fn(), runtime: vi.fn(), releaseNative: vi.fn(), releaseModel: vi.fn(), bind: vi.fn(), engine: vi.fn(), admission: vi.fn() }));
 vi.mock('@/features/llama-cpp-browser/worker/model-file-access', () => ({ openModelFileAccess: calls.open }));
-vi.mock('@/features/llama-cpp-browser/worker/session', () => ({ prepareRuntime: calls.runtime, releaseSession: calls.releaseNative }));
+vi.mock('@/features/llama-cpp-browser/worker/session', () => ({ prepareRuntime: calls.runtime, releaseSession: calls.releaseNative, releaseModelSession: calls.releaseModel, getModelFileAccessMode: () => 'default', makeRoomForResidentModel: calls.admission }));
 vi.mock('@/features/llama-cpp-browser/worker/model-file-identity', () => ({ sameModelFile: async () => true }));
 vi.mock('./native-boundary', () => ({ bindModelGraphBoundary: calls.bind }));
 vi.mock('./engine', () => ({ createModelGraphEngine: calls.engine }));
@@ -72,8 +73,10 @@ describe('request-boundary model graph authority and ownership', () => {
 
   it('uses an unknown-only rule only after the actual runtime reports unknown', async () => {
     known.mockReturnValue(false);
-    expect(await prepare({ value: request({ mode: 'when_architecture_unknown' }) })).toBeDefined();
-    expect(calls.releaseNative).toHaveBeenCalledWith({ releaseRuntime: false });
+    const value = request({ mode: 'when_architecture_unknown' });
+    expect(await prepare({ value })).toBeDefined();
+    expect(calls.releaseModel).toHaveBeenCalledWith({ request: value });
+    expect(calls.releaseNative).not.toHaveBeenCalled();
   });
 
   it('reuses a matching owner, changes its label without changing semantics, and releases on disable', async () => {
@@ -88,12 +91,25 @@ describe('request-boundary model graph authority and ownership', () => {
     expect(closeVocab).toHaveBeenCalledOnce();
   });
 
+  it('lets the native loader manage capacity after falling back from a graph', async () => {
+    const value = request({ mode: 'replace_native' });
+    await prepare({ value });
+    expect(calls.admission).toHaveBeenCalledOnce();
+    await expect(prepareThroughRouter({ request: { ...value, modelGraphRegistrations: [], maxResidentModels: 1 }, signal: undefined, onProgress() {}, purpose: 'text' })).resolves.toBe(false);
+    expect(calls.admission).toHaveBeenCalledOnce();
+    expect(closeEngine).toHaveBeenCalledOnce();
+    expect(closeVocab).toHaveBeenCalledOnce();
+  });
+
   it('rebuilds on context changes and never retains an old definition after replacement', async () => {
     const value = request({ mode: 'replace_native' });
     await prepare({ value });
-    await prepare({ value: { ...value, options: { ...value.options, contextTokens: 256 } } });
+    const replacement = { ...value, options: { ...value.options, contextTokens: 256 }, maxResidentModels: 2 };
+    await prepare({ value: replacement });
     expect(calls.engine).toHaveBeenCalledTimes(2);
     expect(closeVocab).toHaveBeenCalledOnce();
+    expect(calls.admission).toHaveBeenLastCalledWith({ request: replacement, replaceMatchingNativeModel: true, signal: undefined });
+    expect(closeVocab.mock.invocationCallOrder[0]).toBeLessThan(calls.admission.mock.invocationCallOrder.at(-1)!);
     const changed = { ...value, modelGraphRegistrations: value.modelGraphRegistrations!.map(entry => ({ ...entry, source: '{}' })) };
     await expect(prepare({ value: changed })).rejects.toThrow('stale');
     expect(calls.engine).toHaveBeenCalledTimes(2);

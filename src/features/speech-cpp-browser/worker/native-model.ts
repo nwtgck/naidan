@@ -117,6 +117,7 @@ export async function openNativeSpeechModel({ file, signal, core, helpers, readB
   }
   return {
     info: candidate.info,
+    readWasmCapacityBytes: () => released ? undefined : core.module.HEAPU8?.byteLength,
     cancel() {
       continueFrames = false;
       if (request !== 0n) {

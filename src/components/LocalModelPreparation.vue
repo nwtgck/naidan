@@ -43,6 +43,7 @@ const error = computed(() => {
     const code = props.state.error.value;
     switch (code) {
     case 'unavailable': return lazyStrings.LlamaCppBrowserModelLaunch__unavailable_here();
+    case 'resident-model-limit': return lazyStrings.llamaCppBrowser__resident_model_limit_reached();
     case undefined: case 'invalid-gguf': case 'duplicate-model': case 'missing-model': case 'storage-error':
     case 'runtime-error': case 'template-unsupported': case 'reasoning-unsupported': case 'context-full': case 'unsupported-input':
     case 'busy': case 'aborted': case 'worker-failed': case 'audio-model-unsupported': case 'audio-reference-required': case 'audio-reference-invalid': case 'audio-output-empty':

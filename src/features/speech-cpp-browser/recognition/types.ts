@@ -21,13 +21,14 @@ export type SpeechRecognitionClient = {
   /** Ownership of samples transfers to the Worker; callers must not reuse it. */
   transcribe({ samples, sampleRate, language, investigation }: { samples: Float32Array<ArrayBuffer>, sampleRate: number, language: string | undefined, investigation?: SpeechInvestigationContext }): Promise<SpeechRecognitionResult>,
   cancel(): Promise<void>,
-  /** Physically terminate the Worker, releasing its Wasm heap high-water mark. */
+  /** Release this client's model. A shared runtime may retain another connection's model. */
   releaseModel(): Promise<void>,
   dispose(): Promise<void>,
 };
 export type SpeechRecognitionObservers = { onState: ({ state }: { state: SpeechRecognitionState }) => void, onInvestigation?: SpeechInvestigationWireObserver };
 export type SpeechRecognitionModelPort = {
   info: SpeechRecognitionModelInfo,
+  readWasmCapacityBytes?(): number | undefined,
   transcribe({ samples, sampleRate, language, onProgress, investigation }: { samples: Float32Array<ArrayBuffer>, sampleRate: number, language: string | undefined, onProgress: ({ progress }: { progress: number }) => void, investigation?: SpeechInvestigationObserver }): Promise<SpeechRecognitionResult>,
   cancel(): void,
   release(): Promise<void>,

@@ -55,7 +55,7 @@ export function prepareLocalImageExecution({ request, snapshot, client, onDiagno
           }
           return { status: 'completed', output };
         } catch (error) {
-          if (signal.aborted) {
+          if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
             return { status: 'cancelled' };
           }
           return { status: 'failed', message: (error instanceof Error ? error.message : String(error)).slice(-32768) };

@@ -1,0 +1,18 @@
+export const llamaCppPerformance__profile_checkpoint = ({ stage }: { stage: 'runtime-ready' | 'before-model-load' | 'model-loaded' | 'model-load-failed' | 'context-ready' | 'prefill-start' | 'prefill-complete' | 'decode' | 'generation-complete' | 'generation-interrupted' | 'generation-cleaned' | 'model-released' | 'runtime-released' | 'prefill' | 'checkpoint' | 'other' }): string => ({
+  'runtime-ready': "Runtime pronto",
+  'before-model-load': "Antes de carregar o modelo",
+  'model-loaded': "Modelo carregado",
+  'model-load-failed': "Falha ao carregar o modelo",
+  'context-ready': "Contexto pronto",
+  'prefill-start': "Início do preenchimento",
+  'prefill-complete': "Fim do preenchimento",
+  decode: "Decodificação",
+  'generation-complete': "Geração concluída",
+  'generation-interrupted': "Geração interrompida",
+  'generation-cleaned': "Limpeza concluída",
+  'model-released': "Modelo liberado",
+  'runtime-released': "Runtime liberado",
+  prefill: "Preenchimento",
+  checkpoint: "Ponto de controle do cache",
+  other: "Outros",
+}[stage]);

@@ -1,4 +1,5 @@
 import { generationMetricsState } from '@/composables/chat/global/generation-metrics-state';
+import { contextUsageState } from '@/composables/chat/global/context-usage-state';
 import { autoTitleScheduler } from '@/composables/chat/global/auto-title-runtime';
 import { reactive, toRaw } from 'vue';
 import { generateId } from '@/01-models/id';
@@ -268,6 +269,7 @@ export function useChatLifecycle(): ChatLifecycleAdapter {
       deleteChatTmpDirectory({ chatId: id });
       await storageService.deleteChat({ id });
       generationMetricsState.clearChat({ chatId: id });
+      contextUsageState.clearChat({ chatId: id });
     };
 
     const toastId = (injectAddToast ?? addToast)({
@@ -351,6 +353,7 @@ export function useChatLifecycle(): ChatLifecycleAdapter {
     await Promise.all(chats.map(async ({ id }) => {
       await storageService.deleteChat({ id });
       generationMetricsState.clearChat({ chatId: id });
+      contextUsageState.clearChat({ chatId: id });
     }));
     await Promise.all(chatGroups.map(async ({ id }) => {
       await storageService.deleteChatGroup({ id });

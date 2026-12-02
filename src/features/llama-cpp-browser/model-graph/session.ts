@@ -2,9 +2,12 @@ import { logDiagnostic } from '@/features/llama-cpp-browser/debug-log';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
 import { defaultChatContextTokens, usesWebGpu, gpuProfilingProfile, LlamaCppBrowserError, type Progress } from '@/features/llama-cpp-browser/types';
 import type { WorkerPrepareInput } from '@/features/llama-cpp-browser/worker/types';
+import { canReportModelId } from '@/features/llama-cpp-browser/worker/model-transport-schema';
+import { notifyWorkerLoadedModelsChanged } from '@/features/llama-cpp-browser/worker/loaded-model-events';
+import { setWorkerModelActivity } from '@/features/llama-cpp-browser/worker/model-activity';
 import { openModelFileAccess } from '@/features/llama-cpp-browser/worker/model-file-access';
 import { sameModelFile } from '@/features/llama-cpp-browser/worker/model-file-identity';
-import { releaseSession as releaseNativeSession, prepareRuntime } from '@/features/llama-cpp-browser/worker/session';
+import { releaseSession as releaseNativeSession, prepareRuntime, releaseModelSession, getModelFileAccessMode, makeRoomForResidentModel } from '@/features/llama-cpp-browser/worker/session';
 import { parseModelGraphDefinitions } from './definition';
 import { bindModelGraphBoundary } from './native-boundary';
 import { createModelGraphEngine } from './engine';
@@ -12,6 +15,8 @@ import { combineModelGraphGgufs, copyModelGraphVocabularyMetadata, inspectModelG
 import { selectModelGraphRegistration } from './registry';
 import { type ModelGraphRequestRegistration } from './request-registry';
 import type { ModelExecution } from '@/features/llama-cpp-browser/performance/model-execution-schema';
+import { createMemoryAllocationIdentity } from '@/features/llama-cpp-browser/worker/memory-identity';
+import type { BrowserInferenceAllocationIdentity } from '@/01-models/browser-inference-resources';
 
 export type RegisteredGraphSession = {
   core: Core,
@@ -20,9 +25,33 @@ export type RegisteredGraphSession = {
   engine: Awaited<ReturnType<typeof createModelGraphEngine>>,
   vocabularySize: number, contextSize: number, batchSize: number,
   execution: Extract<ModelExecution, { kind: 'registeredModelGraph' }>,
+  modelAllocation?: BrowserInferenceAllocationIdentity,
 };
 type Retained = { request: WorkerPrepareInput, registration: ModelGraphRequestRegistration, session: RegisteredGraphSession };
 let retained: Retained | undefined;
+let releasing: Retained | undefined;
+
+export function readRegisteredGraphModel({ sourceScopeId }: { sourceScopeId: string | undefined }): { modelId: string | undefined } | undefined {
+  const current = retained ?? releasing;
+  if (!current) {
+    return undefined;
+  }
+  const { modelId, resolvedModel } = current.request;
+  return { modelId: canReportModelId({ files: resolvedModel.directory.files, sourceScopeId }) ? modelId : undefined };
+}
+
+export function readRegisteredGraphMemory() {
+  const current = retained;
+  if (!current?.session.modelAllocation || releasing !== undefined) {
+    return undefined;
+  }
+  return {
+    ...current.session.modelAllocation,
+    resourceId: current.request.modelId,
+    files: current.request.resolvedModel.directory.files,
+    webGpu: current.session.engine.readWebGpuMemory(),
+  };
+}
 
 export async function releaseRegisteredGraph(): Promise<void> {
   const current = retained;
@@ -30,6 +59,7 @@ export async function releaseRegisteredGraph(): Promise<void> {
   if (!current) {
     return;
   }
+  releasing = current;
   const { engine, vocabulary } = current.session;
   let failure: unknown;
   try {
@@ -42,6 +72,8 @@ export async function releaseRegisteredGraph(): Promise<void> {
   } catch (error) {
     failure ??= error;
   }
+  releasing = undefined;
+  notifyWorkerLoadedModelsChanged();
   if (failure !== undefined) {
     try {
       await releaseNativeSession({ releaseRuntime: true });
@@ -78,13 +110,19 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
   purpose: 'text' | 'vision' | 'audio' | 'live',
   request: WorkerPrepareInput, signal: AbortSignal | undefined, onProgress: ({ progress }: { progress: Progress }) => void,
 }): Promise<RegisteredGraphSession | undefined> {
-  const registrations = request.modelGraphRegistrations ?? [];
-  if (!registrations.length) {
+  async function fallBackToNative(): Promise<undefined> {
+    // Finish the normal graph teardown before native decides what other
+    // residents it needs to evict for its own allocation.
     await releaseRegisteredGraph();
     return undefined;
   }
+  const registrations = request.modelGraphRegistrations ?? [];
+  if (!registrations.length) {
+    return fallBackToNative();
+  }
   signal?.throwIfAborted();
-  const probe = await openModelFileAccess({ entry: request.resolvedModel.directory.primaryFile });
+  const fileAccess = getModelFileAccessMode();
+  const probe = await openModelFileAccess({ entry: request.resolvedModel.directory.primaryFile, mode: fileAccess });
   let architecture: string;
   try {
     architecture = readModelGraphArchitecture({ source: { size: probe.getSize(), read: ({ offset, destination }) => probe.read(destination, { at: offset }) }, signal });
@@ -93,8 +131,7 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
   }
   const matching = registrations.filter(value => value.rule.architecture === architecture);
   if (!matching.length) {
-    await releaseRegisteredGraph();
-    return undefined;
+    return fallBackToNative();
   }
   if (matching.length !== 1) {
     throw new Error('Conflicting registered model graph rules');
@@ -111,15 +148,27 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
     && await sameFiles({ left: retained.request, right: request })) {
     const selected = selectModelGraphRegistration({ registrations, architecture, nativeRecognized: retained.session.boundary.architectureKnown({ name: architecture }) });
     if (!selected) {
-      await releaseRegisteredGraph();
-      return undefined;
+      return fallBackToNative();
     }
     checkPurpose();
     retained.session.execution = { ...retained.session.execution, label: selected.label };
+    if (retained.request.modelId !== request.modelId) {
+      retained.request = { ...retained.request, modelId: request.modelId, resolvedModel: { ...retained.request.resolvedModel, modelId: request.modelId } };
+      notifyWorkerLoadedModelsChanged();
+    }
     logDiagnostic({ diagnostic: { event: 'model-reused', modelExecution: retained.session.execution } });
     return retained.session;
   }
-  await releaseRegisteredGraph();
+  const previousGraph = retained;
+  if (previousGraph !== undefined) {
+    // The architecture registry is the same across these runtime profiles.
+    const selected = selectModelGraphRegistration({ registrations, architecture, nativeRecognized: previousGraph.session.boundary.architectureKnown({ name: architecture }) });
+    if (!selected) {
+      return fallBackToNative();
+    }
+    checkPurpose();
+    await releaseRegisteredGraph();
+  }
   // This query reuses the native runtime without releasing its loaded model.
   // Inapplicable "unknown only" rules therefore do not destroy prompt caches.
   const { core } = await prepareRuntime({ request, signal, onProgress });
@@ -129,8 +178,7 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
     return undefined;
   }
   checkPurpose();
-  // Only an actually selected graph replaces the native model, not the runtime.
-  await releaseNativeSession({ releaseRuntime: false });
+  setWorkerModelActivity({ model: request.resolvedModel, phase: 'loading' });
   let vocabulary: RegisteredGraphSession['vocabulary'] | undefined;
   let engine: RegisteredGraphSession['engine'] | undefined;
   const accesses: Awaited<ReturnType<typeof openModelFileAccess>>[] = [];
@@ -146,7 +194,7 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
     const ggufs = [];
     for (const file of files) {
       signal?.throwIfAborted();
-      const access = await openModelFileAccess({ entry: file });
+      const access = await openModelFileAccess({ entry: file, mode: fileAccess });
       accesses.push(access);
       const source: ModelGraphByteSource = { size: access.getSize(), read: ({ offset, destination }) => access.read(destination, { at: offset }) };
       ggufs.push(inspectModelGraphGguf({ source, signal }));
@@ -155,6 +203,10 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
     if (inventory.architecture !== architecture) {
       throw new Error('Model metadata changed during request admission');
     }
+    await makeRoomForResidentModel({ request, replaceMatchingNativeModel: true, signal });
+    // Only a validated graph replaces the native model, not the runtime.
+    await releaseModelSession({ request });
+    signal?.throwIfAborted();
     vocabulary = await boundary.createVocabulary({ metadata: copyModelGraphVocabularyMetadata({ gguf: ggufs[0]!, signal }) });
     const vocabularySize = await core.api.llama_vocab_n_tokens(vocabulary.vocab);
     if (vocabularySize !== inventory.vocabularySize) {
@@ -177,7 +229,7 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
     });
     signal?.throwIfAborted();
     const execution: RegisteredGraphSession['execution'] = { kind: 'registeredModelGraph', registrationId: selected.id, label: selected.label, architecture, format: definition.format, definitionSha256: selected.sourceSha256, nativeExtensionSha256: boundary.schemaSha256 };
-    const session: RegisteredGraphSession = { core, boundary, vocabulary, engine, execution, vocabularySize, contextSize, batchSize };
+    const session: RegisteredGraphSession = { core, boundary, vocabulary, engine, execution, vocabularySize, contextSize, batchSize, modelAllocation: createMemoryAllocationIdentity() };
     retained = { request, registration: selected, session };
     transferred = true;
     logDiagnostic({ diagnostic: { event: 'context-ready', profile: request.options.profile, contextTokens: contextSize, batchTokens: batchSize, modelExecution: execution } });
@@ -225,6 +277,7 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
   if (result === undefined) {
     throw new Error('Registered graph preparation did not produce an owner');
   }
+  notifyWorkerLoadedModelsChanged();
   return result;
 }
 

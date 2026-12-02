@@ -1,0 +1,1 @@
+export const BrowserInferenceWorkerSettings__keep_loaded_models_or_use_them_together = (): string => 'Beim Wechsel können geladene Modelle wiederverwendet werden, solange genügend Speicher verfügbar ist. Anfragen laufen nacheinander. Die gleichzeitige Nutzung verschiedener Modelle kann mehr Speicher benötigen.';

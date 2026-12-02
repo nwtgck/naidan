@@ -1,5 +1,7 @@
 // eslint-disable-next-line local-rules-imports/prefer-root-alias-imports -- Vite configuration imports these schemas before application aliases are available.
 import { parseGenerationMetrics } from '../../01-models/generation-metrics.ts';
+// eslint-disable-next-line local-rules-imports/prefer-root-alias-imports -- Vite configuration imports these schemas before application aliases are available.
+import { parseContextUsage } from '../../01-models/context-usage.ts';
 import { z } from 'zod';
 import { errorDetails, maximumErrorDetailsLength } from './error-details.ts';
 import { chatProfileSchema } from './chat-profiles.ts';
@@ -28,6 +30,8 @@ export const minimumChatContextTokens = 512;
 export const maximumChatContextTokens = 1048576;
 export const chatContextTokensSchema = z.number().int().min(minimumChatContextTokens).max(maximumChatContextTokens);
 export const defaultChatContextTokens = 32768;
+export const defaultMaxResidentModels = 2;
+export const maxResidentModelsSchema = z.union([z.number().int().positive(), z.literal('unlimited')]);
 export const visionBf16StorageSchema = z.enum(['legacy-expand', 'retain-checked']);
 
 export const runtimeOptionsSchema = z.object({
@@ -53,7 +57,7 @@ export const modelsSchema = z.array(modelSchema);
 export const errorCodeSchema = z.enum([
   'unavailable', 'invalid-gguf', 'duplicate-model', 'missing-model', 'storage-error',
   'runtime-error', 'template-unsupported', 'reasoning-unsupported', 'context-full', 'unsupported-input',
-  'busy', 'aborted', 'worker-failed', 'audio-model-unsupported', 'audio-reference-required', 'audio-reference-invalid', 'audio-output-empty',
+  'resident-model-limit', 'busy', 'aborted', 'worker-failed', 'audio-model-unsupported', 'audio-reference-required', 'audio-reference-invalid', 'audio-output-empty',
 ]);
 export type ErrorCode = z.infer<typeof errorCodeSchema>;
 export class LlamaCppBrowserError extends Error {
@@ -61,6 +65,18 @@ export class LlamaCppBrowserError extends Error {
     const detail = (details ?? errorDetails({ error: cause }))?.slice(0, maximumErrorDetailsLength);
     super(`llama.cpp browser: ${code}${detail ? `\n${detail}` : ''}`, { cause });
     this.name = 'LlamaCppBrowserError';
+  }
+}
+
+export class RuntimeControlTimeoutError extends LlamaCppBrowserError {
+  constructor() {
+    super({ code: 'worker-failed' });
+  }
+}
+
+export class ResidentModelLimitError extends LlamaCppBrowserError {
+  constructor() {
+    super({ code: 'resident-model-limit' });
   }
 }
 
@@ -115,6 +131,7 @@ export const generationResultSchema = z.object({
   toolCalls: z.array(toolCallSchema),
   finishReason: z.enum(['stop', 'length', 'stop_sequence']),
   generationMetrics: z.unknown().transform(value => parseGenerationMetrics({ value })).optional(),
+  contextUsage: z.unknown().transform(value => parseContextUsage({ value })).optional(),
 }).strict();
 // Draft arguments are native parser snapshots, which may normalize or revise
 // incomplete JSON. Suffix patches keep these previews separate from final calls.

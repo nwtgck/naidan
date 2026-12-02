@@ -19,7 +19,7 @@ class HostedLlamaCppBrowserProvider implements LmProvider {
     return createLlamaCppGeneration({ request: { messages, model, parameters, tools, readBinaryObject, debug, signal, onGenerationMetrics }, generate: this.service.generate.bind(this.service) });
   }
 
-  async runChatOperation({ signal, operation, onProgress }: { signal: Parameters<NonNullable<LmProvider['runChatOperation']>>[0]['signal'], operation: Parameters<NonNullable<LmProvider['runChatOperation']>>[0]['operation'], onProgress?: Parameters<NonNullable<LmProvider['runChatOperation']>>[0]['onProgress'] }): Promise<void> {
+  async runChatOperation({ modelId, signal, operation, onProgress }: { modelId?: string, signal: Parameters<NonNullable<LmProvider['runChatOperation']>>[0]['signal'], operation: Parameters<NonNullable<LmProvider['runChatOperation']>>[0]['operation'], onProgress?: Parameters<NonNullable<LmProvider['runChatOperation']>>[0]['onProgress'] }): Promise<void> {
     const notify = ({ progress }: { progress: LmOperationProgress }): void => {
       try {
         if (onProgress) {
@@ -31,6 +31,7 @@ class HostedLlamaCppBrowserProvider implements LmProvider {
       notify({ progress: { phase: 'queued', completed: 0, total: 0 } });
     }
     await this.service.runGenerationOperation({
+      modelId,
       signal,
       onProgress({ progress }) {
         if (signal?.aborted) {

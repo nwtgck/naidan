@@ -6,21 +6,21 @@ import { inspectStoredSpeechRecognitionModel, openStoredSpeechRecognitionModel }
 import { speechRecognitionModelCatalog } from './model-catalog';
 
 const capture = vi.hoisted(() => vi.fn());
-vi.mock('@/features/llama-cpp-browser/model-files', () => ({ llamaCppBrowserModelFiles: { captureModelFiles: capture } }));
+vi.mock('@/features/llama-cpp-browser/model-files', () => ({ llamaCppBrowserModelFiles: { inspectModelFiles: capture } }));
 
 it.each(['qwen3-asr', 'fastconformer'])('recognizes %s by speech task metadata and rechecks replaced inventory files', async architecture => {
   const file = await recognitionFile({ architecture, task: 'recognition', sampleRate: 16000 });
-  capture.mockResolvedValue({ primaryRelativePath: 'model', files: [{ relativePath: 'model', file }] });
+  capture.mockResolvedValue({ location: { kind: 'temp', rootPath: 'fixture' }, directory: { primaryFile: { relativePath: 'model', file, storageKind: 'temp', registrationRevision: 1 }, files: [{ relativePath: 'model', file }] } });
   expect(await inspectStoredSpeechRecognitionModel({ modelId: 'chosen', signal: undefined })).toMatchObject({ kind: 'recognition', info: { architecture, task: 'recognition', sampleRate: 16000 } });
   expect(await openStoredSpeechRecognitionModel({ modelId: 'chosen', signal: undefined })).toBe(file);
   const replaced = await recognitionFile({ architecture: 'haru', task: 'dialogue', sampleRate: 24000 });
-  capture.mockResolvedValue({ primaryRelativePath: 'model', files: [{ relativePath: 'model', file: replaced }] });
+  capture.mockResolvedValue({ location: { kind: 'temp', rootPath: 'fixture' }, directory: { primaryFile: { relativePath: 'model', file: replaced, storageKind: 'temp', registrationRevision: 1 }, files: [{ relativePath: 'model', file: replaced }] } });
   await expect(openStoredSpeechRecognitionModel({ modelId: 'chosen', signal: undefined })).rejects.toThrow();
 });
 
 it('rejects companion selection and invalid ASR rates, while leaving other tasks unclassified', async () => {
   const file = await recognitionFile({ architecture: 'fastconformer', task: 'recognition', sampleRate: 16000 });
-  capture.mockResolvedValue({ primaryRelativePath: 'model', files: [{ relativePath: 'model', file }, { relativePath: 'other', file }] });
+  capture.mockResolvedValue({ location: { kind: 'temp', rootPath: 'fixture' }, directory: { primaryFile: { relativePath: 'model', file, storageKind: 'temp', registrationRevision: 1 }, files: [{ relativePath: 'model', file }, { relativePath: 'other', file }] } });
   await expect(inspectStoredSpeechRecognitionModel({ modelId: 'ambiguous', signal: undefined })).rejects.toThrow();
   const invalid = await recognitionFile({ architecture: 'qwen3-asr', task: 'recognition', sampleRate: 0 });
   await expect(inspectSpeechRecognitionCandidate({ file: invalid, name: invalid.name, signal: undefined })).rejects.toThrow();

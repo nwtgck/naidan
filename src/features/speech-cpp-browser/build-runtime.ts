@@ -105,7 +105,7 @@ export function readSpeechArtifacts({ rootDir, mode }: { rootDir: string, mode: 
   };
 }
 
-const standaloneFiles = new Set(['types.ts', 'artifacts.ts', 'models.ts', 'worker/model-file.ts', 'worker/types.ts', 'worker/client-standalone.ts', 'worker/client-unavailable.ts', 'recognition/types.ts', 'recognition/models.ts', 'recognition/model-file.ts', 'recognition/model-catalog.ts', 'recognition/controller.ts', 'recognition/worker/client-standalone.ts', 'recognition/worker/client-unavailable.ts', 'investigation/types.ts', 'investigation/recorder.ts', 'investigation/collection.ts', 'investigation/archive.ts', 'investigation-binding.ts']);
+const standaloneFiles = new Set(['types.ts', 'artifacts.ts', 'models.ts', 'model-source.ts', 'resources-standalone.ts', 'runtime/hosted-capability.ts', 'worker/model-file.ts', 'worker/types.ts', 'worker/client-standalone.ts', 'worker/client-unavailable.ts', 'recognition/types.ts', 'recognition/models.ts', 'recognition/model-file.ts', 'recognition/model-catalog.ts', 'recognition/controller.ts', 'recognition/worker/client-standalone.ts', 'recognition/worker/client-unavailable.ts', 'investigation/types.ts', 'investigation/recorder.ts', 'investigation/collection.ts', 'investigation/archive.ts', 'investigation-binding.ts']);
 
 function assertStandaloneModule({ rootDir, id }: { rootDir: string, id: string }): void {
   const clean = id.split('?')[0]?.replaceAll('\\', '/') ?? '';
@@ -128,6 +128,15 @@ export function createSpeechCppBrowserBuild({ rootDir, mode }: { rootDir: string
   })();
   let cached: ReturnType<typeof readSpeechArtifacts> | undefined;
   const load = () => cached ??= readSpeechArtifacts({ rootDir, mode });
+  const workerConfigurationPlugin: Plugin = {
+    name: 'naidan-speech-cpp-browser-worker-config',
+    resolveId(id) {
+      return id === virtualId ? '\0' + virtualId : undefined;
+    },
+    load(id) {
+      return id === '\0' + virtualId ? `export default ${JSON.stringify(load().configuration)};` : undefined;
+    },
+  };
   const plugin: Plugin = {
     name: 'naidan-speech-cpp-browser',
     buildStart() {
@@ -189,6 +198,7 @@ export function createSpeechCppBrowserBuild({ rootDir, mode }: { rootDir: string
   };
   return {
     plugin,
+    workerConfigurationPlugin,
     getNativeLicenseSource: () => load().nativeLicenseSource,
     getRuntimeArtifacts() {
       const { configuration } = load();

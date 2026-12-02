@@ -40,10 +40,11 @@ export async function preserveModelGraphMetadata({ core, graph }: { core: Core; 
   };
 }
 
-export async function allocateModelGraph({ core, scheduler, graph, backends, writes, stateBytes, maximumBytes, contextTokens, batchTokens, signal }: {
+export async function allocateModelGraph({ core, scheduler, graph, backends, webGpuBackend, writes, stateBytes, maximumBytes, contextTokens, batchTokens, signal }: {
   core: Core; scheduler: bigint; graph: bigint; backends: readonly bigint[]; writes: readonly { tensor: bigint; backend: bigint }[];
+  webGpuBackend: bigint;
   stateBytes: bigint; maximumBytes: number; contextTokens: number; batchTokens: number; signal: AbortSignal | undefined;
-}): Promise<void> {
+}): Promise<bigint> {
   const api = core.api;
   const restore = await preserveModelGraphMetadata({ core, graph });
   const sizes = core.alloc({ bytes: backends.length * core.pointerBytes });
@@ -89,9 +90,13 @@ export async function allocateModelGraph({ core, scheduler, graph, backends, wri
     if (!await api.ggml_backend_sched_alloc_graph(scheduler, graph)) {
       throw new Error('Registered graph backend allocation failed');
     }
-    let allocatedBytes = 0n;
+    let allocatedBytes = 0n, webGpuBytes = 0n;
     for (const backend of backends) {
-      allocatedBytes += await api.ggml_backend_sched_get_buffer_size(scheduler, backend);
+      const size = await api.ggml_backend_sched_get_buffer_size(scheduler, backend);
+      allocatedBytes += size;
+      if (backend === webGpuBackend) {
+        webGpuBytes = size;
+      }
     }
     checkModelGraphMemoryBudget({ phase: 'graph', stateBytes, computeBytes: allocatedBytes, maximumBytes, contextTokens, batchTokens });
     for (const write of writes) {
@@ -99,6 +104,7 @@ export async function allocateModelGraph({ core, scheduler, graph, backends, wri
         throw new Error('Graph allocation changed the persistent state backend');
       }
     }
+    return webGpuBytes;
   } catch (error) {
     // No computation has started. Remove borrowed copy pointers before cleanup.
     restore();

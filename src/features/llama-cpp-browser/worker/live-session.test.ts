@@ -7,7 +7,7 @@ import { generateLiveAnswer } from './live-output';
 import type { LiveCommand, LiveEventHandler } from '@/features/llama-cpp-browser/live-types';
 
 const session = vi.hoisted(() => ({ prepare: vi.fn(), release: vi.fn(async () => {}) }));
-vi.mock('./session', () => ({ prepareLiveSession: session.prepare, releaseSession: session.release }));
+vi.mock('./session', () => ({ prepareLiveSession: session.prepare, releaseMediaSession: session.release }));
 vi.mock('./live-input', () => ({ evaluateLiveParts: vi.fn(), decodeLiveRows: vi.fn() }));
 vi.mock('./live-output', () => ({ generateLiveAnswer: vi.fn() }));
 

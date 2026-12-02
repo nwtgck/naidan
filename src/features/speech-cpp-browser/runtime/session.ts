@@ -8,8 +8,9 @@ import type { SpeechInvestigationEvent } from '@/features/speech-cpp-browser/inv
  * The adapter owns C handles; this coordinator owns their ordered lifetime. */
 export function createSpeechSession({ openModel, observers, maxQueuedSeconds }: {
   openModel: ({ file, signal, onProgress, investigation }: { file: File, signal: AbortSignal, onProgress: ({ progress }: { progress: SpeechLoadProgress }) => void, investigation?: SpeechInvestigationContext }) => Promise<SpeechModelPort>,
-  observers: SpeechObservers, maxQueuedSeconds: number,
-}): SpeechClient & { waitForInput(): Promise<void> } {
+  observers: Omit<SpeechObservers, 'onState'> & { onState: ({ state, wasmCapacityBytes }: { state: SpeechState, wasmCapacityBytes?: number }) => void },
+  maxQueuedSeconds: number,
+}): SpeechClient & { waitForInput(): Promise<void>, cancelModelLoad(): void, readWasmCapacityBytes(): number | undefined } {
   if (!Number.isFinite(maxQueuedSeconds) || maxQueuedSeconds <= 0 || maxQueuedSeconds > 10) {
     throw new RangeError('Invalid speech audio queue bound');
   }
@@ -30,14 +31,24 @@ export function createSpeechSession({ openModel, observers, maxQueuedSeconds }: 
   function getState(): SpeechState {
     return { phase, model: model === undefined ? undefined : { ...model.info }, queuedSamples, completion, failure, loadProgress };
   }
-  function notify(): void {
+  function notify({ wasmCapacityBytes }: { wasmCapacityBytes?: number } = {}): void {
     try {
-      observers.onState({ state: getState() });
+      const state = getState();
+      observers.onState(wasmCapacityBytes === undefined ? { state } : { state, wasmCapacityBytes });
     } catch { /* Observers do not control native ownership. */ }
   }
   function setPhase({ value }: { value: SpeechPhase }): void {
     phase = value;
-    notify();
+    const wasmCapacityBytes = readWasmCapacityBytes();
+    notify(wasmCapacityBytes === undefined ? undefined : { wasmCapacityBytes });
+  }
+  function readWasmCapacityBytes(): number | undefined {
+    // Idle metadata only. Sampling must not add work to the PCM/frame path.
+    try {
+      return phase === 'ready' || phase === 'completed' ? model?.readWasmCapacityBytes?.() : undefined;
+    } catch {
+      return undefined;
+    }
   }
   function schedule<T>({ operation }: { operation: () => Promise<T> }): Promise<T> {
     const result = lane.then(operation);
@@ -150,6 +161,8 @@ export function createSpeechSession({ openModel, observers, maxQueuedSeconds }: 
   return {
     capability: { kind: 'available' },
     waitForInput: () => lane,
+    cancelModelLoad: () => loadController?.abort(),
+    readWasmCapacityBytes,
     getState,
     async loadModel({ file, investigation }) {
       requireUsable();

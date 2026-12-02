@@ -67,6 +67,7 @@ beforeEach(async () => {
   mocks.runPerformanceOperation.mockImplementation(async ({ options, signal, operation }) => operation({
     scope: {
       options,
+      workerMode: 'dedicated',
       signal: signal ?? new AbortController().signal,
       generate: async ({ onEvent, onSummary }) => {
         await onEvent({ event: { type: 'text', text: 'answer' } });
@@ -129,6 +130,8 @@ describe('in-app llama Diagnostics page', () => {
     expect(saved.plan.protocol).toBe('targeted-vision-en-v1');
     expect(saved.plan.steps).toHaveLength(2);
     expect(saved.plan.steps.map((step: { vision: { residency: string } }) => step.vision.residency)).toEqual(['cold', 'warm']);
+    expect(saved.trials.map((trial: { workerMode?: string }) => trial.workerMode)).toEqual(['dedicated', 'dedicated']);
+    expect(wrapper.findAll('[data-testid="llama-performance-worker-mode"]').map(label => label.text())).toEqual(['· DedicatedWorker', '· DedicatedWorker']);
     expect(saved.q8KernelDiagnostic).toBeUndefined();
   });
 
@@ -261,6 +264,7 @@ describe('in-app llama Diagnostics page', () => {
     mocks.runPerformanceOperation.mockImplementationOnce(async ({ options, signal, operation }) => operation({
       scope: {
         options,
+        workerMode: 'dedicated',
         signal: signal ?? new AbortController().signal,
         generate: ({ onProgress, signal: requestSignal }) => new Promise((_, reject) => {
           onProgress?.({ progress: { phase: 'loading', completed: 0.5, total: 1 } });
@@ -578,6 +582,7 @@ describe('current-trial interruption controls', () => {
       await operation({
         scope: {
           options,
+          workerMode: 'dedicated',
           signal: signal!,
           generate: async args => {
             await args.onEvent({ event: { type: 'text', text: 'partial from slow model' } });
@@ -645,6 +650,7 @@ describe('current-trial interruption controls', () => {
       await operation({
         scope: {
           options,
+          workerMode: 'dedicated',
           signal: signal!,
           generate: async args => {
             await args.onEvent({ event: { type: 'reasoning', text: 'saved partial reasoning' } });
@@ -678,6 +684,7 @@ it('does not redirect a queued click on the old button to the next trial', async
   mocks.runPerformanceOperation.mockImplementation(async ({ options, signal, operation }) => operation({
     scope: {
       options,
+      workerMode: 'dedicated',
       signal: signal!,
       generate: async args => {
         observed.push(args.signal);
@@ -933,6 +940,47 @@ describe('Diagnostics page URL contract', () => {
 });
 
 describe('Diagnostics page layout and start transaction', () => {
+  it('shows end capacities and the measured context of a completed trial', async () => {
+    mocks.runPerformanceOperation.mockImplementationOnce(async ({ options, signal, operation }) => {
+      await operation({
+        scope: {
+          options,
+          signal: signal ?? new AbortController().signal,
+          workerMode: 'dedicated',
+          generate: async ({ onSummary }) => {
+            onSummary({ diagnostic: performanceReport() });
+            return {
+              content: 'Answer',
+              reasoningContent: '',
+              toolCalls: [],
+              finishReason: 'stop',
+              contextUsage: { inputTokens: 384, inputContextSlots: 400, contextCapacityTokens: 1024, maximumOutputTokens: 128, reusedInputTokens: 96, mediaInputTokens: 16, outputTokens: 40 },
+            };
+          },
+          readTrialResidentMemory: async () => ({
+            wasmCapacityBytes: 2 ** 30,
+            webGpu: { status: 'partial', trackedBytes: '8589934592', weightsBytes: '6442450944', stateBytes: '2147483648', kvCacheBytes: '1073741824' },
+          }),
+        },
+      });
+    });
+    await router.replace('/llama-cpp-browser/diagnostics?mode=standard');
+    wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
+    await flushPromises();
+    await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
+    await vi.waitFor(() => expect(wrapper!.find('[data-testid="llama-diagnostics-results"]').exists()).toBe(true));
+    const trial = wrapper.get('tbody tr');
+    expect(trial.get('[data-testid="performance-webgpu-capacity"]').text()).toBe('8 GiB (partial)');
+    expect(trial.get('[data-testid="performance-wasm-capacity"]').text()).toBe('1 GiB');
+    expect(trial.get('[data-testid="performance-context-occupancy"]').text()).toBe('400 / 1,024');
+    const details = trial.get('[data-testid="performance-resource-details"]');
+    await details.trigger('click');
+    expect(details.attributes('aria-expanded')).toBe('true');
+    expect(trial.text()).toContain('Of which KV cache');
+    expect(trial.text()).toContain('96 · 25%');
+    expect(trial.text()).toContain('624');
+  });
+
   it('bounds one scrollable body between fixed header and actions when details expand', async () => {
     wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
     await flushPromises();

@@ -57,6 +57,17 @@ function fixture({ size }: { size: number }): {
 }
 
 describe('direct linked-folder model reads', () => {
+  it('uses the accepted OPFS snapshot for overlap without opening an exclusive handle', async () => {
+    const source = fixture({ size: 64 });
+    const access = await openModelFileAccess({ entry: { ...source.entry, storageKind: 'opfs' }, mode: 'snapshot-opfs' });
+    using _cleanup = { [Symbol.dispose]: () => access.close() };
+    const destination = new Uint8Array(8);
+    expect(access.read(destination, { at: 7 })).toBe(8);
+    expect(destination).toEqual(source.bytes.subarray(7, 15));
+    expect(source.sync).not.toHaveBeenCalled();
+    expect(source.getFile).not.toHaveBeenCalled();
+  });
+
   it('scatters one bounded FileReaderSync slice into the body and copied tail', async () => {
     const host = fixture({ size: 100000 });
     const access = await openModelFileAccess({ entry: host.entry });

@@ -2,7 +2,7 @@ import { combinedProtocol, visionProtocol } from './vision-plan';
 import { optionsForLane, performanceLanes, q2PlacementForLane } from './plan';
 import { nanoid } from 'nanoid';
 import type { LlamaCppBrowserService } from '@/features/llama-cpp-browser/service-contract';
-import { type GenerateInput, type RuntimeOptions, errorCode } from '@/features/llama-cpp-browser/types';
+import { type GenerateInput, type RuntimeOptions, errorCode, RuntimeControlTimeoutError } from '@/features/llama-cpp-browser/types';
 import { maximumExecutionIntervals, planSchema, type PerformanceSnapshot, type PerformanceStep, type PerformanceTrial } from './types';
 import type { Q8DiagnosticClient } from './q8-diagnostic-worker-types';
 import { q8DiagnosticWorkerResultSchema } from './q8-diagnostic-worker-types';
@@ -166,6 +166,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
           while (remaining.length && !control.signal.aborted) {
             let interrupted: PerformanceTrial | undefined;
             let textContextFull = false;
+            let restartAfterMemoryFailure = false;
             try {
               await visible({ modelIndex, lane, runtimeSegment });
               control.signal.throwIfAborted();
@@ -273,6 +274,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                           modelIndex,
                           lane,
                           status: 'running',
+                          workerMode: scope.workerMode,
                           runtimeSegment,
                           startedAt: date(),
                           startedMs: elapsed(),
@@ -539,7 +541,27 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                           }
                           activeAttempt = undefined;
                           current = undefined;
+                          // End the measured interval before reading metadata from
+                          // this Worker. In particular, never sample on the token path.
+                          if (trial.status === 'succeeded' && trial.output !== undefined && scope.readTrialResidentMemory && !control.signal.aborted && !scope.signal.aborted) {
+                            notify();
+                            try {
+                              const memory = await scope.readTrialResidentMemory({ output: trial.output });
+                              if (memory !== undefined && !control.signal.aborted && !scope.signal.aborted) {
+                                trial.residentMemory = memory;
+                              }
+                            } catch (error) {
+                              if (error instanceof RuntimeControlTimeoutError) {
+                                trial.warnings.push('memory-worker-unresponsive');
+                                restartAfterMemoryFailure = true;
+                              }
+                              // Missing diagnostics cannot invalidate a timed result.
+                            }
+                          }
                           notify();
+                        }
+                        if (restartAfterMemoryFailure) {
+                          break;
                         }
                       }
                     } finally {
@@ -558,6 +580,11 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                 // A successful cleanup of a failed request is not inferred here;
                 // outcome describes the containing model operation.
                 release?.({ outcome: operationOutcome });
+              }
+              if (restartAfterMemoryFailure) {
+                remaining = steps.filter(step => !trialsByStep.has(step.id));
+                runtimeSegment++;
+                continue;
               }
               break;
             } catch (error) {
@@ -677,7 +704,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
               break;
             case 'unavailable': case 'invalid-gguf': case 'duplicate-model': case 'missing-model': case 'storage-error':
             case 'runtime-error': case 'template-unsupported': case 'reasoning-unsupported': case 'context-full': case 'unsupported-input':
-            case 'busy': case 'worker-failed': case 'audio-model-unsupported': case 'audio-reference-required': case 'audio-reference-invalid': case 'audio-output-empty': break;
+            case 'resident-model-limit': case 'busy': case 'worker-failed': case 'audio-model-unsupported': case 'audio-reference-required': case 'audio-reference-invalid': case 'audio-output-empty': break;
             default: {
               const exhaustive: never = code;
               throw new Error(`Unhandled diagnostic error code: ${exhaustive}`);

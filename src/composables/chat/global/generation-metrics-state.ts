@@ -10,6 +10,27 @@ import { createSha256Hasher } from '@/utils/sha256';
 import { normalizeLmParameters } from '@/utils/lm-parameters';
 
 const MAX_RETAINED_CALLS = 256;
+const proofs = new WeakMap<AssistantMessageNode, ComputedRef<string>>();
+
+export function readGenerationAssistantProof({ node }: { node: AssistantMessageNode }): string {
+  const fingerprint = () => {
+    const hasher = createSha256Hasher();
+    // Allow persistence to normalize empty parameters without invalidating telemetry.
+    const normalized = { ...node, lmParameters: normalizeLmParameters({ lmParameters: node.lmParameters }) };
+    hasher.update({ bytes: new TextEncoder().encode(JSON.stringify([node.modelId, chatModelBindingAssistantFingerprint({ node: normalized })])) });
+    return hasher.digestHex();
+  };
+  // Plain snapshots can be mutated without Vue invalidating a computed value.
+  if (!isReactive(node)) {
+    return fingerprint();
+  }
+  let cached = proofs.get(node);
+  if (cached === undefined) {
+    cached = computed(fingerprint);
+    proofs.set(node, cached);
+  }
+  return cached.value;
+}
 
 type Entry = {
   phase: 'live' | 'complete' | 'interrupted',
@@ -44,29 +65,7 @@ function isLastSample({ snapshot }: { snapshot: Entry['snapshot'] }): boolean {
 export function createGenerationMetricsState({ now = () => performance.now() }: { now?: () => number } = {}) {
   const runs = shallowReactive(new Map<number, Run>());
   const active = new Map<ChatId, { owner: AbortSignal, run: Run }>();
-  const proofs = new WeakMap<AssistantMessageNode, ComputedRef<string>>();
   let sequence = 0;
-
-  function proofFor({ node }: { node: AssistantMessageNode }): string {
-    const fingerprint = () => {
-      const hasher = createSha256Hasher();
-      // Persistence normalizes empty parameters to undefined. Apply the same
-      // equivalence here without weakening content or non-empty parameter checks.
-      const normalized = { ...node, lmParameters: normalizeLmParameters({ lmParameters: node.lmParameters }) };
-      hasher.update({ bytes: new TextEncoder().encode(JSON.stringify([node.modelId, chatModelBindingAssistantFingerprint({ node: normalized })])) });
-      return hasher.digestHex();
-    };
-    // Plain snapshots can be mutated without Vue invalidating a computed value.
-    if (!isReactive(node)) {
-      return fingerprint();
-    }
-    let cached = proofs.get(node);
-    if (cached === undefined) {
-      cached = computed(fingerprint);
-      proofs.set(node, cached);
-    }
-    return cached.value;
-  }
 
   function start({ chatId, owner }: { chatId: ChatId, owner: AbortSignal }): void {
     const previous = active.get(chatId);
@@ -158,7 +157,7 @@ export function createGenerationMetricsState({ now = () => performance.now() }: 
         metrics = entry.metrics;
         snapshot = 'last_sample';
       }
-      run.entries.set(node.id, { phase: completed ? 'complete' : 'interrupted', metrics: completed ? metrics : undefined, updatedAt: isLastSample({ snapshot }) ? entry.updatedAt : finishedAt, proof: completed && metrics !== undefined ? proofFor({ node }) : undefined, snapshot: completed ? snapshot : undefined, liveNode: undefined });
+      run.entries.set(node.id, { phase: completed ? 'complete' : 'interrupted', metrics: completed ? metrics : undefined, updatedAt: isLastSample({ snapshot }) ? entry.updatedAt : finishedAt, proof: completed && metrics !== undefined ? readGenerationAssistantProof({ node }) : undefined, snapshot: completed ? snapshot : undefined, liveNode: undefined });
       run.currentMessageId = undefined;
       return;
     }
@@ -220,7 +219,7 @@ export function createGenerationMetricsState({ now = () => performance.now() }: 
       const calls = run.messageIds.map(id => {
         const recorded = run.entries.get(id);
         const recordedNode = branch.get(id);
-        const valid = recorded?.metrics !== undefined && (recorded.phase === 'live' || (recorded.phase === 'complete' && recordedNode?.role === 'assistant' && proofFor({ node: recordedNode }) === recorded.proof));
+        const valid = recorded?.metrics !== undefined && (recorded.phase === 'live' || (recorded.phase === 'complete' && recordedNode?.role === 'assistant' && readGenerationAssistantProof({ node: recordedNode }) === recorded.proof));
         return { metrics: valid ? recorded?.metrics : undefined, ...(valid && isLastSample({ snapshot: recorded?.snapshot }) ? { snapshot: 'last_sample' as const } : {}) };
       });
       const lastMetrics = calls.at(-1)?.metrics;

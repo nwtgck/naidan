@@ -214,6 +214,8 @@ export const ExperimentalBrowserImageModelSelectionDtoSchema = dtozod.object({
 export const ExperimentalLlamaCppBrowserSettingsDtoSchema = resolveMissingAsUndefined(dtozod.object({
   visionBf16Storage: missingAsUndefined(dtozod.enum(['legacy-expand', 'retain-checked'])),
   contextTokens: missingAsUndefined(dtozod.number()),
+  modelPlacement: missingAsUndefined(dtozod.enum(['per_engine', 'per_model'])),
+  maxResidentModels: missingAsUndefined(dtozod.union([dtozod.number(), dtozod.literal('unlimited')])),
   modelDownloadDestination: missingAsUndefined(dtozod.discriminatedUnion('kind', [
     dtozod.object({ kind: dtozod.literal('opfs') }),
     dtozod.object({ kind: dtozod.literal('host'), directoryId: dtozod.string() }),
@@ -322,6 +324,7 @@ export const ExperimentalSettingsDtoSchema = resolveMissingAsUndefined(dtozod.ob
     inlineStats: missingAsUndefined(dtozod.enum(['on_demand', 'always'])),
     llamaCppServerTimings: missingAsUndefined(dtozod.enum(['auto', 'enabled', 'disabled'])),
   }))),
+  debugPanelTab: missingAsUndefined(dtozod.enum(['system_events', 'llama_cpp_browser', 'engine_resources'])),
   sidebarSendMessageReorder: missingAsUndefined(dtozod.union([
     dtozod.literal('disabled'),
     dtozod.literal('move_sent_chat'),
@@ -339,6 +342,13 @@ export const ExperimentalSettingsDtoSchema = resolveMissingAsUndefined(dtozod.ob
   liveConversationModelId: missingAsUndefined(dtozod.string()),
   // Isolate the deliberately removed Boolean autoTranslate without losing the model.
   translation: missingAsUndefined(optionalExperimentalFieldDtoSchema({ schema: ExperimentalTranslationSettingsDtoSchema })),
+  browserInferenceWorkers: missingAsUndefined(optionalExperimentalFieldDtoSchema({
+    schema: resolveMissingAsUndefined(dtozod.object({
+      llamaCppBrowser: missingAsUndefined(dtozod.enum(['dedicated', 'shared'])),
+      stableDiffusionCppBrowser: missingAsUndefined(dtozod.enum(['dedicated', 'shared'])),
+      speechCppBrowser: missingAsUndefined(dtozod.enum(['dedicated', 'shared'])),
+    })),
+  })),
   llamaCppBrowser: missingAsUndefined(ExperimentalLlamaCppBrowserSettingsDtoSchema),
   browserImageGeneration: missingAsUndefined(ExperimentalBrowserImageGenerationSettingsDtoSchema),
   hostModelDirectories: missingAsUndefined(dtozod.array(dtozod.object({

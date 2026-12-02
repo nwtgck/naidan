@@ -2194,11 +2194,13 @@ export const settingsToDomain = ({ dto }: { dto: SettingsDto }): Settings => {
       unimplementedLauncherEntries,
       audioTranscription,
       generationSpeed,
+      debugPanelTab,
       sidebarSendMessageReorder,
       globalSearch,
       fileExplorer,
       liveConversationModelId,
       translation,
+      browserInferenceWorkers,
       llamaCppBrowser,
       browserImageGeneration,
       unreadable,
@@ -2264,6 +2266,7 @@ export const settingsToDomain = ({ dto }: { dto: SettingsDto }): Settings => {
         unhandledGenerationSpeed satisfies Record<PropertyKey, never>;
         return exactObject<NonNullable<NonNullable<Settings['experimental']>['generationSpeed']>>()({ status, inlineStats, llamaCppServerTimings });
       })(),
+      debugPanelTab,
       sidebarSendMessageReorder: sidebarSendMessageReorder ?? 'disabled',
       globalSearch: globalSearchDomain,
       fileExplorer: fileExplorerSettingsToDomain({ dto: fileExplorer }),
@@ -2279,6 +2282,11 @@ export const settingsToDomain = ({ dto }: { dto: SettingsDto }): Settings => {
             return exactObject<NonNullable<NonNullable<NonNullable<Settings['experimental']>['translation']>['autoTranslate']>>()({ enabled, debounceMs });
           })(),
         });
+      })(),
+      browserInferenceWorkers: browserInferenceWorkers === undefined ? undefined : (() => {
+        const { llamaCppBrowser, stableDiffusionCppBrowser, speechCppBrowser, unreadable: _unreadable, ...unhandledWorkers } = browserInferenceWorkers;
+        unhandledWorkers satisfies Record<PropertyKey, never>;
+        return exactObject<NonNullable<NonNullable<Settings['experimental']>['browserInferenceWorkers']>>()({ llamaCppBrowser, stableDiffusionCppBrowser, speechCppBrowser });
       })(),
       llamaCppBrowser: llamaCppBrowserSettingsToDomain({ dto: llamaCppBrowser }),
       // A structurally unreadable saved image block is not an absent location.
@@ -2371,11 +2379,13 @@ export const settingsToDto = ({ domain }: { domain: Settings }): SettingsDto => 
       unimplementedLauncherEntries,
       audioTranscription,
       generationSpeed,
+      debugPanelTab,
       sidebarSendMessageReorder,
       globalSearch,
       fileExplorer,
       liveConversationModelId,
       translation,
+      browserInferenceWorkers,
       llamaCppBrowser,
       browserImageGeneration,
       unreadable: _unreadable,
@@ -2464,6 +2474,7 @@ export const settingsToDto = ({ domain }: { domain: Settings }): SettingsDto => 
         unhandledGenerationSpeed satisfies Record<PropertyKey, never>;
         return exactObject<NonNullable<NonNullable<SettingsDto['experimental']>['generationSpeed']>>()({ status, inlineStats, llamaCppServerTimings });
       })(),
+      debugPanelTab,
       sidebarSendMessageReorder: (() => {
         switch (sidebarSendMessageReorder) {
         case 'move_sent_chat': return 'move_sent_chat';
@@ -2489,6 +2500,11 @@ export const settingsToDto = ({ domain }: { domain: Settings }): SettingsDto => 
             return exactObject<NonNullable<NonNullable<NonNullable<SettingsDto['experimental']>['translation']>['autoTranslate']>>()({ enabled, debounceMs });
           })(),
         });
+      })(),
+      browserInferenceWorkers: browserInferenceWorkers === undefined ? undefined : (() => {
+        const { llamaCppBrowser, stableDiffusionCppBrowser, speechCppBrowser, ...unhandledWorkers } = browserInferenceWorkers;
+        unhandledWorkers satisfies Record<PropertyKey, never>;
+        return exactObject<NonNullable<NonNullable<SettingsDto['experimental']>['browserInferenceWorkers']>>()({ llamaCppBrowser, stableDiffusionCppBrowser, speechCppBrowser, unreadable: undefined });
       })(),
       llamaCppBrowser: llamaCppBrowserSettingsToDto({ domain: llamaCppBrowser }),
       browserImageGeneration: browserImageGenerationToDto({ domain: browserImageGeneration }),

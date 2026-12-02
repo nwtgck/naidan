@@ -1,6 +1,7 @@
 import type { LiveOperation } from './live-types';
+import type { BrowserInferenceWorkerMode } from '@/01-models/types';
 import type { VisionAdmission } from './performance/vision-admission-schema';
-import type { MemoryDiagnostics } from './performance/memory-schema';
+import type { MemoryDiagnostics, TrialResidentMemory } from './performance/memory-schema';
 import type { Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import type { AudioPreviewDelivery } from '@/features/audio-generation/preview-requests';
 import type { AudioGenerationInput, AudioGenerationResult } from '@/features/audio-generation/types';
@@ -34,7 +35,8 @@ export interface LlamaCppBrowserService {
   generate({ input, onEvent, signal }: {
     input: Omit<GenerateInput, 'options'>, onEvent: GenerationCallback, signal: AbortSignal | undefined,
   }): Promise<GenerationResult>;
-  runGenerationOperation({ signal, operation, onProgress }: {
+  runGenerationOperation({ modelId, signal, operation, onProgress }: {
+    modelId?: string,
     signal: AbortSignal | undefined,
     onProgress?: ({ progress }: { progress: Progress }) => void,
     operation: ({ scope }: { scope: LlamaCppGenerationScope }) => Promise<void>,
@@ -44,7 +46,7 @@ export interface LlamaCppBrowserService {
     signal: AbortSignal | undefined,
     operation: ({ scope }: { scope: LlamaCppPerformanceScope }) => Promise<void>,
   }): Promise<void>;
-  restartRuntime({ signal }: { signal: AbortSignal | undefined }): Promise<ProfileCapabilities>;
+  restartRuntime({ modelId, signal }: { modelId?: string, signal: AbortSignal | undefined }): Promise<ProfileCapabilities>;
   cancel(): void;
   release(): void;
 }
@@ -57,6 +59,9 @@ export interface LlamaCppGenerationScope {
 export interface LlamaCppPerformanceScope {
   readonly signal: AbortSignal;
   readonly options: RuntimeOptions;
+  readonly workerMode: BrowserInferenceWorkerMode;
+  /** Optional observation after the timed call. A control timeout requires a new Worker. */
+  readTrialResidentMemory?({ output }: { output: GenerationResult }): Promise<TrialResidentMemory | undefined>;
   generate({ input, sequence, observation, q2Placement, swaCacheMode, onVisionAdmission, onEvent, onSummary, onMemoryDiagnostics, onProgress, signal }: {
     input: Omit<GenerateInput, 'options'>,
     sequence: 'fresh' | 'continue',

@@ -5,11 +5,12 @@ import { logFailure } from '@/features/llama-cpp-browser/debug-log';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
 import { parseRuntimeOptions } from '@/features/llama-cpp-browser/runtime/profile-policy-standalone';
 import { createLlamaCppWorkerSessionClient } from './client-session';
-import type { LlamaCppWorkerApi, LlamaCppWorkerClient } from './types';
+import type { LlamaCppWorkerApi, LlamaCppWorkerClient, LlamaCppWorkerRoute } from './types';
 
-export function createLlamaCppWorkerClient(): LlamaCppWorkerClient {
+export function createLlamaCppWorkerClient({ route }: { route?: LlamaCppWorkerRoute } = {}): LlamaCppWorkerClient {
   let disposed = false;
   const disposeListeners = new Set<() => void>();
+  const modelResourceListeners = new Set<() => void>();
   let client: LlamaCppWorkerClient | undefined;
   let starting: Promise<LlamaCppWorkerClient> | undefined;
   let startupFailure: LlamaCppBrowserError | undefined;
@@ -33,6 +34,7 @@ export function createLlamaCppWorkerClient(): LlamaCppWorkerClient {
       } catch { /* Disposal observers cannot interrupt cleanup. */ }
     }
     disposeListeners.clear();
+    modelResourceListeners.clear();
     return disposal;
   };
   const start = async (): Promise<LlamaCppWorkerClient> => {
@@ -42,6 +44,7 @@ export function createLlamaCppWorkerClient(): LlamaCppWorkerClient {
     const session = await createStandaloneWorkerSession<LlamaCppWorkerApi>({ createWorker: createStandaloneWorker });
     const ready = createLlamaCppWorkerSessionClient({
       ...session,
+      residency: route?.residency,
       getAssetBaseURL: () => undefined,
       disposeTransport({ active }) {
         return disposeStandaloneWorkerSession({
@@ -58,8 +61,20 @@ export function createLlamaCppWorkerClient(): LlamaCppWorkerClient {
       throw new LlamaCppBrowserError({ code: 'worker-failed' });
     }
     client = ready;
+    ready.subscribeModelResources?.({
+      listener: () => {
+        for (const listener of modelResourceListeners) {
+          listener();
+        }
+      },
+    });
     ready.subscribeDisposed({ listener: dispose });
     await verifySharedStorage({ verify: ({ probeId }) => session.remote.verifyStorage({ probeId }), signal: lifetime.signal });
+    if (route && (route.residency !== 'single' || route.fileAccess !== 'default')) {
+      lifetime.signal.throwIfAborted();
+      await session.remote.configureResidency({ mode: route.residency, fileAccess: route.fileAccess });
+      lifetime.signal.throwIfAborted();
+    }
     return ready;
   };
   const getClient = async ({ signal }: { signal: AbortSignal | undefined }): Promise<LlamaCppWorkerClient> => {
@@ -111,6 +126,13 @@ export function createLlamaCppWorkerClient(): LlamaCppWorkerClient {
       };
     },
     probeProfiles: async ({ signal }) => (await getClient({ signal })).probeProfiles({ signal }),
+    inspectRuntimeMemory: async () => client?.inspectRuntimeMemory?.(),
+    releaseLoadedModel: async ({ modelId }) => (await client?.releaseLoadedModel?.({ modelId })) ?? 'idle',
+    getLoadedModels: () => client?.getLoadedModels?.(),
+    getModelActivity: () => client?.getModelActivity?.(),
+    subscribeModelResources({ listener }) {
+      modelResourceListeners.add(listener);
+    },
     listModelEntries: async ({ signal }) => (await getClient({ signal })).listModelEntries({ signal }),
     importModel: async ({ file, onProgress, signal }) => (await getClient({ signal })).importModel({ file, onProgress, signal }),
     importDirectory: async ({ directory, onProgress, signal }) => (await getClient({ signal })).importDirectory({ directory, onProgress, signal }),

@@ -7,13 +7,14 @@ export const q8DiagnosticWorkerRequestSchema = z.object({ assetBaseURL: z.url(),
 export const q8DiagnosticWorkerResultSchema = z.discriminatedUnion('status', [
   z.object({
     status: z.literal('completed'),
+    workerMode: z.literal('dedicated').optional(),
     schemaAssetSha256: digest,
     compiledSchemaSha256: digest,
     setupWallMs: z.number().finite().nonnegative(),
     gpuRequests: memoryDiagnosticSchema.shape.gpuRequests,
     benchmark: q8KernelBenchmarkSchema,
   }).strict(),
-  z.object({ status: z.literal('unavailable'), reason: z.enum(['artifact', 'native-exports', 'worker', 'standalone']) }).strict(),
+  z.object({ status: z.literal('unavailable'), reason: z.enum(['artifact', 'native-exports', 'worker', 'standalone']), workerMode: z.literal('dedicated').optional() }).strict(),
 ]);
 export const q8DiagnosticNotificationSchema = z.object({
   kind: z.literal('naidan-q8-kernel-progress'),

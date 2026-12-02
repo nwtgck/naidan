@@ -50,14 +50,18 @@ export async function resolveRuntimeProfile({ profile }: { profile: RuntimeOptio
 }
 
 /** Report browser capabilities without importing an inference runtime or a model. */
-export async function probeRuntimeProfiles(): Promise<ProfileCapabilities> {
+export function probeRuntimeProfiles(): Promise<ProfileCapabilities> {
+  return probeRuntimeProfilesWithStorage({ verify: checkStorage });
+}
+
+export async function probeRuntimeProfilesWithStorage({ verify }: { verify: () => Promise<void> }): Promise<ProfileCapabilities> {
   const memory64 = supportsMemory64();
   let sharedReason: ProfileUnavailableReason | undefined;
   if (typeof WebAssembly === 'undefined') {
     sharedReason = 'wasm';
   } else {
     try {
-      await checkStorage();
+      await verify();
     } catch {
       sharedReason = 'storage';
     }

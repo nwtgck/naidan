@@ -1,4 +1,4 @@
-import { openModelFileAccess } from './model-file-access';
+import { openModelFileAccess, type ModelFileAccessMode } from './model-file-access';
 import type { AudioBackend } from '@/features/audio-generation/types';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
 import type { WorkerModelFile as ModelFile } from './model-transport-schema';
@@ -32,14 +32,16 @@ async function readProjectorMetadata({ file, signal }: { file: GgufMetadataFile,
 
 export type ResidentProjector = { pointer: bigint, debug: 'off' | 'on', purpose: 'chat' | 'audio', visionStorage: Readonly<VisionBf16StorageObservation> | undefined, release: () => Promise<void> };
 
-export async function loadProjector({ core, model, file, profile, debug, signal, visionBf16Storage, observation }: {
+export async function loadProjector({ core, model, file, profile, debug, signal, visionBf16Storage, observation, mountDirectory, fileAccess }: {
   core: Core, model: bigint, file: ModelFile, profile: LlamaCppProfile, debug: 'off' | 'on', signal: AbortSignal | undefined, visionBf16Storage: VisionBf16Storage | undefined, observation: 'enabled' | 'disabled',
+  mountDirectory?: string, fileAccess?: ModelFileAccessMode,
 }): Promise<ResidentProjector> {
-  return loadProjectorForBackend({ core, model, file, profile, debug, signal, backend: 'profile', purpose: 'chat', visionBf16Storage, observation });
+  return loadProjectorForBackend({ core, model, file, profile, debug, signal, backend: 'profile', purpose: 'chat', visionBf16Storage, observation, ...(mountDirectory === undefined ? {} : { mountDirectory }), ...(fileAccess === undefined ? {} : { fileAccess }) });
 }
 
-export async function loadProjectorForBackend({ core, model, file, profile, debug, signal, backend, purpose, visionBf16Storage, observation }: {
+export async function loadProjectorForBackend({ core, model, file, profile, debug, signal, backend, purpose, visionBf16Storage, observation, mountDirectory, fileAccess }: {
   core: Core, model: bigint, file: ModelFile, profile: LlamaCppProfile, debug: 'off' | 'on', signal: AbortSignal | undefined, backend: AudioBackend, purpose: 'chat' | 'audio', visionBf16Storage: VisionBf16Storage | undefined, observation: 'enabled' | 'disabled',
+  mountDirectory?: string, fileAccess?: ModelFileAccessMode,
 }): Promise<ResidentProjector> {
   const checkCancelled = (): void => {
     if (signal?.aborted) {
@@ -72,7 +74,8 @@ export async function loadProjectorForBackend({ core, model, file, profile, debu
     }
     }
   })();
-  const access = await openModelFileAccess({ entry: file });
+  const access = await openModelFileAccess({ entry: file, ...(fileAccess === undefined ? {} : { mode: fileAccess }) });
+  const mountPath = `${mountDirectory ?? '/models'}/${file.relativePath}`;
   const readCache = createModelReadCache({ mode: 'read-ahead', now: reportFileReads ? () => performance.now() : undefined });
   let mounted: ReturnType<typeof mountReadOnlyFile> | undefined;
   let trace: ReturnType<typeof createProjectorTrace> | undefined;
@@ -167,7 +170,7 @@ export async function loadProjectorForBackend({ core, model, file, profile, debu
     const readWithTail = access.readWithTail?.bind(access);
     mounted = mountReadOnlyFile({
       core,
-      path: `/models/${file.relativePath}`,
+      path: mountPath,
       source: readCache.wrap({
         source: {
           size: access.getSize(),
@@ -195,7 +198,7 @@ export async function loadProjectorForBackend({ core, model, file, profile, debu
     }
     core.setField({ name: 'mtmd_context_params', pointer: params, field: 'cb_eval', value: trace ? BigInt(trace.pointer) : 0n });
     core.setField({ name: 'mtmd_context_params', pointer: params, field: 'cb_eval_user_data', value: 0n });
-    const path = core.utf8({ text: `/models/${file.relativePath}` });
+    const path = core.utf8({ text: mountPath });
     allocations.push(path);
     checkCancelled();
     await logOperation({ diagnostic: { event: 'operation-start', stage: 'projector-load', profile } });

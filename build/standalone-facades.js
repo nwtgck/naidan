@@ -7,9 +7,11 @@ export const STANDALONE_FACADES = [
   { facadePath: '@/features/naidan-rpc-integration/handlers/inference/resources-factory', standalonePath: 'src/features/naidan-rpc-integration/handlers/inference/resources-standalone.ts' },
   { facadePath: '@/features/image-generation/components/ImageGenerationTranslationDefaults.vue', standalonePath: 'src/features/image-generation/components/ImageGenerationTranslationUnavailable.vue' },
   { facadePath: '@/features/stable-diffusion-cpp-browser/use-image-benchmark', standalonePath: 'src/features/stable-diffusion-cpp-browser/use-image-benchmark-standalone.ts' },
+  { facadePath: '@/features/stable-diffusion-cpp-browser/inference/engine', standalonePath: 'src/features/stable-diffusion-cpp-browser/inference/engine-standalone.ts' },
   { facadePath: '@/features/stable-diffusion-cpp-browser/worker/client', standalonePath: 'src/features/stable-diffusion-cpp-browser/worker/client-standalone.ts' },
   { facadePath: '@/features/speech-cpp-browser/worker/client', standalonePath: 'src/features/speech-cpp-browser/worker/client-standalone.ts' },
   { facadePath: '@/features/speech-cpp-browser/recognition/worker/client', standalonePath: 'src/features/speech-cpp-browser/recognition/worker/client-standalone.ts' },
+  { facadePath: '@/features/speech-cpp-browser/resources', standalonePath: 'src/features/speech-cpp-browser/resources-standalone.ts' },
   { facadePath: '@/features/llama-cpp-browser/runtime/artifacts', standalonePath: 'src/features/llama-cpp-browser/runtime/artifacts-standalone.ts' },
   { facadePath: '@/features/llama-cpp-browser/runtime/profile-policy', standalonePath: 'src/features/llama-cpp-browser/runtime/profile-policy-standalone.ts' },
   { facadePath: '@/features/llama-cpp-browser/runtime/detect-profile', standalonePath: 'src/features/llama-cpp-browser/runtime/detect-profile-standalone.ts' },
@@ -19,6 +21,7 @@ export const STANDALONE_FACADES = [
 
   { facadePath: '@/features/llama-cpp-browser/hugging-face/download', standalonePath: 'src/features/llama-cpp-browser/hugging-face/download-standalone.ts' },
   { facadePath: '@/features/llama-cpp-browser/worker/client', standalonePath: 'src/features/llama-cpp-browser/worker/client-standalone.ts' },
+  { facadePath: '@/features/llama-cpp-browser/worker/shared-resource-client', standalonePath: 'src/features/llama-cpp-browser/worker/shared-resource-client-standalone.ts' },
   { facadePath: '@/features/llama-cpp-browser/provider', standalonePath: 'src/features/llama-cpp-browser/provider-standalone.ts' },
   { facadePath: '@/features/llama-cpp-browser', standalonePath: 'src/features/llama-cpp-browser/index-standalone.ts' },
   {

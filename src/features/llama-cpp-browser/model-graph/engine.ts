@@ -76,6 +76,8 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
   let cpu = 0n, gpu = 0n, scheduler = 0n, weightContext = 0n, weightBuffer = 0n, stateContext = 0n, stateBuffer = 0n;
   let staging = 0n, stagingSize = 0, logitsMemory = 0n;
   let allocatedStateBytes = BigInt(initialPlan.stateBytes);
+  let gpuWeightBytes: bigint | undefined = 0n;
+  let gpuStateBytes = 0n, gpuComputeBytes = 0n;
   let past = 0, closed = false, failed = false, running = false;
   const persistent = new Map<string, bigint>();
   const weights = new Map<string, bigint>(), states = new Map<string, { key: bigint, value: bigint }>();
@@ -244,6 +246,9 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
     if (uniqueWeights.size) {
       weightBuffer = checked({ pointer: await api.ggml_backend_alloc_ctx_tensors(weightContext, gpu || cpu), operation: 'weight buffer' });
       await api.ggml_backend_buffer_set_usage(weightBuffer, core.constant({ name: 'GGML_BACKEND_BUFFER_USAGE_WEIGHTS' }));
+      if (gpu && core.pointerBytes === 8) {
+        gpuWeightBytes = await api.ggml_backend_buffer_get_size(weightBuffer).catch(() => undefined);
+      }
     }
     const totalBytes = [...uniqueWeights.keys()].reduce((sum, name) => sum + inventory.tensors.get(name)!.bytes, 0);
     let loadedBytes = 0;
@@ -285,6 +290,7 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
       }
       stateBuffer = checked({ pointer: await api.ggml_backend_alloc_ctx_tensors(stateContext, gpu || cpu), operation: 'state buffer' });
       allocatedStateBytes = await api.ggml_backend_buffer_get_size(stateBuffer);
+      gpuStateBytes = allocatedStateBytes;
       // The native buffer may include alignment; never undercount the checked
       // tensor payload if a backend reports less than the logical state size.
       if (allocatedStateBytes < BigInt(initialPlan.stateBytes)) {
@@ -469,11 +475,12 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
       }
     }
     const allocationStart = performance.now();
-    await allocateModelGraph({
+    gpuComputeBytes = await allocateModelGraph({
       core,
       scheduler,
       graph: next.graph,
       backends: gpu ? [gpu, cpu] : [cpu],
+      webGpuBackend: gpu,
       writes,
       stateBytes: allocatedStateBytes,
       maximumBytes: maximumScratchBytes,
@@ -511,6 +518,25 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
 
   return {
     close,
+    readWebGpuMemory(): import('@/01-models/browser-inference-resources').BrowserInferenceWebGpuBufferCapacity {
+      if (closed || failed || running) {
+        return { status: 'unavailable' };
+      }
+      if (!gpu) {
+        return { status: 'not_used' };
+      }
+      if (core.pointerBytes !== 8) {
+        return { status: 'unsupported' };
+      }
+      return {
+        status: gpuWeightBytes === undefined ? 'partial' : 'measured',
+        trackedBytes: ((gpuWeightBytes ?? 0n) + gpuStateBytes + gpuComputeBytes).toString(),
+        weightsBytes: gpuWeightBytes?.toString(),
+        stateBytes: gpuStateBytes.toString(),
+        kvCacheBytes: initialPlan.tensors.length === 0 ? gpuStateBytes.toString() : undefined,
+        computeBytes: gpuComputeBytes.toString(),
+      };
+    },
     get processedTokens(): number {
       return past;
     },
