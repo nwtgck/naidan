@@ -7,6 +7,9 @@ import { recognitionLoadResultSchema, type SpeechRecognitionWorker } from '@/fea
 export const sharedSpeechWorkerEngine = 'speechCppBrowser';
 export const sharedSpeechWorkerRoles = ['dialogue', 'recognition'] as const;
 export type SharedSpeechWorkerRole = (typeof sharedSpeechWorkerRoles)[number];
+export const sharedSpeechResourceRole = 'resources';
+export const sharedSpeechWorkerConnectionRoles = [...sharedSpeechWorkerRoles, sharedSpeechResourceRole] as const;
+export const sharedSpeechInvestigationSuffix = ':investigation:';
 
 const modelGeneration = z.number().int().positive().safe();
 export const sharedSpeechReferenceSchema = z.object({ modelGeneration }).strict();
@@ -56,25 +59,24 @@ type FailedOperation = { kind: 'failed', failure: SpeechFailure };
 type RecognitionLoadResult = Awaited<ReturnType<SpeechRecognitionWorker['loadModel']>>;
 type SharedRecognitionLoadResult = (Extract<RecognitionLoadResult, { kind: 'loaded' }> & ModelReference) | Extract<RecognitionLoadResult, { kind: 'failed' }>;
 type SharedSpeechLoadRequest = z.infer<typeof sharedSpeechLoadSchema>;
+export type SharedSpeechResourcesWorker = {
+  releaseResources({ deadlineMs }: { deadlineMs: number }): Promise<z.infer<typeof sharedSpeechReleaseResultSchema>>;
+  releaseModelResource({ request, deadlineMs }: { request: SharedSpeechModelResource, deadlineMs: number }): Promise<z.infer<typeof sharedSpeechReleaseResultSchema>>;
+  getResourceActivity(): Promise<SharedSpeechResourceActivity>;
+};
 export type SharedDialogueWorker = {
   loadModel({ request }: { request: SharedSpeechLoadRequest }): Promise<(ModelReference & { kind: 'loaded' }) | FailedOperation>;
   start({ request, modelGeneration }: { request: Parameters<SpeechWorker['start']>[0], modelGeneration: number }): Promise<{ kind: 'started' } | FailedOperation>;
   push({ request, modelGeneration }: { request: Parameters<SpeechWorker['push']>[0], modelGeneration: number }): Promise<void>;
   stop({ request, modelGeneration }: { request: Parameters<SpeechWorker['stop']>[0], modelGeneration: number }): Promise<void>;
   releaseModel({ modelGeneration }: { modelGeneration: number }): Promise<void>;
-  releaseResources({ deadlineMs }: { deadlineMs: number }): Promise<z.infer<typeof sharedSpeechReleaseResultSchema>>;
-  releaseModelResource({ request, deadlineMs }: { request: SharedSpeechModelResource, deadlineMs: number }): Promise<z.infer<typeof sharedSpeechReleaseResultSchema>>;
-  getResourceActivity(): Promise<SharedSpeechResourceActivity>;
-};
+} & SharedSpeechResourcesWorker;
 export type SharedRecognitionWorker = {
   loadModel({ request }: { request: SharedSpeechLoadRequest }): Promise<SharedRecognitionLoadResult>;
   transcribe({ request, modelGeneration }: { request: Parameters<SpeechRecognitionWorker['transcribe']>[0], modelGeneration: number }): ReturnType<SpeechRecognitionWorker['transcribe']>;
   releaseModel({ modelGeneration }: { modelGeneration: number }): Promise<void>;
-  releaseResources({ deadlineMs }: { deadlineMs: number }): Promise<z.infer<typeof sharedSpeechReleaseResultSchema>>;
-  releaseModelResource({ request, deadlineMs }: { request: SharedSpeechModelResource, deadlineMs: number }): Promise<z.infer<typeof sharedSpeechReleaseResultSchema>>;
-  getResourceActivity(): Promise<SharedSpeechResourceActivity>;
-};
-export type SharedSpeechWorker = SharedDialogueWorker | SharedRecognitionWorker;
+} & SharedSpeechResourcesWorker;
+export type SharedSpeechWorker = SharedDialogueWorker | SharedRecognitionWorker | SharedSpeechResourcesWorker;
 
 export const TEST_ONLY = {
 };

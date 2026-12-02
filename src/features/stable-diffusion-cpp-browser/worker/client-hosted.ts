@@ -2,15 +2,15 @@ import { imageDiagnosticEnvelopeSchema, sanitizeImageLog, imageErrorContext, typ
 import { releaseWorkerRemote, workerProxy, wrapWorkerRemote, subscribeWorkerNotifications, postWorkerNotification, type WorkerRemote } from '@/utils/worker-transport';
 import { progressSchema, requestSchema, workerResultSchema, cancelControlSchema, previewSettingsSchema, previewControlSchema, previewFrameSchema, type PreviewSettings, type WorkerResult } from '@/features/stable-diffusion-cpp-browser/types';
 import { createImageSessionKeys } from '@/features/stable-diffusion-cpp-browser/session-key';
-import { imageResourceReleaseSchema, imageWorkerActivitySchema, sharedImageActivitySchema, sharedImageEngineBusyMessage, sharedImageResourcesReleasedSchema, sharedImageWorkerEngine, sharedImageWorkerRole, type ImageClient, type ImageReleaseReason, type ImageWorker, type ImageWorkerModelActivity, type Report, type SharedImageWorker } from './types';
+import { imageResourceReleaseSchema, imageWorkerActivitySchema, sharedImageActivitySchema, sharedImageEngineBusyMessage, sharedImageResourcesReleasedSchema, sharedImageWorkerEngine, type ImageClient, type ImageReleaseReason, type ImageWorker, type ImageWorkerModelActivity, type Report, type SharedImageWorker } from './types';
 import { getImageResourceMemory, imageEngineInspectionSchema, imageResourceMemorySchema, type ImageEngineInspection, type ImageResourceMemory } from '@/features/stable-diffusion-cpp-browser/engine-state';
-import { openSharedWorkerConnection, SharedWorkerConnectionError, sharedWorkerStartupTimeoutMs, type SharedWorkerConnection } from '@/utils/shared-worker-connection';
+import { SharedWorkerConnectionError, sharedWorkerStartupTimeoutMs, type SharedWorkerConnection } from '@/utils/shared-worker-connection';
 import { getBrowserInferenceWorkerAvailability, getBrowserInferenceWorkerMode, setBrowserInferenceWorkerActualMode, setBrowserInferenceWorkerAvailability, subscribeBrowserInferenceWorkerState, type BrowserInferenceWorkerUnavailableReason } from '@/logic/browser-inference-worker-config';
 import { z } from 'zod';
 import { managedImageRequestSources, type ManagedImageSources } from './shared-model-source';
 import type { BrowserInferenceWorkerMode } from '@/01-models/types';
+import { openSharedImageWorker } from './shared-connection';
 
-declare const __PWA_BUILD_ID__: string;
 type Profile = Parameters<SharedImageWorker['probe']>[0]['profile'];
 type WorkerResources = ImageWorkerModelActivity & { foreignInferenceActive: boolean };
 type WorkerState = { modelKey: string, clientSessionId: string, profile: Profile, requestedWorkerMode: BrowserInferenceWorkerMode, closed: boolean, unsubscribe: (() => void)[], resources: WorkerResources } & (
@@ -171,10 +171,7 @@ export function createImageClient({ onReleased, onSharedResourcesReleased, onRes
   async function createShared({ modelKey, profile, signal }: { modelKey: string, profile: Profile, signal: AbortSignal }): Promise<WorkerState | undefined> {
     let connection: SharedWorkerConnection<SharedImageWorker>;
     try {
-      const deploymentPath = new URL(import.meta.env.BASE_URL, document.baseURI).pathname;
-      const workerName = JSON.stringify([__PWA_BUILD_ID__, deploymentPath, sharedImageWorkerEngine]);
-      const worker = new SharedWorker(new URL('./shared-entry.ts', import.meta.url), { type: 'module', name: workerName });
-      connection = await openSharedWorkerConnection<SharedImageWorker>({ worker, engine: sharedImageWorkerEngine, role: sharedImageWorkerRole, buildId: __PWA_BUILD_ID__, startupTimeoutMs: sharedWorkerStartupTimeoutMs });
+      connection = await openSharedImageWorker();
     } catch (error) {
       signal.throwIfAborted();
       if (error instanceof SharedWorkerConnectionError && (error.reason === 'closed' || error.reason === 'startup-timeout')) {
@@ -374,6 +371,7 @@ export function createImageClient({ onReleased, onSharedResourcesReleased, onRes
 
   const client: ImageClient = {
     getSharedInferenceActive: () => state?.resources.foreignInferenceActive ?? false,
+    hasSharedWorkerConnection: () => state?.mode === 'shared',
     getLoadedModelResourceId: () => state?.resources.resourceId,
     getNativeModelActivity: () => state?.resources,
     releaseResources: () => releaseResources({ resourceId: undefined }),
@@ -464,15 +462,17 @@ export function createImageClient({ onReleased, onSharedResourcesReleased, onRes
       const selected = selectMode({ requestedWorkerMode });
       let fallbackReason: BrowserInferenceWorkerUnavailableReason | undefined = selected.reason;
       const previousState = state;
-      if (state && (state.mode === 'shared' && selected.mode === 'dedicated' || state.profile !== profile || state.mode === 'dedicated' && state.modelKey !== modelKey)) {
+      if (state && (state.mode === 'shared' && selected.mode === 'dedicated' || state.mode === 'dedicated' && (state.profile !== profile || state.modelKey !== modelKey))) {
         retire({ target: state, reason: 'context-key-changed' });
       }
-      const changedSharedModel = state?.mode === 'shared' && state.modelKey !== modelKey;
-      if (state?.mode === 'shared' && state.modelKey !== modelKey) {
+      const changedSharedProfile = state?.mode === 'shared' && state.profile !== profile;
+      const changedSharedModel = state?.mode === 'shared' && !changedSharedProfile && state.modelKey !== modelKey;
+      if (state && changedSharedModel) {
         state.modelKey = modelKey;
         state.clientSessionId = String(++nextClientSession);
       }
-      if (state?.mode !== 'shared' && selected.mode === 'shared') {
+      // Keep a normal owner until its replacement has attached to the same Shared Worker.
+      if (selected.mode === 'shared' && (state?.mode !== 'shared' || changedSharedProfile)) {
         const preparation = new AbortController();
         opening = preparation;
         try {
@@ -483,6 +483,9 @@ export function createImageClient({ onReleased, onSharedResourcesReleased, onRes
             openingSignal.throwIfAborted();
           }
           if (target === undefined) {
+            if (changedSharedProfile) {
+              retire({ target: state, reason: 'context-key-changed' });
+            }
             // A retry may fail for this realm again. Keep the compatible
             // Dedicated model for subsequent requests using the fallback.
             fallbackReason = 'startup-failed';

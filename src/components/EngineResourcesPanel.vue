@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onScopeDispose, reactive, ref, shallowRef, useId, watch } from 'vue';
 import { ActivityIcon, ChevronDownIcon, InfoIcon, PowerOffIcon, RefreshCwIcon } from 'lucide-vue-next';
-import type { BrowserInferenceLoadedModel, BrowserInferenceLoadedModels, BrowserInferenceResourceControl, BrowserInferenceResourceReleaseResult, BrowserInferenceResourceSnapshot, BrowserInferenceResourceStatus } from '@/01-models/browser-inference-resources';
+import type { BrowserInferenceLoadedModel, BrowserInferenceLoadedModels, BrowserInferenceResourceControl, BrowserInferenceResourceReleaseResult, BrowserInferenceResourceSnapshot } from '@/01-models/browser-inference-resources';
 import type { BrowserInferenceWorkerEngine } from '@/01-models/types';
 import { llamaCppBrowserResources } from '@/features/llama-cpp-browser';
 import { speechCppBrowserResources } from '@/features/speech-cpp-browser/resources';
@@ -36,6 +36,7 @@ const showSampleNote = ref(false);
 const releasingModels = reactive(new Set<string>());
 const failedModels = reactive(new Set<string>());
 const anyBusy = computed(() => rows.some(row => row.status === 'busy'));
+const anyInference = computed(() => rows.some(row => row.status === 'busy' && isInferenceRunning({ row })));
 const anyReleasing = computed(() => rows.some(row => row.releasing));
 const canRefresh = computed(() => !refreshing.value && !anyBusy.value && !rows.some(row => row.releasing)
   && rows.some(row => row.status === 'resident' && controls[row.engine].inspectMemory !== undefined));
@@ -122,18 +123,51 @@ function formatCapacity({ bytes }: { bytes: number }): string {
   return `${numberFormat.format(bytes / 1048576)} MiB`;
 }
 
-function statusLabel({ status }: { status: BrowserInferenceResourceStatus }): string | undefined {
+function isInferenceRunning({ row }: { row: EngineRow }): boolean {
+  return (row.modelActivity?.runningResourceIds?.length ?? 0) > 0;
+}
+
+function statusLabel({ row }: { row: EngineRow }): string | undefined {
+  const { status } = row;
   switch (status) {
   case 'unavailable': return lazyStrings.EngineResourcesPanel__unavailable();
   case 'idle': return lazyStrings.EngineResourcesPanel__nothing_loaded();
   case 'resident': return lazyStrings.EngineResourcesPanel__resources_loaded();
-  case 'busy': return lazyStrings.EngineResourcesPanel__inference_running();
+  case 'busy':
+    if (isInferenceRunning({ row })) {
+      return lazyStrings.EngineResourcesPanel__inference_running();
+    }
+    return row.modelActivity?.loadingModels?.length
+      ? lazyStrings.EngineResourcesPanel__loading_model()
+      : lazyStrings.EngineResourcesPanel__processing();
   default: {
     const exhaustive: never = status;
     return exhaustive;
   }
   }
 }
+
+function releaseLabel({ row }: { row: EngineRow }): string | undefined {
+  const { status } = row;
+  switch (status) {
+  case 'unavailable': case 'idle': case 'resident': return lazyStrings.EngineResourcesPanel__release();
+  case 'busy': return isInferenceRunning({ row }) ? lazyStrings.EngineResourcesPanel__stop_inference_and_release() : lazyStrings.EngineResourcesPanel__stop_and_release();
+  default: {
+    const exhaustive: never = status;
+    return exhaustive;
+  }
+  }
+}
+
+const releaseAllLabel = computed(() => {
+  if (anyReleasing.value) {
+    return lazyStrings.EngineResourcesPanel__releasing();
+  }
+  if (anyInference.value) {
+    return lazyStrings.EngineResourcesPanel__stop_inference_and_release_all();
+  }
+  return anyBusy.value ? lazyStrings.EngineResourcesPanel__stop_and_release_all() : lazyStrings.EngineResourcesPanel__release_all();
+});
 
 function modelLabel({ role, engine }: { role: BrowserInferenceLoadedModel['role'], engine: BrowserInferenceWorkerEngine }): string | undefined {
   switch (role) {
@@ -308,7 +342,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
           tw-class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 font-medium text-gray-700 transition-colors enabled:hover:border-amber-300 enabled:hover:text-amber-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 disabled:opacity-40 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:enabled:hover:border-amber-600 dark:enabled:hover:text-amber-300"
         >
           <PowerOffIcon aria-hidden="true" tw-class="h-3.5 w-3.5" />
-          {{ anyReleasing ? lazyStrings.EngineResourcesPanel__releasing() : anyBusy ? lazyStrings.EngineResourcesPanel__stop_inference_and_release_all() : lazyStrings.EngineResourcesPanel__release_all() }}
+          {{ releaseAllLabel }}
         </button>
       </div>
     </div>
@@ -336,7 +370,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
             <h3 :id="`${paneId}-${row.engine}`" tw-class="font-semibold text-gray-900 dark:text-gray-100">{{ names[row.engine] }}</h3>
             <p role="status" :tw-class="['flex items-center gap-1 text-[11px]', row.status === 'busy' ? 'font-medium text-amber-800 dark:text-amber-300' : 'text-gray-500 dark:text-gray-400']">
               <ActivityIcon v-if="row.status === 'busy'" aria-hidden="true" tw-class="h-3 w-3 shrink-0" />
-              {{ row.releasing ? lazyStrings.EngineResourcesPanel__releasing() : statusLabel({ status: row.status }) }}
+              {{ row.releasing ? lazyStrings.EngineResourcesPanel__releasing() : statusLabel({ row }) }}
             </p>
             <span v-if="row.mode !== undefined" :tw-class="['ml-auto rounded-md px-1 py-0.5 text-[10px] font-medium', row.mode === 'dedicated' ? 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300' : 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300']">
               {{ row.mode === 'shared' ? lazyStrings.EngineResourcesPanel__shared_worker() : row.mode === 'mixed' ? lazyStrings.EngineResourcesPanel__shared_and_dedicated_workers() : lazyStrings.EngineResourcesPanel__dedicated_worker() }}
@@ -373,7 +407,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
             tw-class="mt-auto inline-flex items-center gap-1.5 self-start rounded-lg bg-gray-50 px-2.5 py-1.5 font-medium text-gray-700 transition-colors enabled:hover:bg-amber-50 enabled:hover:text-amber-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-300 dark:enabled:hover:bg-amber-950/40 dark:enabled:hover:text-amber-300"
           >
             <PowerOffIcon aria-hidden="true" tw-class="h-3.5 w-3.5 shrink-0" />
-            <span :id="`${paneId}-${row.engine}-release`">{{ row.status === 'busy' ? lazyStrings.EngineResourcesPanel__stop_inference_and_release() : lazyStrings.EngineResourcesPanel__release() }}</span>
+            <span :id="`${paneId}-${row.engine}-release`">{{ releaseLabel({ row }) }}</span>
           </button>
         </section>
       </div>

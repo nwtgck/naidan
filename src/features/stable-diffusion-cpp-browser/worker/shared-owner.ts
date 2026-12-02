@@ -7,7 +7,7 @@ import { postWorkerNotification, releaseWorkerRemote, subscribeWorkerNotificatio
 import type { SharedWorkerServerConnection } from '@/utils/shared-worker-connection';
 import { createImageWorker } from './impl';
 import { sharedImageGenerateRequestSchema } from './shared-model-source';
-import { imageResourceInspectRequestSchema, imageResourceReleaseRequestSchema, sharedImageActivitySchema, sharedImageEngineBusyMessage, sharedImageResourcesReleasedSchema, sharedImageWorkerProbeSchema, type ImageWorkerModelActivity, type Report, type SharedImageWorker } from './types';
+import { imageResourceInspectRequestSchema, imageResourceReleaseRequestSchema, sharedImageActivitySchema, sharedImageEngineBusyMessage, sharedImageResourcesReleasedSchema, sharedImageWorkerProbeSchema, type ImageWorkerModelActivity, type Report, type SharedImageResourceWorker, type SharedImageWorker } from './types';
 import type { SyncBlobReader } from './gguf-file';
 import { encodeImagePixels } from './image-output';
 
@@ -22,12 +22,14 @@ type Generation = {
 };
 type Resident = { modelKey: string, residentSessionId: string, worker: ReturnType<typeof createImageWorker>, activity: ImageWorkerModelActivity };
 
-export function createSharedImageOwner({ shutdown }: { shutdown: () => void }) {
+export function createSharedImageOwner({ shutdown, onInferenceSettled }: { shutdown: () => void, onInferenceSettled?: () => void }) {
   const residentSessionIdsByConnection = new Map<SharedWorkerServerConnection, string | undefined>();
+  const resourceObservers = new Set<SharedWorkerServerConnection>();
   const keys = createImageSessionKeys();
   let generation: Generation | undefined;
   let resourceRelease: ReturnType<SharedImageWorker['releaseResources']> | undefined;
   let occupied = false, retired = false;
+  let closingWithoutOwners = false;
   let resident: Resident | undefined;
   let nextResidentSession = 0;
   const gpu = navigator.gpu;
@@ -43,19 +45,23 @@ export function createSharedImageOwner({ shutdown }: { shutdown: () => void }) {
     } catch { /* The renderer can detach during admission. */ }
   }
 
-  function reportActivity({ receiver }: { receiver: SharedWorkerServerConnection }): void {
+  function getActivity({ receiver }: { receiver: SharedWorkerServerConnection }): Awaited<ReturnType<SharedImageWorker['getResourceActivity']>> {
     const { resourceId, loadingResourceId, runningResourceId } = resident?.activity ?? {};
     const currentUsesResident = generation !== undefined && generation.worker === resident?.worker;
+    return {
+      type: 'naidan-image-shared-activity-v1',
+      active: generation !== undefined && generation.connection !== receiver,
+      resourceId,
+      loadingResourceId: currentUsesResident ? loadingResourceId : undefined,
+      runningResourceId: currentUsesResident ? runningResourceId : undefined,
+    };
+  }
+
+  function reportActivity({ receiver }: { receiver: SharedWorkerServerConnection }): void {
     postWorkerNotification({
       endpoint: receiver.endpoint,
       schema: sharedImageActivitySchema,
-      value: {
-        type: 'naidan-image-shared-activity-v1',
-        active: generation !== undefined && generation.connection !== receiver,
-        resourceId,
-        loadingResourceId: currentUsesResident ? loadingResourceId : undefined,
-        runningResourceId: currentUsesResident ? runningResourceId : undefined,
-      },
+      value: getActivity({ receiver }),
     });
   }
 
@@ -64,6 +70,9 @@ export function createSharedImageOwner({ shutdown }: { shutdown: () => void }) {
       if (receiver !== except) {
         reportActivity({ receiver });
       }
+    }
+    for (const receiver of resourceObservers) {
+      reportActivity({ receiver });
     }
   }
 
@@ -75,9 +84,24 @@ export function createSharedImageOwner({ shutdown }: { shutdown: () => void }) {
     for (const connection of residentSessionIdsByConnection.keys()) {
       connection.revoke({ reason: 'retired' });
     }
+    revokeResourceObservers();
     // Revoke controls are posted before closing the physical runtime. A
     // terminal native call is never re-entered for destructor cleanup.
     setTimeout(shutdown, 0);
+  }
+
+  function revokeResourceObservers(): void {
+    for (const connection of resourceObservers) {
+      connection.revoke({ reason: 'retired' });
+    }
+  }
+
+  function retireWithoutOwnersWhenIdle(): void {
+    if (!closingWithoutOwners || retired || occupied || resourceRelease !== undefined) {
+      return;
+    }
+    occupied = true;
+    void clearResident().then(retire, retire);
   }
 
   async function clearResident(): Promise<void> {
@@ -120,6 +144,7 @@ export function createSharedImageOwner({ shutdown }: { shutdown: () => void }) {
         retire();
       }
       occupied = false;
+      retireWithoutOwnersWhenIdle();
     }
   }
 
@@ -186,12 +211,57 @@ export function createSharedImageOwner({ shutdown }: { shutdown: () => void }) {
     return { modelKey, residentSessionId: String(++nextResidentSession), worker, activity: {} };
   }
 
+  function createResourcesApi({ connection }: { connection: SharedWorkerServerConnection }): WorkerServerApi<SharedImageResourceWorker> {
+    return {
+      async getResourceActivity() {
+        connection.signal.throwIfAborted();
+        return getActivity({ receiver: connection });
+      },
+      async inspectResourceMemory({ resourceId: requestedResourceId, ...unhandled }) {
+        connection.signal.throwIfAborted();
+        const { resourceId } = imageResourceInspectRequestSchema.parse({ resourceId: requestedResourceId, ...unhandled });
+        const target = resident;
+        if (occupied || resourceRelease || retired || !target || target.activity.resourceId !== resourceId) {
+          return undefined;
+        }
+        const inspection = await inspectResident({ target });
+        return getImageResourceMemory({ inspection });
+      },
+      async releaseResources({ resourceId: requestedResourceId, deadlineAt: requestedDeadlineAt, ...unhandled }) {
+        connection.signal.throwIfAborted();
+        const { resourceId, deadlineAt } = imageResourceReleaseRequestSchema.parse({ resourceId: requestedResourceId, deadlineAt: requestedDeadlineAt, ...unhandled });
+        if (resourceRelease !== undefined) {
+          return 'busy';
+        }
+        const blocked = modelReleaseBlocked({ resourceId });
+        if (blocked) {
+          return blocked;
+        }
+        resourceRelease = Promise.resolve().then(() => stopAndRelease({ initiator: connection, resourceId, deadlineAt })).finally(() => {
+          resourceRelease = undefined;
+          retireWithoutOwnersWhenIdle();
+        });
+        return resourceRelease;
+      },
+    };
+  }
+
+  function createObserverApi({ connection }: { connection: SharedWorkerServerConnection }): WorkerServerApi<SharedImageResourceWorker> {
+    if (retired || closingWithoutOwners || residentSessionIdsByConnection.size === 0) {
+      throw new Error('No running image worker to observe');
+    }
+    resourceObservers.add(connection);
+    connection.signal.addEventListener('abort', () => resourceObservers.delete(connection), { once: true });
+    return createResourcesApi({ connection });
+  }
+
   function createApi({ connection }: { connection: SharedWorkerServerConnection }): WorkerServerApi<SharedImageWorker> {
-    if (retired) {
+    if (retired || closingWithoutOwners) {
       throw new Error('Image runtime has been retired');
     }
     residentSessionIdsByConnection.set(connection, undefined);
     const api: WorkerServerApi<SharedImageWorker> = {
+      ...createResourcesApi({ connection }),
       async probe({ file, profile }) {
         const input = sharedImageWorkerProbeSchema.parse({ file, profile });
         reportActivity({ receiver: connection });
@@ -278,6 +348,10 @@ export function createSharedImageOwner({ shutdown }: { shutdown: () => void }) {
           occupied = false;
           reportActivityToPorts({ except: connection });
           operation.settleRelease?.();
+          if (!retired && !closingWithoutOwners) {
+            onInferenceSettled?.();
+          }
+          retireWithoutOwnersWhenIdle();
         }
       },
       async inspectEngine() {
@@ -290,16 +364,6 @@ export function createSharedImageOwner({ shutdown }: { shutdown: () => void }) {
           return { status: 'unavailable', reason: retired ? 'released' : 'not-loaded' };
         }
         return inspectResident({ target });
-      },
-      async inspectResourceMemory({ resourceId: requestedResourceId, ...unhandled }) {
-        connection.signal.throwIfAborted();
-        const { resourceId } = imageResourceInspectRequestSchema.parse({ resourceId: requestedResourceId, ...unhandled });
-        const target = resident;
-        if (occupied || resourceRelease || retired || !target || target.activity.resourceId !== resourceId) {
-          return undefined;
-        }
-        const inspection = await inspectResident({ target });
-        return getImageResourceMemory({ inspection });
       },
       cancel({ control }) {
         const parsed = cancelControlSchema.parse(control);
@@ -336,22 +400,8 @@ export function createSharedImageOwner({ shutdown }: { shutdown: () => void }) {
           }
         } finally {
           occupied = false;
+          retireWithoutOwnersWhenIdle();
         }
-      },
-      async releaseResources({ resourceId: requestedResourceId, deadlineAt: requestedDeadlineAt, ...unhandled }) {
-        connection.signal.throwIfAborted();
-        const { resourceId, deadlineAt } = imageResourceReleaseRequestSchema.parse({ resourceId: requestedResourceId, deadlineAt: requestedDeadlineAt, ...unhandled });
-        if (resourceRelease !== undefined) {
-          return 'busy';
-        }
-        const blocked = modelReleaseBlocked({ resourceId });
-        if (blocked) {
-          return blocked;
-        }
-        resourceRelease = Promise.resolve().then(() => stopAndRelease({ initiator: connection, resourceId, deadlineAt })).finally(() => {
-          resourceRelease = undefined;
-        });
-        return resourceRelease;
       },
     };
     const stopPreview = subscribeWorkerNotifications({ endpoint: connection.endpoint, schema: previewControlSchema, listener: ({ value }) => api.updatePreview({ control: value }) });
@@ -363,10 +413,16 @@ export function createSharedImageOwner({ shutdown }: { shutdown: () => void }) {
       if (generation?.connection === connection) {
         api.cancel({ control: { type: 'naidan-image-cancel-v1', runId: generation.runId } });
       }
+      // A document can keep the physical Worker alive without completing a port handshake.
+      if (!retired && residentSessionIdsByConnection.size === 0) {
+        closingWithoutOwners = true;
+        revokeResourceObservers();
+        retireWithoutOwnersWhenIdle();
+      }
     }, { once: true });
     return api;
   }
-  return { createApi };
+  return { createApi, createObserverApi };
 }
 
 export const TEST_ONLY = {

@@ -39,6 +39,7 @@ describe('EngineResourcesPanel', () => {
     const owner = {};
     setBrowserInferenceWorkerActualMode({ engine: 'llamaCppBrowser', mode: 'shared', reason: undefined, owner });
     engines.llama.getStatus.mockReturnValue('busy');
+    engines.llama.getModelActivity.mockReturnValue({ runningResourceIds: ['shared-model'] });
     engines.image.getStatus.mockReturnValue('resident');
     engines.speech.getStatus.mockReturnValue('unavailable');
     const wrapper = mount(EngineResourcesPanel);
@@ -72,6 +73,29 @@ describe('EngineResourcesPanel', () => {
     expect(engines.image.release).toHaveBeenCalledOnce();
     expect(engines.speech.release).not.toHaveBeenCalled();
     void cleanup;
+  });
+
+  it('distinguishes loading and other busy states from inference in the engine card and release buttons', async () => {
+    engines.llama.getStatus.mockReturnValue('busy');
+    engines.llama.getModelActivity.mockReturnValue({ loadingModels: [{ resourceId: 'pending', modelId: 'pending' }] });
+    const wrapper = mount(EngineResourcesPanel);
+    using _cleanup = { [Symbol.dispose]: () => wrapper.unmount() };
+    await wrapper.get('[data-testid="engine-resources-by-engine"]').trigger('click');
+    const llama = wrapper.get('[data-testid="engine-resources-llamaCppBrowser"]');
+    const release = llama.get<HTMLButtonElement>('[data-testid="engine-resources-release-llamaCppBrowser"]');
+    expect(llama.get('[role="status"]').text()).toBe('Loading');
+    expect(release.text()).toBe('Stop and release');
+    expect(release.element.disabled).toBe(false);
+    expect(wrapper.get('[data-testid="engine-resources-release-all"]').text()).toBe('Stop and release all');
+
+    engines.llama.getModelActivity.mockReturnValue(undefined);
+    engines.llama.subscribe.mock.calls[0]?.[0].listener();
+    await flushPromises();
+    expect(llama.get('[role="status"]').text()).toBe('Processing');
+    expect(llama.text()).not.toContain('Inference running');
+    await release.trigger('click');
+    await flushPromises();
+    expect(engines.llama.release).toHaveBeenCalledOnce();
   });
 
   it('lists models by default, releases a selected model, and keeps global release for unlisted models', async () => {

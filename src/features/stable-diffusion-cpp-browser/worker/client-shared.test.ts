@@ -65,6 +65,9 @@ beforeEach(() => {
       signal: controller.signal,
       endpoint,
       close() {
+        if (controller.signal.aborted) {
+          return;
+        }
         mocks.close();
         controller.abort(new SharedWorkerConnectionError({ reason: 'closed' }));
       },
@@ -82,6 +85,21 @@ afterEach(() => {
 
 function updateActivity({ active, ...activity }: ImageWorkerModelActivity & { active: boolean }): void {
   mocks.endpoints[0]!.dispatchEvent(new MessageEvent('message', { data: { type: 'naidan-image-shared-activity-v1', active, ...activity } }));
+}
+
+function requestWithJspiProfile(): ReturnType<typeof requestFixture> {
+  const request = requestFixture();
+  const profile = 'webgpu-wasm32-jspi';
+  const previousProfile = request.artifact.profile;
+  return {
+    ...request,
+    artifact: {
+      ...request.artifact,
+      profile,
+      modulePath: request.artifact.modulePath.replace(previousProfile, profile),
+      wasmPath: request.artifact.wasmPath.replace(previousProfile, profile),
+    },
+  };
 }
 
 it('uses a live Shared port until its generation completes, then applies the Dedicated preference', async () => {
@@ -356,6 +374,83 @@ it('keeps an ambiguous Shared startup timeout from launching a duplicate Dedicat
   await expect(client.generate({ request: requestFixture(), signal: new AbortController().signal, onProgress() {} })).rejects.toMatchObject({ reason: 'startup-timeout' });
   expect(mocks.dedicated).not.toHaveBeenCalled();
   expect(mocks.generate).not.toHaveBeenCalled();
+});
+
+it('attaches and probes a new Shared profile before releasing the former normal port', async () => {
+  const client = createImageClient();
+  using lifetime = { [Symbol.dispose]: client.dispose };
+  const args = { request: requestFixture(), signal: new AbortController().signal, onProgress() {} };
+  await client.generate(args);
+  updateActivity({ active: false, resourceId: firstResourceId });
+  const probe = Promise.withResolvers<boolean>();
+  using settle = {
+    [Symbol.dispose]() {
+      probe.resolve(true);
+    },
+  };
+  mocks.probe.mockReturnValueOnce(probe.promise);
+  const generation = client.generate({ ...args, request: requestWithJspiProfile() });
+  await vi.waitFor(() => expect(mocks.probe).toHaveBeenCalledTimes(2));
+  expect(mocks.close).not.toHaveBeenCalled();
+  expect(client.getLoadedModelResourceId?.()).toBe(firstResourceId);
+  expect(mocks.generate).toHaveBeenCalledOnce();
+  probe.resolve(true);
+  await expect(generation).resolves.toEqual(finished);
+  expect(mocks.close).toHaveBeenCalledOnce();
+  expect(mocks.generate).toHaveBeenLastCalledWith(expect.objectContaining({ request: expect.objectContaining({ artifact: expect.objectContaining({ profile: 'webgpu-wasm32-jspi' }) }) }), expect.any(Function));
+  expect(mocks.dedicated).not.toHaveBeenCalled();
+  void settle;
+  void lifetime;
+});
+
+it('keeps the previous Shared profile usable when its replacement is cancelled during the probe', async () => {
+  const onReleased = vi.fn();
+  const client = createImageClient({ onReleased });
+  using lifetime = { [Symbol.dispose]: client.dispose };
+  const args = { request: requestFixture(), signal: new AbortController().signal, onProgress() {} };
+  await client.generate(args);
+  updateActivity({ active: false, resourceId: firstResourceId });
+  const probe = Promise.withResolvers<boolean>(), controller = new AbortController();
+  using settle = {
+    [Symbol.dispose]() {
+      probe.resolve(true);
+    },
+  };
+  mocks.probe.mockReturnValueOnce(probe.promise);
+  const generation = client.generate({ ...args, request: requestWithJspiProfile(), signal: controller.signal });
+  await vi.waitFor(() => expect(mocks.probe).toHaveBeenCalledTimes(2));
+  const cancelled = expect(generation).rejects.toMatchObject({ name: 'AbortError' });
+  controller.abort();
+  probe.resolve(true);
+  await cancelled;
+  expect(mocks.close).toHaveBeenCalledOnce();
+  expect(onReleased).not.toHaveBeenCalled();
+  expect(client.getLoadedModelResourceId?.()).toBe(firstResourceId);
+  await expect(client.generate(args)).resolves.toEqual(finished);
+  expect(mocks.open).toHaveBeenCalledTimes(2);
+  expect(mocks.generate).toHaveBeenCalledTimes(2);
+  expect(mocks.dedicated).not.toHaveBeenCalled();
+  void settle;
+  void lifetime;
+});
+
+it('uses only Dedicated state when an established Shared worker cannot support the replacement profile', async () => {
+  const onReleased = vi.fn();
+  const client = createImageClient({ onReleased });
+  using lifetime = { [Symbol.dispose]: client.dispose };
+  const args = { request: requestFixture(), signal: new AbortController().signal, onProgress() {} };
+  await client.generate(args);
+  updateActivity({ active: false, resourceId: firstResourceId });
+  mocks.probe.mockResolvedValueOnce(false);
+
+  await expect(client.generate({ ...args, request: requestWithJspiProfile() })).resolves.toEqual(finished);
+  expect(mocks.close).toHaveBeenCalledTimes(2);
+  expect(onReleased).toHaveBeenCalledOnce();
+  expect(mocks.generate).toHaveBeenCalledOnce();
+  expect(mocks.dedicatedGenerate).toHaveBeenCalledWith(expect.objectContaining({ artifact: expect.objectContaining({ profile: 'webgpu-wasm32-jspi' }) }), expect.any(Function));
+  expect(getBrowserInferenceWorkerActualMode({ engine: 'stableDiffusionCppBrowser' })).toEqual({ mode: 'dedicated', reason: 'startup-failed' });
+  expect(client.getLoadedModelResourceId?.()).toBeUndefined();
+  void lifetime;
 });
 
 it('records Dedicated and its fallback reason when Shared cannot run the requested profile', async () => {

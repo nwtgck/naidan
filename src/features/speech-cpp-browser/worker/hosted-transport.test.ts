@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getBrowserInferenceWorkerActualMode, setBrowserInferenceWorkerPreferences } from '@/logic/browser-inference-worker-config';
-import { openSharedSpeechDialogueTransport, openSharedSpeechRecognitionTransport, openSpeechHostedTransport, recordSpeechWorkerTransport } from './hosted-transport';
+import { openSharedSpeechDialogueTransport, openSharedSpeechRecognitionTransport, openSharedSpeechResourceBinding, openSpeechHostedTransport, recordSpeechWorkerTransport } from './hosted-transport';
 import type { SharedDialogueWorker } from './shared-protocol';
 
 const attach = vi.hoisted(() => vi.fn());
@@ -50,13 +50,24 @@ it('uses the same named worker for both normal speech roles and isolated instanc
   using recognitionConnection = { [Symbol.dispose]: recognition.close };
   const investigated = await openSharedSpeechRecognitionTransport({ isolated: true });
   using investigationConnection = { [Symbol.dispose]: investigated.close };
-  expect(opened[0]!.name).toBe(opened[1]!.name);
-  expect(opened[2]!.name).toContain(':investigation:');
-  expect(attach.mock.calls.map(([{ role }]) => role)).toEqual(['dialogue', 'recognition', 'recognition']);
+  const normalName = opened[0]?.name, investigationName = opened[2]?.name;
+  if (normalName === undefined || investigationName === undefined) {
+    throw new Error('Speech workers were not named');
+  }
+  expect(normalName).toBe(opened[1]?.name);
+  expect(investigationName).toContain(':investigation:');
+  await expect(openSharedSpeechResourceBinding({ name: investigationName })).resolves.toBeUndefined();
+  await expect(openSharedSpeechResourceBinding({ name: 'other-build' })).resolves.toBeUndefined();
+  const binding = await openSharedSpeechResourceBinding({ name: normalName });
+  using resourceConnection = { [Symbol.dispose]: () => binding?.close() };
+  expect(binding?.resourceControl.getModelCount().sharedWorkerName).toBe(normalName);
+  expect(opened[3]?.name).toBe(normalName);
+  expect(attach.mock.calls.map(([{ role }]) => role)).toEqual(['dialogue', 'recognition', 'recognition', 'resources']);
   expect(investigated.isolated).toBe(true);
   void dialogueConnection;
   void recognitionConnection;
   void investigationConnection;
+  void resourceConnection;
 });
 
 it('keeps a released shared model selection on its connection without sending another native unload', async () => {

@@ -97,6 +97,7 @@ function connectedMixedClient() {
       activity: { loadingModelIds: [], runningModelIds: [] },
     })),
     generate: vi.fn(async () => result),
+    live: vi.fn<LlamaCppWorkerApi['live']>(),
     releaseLoadedModel: vi.fn(() => new Promise(() => {})),
   };
   openSharedConnection.mockResolvedValueOnce({
@@ -116,6 +117,38 @@ function connectedMixedClient() {
 }
 
 describe('Shared route with a Dedicated fallback', () => {
+  it('stops only the matching Shared live session without invalidating queued Shared inference', async () => {
+    const { client, endpoint, remote, result } = connectedMixedClient();
+    await using _cleanup = {
+      async [Symbol.asyncDispose]() {
+        await client.dispose();
+      },
+    };
+    const sessionId = 'current-session';
+    const onSharedStop = vi.fn();
+    const accepted = client.captureSharedRuntimeStop?.();
+    const finish = client.bindInvocationScope?.({ sharedStopSignal: accepted, onSharedStop });
+    const { modelId, resolvedModel } = generationInput();
+    remote.live.mockResolvedValueOnce({ type: 'opened', sessionId, inputSampleRate: 16000, outputSampleRate: 24000, vision: 'unavailable', contextTokens: 1024 });
+    await client.live({
+      request: { type: 'open', sessionId, prepare: { modelId, resolvedModel, debug: 'off', options: { profile: 'cpu-wasm32' } }, instructions: '', tools: [] },
+      onEvent: async () => {},
+      onProgress: () => {},
+      signal: undefined,
+    });
+    endpoint.dispatchEvent(new MessageEvent('message', { data: { kind: 'naidan-llama-cpp-live-stop', sessionId: 'expired-session' } }));
+    expect(onSharedStop).not.toHaveBeenCalled();
+    endpoint.dispatchEvent(new MessageEvent('message', { data: { kind: 'naidan-llama-cpp-live-stop', sessionId } }));
+    expect(onSharedStop).toHaveBeenCalledOnce();
+    finish?.();
+
+    const finishQueued = client.bindInvocationScope?.({ sharedStopSignal: accepted, onSharedStop });
+    const request = { ...generationInput(), options: { profile: 'cpu-wasm32' as const } };
+    await expect(client.generate({ request, onEvent: () => {}, onProgress: () => {}, signal: undefined })).resolves.toEqual(result);
+    expect(onSharedStop).toHaveBeenCalledOnce();
+    finishQueued?.();
+  });
+
   it('stops only Shared scopes, including queued work that later selects Shared', async () => {
     const { client, endpoint, remote, result } = connectedMixedClient();
     const native = Promise.withResolvers<typeof result>();

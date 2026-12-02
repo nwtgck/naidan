@@ -155,6 +155,33 @@ describe('SharedWorker connections', () => {
     await expect(openSharedWorkerConnection<TestApi>({ worker: ports.worker, engine: 'engine', role: 'role', buildId: 'build', startupTimeoutMs: 1 })).rejects.toMatchObject({ reason: 'startup-timeout' });
   });
 
+  it('makes the role available after asynchronous initialization', async () => {
+    using ports = createPorts();
+    const initialization = Promise.withResolvers<TestApi>();
+    const createApi = vi.fn(() => initialization.promise);
+    acceptSharedWorkerConnection<TestApi>({
+      port: ports.serverPort,
+      engine: 'engine',
+      buildId: 'build',
+      runtimeId: 'runtime',
+      roles: ['role'],
+      createApi,
+    });
+    const client = openSharedWorkerConnection<TestApi>({ worker: ports.worker, engine: 'engine', role: 'role', buildId: 'build', startupTimeoutMs: sharedWorkerStartupTimeoutMs });
+    const ready = vi.fn();
+    void client.then(ready, () => {});
+    await vi.waitFor(() => expect(createApi).toHaveBeenCalledOnce());
+    expect(ready).not.toHaveBeenCalled();
+    initialization.resolve({
+      async run({ requestId }) {
+        return { requestId, role: 'role' };
+      },
+    });
+    const opened = await client;
+    using _close = { [Symbol.dispose]: opened.close };
+    await expect(opened.call({ operation: ({ remote }) => remote.run({ requestId: 42 }) })).resolves.toEqual({ requestId: 42, role: 'role' });
+  });
+
   it('detects departure when the page realm releases its proven lock without sending disconnect', async () => {
     using ports = createPorts();
     using _restore = {
@@ -190,6 +217,48 @@ describe('SharedWorker connections', () => {
     await vi.waitFor(() => expect(client.signal.reason).toMatchObject({ reason: 'lease-expired' }));
   });
 
+  it('revokes a watched owner on proven lock release without needing a port message', async () => {
+    using ports = createPorts();
+    using _restore = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
+    const held = new Map<string, object>();
+    const pageLocks = createLockManager({ held });
+    const workerLocks = createLockManager({ held });
+    const waitStarted = Promise.withResolvers<void>();
+    const ownerDeparted = Promise.withResolvers<void>();
+    vi.stubGlobal('navigator', {
+      locks: {
+        async request<T>(name: string, options: LockOptions, callback: (lock: Lock | null) => T | Promise<T>): Promise<T> {
+          if (options.ifAvailable) {
+            return workerLocks.request(name, options, callback);
+          }
+          expect(held.has(name)).toBe(true);
+          waitStarted.resolve();
+          await ownerDeparted.promise;
+          return callback({ name, mode: 'exclusive' });
+        },
+      },
+    });
+    const server = acceptSharedWorkerConnection<TestApi>({
+      port: ports.serverPort,
+      engine: 'engine',
+      buildId: 'build',
+      runtimeId: 'runtime',
+      roles: ['role'],
+      watchOwnerExit: true,
+      createApi: () => ({ run: vi.fn() }),
+    });
+    vi.stubGlobal('navigator', { locks: pageLocks });
+    const client = await openSharedWorkerConnection<TestApi>({ worker: ports.worker, engine: 'engine', role: 'role', buildId: 'build', startupTimeoutMs: sharedWorkerStartupTimeoutMs });
+    using _close = { [Symbol.dispose]: client.close };
+    await waitStarted.promise;
+    expect(server.signal.aborted).toBe(false);
+
+    pageLocks.releaseLocks();
+    ownerDeparted.resolve();
+    await vi.waitFor(() => expect(client.signal.reason).toMatchObject({ reason: 'lease-expired' }));
+    expect(server.signal.aborted).toBe(true);
+  });
+
   it('uses a conservative result when the worker never saw the page lock and releases the lock on local close', async () => {
     using ports = createPorts();
     using _restore = {
@@ -205,6 +274,7 @@ describe('SharedWorker connections', () => {
       buildId: 'build',
       runtimeId: 'runtime',
       roles: ['role'],
+      watchOwnerExit: true,
       createApi: () => ({ run: vi.fn() }),
     });
     vi.stubGlobal('navigator', { locks: createLockManager({ held: pageHeld }) });

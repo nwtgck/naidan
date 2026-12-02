@@ -15,6 +15,7 @@ export interface ImageWorker {
 
 export const sharedImageWorkerEngine = 'stableDiffusionCppBrowser';
 export const sharedImageWorkerRole = 'inference';
+export const sharedImageResourceRole = 'resources';
 export const sharedImageWorkerProbeSchema = z.object({
   file: z.custom<File>(value => typeof File !== 'undefined' && value instanceof File && value.size === 1),
   profile: z.enum(['webgpu-wasm64-jspi', 'webgpu-wasm32-jspi', 'webgpu-wasm32-asyncify']),
@@ -49,13 +50,16 @@ export const sharedImageResourcesReleasedSchema = z.object({
   type: z.literal('naidan-image-resources-released-v1'),
   resourceId: modelResourceIdSchema.optional(),
 }).strict();
-export type SharedImageWorker = Omit<ImageWorker, 'generate'> & {
+export type SharedImageResourceWorker = {
+  getResourceActivity(): Promise<z.infer<typeof sharedImageActivitySchema>>;
+  inspectResourceMemory({ resourceId }: { resourceId: string }): Promise<ImageResourceMemory | undefined>;
+  releaseResources({ resourceId, deadlineAt }: { resourceId: string | undefined, deadlineAt: number }): Promise<z.infer<typeof imageResourceReleaseSchema>>;
+};
+export type SharedImageWorker = Omit<ImageWorker, 'generate'> & SharedImageResourceWorker & {
   // eslint-disable-next-line local-rules-named-args/require-named-args -- Comlink callbacks must be transferred as top-level arguments.
   generate(input: { request: Request, managedSources?: ManagedImageSources }, report: WorkerProxy<Report>): Promise<WorkerResult>;
   probe({ file, profile }: { file: File, profile: Request['artifact']['profile'] }): Promise<boolean>;
-  inspectResourceMemory({ resourceId }: { resourceId: string }): Promise<ImageResourceMemory | undefined>;
   releaseResident(): Promise<void>;
-  releaseResources({ resourceId, deadlineAt }: { resourceId: string | undefined, deadlineAt: number }): Promise<z.infer<typeof imageResourceReleaseSchema>>;
 };
 export type ImageReleaseReason = 'explicit-release' | 'view-settings-changed' | 'retention-disabled' | 'context-key-changed' | 'forced-abort' | 'failed' | 'page-exit';
 export interface ImageClient {
@@ -67,6 +71,7 @@ export interface ImageClient {
   inspectEngine(): Promise<ImageEngineInspection>;
   inspectResourceMemory?({ resourceId }: { resourceId: string }): Promise<ImageResourceMemory | undefined>;
   getSharedInferenceActive?(): boolean;
+  hasSharedWorkerConnection?(): boolean;
   getLoadedModelResourceId?(): string | undefined;
   getNativeModelActivity?(): ImageWorkerModelActivity | undefined;
   releaseResources?(): Promise<z.infer<typeof imageResourceReleaseSchema> | 'failed'>;

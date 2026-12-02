@@ -4,7 +4,7 @@ import { postWorkerNotification, subscribeWorkerNotifications, type WorkerServer
 import type { SharedWorkerServerConnection } from '@/utils/shared-worker-connection';
 import { createSpeechDialogueWorker } from './dialogue-worker';
 import { speechStateEnvelopeSchema, type SpeechWorkerLoadRequest } from './protocol';
-import { sharedSpeechCancelSchema, sharedSpeechModelResourceReleaseRequestSchema, sharedSpeechReferenceSchema, sharedSpeechReleaseRequestSchema, sharedSpeechResourceActivityNotificationSchema, type SharedDialogueWorker, type SharedRecognitionWorker, type SharedSpeechModelResource, type SharedSpeechResourceActivity } from './shared-protocol';
+import { sharedSpeechCancelSchema, sharedSpeechModelResourceReleaseRequestSchema, sharedSpeechReferenceSchema, sharedSpeechReleaseRequestSchema, sharedSpeechResourceActivityNotificationSchema, type SharedDialogueWorker, type SharedRecognitionWorker, type SharedSpeechModelResource, type SharedSpeechResourceActivity, type SharedSpeechResourcesWorker } from './shared-protocol';
 import { createSharedSpeechRole } from './shared-role';
 
 type Role = ReturnType<typeof createSharedSpeechRole>;
@@ -27,11 +27,15 @@ function bindConnection({ role, connection }: { role: Role, connection: SharedWo
   }, { once: true });
 }
 
-export function createSharedSpeechApi({ artifact, baseUrl }: { artifact: SpeechWorkerLoadRequest['artifact'], baseUrl: string }) {
+export function createSharedSpeechApi({ artifact, baseUrl, advertiseResources, retireRuntime }: { artifact: SpeechWorkerLoadRequest['artifact'], baseUrl: string, advertiseResources: (({ signal }: { signal: AbortSignal }) => () => void) | undefined, retireRuntime: (() => void) | undefined }) {
   let clearing: Promise<'idle' | 'released'> | undefined;
+  let clearingUnowned: Promise<void> | undefined;
+  let retired = false;
   const workerInstanceId = crypto.randomUUID();
   let activity: SharedSpeechResourceActivity = { workerInstanceId, revision: 0, running: false, loadedModelCount: 0 };
   const connections = new Set<SharedWorkerServerConnection>();
+  const resourceObservers = new Set<SharedWorkerServerConnection>();
+  let discovery: { lifetime: AbortController, announce: (() => void) | undefined } | undefined;
   const isReleasingResources = () => clearing !== undefined;
   const dialogueRole = createSharedSpeechRole({ artifact, baseUrl, isReleasingResources, onActivityChange: publishResourceActivity });
   const dialogue = createSpeechDialogueWorker({
@@ -88,6 +92,7 @@ export function createSharedSpeechApi({ artifact, baseUrl }: { artifact: SpeechW
       && activity.dialogueRunningModelGeneration === dialogueRunningModelGeneration && activity.recognitionRunningModelGeneration === recognitionRunningModelGeneration) {
       return;
     }
+    const wasBusy = activity.running || activity.dialogueLoadingModelGeneration !== undefined || activity.recognitionLoadingModelGeneration !== undefined;
     activity = {
       workerInstanceId,
       revision: activity.revision + 1,
@@ -100,14 +105,64 @@ export function createSharedSpeechApi({ artifact, baseUrl }: { artifact: SpeechW
       ...(dialogueRunningModelGeneration === undefined ? {} : { dialogueRunningModelGeneration }),
       ...(recognitionRunningModelGeneration === undefined ? {} : { recognitionRunningModelGeneration }),
     };
-    for (const { endpoint } of connections) {
+    for (const { endpoint } of [...connections, ...resourceObservers]) {
       postWorkerNotification({ endpoint, schema: sharedSpeechResourceActivityNotificationSchema, value: { type: 'naidan_shared_speech_resource_activity_v1', ...activity } });
+    }
+    if (wasBusy && !running && dialogueLoadingModelGeneration === undefined && recognitionLoadingModelGeneration === undefined) {
+      discovery?.announce?.();
     }
   }
 
   function observeResourceActivity({ connection }: { connection: SharedWorkerServerConnection }): void {
+    if (retired) {
+      throw new Error('The speech Shared Worker has retired');
+    }
     connections.add(connection);
-    connection.signal.addEventListener('abort', () => connections.delete(connection), { once: true });
+    connection.signal.addEventListener('abort', () => {
+      connections.delete(connection);
+      if (connections.size === 0) {
+        discovery?.lifetime.abort();
+        discovery = undefined;
+        if (advertiseResources !== undefined) {
+          // An observing Document can keep this Worker alive before or after
+          // its port exists. Release models at the last inference disconnect.
+          clearUnownedResources();
+        }
+        for (const observer of resourceObservers) {
+          observer.revoke({ reason: 'retired' });
+        }
+      }
+    }, { once: true });
+    advertiseResourceActivity();
+  }
+
+  function advertiseResourceActivity(): void {
+    if (!retired && connections.size > 0 && discovery === undefined && clearingUnowned === undefined) {
+      const lifetime = new AbortController();
+      discovery = { lifetime, announce: advertiseResources?.({ signal: lifetime.signal }) };
+    }
+  }
+
+  function clearUnownedResources(): void {
+    if (retired || clearingUnowned !== undefined) {
+      return;
+    }
+    const occupied = [dialogueRole, recognitionRole].some(role => role.active() !== undefined || role.getNativeModelGeneration() !== undefined);
+    if (!occupied && clearing === undefined) {
+      return;
+    }
+    clearingUnowned = releaseAllResources().then(() => {}, () => {
+      // Native teardown failed. The Document may still own the Worker, so
+      // close its realm and fail any connection that arrived during the drain.
+      retired = true;
+      for (const connection of [...connections, ...resourceObservers]) {
+        connection.revoke({ reason: 'retired' });
+      }
+      retireRuntime?.();
+    }).finally(() => {
+      clearingUnowned = undefined;
+      advertiseResourceActivity();
+    });
   }
 
   async function stopAndReleaseModelResource({ connection, request, deadlineMs }: { connection: SharedWorkerServerConnection, request: SharedSpeechModelResource, deadlineMs: number }): Promise<'idle' | 'released' | 'busy'> {
@@ -136,6 +191,10 @@ export function createSharedSpeechApi({ artifact, baseUrl }: { artifact: SpeechW
     if (Date.now() >= accepted.deadlineMs) {
       return 'busy';
     }
+    return releaseAllResources();
+  }
+
+  function releaseAllResources(): Promise<'idle' | 'released'> {
     clearing ??= Promise.resolve().then(async () => {
       // Keep admission closed for both roles until both have drained, including
       // when one native destructor fails.
@@ -180,7 +239,24 @@ export function createSharedSpeechApi({ artifact, baseUrl }: { artifact: SpeechW
     }
   }
 
+  function resourceControls({ connection }: { connection: SharedWorkerServerConnection }): WorkerServerApi<SharedSpeechResourcesWorker> {
+    return {
+      releaseResources: ({ deadlineMs }) => stopAndReleaseResources({ connection, deadlineMs }),
+      releaseModelResource: ({ request, deadlineMs }) => stopAndReleaseModelResource({ connection, request, deadlineMs }),
+      getResourceActivity: async () => activity,
+    };
+  }
+
   return {
+    openResources({ connection }: { connection: SharedWorkerServerConnection }): WorkerServerApi<SharedSpeechResourcesWorker> {
+      // A debug observer must not outlive the ports that can use the native models.
+      if (retired || connections.size === 0 || clearingUnowned !== undefined) {
+        throw new Error('No speech inference connection is ready in this Shared Worker');
+      }
+      resourceObservers.add(connection);
+      connection.signal.addEventListener('abort', () => resourceObservers.delete(connection), { once: true });
+      return resourceControls({ connection });
+    },
     openDialogue({ connection }: { connection: SharedWorkerServerConnection }): WorkerServerApi<SharedDialogueWorker> {
       bindConnection({ role: dialogueRole, connection });
       observeResourceActivity({ connection });
@@ -188,8 +264,12 @@ export function createSharedSpeechApi({ artifact, baseUrl }: { artifact: SpeechW
         dialogueRole.assertBinding({ connection, ...sharedSpeechReferenceSchema.parse({ modelGeneration }) });
       }
       return {
+        ...resourceControls({ connection }),
         async loadModel({ request }) {
           try {
+            if (clearingUnowned !== undefined) {
+              await clearingUnowned;
+            }
             await reclaimAbandonedDialogue({ connection });
             const { modelGeneration } = await dialogueRole.activate({
               connection,
@@ -250,17 +330,18 @@ export function createSharedSpeechApi({ artifact, baseUrl }: { artifact: SpeechW
         releaseModel({ modelGeneration }) {
           return dialogueRole.release({ connection, ...sharedSpeechReferenceSchema.parse({ modelGeneration }), close: dialogue.api.releaseModel });
         },
-        releaseResources: ({ deadlineMs }) => stopAndReleaseResources({ connection, deadlineMs }),
-        releaseModelResource: ({ request, deadlineMs }) => stopAndReleaseModelResource({ connection, request, deadlineMs }),
-        getResourceActivity: async () => activity,
       };
     },
     openRecognition({ connection }: { connection: SharedWorkerServerConnection }): WorkerServerApi<SharedRecognitionWorker> {
       bindConnection({ role: recognitionRole, connection });
       observeResourceActivity({ connection });
       return {
+        ...resourceControls({ connection }),
         async loadModel({ request }) {
           try {
+            if (clearingUnowned !== undefined) {
+              await clearingUnowned;
+            }
             const { modelGeneration, model } = await recognitionRole.activate({
               connection,
               value: request,
@@ -316,9 +397,6 @@ export function createSharedSpeechApi({ artifact, baseUrl }: { artifact: SpeechW
         releaseModel({ modelGeneration }) {
           return recognitionRole.release({ connection, ...sharedSpeechReferenceSchema.parse({ modelGeneration }), close: recognition.api.releaseModel });
         },
-        releaseResources: ({ deadlineMs }) => stopAndReleaseResources({ connection, deadlineMs }),
-        releaseModelResource: ({ request, deadlineMs }) => stopAndReleaseModelResource({ connection, request, deadlineMs }),
-        getResourceActivity: async () => activity,
       };
     },
   };

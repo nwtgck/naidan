@@ -926,6 +926,7 @@ import { EngineResourcesPanel__model_manager_device_buffers } from '@/strings/me
 import { EngineResourcesPanel__no_loaded_models } from '@/strings/messages/EngineResourcesPanel__no_loaded_models/de';
 import { EngineResourcesPanel__nothing_loaded } from '@/strings/messages/EngineResourcesPanel__nothing_loaded/de';
 import { EngineResourcesPanel__other_loaded_models } from '@/strings/messages/EngineResourcesPanel__other_loaded_models/de';
+import { EngineResourcesPanel__processing } from '@/strings/messages/EngineResourcesPanel__processing/de';
 import { EngineResourcesPanel__refresh_information } from '@/strings/messages/EngineResourcesPanel__refresh_information/de';
 import { EngineResourcesPanel__release } from '@/strings/messages/EngineResourcesPanel__release/de';
 import { EngineResourcesPanel__release_all } from '@/strings/messages/EngineResourcesPanel__release_all/de';
@@ -934,6 +935,8 @@ import { EngineResourcesPanel__resources_loaded } from '@/strings/messages/Engin
 import { EngineResourcesPanel__shared_and_dedicated_workers } from '@/strings/messages/EngineResourcesPanel__shared_and_dedicated_workers/de';
 import { EngineResourcesPanel__shared_worker } from '@/strings/messages/EngineResourcesPanel__shared_worker/de';
 import { EngineResourcesPanel__speech_recognition_model } from '@/strings/messages/EngineResourcesPanel__speech_recognition_model/de';
+import { EngineResourcesPanel__stop_and_release } from '@/strings/messages/EngineResourcesPanel__stop_and_release/de';
+import { EngineResourcesPanel__stop_and_release_all } from '@/strings/messages/EngineResourcesPanel__stop_and_release_all/de';
 import { EngineResourcesPanel__stop_inference_and_release } from '@/strings/messages/EngineResourcesPanel__stop_inference_and_release/de';
 import { EngineResourcesPanel__stop_inference_and_release_all } from '@/strings/messages/EngineResourcesPanel__stop_inference_and_release_all/de';
 import { EngineResourcesPanel__unavailable } from '@/strings/messages/EngineResourcesPanel__unavailable/de';
@@ -5537,6 +5540,7 @@ export const catalog = {
   EngineResourcesPanel__no_loaded_models,
   EngineResourcesPanel__nothing_loaded,
   EngineResourcesPanel__other_loaded_models,
+  EngineResourcesPanel__processing,
   EngineResourcesPanel__refresh_information,
   EngineResourcesPanel__release,
   EngineResourcesPanel__release_all,
@@ -5545,6 +5549,8 @@ export const catalog = {
   EngineResourcesPanel__shared_and_dedicated_workers,
   EngineResourcesPanel__shared_worker,
   EngineResourcesPanel__speech_recognition_model,
+  EngineResourcesPanel__stop_and_release,
+  EngineResourcesPanel__stop_and_release_all,
   EngineResourcesPanel__stop_inference_and_release,
   EngineResourcesPanel__stop_inference_and_release_all,
   EngineResourcesPanel__unavailable,

@@ -18,8 +18,26 @@ import type { ModelDirectoryInput, GenerateInput, GenerationResult, GenerationCa
 export const llamaCppSharedWorkerEngine = 'llamaCppBrowser';
 export const llamaCppSharedWorkerRole = 'inference';
 export const llamaCppSharedMultiResidentRole = 'multiple-models';
+export const llamaCppSharedResourcesRole = 'resources';
+const llamaCppSharedWorkerNamePrefix = `naidan-llama-cpp-browser:${__PWA_BUILD_ID__}:`;
+
+export function llamaCppRuntimeAssetBaseURL(): string {
+  return new URL(`${import.meta.env.BASE_URL}llama-cpp-browser-runtime/profiles/`, document.baseURI).href;
+}
+
+export function llamaCppSharedWorkerPageNamePrefix(): string {
+  const path = new URL(llamaCppRuntimeAssetBaseURL()).pathname;
+  return `${llamaCppSharedWorkerNamePrefix}${encodeURIComponent(path)}:`;
+}
+
+export function isDiscoverableLlamaCppSharedWorkerName(name: unknown): name is string {
+  return typeof name === 'string' && name.startsWith(llamaCppSharedWorkerNamePrefix)
+    && /^[^:]+:[0-9a-f]{64}$/.test(name.slice(llamaCppSharedWorkerNamePrefix.length));
+}
+
 export const sharedRuntimeStopSchema = z.strictObject({ kind: z.literal('naidan-llama-cpp-runtime-stop') });
-export const sharedRuntimeActivitySchema = z.strictObject({ kind: z.literal('naidan-llama-cpp-runtime-activity'), busy: z.boolean() });
+export const sharedLiveStopSchema = z.strictObject({ kind: z.literal('naidan-llama-cpp-live-stop'), sessionId: z.string().min(1).max(128) });
+export const sharedRuntimeActivitySchema = z.strictObject({ kind: z.literal('naidan-llama-cpp-runtime-activity'), busy: z.boolean(), resident: z.boolean().optional() });
 export const workerRuntimeModelIdsSchema = z.array(z.string().max(4096)).max(512);
 export const workerLoadedModelsSchema = z.strictObject({
   loadedModelCount: z.number().int().nonnegative(),
@@ -52,8 +70,10 @@ export function combineWorkerModelActivity({ snapshots }: { snapshots: readonly 
 
 export const workerModelActivityNoticeSchema = z.strictObject({ kind: z.literal('naidan-llama-cpp-model-activity'), activity: workerModelActivitySchema });
 export const workerModelResourceNoticeSchema = z.discriminatedUnion('kind', [workerLoadedModelsNoticeSchema, workerModelActivityNoticeSchema]);
-export const sharedRuntimeNotificationSchema = z.discriminatedUnion('kind', [sharedRuntimeStopSchema, sharedRuntimeActivitySchema, workerModelResourceNoticeSchema]);
-export const sharedProfileSnapshotSchema = z.strictObject({ capabilities: profileCapabilitiesSchema, busy: z.boolean(), models: workerLoadedModelsSchema, activity: workerModelActivitySchema });
+export const sharedRuntimeNotificationSchema = z.discriminatedUnion('kind', [sharedRuntimeStopSchema, sharedLiveStopSchema, sharedRuntimeActivitySchema, workerModelResourceNoticeSchema]);
+export const sharedResourceSnapshotSchema = z.strictObject({ resident: z.boolean(), busy: z.boolean(), models: workerLoadedModelsSchema, activity: workerModelActivitySchema });
+export type SharedResourceSnapshot = z.infer<typeof sharedResourceSnapshotSchema>;
+export const sharedProfileSnapshotSchema = sharedResourceSnapshotSchema.omit({ resident: true }).extend({ capabilities: profileCapabilitiesSchema });
 export type SharedProfileSnapshot = z.infer<typeof sharedProfileSnapshotSchema>;
 export const workerRuntimeMemorySchema = workerLoadedModelsSchema.extend({
   wasmCapacityBytes: z.number().int().nonnegative(),
@@ -163,6 +183,7 @@ export interface LlamaCppWorkerClient {
   captureSharedRuntimeStop?(): AbortSignal;
   bindInvocationScope?({ sharedStopSignal, onSharedStop }: { sharedStopSignal: AbortSignal | undefined, onSharedStop(): void }): () => void;
   subscribeSharedRuntimeActivity?({ listener }: { listener({ busy }: { busy: boolean }): void }): void;
+  getSharedWorkerName?(): string | undefined;
   getLoadedModels?(): WorkerLoadedModels | undefined;
   getModelActivity?(): WorkerModelActivity | undefined;
   subscribeModelResources?({ listener }: { listener(): void }): void;

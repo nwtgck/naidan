@@ -8,11 +8,7 @@ import { hasLocalRepositoryReferencePrefix } from '@/01-models/llama-cpp-browser
 import { isTemporaryModelReference } from '@/features/llama-cpp-browser/temporary-model-reference';
 import { createLlamaCppWorkerSessionClient, waitForRuntimeControl } from './client-session';
 import type { LlamaCppSharedWorkerApi } from './shared-owner';
-import { combineWorkerLoadedModels, combineWorkerModelActivity, llamaCppSharedMultiResidentRole, llamaCppSharedWorkerEngine, llamaCppSharedWorkerRole, modelReleaseAdmissionMs, releaseLoadedModelResultSchema, runtimeControlNow, sharedProfileSnapshotSchema, sharedRuntimeNotificationSchema, type LlamaCppWorkerApi, type LlamaCppWorkerClient, type LlamaCppWorkerRoute, type WorkerLoadedModels, type WorkerModelActivity } from './types';
-
-function assetBaseURL(): string {
-  return new URL(`${import.meta.env.BASE_URL}llama-cpp-browser-runtime/profiles/`, document.baseURI).href;
-}
+import { combineWorkerLoadedModels, combineWorkerModelActivity, llamaCppRuntimeAssetBaseURL, llamaCppSharedMultiResidentRole, llamaCppSharedWorkerEngine, llamaCppSharedWorkerPageNamePrefix, llamaCppSharedWorkerRole, modelReleaseAdmissionMs, releaseLoadedModelResultSchema, runtimeControlNow, sharedProfileSnapshotSchema, sharedRuntimeNotificationSchema, type LlamaCppWorkerApi, type LlamaCppWorkerClient, type LlamaCppWorkerRoute, type WorkerLoadedModels, type WorkerModelActivity } from './types';
 
 function createDedicatedClient({ route }: { route: LlamaCppWorkerRoute | undefined }): LlamaCppWorkerClient {
   if (typeof Worker === 'undefined') {
@@ -39,7 +35,7 @@ function createDedicatedClient({ route }: { route: LlamaCppWorkerRoute | undefin
         worker.terminate();
       }
     },
-    getAssetBaseURL: assetBaseURL,
+    getAssetBaseURL: llamaCppRuntimeAssetBaseURL,
   });
 }
 
@@ -56,10 +52,12 @@ async function sharedWorkerName({ route }: { route: LlamaCppWorkerRoute }): Prom
   if (pageScoped) {
     temporaryModelRouteScopeId ??= crypto.randomUUID();
   }
-  const scope = JSON.stringify([assetBaseURL(), route.residency, modelId, pageScoped ? temporaryModelRouteScopeId : undefined]);
+  const scope = JSON.stringify([llamaCppRuntimeAssetBaseURL(), route.residency, modelId, pageScoped ? temporaryModelRouteScopeId : undefined]);
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(scope));
   const key = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-  return `naidan-llama-cpp-browser:${__PWA_BUILD_ID__}:${key}`;
+  // A single-model route without a model is only used for probing.
+  const visibility = pageScoped || (route.residency === 'single' && modelId === undefined) ? 'local:' : '';
+  return `${llamaCppSharedWorkerPageNamePrefix()}${visibility}${key}`;
 }
 
 function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCppWorkerClient {
@@ -67,7 +65,8 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
   let shared: LlamaCppWorkerClient | undefined;
   let sharedProfiles: Awaited<ReturnType<LlamaCppWorkerClient['probeProfiles']>> | undefined;
   let initializing: Promise<LlamaCppWorkerClient | undefined> | undefined;
-  let liveClient: LlamaCppWorkerClient | undefined;
+  let connectedSharedName: string | undefined;
+  let liveSession: { client: LlamaCppWorkerClient, sessionId: string, opened: boolean } | undefined;
   let usedSharedInference = false;
   let usedDedicatedInference = false;
   let disposed = false;
@@ -151,6 +150,7 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
           connection.close();
           return undefined;
         }
+        connectedSharedName = name;
         stopSharedRuntime = () => {
           const expiresAt = runtimeControlNow() + modelReleaseAdmissionMs;
           return waitForRuntimeControl({ result: connection.call({ operation: ({ remote }) => remote.stopAndReleaseRuntime({ expiresAt }) }) });
@@ -173,8 +173,8 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
               const previous = sharedStop;
               sharedStop = new AbortController();
               previous.abort();
-              if (shared !== undefined && liveClient === shared) {
-                liveClient = undefined;
+              if (shared !== undefined && liveSession?.client === shared) {
+                liveSession = undefined;
               }
               // A wrapper can keep a Shared port while inference uses another
               // physical Worker. The port's stop applies only to its owner.
@@ -183,6 +183,14 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
               }
               break;
             }
+            case 'naidan-llama-cpp-live-stop':
+              if (shared !== undefined && liveSession?.client === shared && liveSession.sessionId === value.sessionId) {
+                liveSession = undefined;
+                if (invocationScope?.owner === shared) {
+                  invocationScope.onSharedStop();
+                }
+              }
+              break;
             case 'naidan-llama-cpp-runtime-activity':
               activityRevision++;
               publishSharedActivity({ busy: value.busy });
@@ -236,7 +244,7 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
         const client = createLlamaCppWorkerSessionClient({
           worker: connection.endpoint,
           remote: connection.remote,
-          getAssetBaseURL: assetBaseURL,
+          getAssetBaseURL: llamaCppRuntimeAssetBaseURL,
           transportSignal: connection.signal,
           connectionId: connection.connectionId,
           disposeTransport: connection.close,
@@ -254,6 +262,7 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
       } catch (error) {
         unsubscribeRuntimeNotifications?.();
         publishSharedActivity({ busy: false });
+        connectedSharedName = undefined;
         sharedLoadedModels = undefined;
         sharedModelActivity = undefined;
         publishModelResources();
@@ -324,17 +333,27 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
       switch (request.type) {
       case 'open': {
         const client = await forInference({ profile: request.prepare.options.profile, signal });
-        const result = await client.live({ request, onEvent, onProgress, signal });
-        liveClient = client;
-        return result;
+        const session = { client, sessionId: request.sessionId, opened: false };
+        liveSession = session;
+        try {
+          const result = await client.live({ request, onEvent, onProgress, signal });
+          session.opened = true;
+          return result;
+        } catch (error) {
+          if (liveSession === session) {
+            liveSession = undefined;
+          }
+          throw error;
+        }
       }
       case 'command': {
-        if (!liveClient) {
+        const session = liveSession;
+        if (!session?.opened) {
           throw new LlamaCppBrowserError({ code: 'worker-failed' });
         }
-        const result = await liveClient.live({ request, onEvent, onProgress, signal });
-        if (isLiveCloseCommand({ command: request.command })) {
-          liveClient = undefined;
+        const result = await session.client.live({ request, onEvent, onProgress, signal });
+        if (liveSession === session && isLiveCloseCommand({ command: request.command })) {
+          liveSession = undefined;
         }
         return result;
       }
@@ -345,7 +364,9 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
       }
     },
     async interruptLive({ sessionId, turnId }) {
-      await liveClient?.interruptLive({ sessionId, turnId });
+      if (liveSession?.opened) {
+        await liveSession.client.interruptLive({ sessionId, turnId });
+      }
     },
     async prepareModel({ request, signal, ...callbacks }) {
       return (await forInference({ profile: request.options.profile, signal })).prepareModel({ request, signal, ...callbacks });
@@ -417,6 +438,7 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
       runtimeActivityListeners.add(listener);
       listener({ busy: sharedBusy });
     },
+    getSharedWorkerName: () => disposed ? undefined : connectedSharedName,
     getLoadedModels() {
       if (disposed) {
         return undefined;

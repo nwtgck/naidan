@@ -242,13 +242,14 @@ export function openSharedWorkerConnection<Api>({ worker, engine, role, buildId,
 }
 
 /** Accepts a port without exposing feature methods until its peer identifies itself. */
-export function acceptSharedWorkerConnection<Api>({ port, engine, buildId, runtimeId, roles, createApi }: {
+export function acceptSharedWorkerConnection<Api>({ port, engine, buildId, runtimeId, roles, createApi, watchOwnerExit }: {
   port: MessagePort,
   engine: string,
   buildId: string,
   runtimeId: string,
   roles: readonly string[],
-  createApi: ({ role, connection }: { role: string, connection: SharedWorkerServerConnection }) => WorkerServerApi<Api>,
+  createApi: ({ role, connection }: { role: string, connection: SharedWorkerServerConnection }) => WorkerServerApi<Api> | Promise<WorkerServerApi<Api>>,
+  watchOwnerExit?: boolean,
 }): SharedWorkerServerConnection {
   const controller = new AbortController();
   const connectionId = crypto.randomUUID();
@@ -280,6 +281,16 @@ export function acceptSharedWorkerConnection<Api>({ port, engine, buildId, runti
     close({ reason });
   }
 
+  async function waitForOwnerExit({ locks, lockName }: { locks: LockManager, lockName: string }): Promise<void> {
+    // Contention during the handshake proved this lock belongs to the page.
+    // A single pending lock request detects realm destruction without polling.
+    await locks.request(lockName, { mode: 'exclusive', signal: controller.signal }, lock => {
+      if (lock && !controller.signal.aborted) {
+        revoke({ reason: 'lease-expired' });
+      }
+    });
+  }
+
   async function accept({ role, ownerLockId }: { role: string, ownerLockId: string | undefined }): Promise<void> {
     if (ownerLockId !== undefined && locks !== undefined) {
       const lockName = ownerLockName({ ownerLockId });
@@ -293,12 +304,14 @@ export function acceptSharedWorkerConnection<Api>({ port, engine, buildId, runti
       return;
     }
     try {
-      const api = createApi({ role, connection });
+      const api = await createApi({ role, connection });
       if (!controller.signal.aborted) {
         exposeWorkerRemote<Api>({ api, endpoint: port });
       }
     } catch {
-      failStartup({ reason: 'startup-error' });
+      if (!controller.signal.aborted) {
+        failStartup({ reason: 'startup-error' });
+      }
       return;
     }
     if (controller.signal.aborted) {
@@ -310,6 +323,11 @@ export function acceptSharedWorkerConnection<Api>({ port, engine, buildId, runti
       schema: serverMessageSchema,
       value: { type: 'shared-worker-connection:ready', engine, role, buildId, version: protocolVersion, runtimeId, connectionId },
     });
+    if (watchOwnerExit && knownOwnerLock !== undefined) {
+      void waitForOwnerExit(knownOwnerLock).catch(() => {
+        // Cancellation and unavailable lock observation leave normal port cleanup in charge.
+      });
+    }
   }
 
   const messageError: EventListener = () => revoke({ reason: 'message-error' });

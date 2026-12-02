@@ -1,8 +1,9 @@
 import configuration from 'virtual:speech-cpp-browser/config';
 import type { BrowserInferenceLoadedModel, BrowserInferenceResourceControl } from '@/01-models/browser-inference-resources';
-import { getBrowserInferenceWorkerActualMode, getBrowserInferenceWorkerMode } from '@/logic/browser-inference-worker-config';
+import { getBrowserInferenceWorkerActualMode, getBrowserInferenceWorkerMode, setBrowserInferenceWorkerActualMode, setBrowserInferenceWorkerAvailability, subscribeBrowserInferenceWorkerState } from '@/logic/browser-inference-worker-config';
+import { observeSharedInferenceWorkers } from '@/logic/shared-inference-worker-discovery';
 import { speechHostedUnavailableReason } from './runtime/hosted-capability';
-import type { SharedSpeechModelResource, SharedSpeechResourceActivity, SharedSpeechWorkerRole } from './worker/shared-protocol';
+import { sharedSpeechResourceRole, sharedSpeechWorkerEngine, type SharedSpeechModelResource, type SharedSpeechResourceActivity, type SharedSpeechWorkerRole } from './worker/shared-protocol';
 
 type Status = 'idle' | 'resident' | 'busy';
 type ReleaseResult = Awaited<ReturnType<BrowserInferenceResourceControl['release']>>;
@@ -21,6 +22,116 @@ const owners = new Map<number, Owner>();
 const listeners = new Set<() => void>();
 let nextOwnerId = 0;
 const modelRoles = { dialogue: 'speech_dialogue', recognition: 'speech_recognition' } as const;
+type DiscoverySession = { stop: (() => void) | undefined, closeBinding: (() => void) | undefined, connecting: boolean, nextName: string | undefined };
+let discovery: DiscoverySession | undefined;
+let unsubscribeWorkerState: (() => void) | undefined;
+
+function syncSharedObservation(): void {
+  const engine = sharedSpeechWorkerEngine;
+  if (__BUILD_MODE_IS_STANDALONE__ || configuration.kind !== 'available' || typeof SharedWorker !== 'function' || listeners.size === 0 || getBrowserInferenceWorkerMode({ engine }) !== 'shared') {
+    const session = discovery;
+    discovery = undefined;
+    session?.stop?.();
+    session?.closeBinding?.();
+    return;
+  }
+  if (discovery !== undefined) {
+    return;
+  }
+  const session: DiscoverySession = { stop: undefined, closeBinding: undefined, connecting: false, nextName: undefined };
+  discovery = session;
+  session.stop = observeSharedInferenceWorkers({
+    engine,
+    listener({ name, role }) {
+      if (role === sharedSpeechResourceRole) {
+        requestSharedObservation({ name, session });
+      }
+    },
+  });
+}
+
+function requestSharedObservation({ name, session }: { name: string, session: DiscoverySession }): void {
+  if (discovery !== session || session.closeBinding !== undefined) {
+    return;
+  }
+  if (session.connecting) {
+    session.nextName = name;
+    return;
+  }
+  session.connecting = true;
+  void attachSharedObservation({ name, session }).catch(() => undefined).finally(() => {
+    session.connecting = false;
+    const nextName = session.nextName;
+    session.nextName = undefined;
+    if (nextName !== undefined) {
+      requestSharedObservation({ name: nextName, session });
+    }
+  });
+}
+
+async function attachSharedObservation({ name, session }: { name: string, session: DiscoverySession }): Promise<void> {
+  if (__BUILD_MODE_IS_STANDALONE__) {
+    return;
+  }
+  const { openSharedSpeechResourceBinding } = await import('./worker/hosted-transport');
+  if (discovery !== session) {
+    return;
+  }
+  const binding = await openSharedSpeechResourceBinding({ name });
+  if (binding === undefined) {
+    return;
+  }
+  if (discovery !== session || binding.signal.aborted) {
+    binding.close();
+    return;
+  }
+  const { resourceControl, signal } = binding;
+  function getStatus(): Status {
+    const snapshot = resourceControl.getModelCount().snapshot;
+    if (signal.aborted || snapshot === undefined) {
+      return 'idle';
+    }
+    if (snapshot.running || snapshot.dialogueLoadingModelGeneration !== undefined || snapshot.recognitionLoadingModelGeneration !== undefined) {
+      return 'busy';
+    }
+    return snapshot.loadedModelCount > 0 ? 'resident' : 'idle';
+  }
+  const owner = createSpeechResourceOwner({
+    role: 'dialogue',
+    hasSharedControl: () => !signal.aborted,
+    getModelState: resourceControl.getModelCount,
+    getModelActivity: () => ({}),
+    getStatus,
+    stopAndRelease: resourceControl.release,
+    stopAndReleaseSharedModel: resourceControl.releaseModel,
+  });
+  session.closeBinding = binding.close;
+  const engine = sharedSpeechWorkerEngine;
+  function refresh(): void {
+    owner.refresh();
+    const status = getStatus();
+    let mode: 'shared' | undefined;
+    switch (status) {
+    case 'idle': mode = undefined;
+      break;
+    case 'resident': case 'busy': mode = 'shared';
+      break;
+    default: {
+      const exhaustive: never = status;
+      return exhaustive;
+    }
+    }
+    setBrowserInferenceWorkerActualMode({ engine, mode, reason: undefined, owner });
+  }
+  const unsubscribe = resourceControl.subscribe({ listener: refresh });
+  signal.addEventListener('abort', () => {
+    session.closeBinding = undefined;
+    unsubscribe();
+    refresh();
+  }, { once: true });
+  setBrowserInferenceWorkerAvailability({ engine, availability: { status: 'available' } });
+  refresh();
+}
 
 function publish(): void {
   for (const listener of listeners) {
@@ -130,7 +241,7 @@ function collectSharedWorkers() {
 }
 
 function collectModels(): { model: BrowserInferenceLoadedModel, release(): Promise<ReleaseResult> }[] | undefined {
-  const engine = 'speechCppBrowser';
+  const engine = sharedSpeechWorkerEngine;
   const { sharedWorkers, pendingSnapshot } = collectSharedWorkers();
   if (pendingSnapshot || (sharedWorkers.size === 0 && getBrowserInferenceWorkerMode({ engine }) === 'shared' && getBrowserInferenceWorkerActualMode({ engine })?.mode !== 'dedicated')) {
     return undefined;
@@ -180,8 +291,15 @@ export const speechCppBrowserResources: BrowserInferenceResourceControl = {
   },
   subscribe({ listener }) {
     listeners.add(listener);
+    unsubscribeWorkerState ??= subscribeBrowserInferenceWorkerState({ listener: syncSharedObservation });
+    syncSharedObservation();
     return () => {
       listeners.delete(listener);
+      if (listeners.size === 0) {
+        unsubscribeWorkerState?.();
+        unsubscribeWorkerState = undefined;
+        syncSharedObservation();
+      }
     };
   },
   getLoadedModels() {
@@ -232,7 +350,17 @@ export const speechCppBrowserResources: BrowserInferenceResourceControl = {
     }
   },
   async release() {
-    const activeOwners = [...owners.values()];
+    const activeOwners: Owner[] = [];
+    const sharedWorkers = new Set<string>();
+    for (const owner of owners.values()) {
+      if (typeof owner.models === 'object') {
+        if (sharedWorkers.has(owner.models.sharedWorkerName)) {
+          continue;
+        }
+        sharedWorkers.add(owner.models.sharedWorkerName);
+      }
+      activeOwners.push(owner);
+    }
     const results = await Promise.all(activeOwners.map(owner => owner.release({ modelGeneration: undefined })));
     if (results.includes('failed')) {
       return 'failed';

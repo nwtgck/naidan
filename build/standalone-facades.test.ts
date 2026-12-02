@@ -23,6 +23,18 @@ describe('standalone facades', () => {
     expect(source).not.toContain('client-hosted');
   });
 
+  it('excludes speech resource discovery from the standalone debug panel', () => {
+    const facadePath = '@/features/speech-cpp-browser/resources';
+    const standalonePath = 'src/features/speech-cpp-browser/resources-standalone.ts';
+    const panel = readFileSync(resolve(process.cwd(), 'src/components/EngineResourcesPanel.vue'), 'utf8');
+    expect(panel).toContain(`from '${facadePath}'`);
+    const aliases = createStandaloneFacadeAliases({ resolvePath: path => `/repo/${path}` });
+    const alias = aliases.find(({ find }) => find instanceof RegExp && find.test(facadePath));
+    expect(alias?.replacement).toBe(`/repo/${standalonePath}`);
+    const source = readFileSync(resolve(process.cwd(), standalonePath), 'utf8');
+    expect(source).not.toMatch(/^import(?! type)/m);
+  });
+
   it('replaces the lazy kernel diagnostic client with its Worker-free standalone facade', () => {
     const facadePath = '@/features/llama-cpp-browser/performance/q8-diagnostic-client';
     const owner = readFileSync(resolve(process.cwd(), 'src/features/llama-cpp-browser/performance/run-q8-diagnostic.ts'), 'utf8');
@@ -34,6 +46,18 @@ describe('standalone facades', () => {
     if (alias?.find instanceof RegExp) {
       expect(alias.find.test(`${facadePath}-hosted`)).toBe(false);
     }
+  });
+
+  it('excludes the hosted llama.cpp resource observer from standalone', () => {
+    const facadePath = '@/features/llama-cpp-browser/worker/shared-resource-client';
+    const standalonePath = 'src/features/llama-cpp-browser/worker/shared-resource-client-standalone.ts';
+    const source = readFileSync(resolve(process.cwd(), 'src/features/llama-cpp-browser/index-hosted.ts'), 'utf8');
+    expect(source).toContain(`import('${facadePath}')`);
+    const aliases = createStandaloneFacadeAliases({ resolvePath: path => `/repo/${path}` });
+    const alias = aliases.find(({ find }) => find instanceof RegExp && find.test(facadePath));
+    expect(alias?.replacement).toBe(`/repo/${standalonePath}`);
+    const standalone = readFileSync(resolve(process.cwd(), standalonePath), 'utf8');
+    expect(standalone).not.toContain('new SharedWorker');
   });
 
   it('replaces the browser model download boundary without importing its hosted worker', () => {

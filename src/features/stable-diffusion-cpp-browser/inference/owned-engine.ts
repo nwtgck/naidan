@@ -394,7 +394,7 @@ export function createOwnedImageEngine({ createClient }: {
       }
     },
   };
-  return { createOwner, resources };
+  return { createOwner, resources, hasSharedWorkerConnection: () => client?.hasSharedWorkerConnection?.() ?? false };
 }
 
 export const TEST_ONLY = {

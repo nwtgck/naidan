@@ -1,9 +1,10 @@
 import { acceptSharedWorkerConnection } from '@/utils/shared-worker-connection';
+import { advertiseSharedInferenceWorker } from '@/logic/shared-inference-worker-discovery';
 import { checkJspi, supportsMemory64 } from '@/features/llama-cpp-browser/runtime/capability-probes';
 import configuration from 'virtual:speech-cpp-browser/config';
 import { createSharedSpeechApi } from './shared-speech-api';
 import { createSpeechBlobReader } from './model-file';
-import { sharedSpeechWorkerEngine, sharedSpeechWorkerRoles, type SharedSpeechWorker } from './shared-protocol';
+import { sharedSpeechInvestigationSuffix, sharedSpeechResourceRole, sharedSpeechWorkerConnectionRoles, sharedSpeechWorkerEngine, sharedSpeechWorkerRoles, type SharedSpeechWorker } from './shared-protocol';
 
 const scope: EventTarget = self;
 const baseUrl = import.meta.env.DEV ? new URL(import.meta.env.BASE_URL, self.location.origin).href : new URL('../', self.location.href).href;
@@ -17,7 +18,15 @@ const artifact = (() => {
   }
   }
 })();
-const api = artifact && createSharedSpeechApi({ artifact, baseUrl });
+const workerName: unknown = Reflect.get(globalThis, 'name');
+const suffixStart = typeof workerName === 'string' ? workerName.lastIndexOf(sharedSpeechInvestigationSuffix) : -1;
+const discoverable = typeof workerName === 'string' && workerName.length > 0 && (suffixStart < 0 || !/^[0-9a-f-]{36}$/u.test(workerName.slice(suffixStart + sharedSpeechInvestigationSuffix.length)));
+const api = artifact && createSharedSpeechApi({
+  artifact,
+  baseUrl,
+  advertiseResources: discoverable ? ({ signal }) => advertiseSharedInferenceWorker({ engine: sharedSpeechWorkerEngine, role: sharedSpeechResourceRole, signal }) : undefined,
+  retireRuntime: () => self.close(),
+});
 const buildId = __PWA_BUILD_ID__;
 const runtimeId = crypto.randomUUID();
 let runtimeAvailable: Promise<boolean> | undefined;
@@ -40,24 +49,36 @@ scope.addEventListener('connect', event => {
   if (!port) {
     return;
   }
-  const probe = runtimeAvailable ??= probeRuntime().catch(() => false);
-  void probe.then(available => {
-    if (!available && runtimeAvailable === probe) {
-      runtimeAvailable = undefined;
-    }
-    acceptSharedWorkerConnection<SharedSpeechWorker>({
-      port,
-      engine: sharedSpeechWorkerEngine,
-      buildId,
-      runtimeId,
-      roles: sharedSpeechWorkerRoles,
-      createApi({ role, connection }) {
-        if (!available || api === undefined) {
-          throw new Error('Speech runtime is unavailable in this Shared Worker');
+  acceptSharedWorkerConnection<SharedSpeechWorker>({
+    port,
+    engine: sharedSpeechWorkerEngine,
+    buildId,
+    runtimeId,
+    watchOwnerExit: discoverable,
+    roles: discoverable ? sharedSpeechWorkerConnectionRoles : sharedSpeechWorkerRoles,
+    async createApi({ role, connection }) {
+      if (api === undefined) {
+        throw new Error('Speech runtime is unavailable in this Shared Worker');
+      }
+      // A stale advertisement can open an empty Worker. Only an inference
+      // connection should probe JSPI or request a WebGPU adapter there.
+      if (role === sharedSpeechResourceRole) {
+        return api.openResources({ connection });
+      }
+      const probe = runtimeAvailable ??= probeRuntime().catch(() => false);
+      if (!await probe) {
+        if (runtimeAvailable === probe) {
+          runtimeAvailable = undefined;
         }
-        return role === 'dialogue' ? api.openDialogue({ connection }) : api.openRecognition({ connection });
-      },
-    });
+        throw new Error('Speech runtime is unavailable in this Shared Worker');
+      }
+      connection.signal.throwIfAborted();
+      switch (role) {
+      case 'dialogue': return api.openDialogue({ connection });
+      case 'recognition': return api.openRecognition({ connection });
+      default: throw new Error(`Unknown speech Shared Worker role: ${role}`);
+      }
+    },
   });
 });
 

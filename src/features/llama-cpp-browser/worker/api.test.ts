@@ -263,6 +263,76 @@ it('closes a connected page’s idle Shared live session before manual release',
   second.abort();
 });
 
+it.each(['same', 'different', 'private'] as const)('scopes a resource observer’s live stop to its visible release target (%s)', async kind => {
+  const lifetime = new AbortController();
+  const observingLifetime = new AbortController();
+  const acknowledgement = deferred();
+  const delivered = deferred();
+  using _cleanup = {
+    [Symbol.dispose]() {
+      acknowledgement.resolve();
+      lifetime.abort();
+      observingLifetime.abort();
+    },
+  };
+  const sourceScopeId = crypto.randomUUID();
+  const target = kind === 'private' ? temporarySnapshot({ sourceScopeId }) : resolvedModelFixture({ modelId: 'user/target' });
+  const resolvedModel = kind === 'different' ? resolvedModelFixture({ modelId: 'user/other' }) : target;
+  const sessionId = 'specific-live-session';
+  const api = createWorkerApi();
+  const live = vi.fn<typeof api.live>()
+    .mockResolvedValueOnce({ type: 'opened', sessionId, inputSampleRate: 16000, outputSampleRate: 24000, vision: 'unavailable', contextTokens: 1024 })
+    .mockImplementationOnce(async (_call, _onEvent, onProgress) => {
+      await onProgress({ phase: 'generating', completed: 0, total: 1 });
+      return { type: 'accepted' };
+    }).mockResolvedValue({ type: 'accepted' });
+  const cancelGeneration = vi.fn(async () => {});
+  const releaseLoadedModel = vi.fn(async () => 'released' as const);
+  const owner = createSharedLlamaOwner({
+    api: {
+      ...api,
+      live,
+      cancelGeneration,
+      releaseLoadedModel,
+      async readLoadedModels({ sourceScopeId: source }) {
+        return { loadedModelCount: 2, modelIds: kind === 'private' && source !== sourceScopeId ? ['user/other'] : [target.modelId, 'user/other'] };
+      },
+    },
+    retire: vi.fn(),
+    releaseTemporarySourceScope: async () => {},
+  });
+  const postMessage = vi.fn();
+  const page = owner.forConnection({ connection: testConnection({ connectionId: sourceScopeId, lifetime, isOwnerAlive: async () => true, postMessage }) });
+  const observer = owner.forConnection({ connection: testConnection({ connectionId: 'observer', lifetime: observingLifetime, isOwnerAlive: async () => true }), purpose: 'resources' });
+  const { generationId, ...prepare } = preparation({ generationId: 1 });
+  const assetBaseURL = new URL('/profiles/', location.href).href;
+  await page.live({ generationId, request: { type: 'open', sessionId, prepare: { ...prepare, modelId: resolvedModel.modelId, resolvedModel, assetBaseURL }, instructions: '', tools: [] } }, async () => {}, () => {});
+  const responding = page.live({
+    generationId: 2,
+    request: { type: 'command', sessionId, command: { type: 'respond', turnId: 'turn', output: 'text', maxSteps: 10 } },
+  }, async () => {}, async () => {
+    delivered.resolve();
+    await acknowledgement.promise;
+  });
+  const response = kind === 'same' ? expect(responding).rejects.toThrow('aborted') : expect(responding).resolves.toEqual({ type: 'accepted' });
+  await delivered.promise;
+  const expiresAt = runtimeControlNow() + modelReleaseAdmissionMs;
+  await expect(observer.releaseLoadedModel({ modelId: target.modelId, sourceScopeId, expiresAt })).resolves.toBe(kind === 'same' ? 'released' : kind === 'private' ? 'idle' : 'busy');
+  if (kind === 'same') {
+    expect(postMessage).toHaveBeenCalledWith({ kind: 'naidan-llama-cpp-live-stop', sessionId });
+    expect(cancelGeneration).toHaveBeenCalledExactlyOnceWith({ generationId: 2 });
+    expect(live).toHaveBeenLastCalledWith(expect.objectContaining({ request: { type: 'command', sessionId, command: { type: 'close' } } }), expect.any(Function), expect.any(Function));
+    expect(releaseLoadedModel).toHaveBeenCalledExactlyOnceWith({ modelId: target.modelId, sourceScopeId: 'observer', expiresAt });
+    expect(live.mock.invocationCallOrder.at(-1)).toBeLessThan(releaseLoadedModel.mock.invocationCallOrder[0]!);
+  } else {
+    expect(postMessage).not.toHaveBeenCalledWith({ kind: 'naidan-llama-cpp-live-stop', sessionId });
+    expect(cancelGeneration).not.toHaveBeenCalled();
+    expect(releaseLoadedModel).not.toHaveBeenCalled();
+    acknowledgement.resolve();
+  }
+  await response;
+});
+
 it.each(['target', 'different', 'private'] as const)('preserves ownership boundaries for a Shared selective release (%s)', async kind => {
   const first = new AbortController();
   const second = new AbortController();
@@ -406,6 +476,66 @@ it('reports Shared activity to other ports and only reads memory after the nativ
   activeLifetime.abort();
   observingLifetime.abort();
   joiningLifetime.abort();
+});
+
+it.each([true, false])('keeps a resource observer outside runtime ownership and privacy scope (observer stays %s)', async observerStays => {
+  const inferenceLifetime = new AbortController();
+  const observerLifetime = new AbortController();
+  using _cleanup = {
+    [Symbol.dispose]() {
+      clearWorkerModelActivity();
+      inferenceLifetime.abort();
+      observerLifetime.abort();
+    },
+  };
+  const sourceScopeId = crypto.randomUUID();
+  const privateModel = temporarySnapshot({ sourceScopeId });
+  const assetBaseURL = new URL('/profiles/', location.href).href;
+  const api = createWorkerApi();
+  const release = vi.fn(async () => {});
+  const retire = vi.fn();
+  const releaseLoadedModel = vi.fn(api.releaseLoadedModel);
+  const owner = createSharedLlamaOwner({
+    api: {
+      ...api,
+      generate: async () => completed(),
+      release,
+      releaseLoadedModel,
+      async readLoadedModels({ sourceScopeId: source }) {
+        return { loadedModelCount: 2, modelIds: source === sourceScopeId ? ['user/public', privateModel.modelId] : ['user/public'] };
+      },
+    },
+    retire,
+    releaseTemporarySourceScope: async () => {},
+  });
+  const inference = owner.forConnection({ connection: testConnection({ connectionId: sourceScopeId, lifetime: inferenceLifetime, isOwnerAlive: async () => true }) });
+  await inference.generate({ ...request({ generationId: 1 }), assetBaseURL }, async () => {}, () => {});
+  setWorkerModelActivity({ model: privateModel, phase: 'loading' });
+  const postMessage = vi.fn();
+  const observer = owner.forConnection({
+    connection: testConnection({ connectionId: 'second-tab', lifetime: observerLifetime, isOwnerAlive: async () => true, postMessage }),
+    purpose: 'resources',
+  });
+  await expect(observer.readResourceSnapshot()).resolves.toEqual({
+    resident: true,
+    busy: false,
+    models: { loadedModelCount: 2, modelIds: ['user/public'] },
+    activity: { loadingModelIds: [], runningModelIds: [] },
+  });
+  await expect(observer.releaseLoadedModel({ modelId: privateModel.modelId, sourceScopeId, expiresAt: runtimeControlNow() + modelReleaseAdmissionMs })).resolves.toBe('idle');
+  expect(releaseLoadedModel).not.toHaveBeenCalled();
+  await expect(observer.probeProfiles()).rejects.toThrow('unavailable');
+  expect(calls.probe).not.toHaveBeenCalled();
+  if (!observerStays) {
+    observerLifetime.abort();
+    expect(retire).not.toHaveBeenCalled();
+  }
+  inferenceLifetime.abort();
+  await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(retire).toHaveBeenCalledOnce());
+  if (observerStays) {
+    expect(postMessage).toHaveBeenLastCalledWith({ kind: 'naidan-llama-cpp-runtime-activity', busy: false, resident: false });
+  }
 });
 
 it('closes the live session of a detached page before another page restarts the Shared runtime', async () => {

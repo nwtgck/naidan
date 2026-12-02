@@ -4,7 +4,7 @@ import { engineSnapshotFixture } from '@/features/stable-diffusion-cpp-browser/t
 import type { WorkerResult } from '@/features/stable-diffusion-cpp-browser/types';
 import { createSharedImageOwner } from './shared-owner';
 import { sharedImageActivitySchema, sharedImageResourcesReleasedSchema, type ImageWorkerModelActivity, type SharedImageWorker } from './types';
-import { sharedWorkerStartupTimeoutMs } from '@/utils/shared-worker-connection';
+import { sharedWorkerStartupTimeoutMs, type SharedWorkerServerConnection } from '@/utils/shared-worker-connection';
 
 type ReportModelActivity = ({ activity }: { activity: ImageWorkerModelActivity }) => void;
 
@@ -42,16 +42,14 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-function attach({ owner, connectionId, isOwnerAlive = async () => true }: {
-  owner: ReturnType<typeof createSharedImageOwner>, connectionId: string, isOwnerAlive?: () => Promise<boolean>,
+function connectionFixture({ connectionId, isOwnerAlive = async () => true }: {
+  connectionId: string, isOwnerAlive?: () => Promise<boolean>,
 }) {
   const channel = new MessageChannel();
   const controller = new AbortController();
-  const api = owner.createApi({
-    connection: { endpoint: channel.port1, connectionId, signal: controller.signal, isOwnerAlive, revoke: () => controller.abort() },
-  });
+  const connection: SharedWorkerServerConnection = { endpoint: channel.port1, connectionId, signal: controller.signal, isOwnerAlive, revoke: () => controller.abort() };
   return {
-    api,
+    connection,
     notices: channel.port2,
     detach: () => controller.abort(),
     [Symbol.dispose]() {
@@ -60,6 +58,13 @@ function attach({ owner, connectionId, isOwnerAlive = async () => true }: {
       channel.port2.close();
     },
   };
+}
+
+function attach({ owner, connectionId, isOwnerAlive }: {
+  owner: ReturnType<typeof createSharedImageOwner>, connectionId: string, isOwnerAlive?: () => Promise<boolean>,
+}) {
+  const link = connectionFixture({ connectionId, isOwnerAlive });
+  return { ...link, api: owner.createApi({ connection: link.connection }) };
 }
 
 function managedRequest({ repository = 'org/first', lastModified = 1 }: { repository?: string, lastModified?: number } = {}): Parameters<SharedImageWorker['generate']>[0] {
@@ -394,6 +399,132 @@ it('allows a late observer to measure the exact idle Shared resource without bin
     trackedDeviceBufferBytes: snapshot.memory.managerDeviceBufferBytes,
   });
   expect(mocks.create).toHaveBeenCalledOnce();
+  void settle;
+});
+
+it('accepts resource observers only while an inference port owns the worker', async () => {
+  const shutdown = vi.fn(), onInferenceSettled = vi.fn();
+  const owner = createSharedImageOwner({ shutdown, onInferenceSettled });
+  using observer = connectionFixture({ connectionId: 'observer' });
+  expect(() => owner.createObserverApi({ connection: observer.connection })).toThrow('No running image worker to observe');
+  expect(mocks.create).not.toHaveBeenCalled();
+  using producer = attach({ owner, connectionId: 'producer' });
+  const resourceId = crypto.randomUUID();
+  await producer.api.generate(managedRequest(), vi.fn());
+  mocks.reportModelActivity?.({ activity: { resourceId } });
+  expect(onInferenceSettled).toHaveBeenCalledOnce();
+
+  const resources = owner.createObserverApi({ connection: observer.connection });
+  expect(Object.keys(resources).sort()).toEqual(['getResourceActivity', 'inspectResourceMemory', 'releaseResources']);
+  await expect(resources.getResourceActivity()).resolves.toMatchObject({ active: false, resourceId });
+  const snapshot = engineSnapshotFixture();
+  mocks.inspect.mockResolvedValueOnce({ status: 'ready', snapshot });
+  await expect(resources.inspectResourceMemory({ resourceId })).resolves.toMatchObject({ wasmCapacityBytes: snapshot.wasmCapacityBytes });
+  await expect(resources.releaseResources(releaseRequest({ resourceId }))).resolves.toBe('released');
+  await expect(resources.getResourceActivity()).resolves.toMatchObject({ active: false, resourceId: undefined });
+  expect(mocks.release).toHaveBeenCalledOnce();
+
+  producer.detach();
+  expect(observer.connection.signal.aborted).toBe(true);
+  await vi.waitFor(() => expect(shutdown).toHaveBeenCalledOnce());
+});
+
+it('lets a resource-only late observer see a model loading in an existing inference', async () => {
+  const owner = createSharedImageOwner({ shutdown: vi.fn() });
+  using producer = attach({ owner, connectionId: 'producer' });
+  const pending = Promise.withResolvers<WorkerResult>();
+  mocks.generate.mockReturnValueOnce(pending.promise);
+  const running = producer.api.generate(managedRequest(), vi.fn());
+  await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
+  const loadingResourceId = crypto.randomUUID();
+  mocks.reportModelActivity?.({ activity: { loadingResourceId } });
+  using observer = connectionFixture({ connectionId: 'observer' });
+  const resources = owner.createObserverApi({ connection: observer.connection });
+  await expect(resources.getResourceActivity()).resolves.toMatchObject({ active: true, loadingResourceId, resourceId: undefined });
+  observer.detach();
+  expect(producer.connection.signal.aborted).toBe(false);
+  expect(mocks.cancel).not.toHaveBeenCalled();
+  pending.resolve(result);
+  await running;
+});
+
+it('retires a previously observed worker when its final inference port leaves after the observer', async () => {
+  const shutdown = vi.fn();
+  const owner = createSharedImageOwner({ shutdown });
+  using producer = attach({ owner, connectionId: 'producer' });
+  await producer.api.generate(managedRequest(), vi.fn());
+  using observer = connectionFixture({ connectionId: 'observer' });
+  owner.createObserverApi({ connection: observer.connection });
+  observer.detach();
+  expect(shutdown).not.toHaveBeenCalled();
+  producer.detach();
+  await vi.waitFor(() => expect(shutdown).toHaveBeenCalledOnce());
+});
+
+it('retires an unowned resident worker when an observer hello arrives after the final inference port left', async () => {
+  const shutdown = vi.fn();
+  const owner = createSharedImageOwner({ shutdown });
+  using producer = attach({ owner, connectionId: 'producer' });
+  await producer.api.generate(managedRequest(), vi.fn());
+  producer.detach();
+  using observer = connectionFixture({ connectionId: 'observer' });
+  expect(() => owner.createObserverApi({ connection: observer.connection })).toThrow('No running image worker to observe');
+  await vi.waitFor(() => expect(shutdown).toHaveBeenCalledOnce());
+});
+
+it('drains and releases in-flight inference after the final inference port leaves without an observer hello', async () => {
+  const shutdown = vi.fn(), onInferenceSettled = vi.fn();
+  const owner = createSharedImageOwner({ shutdown, onInferenceSettled });
+  using producer = attach({ owner, connectionId: 'producer' });
+  const native = Promise.withResolvers<WorkerResult>(), cleanup = Promise.withResolvers<void>();
+  using settle = {
+    [Symbol.dispose]() {
+      native.resolve(result);
+      cleanup.resolve();
+    },
+  };
+  mocks.generate.mockReturnValueOnce(native.promise);
+  mocks.release.mockReturnValueOnce(cleanup.promise);
+  const generation = producer.api.generate(managedRequest(), vi.fn());
+  await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
+
+  // The observer document can keep the Worker alive while its handshake never arrives.
+  producer.detach();
+  expect(mocks.cancel).toHaveBeenCalledOnce();
+  expect(mocks.release).not.toHaveBeenCalled();
+  expect(shutdown).not.toHaveBeenCalled();
+  native.resolve(result);
+  await generation;
+  expect(mocks.release).toHaveBeenCalledOnce();
+  expect(shutdown).not.toHaveBeenCalled();
+  expect(onInferenceSettled).not.toHaveBeenCalled();
+  cleanup.resolve();
+  await vi.waitFor(() => expect(shutdown).toHaveBeenCalledOnce());
+  void settle;
+});
+
+it('allows an attached replacement inference port to wait for the old native context without retiring the worker', async () => {
+  const shutdown = vi.fn();
+  const owner = createSharedImageOwner({ shutdown });
+  using first = attach({ owner, connectionId: 'first' });
+  await first.api.generate(managedRequest(), vi.fn());
+  using replacement = attach({ owner, connectionId: 'replacement' });
+  first.detach();
+  const cleanup = Promise.withResolvers<void>();
+  using settle = {
+    [Symbol.dispose]() {
+      cleanup.resolve();
+    },
+  };
+  mocks.release.mockReturnValueOnce(cleanup.promise);
+  const next = replacement.api.generate(managedRequest({ repository: 'org/replacement' }), vi.fn());
+  await vi.waitFor(() => expect(mocks.release).toHaveBeenCalledOnce());
+  expect(mocks.generate).toHaveBeenCalledOnce();
+  expect(shutdown).not.toHaveBeenCalled();
+  cleanup.resolve();
+  await expect(next).resolves.toEqual(result);
+  expect(mocks.generate).toHaveBeenCalledTimes(2);
+  expect(shutdown).not.toHaveBeenCalled();
   void settle;
 });
 

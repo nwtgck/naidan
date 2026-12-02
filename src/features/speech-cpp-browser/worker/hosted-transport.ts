@@ -6,7 +6,7 @@ import type { SharedSpeechModelCount } from '@/features/speech-cpp-browser/resou
 import { speechError, SpeechRuntimeError } from '@/features/speech-cpp-browser/types';
 import type { SpeechRecognitionWorker } from '@/features/speech-cpp-browser/recognition/worker/protocol';
 import type { SpeechWorker } from './protocol';
-import { sharedDialogueLoadResultSchema, sharedDialogueStartResultSchema, sharedRecognitionLoadResultSchema, sharedSpeechCancelSchema, sharedSpeechInvalidatedSchema, sharedSpeechReleaseResultSchema, sharedSpeechResourceActivityNotificationSchema, sharedSpeechResourceActivitySchema, sharedSpeechWorkerEngine, type SharedDialogueWorker, type SharedRecognitionWorker, type SharedSpeechModelResource, type SharedSpeechResourceActivity, type SharedSpeechWorkerRole } from './shared-protocol';
+import { sharedDialogueLoadResultSchema, sharedDialogueStartResultSchema, sharedRecognitionLoadResultSchema, sharedSpeechCancelSchema, sharedSpeechInvalidatedSchema, sharedSpeechInvestigationSuffix, sharedSpeechReleaseResultSchema, sharedSpeechResourceActivityNotificationSchema, sharedSpeechResourceActivitySchema, sharedSpeechResourceRole, sharedSpeechWorkerEngine, type SharedDialogueWorker, type SharedRecognitionWorker, type SharedSpeechModelResource, type SharedSpeechResourceActivity, type SharedSpeechResourcesWorker, type SharedSpeechWorkerRole } from './shared-protocol';
 import type { SpeechInvestigationContext } from './investigation-context';
 import type { SpeechInvestigationWireObserver } from './investigation-protocol';
 
@@ -146,10 +146,14 @@ export function speechTransportNeedsRebind({ transport, investigation }: {
     || transport.shared && transport.isolated !== (investigation !== undefined);
 }
 
-function createSpeechSharedWorker({ role, isolated }: { role: SharedSpeechWorkerRole, isolated: boolean }) {
+function getSpeechSharedWorkerName(): string {
   const basePath = new URL(import.meta.env.BASE_URL, document.baseURI).pathname;
-  const scope = isolated ? `:investigation:${crypto.randomUUID()}` : '';
-  const name = 'naidan-speech-cpp-browser:' + __PWA_BUILD_ID__ + ':' + basePath + scope;
+  return 'naidan-speech-cpp-browser:' + __PWA_BUILD_ID__ + ':' + basePath;
+}
+
+function createSpeechSharedWorker({ role, isolated }: { role: SharedSpeechWorkerRole | typeof sharedSpeechResourceRole, isolated: boolean }) {
+  const scope = isolated ? sharedSpeechInvestigationSuffix + crypto.randomUUID() : '';
+  const name = getSpeechSharedWorkerName() + scope;
   const worker = new SharedWorker(new URL('./shared-entry.ts', import.meta.url), { type: 'module', name });
   return { worker, sharedWorkerName: name, engine: sharedSpeechWorkerEngine, role, buildId: __PWA_BUILD_ID__, startupTimeoutMs: sharedWorkerStartupTimeoutMs };
 }
@@ -175,7 +179,7 @@ export function recordSpeechWorkerTransport({ investigation, observer, transport
   }
 }
 
-function createSharedSpeechBinding<Api extends Pick<SharedDialogueWorker, 'getResourceActivity' | 'releaseResources' | 'releaseModelResource'>>({ connection, sharedWorkerName, role }: { connection: SharedWorkerConnection<Api>, sharedWorkerName: string, role: SharedSpeechWorkerRole }) {
+function createSharedSpeechBinding<Api extends SharedSpeechResourcesWorker>({ connection, sharedWorkerName, role }: { connection: SharedWorkerConnection<Api>, sharedWorkerName: string, role: SharedSpeechWorkerRole | typeof sharedSpeechResourceRole }) {
   let modelGeneration: number | undefined;
   let invalidatedGeneration = 0;
   let releasedGeneration = 0;
@@ -308,6 +312,16 @@ function createSharedSpeechBinding<Api extends Pick<SharedDialogueWorker, 'getRe
       return () => connection.signal.removeEventListener('abort', listener);
     },
   };
+}
+
+export async function openSharedSpeechResourceBinding({ name }: { name: string }) {
+  if (name !== getSpeechSharedWorkerName()) {
+    return undefined;
+  }
+  const worker = createSpeechSharedWorker({ role: sharedSpeechResourceRole, isolated: false });
+  const connection = await openSharedWorkerConnection<SharedSpeechResourcesWorker>(worker);
+  const { close, resourceControl } = createSharedSpeechBinding({ connection, sharedWorkerName: worker.sharedWorkerName, role: sharedSpeechResourceRole });
+  return { close, resourceControl, signal: connection.signal };
 }
 
 export async function openSharedSpeechDialogueTransport({ isolated }: { isolated: boolean }): Promise<SpeechWorkerTransport<SpeechWorker>> {
