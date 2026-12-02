@@ -499,6 +499,59 @@ describe('ExperimentalFeaturesSettings.vue', () => {
     void cleanup;
   });
 
+  it('shows the resident model default without saving it and keeps custom values distinct', async () => {
+    mockSettings.value.experimental = { locale: 'ja', llamaCppBrowser: { contextTokens: 8192 } };
+    const wrapper = mount(ExperimentalFeaturesSettings);
+    const modeOwner = {};
+    using _cleanup = {
+      [Symbol.dispose]() {
+        wrapper.unmount();
+        setBrowserInferenceWorkerActualMode({ engine: 'llamaCppBrowser', owner: modeOwner, mode: undefined, reason: undefined });
+      },
+    };
+    const group = wrapper.get<HTMLFieldSetElement>('[data-testid="browser-inference-resident-model-limit-settings"]');
+    const defaults = group.get<HTMLButtonElement>('[data-testid="browser-inference-resident-model-limit-default"]');
+    const unlimited = group.get<HTMLButtonElement>('[data-testid="browser-inference-resident-model-limit-unlimited"]');
+    const value = group.get<HTMLInputElement>('[data-testid="browser-inference-resident-model-limit-value"]');
+    const error = group.get('[data-testid="browser-inference-resident-model-limit-save-failed"]');
+    expect(defaults.attributes('aria-pressed')).toBe('true');
+    expect(value.attributes('placeholder')).toBe('4');
+    expect(group.text()).toContain('Default (4)');
+    expect(mockUpdateExperimentalForStorage).not.toHaveBeenCalled();
+
+    await value.setValue('4');
+    await flushPromises();
+    expect(mockSettings.value.experimental?.llamaCppBrowser?.maxResidentModels).toBe(4);
+    expect(group.get('[data-testid="browser-inference-resident-model-limit-value"]').element).toBe(value.element);
+    value.element.value = '6';
+    await value.trigger('input');
+    setBrowserInferenceWorkerActualMode({ engine: 'llamaCppBrowser', owner: modeOwner, mode: 'shared', reason: undefined });
+    await flushPromises();
+    expect(value.element.value).toBe('6');
+    expect(mockSettings.value.experimental?.llamaCppBrowser?.maxResidentModels).toBe(4);
+    await value.trigger('keydown', { key: 'Enter' });
+    await flushPromises();
+    expect(mockSettings.value.experimental?.llamaCppBrowser?.maxResidentModels).toBe(6);
+
+    mockUpdateExperimentalForStorage.mockRejectedValueOnce(new Error('Could not save settings'));
+    await unlimited.trigger('click');
+    await flushPromises();
+    expect(error.attributes('role')).toBe('alert');
+    expect(mockSettings.value.experimental?.llamaCppBrowser?.maxResidentModels).toBe(6);
+    await unlimited.trigger('click');
+    await flushPromises();
+    expect(mockSettings.value.experimental?.llamaCppBrowser?.maxResidentModels).toBe('unlimited');
+    expect(unlimited.attributes('aria-pressed')).toBe('true');
+    expect(group.get('[data-testid="browser-inference-resident-model-limit-value"]').element).toBe(value.element);
+    expect(value.element.value).toBe('');
+    expect(group.get('[data-testid="browser-inference-resident-model-limit-save-failed"]').element).toBe(error.element);
+    expect(error.attributes('aria-hidden')).toBe('true');
+    await defaults.trigger('click');
+    await flushPromises();
+    expect(mockSettings.value.experimental).toStrictEqual({ locale: 'ja', llamaCppBrowser: { contextTokens: 8192, maxResidentModels: undefined } });
+    expect(JSON.stringify(mockSettings.value.experimental)).not.toContain('maxResidentModels');
+  });
+
   it('shows and restores the default model placement without saving it explicitly', async () => {
     vi.stubGlobal('__BUILD_MODE_IS_STANDALONE__', true);
     vi.stubGlobal('SharedWorker', class {});

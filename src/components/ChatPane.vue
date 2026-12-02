@@ -280,7 +280,7 @@ const localModelPreparation: LocalModelLaunchChatUi = {
     case 'not-empty': return 'aborted';
     case undefined: case 'unavailable': case 'invalid-gguf': case 'duplicate-model': case 'missing-model': case 'storage-error':
     case 'runtime-error': case 'template-unsupported': case 'reasoning-unsupported': case 'context-full': case 'unsupported-input':
-    case 'busy': case 'aborted': case 'worker-failed': case 'audio-model-unsupported': case 'audio-reference-required': case 'audio-reference-invalid': case 'audio-output-empty': return error;
+    case 'resident-model-limit': case 'busy': case 'aborted': case 'worker-failed': case 'audio-model-unsupported': case 'audio-reference-required': case 'audio-reference-invalid': case 'audio-output-empty': return error;
     default: {
       const exhaustive: never = error;
       return exhaustive;

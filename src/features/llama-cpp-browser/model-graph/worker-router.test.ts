@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolvedModelFixture } from '@/features/llama-cpp-browser/worker/test-utils/resolved-model.test-support';
 import type { WorkerPrepareInput, WorkerGenerateInput } from '@/features/llama-cpp-browser/worker/types';
+import { ResidentModelLimitError } from '@/features/llama-cpp-browser/types';
 import { prepare, generateWithRegisteredGraph } from './worker-router';
 const calls = vi.hoisted(() => ({ prepare: vi.fn(), releaseGraph: vi.fn(), releaseRuntime: vi.fn(), generate: vi.fn() }));
 vi.mock('./session', () => ({ prepareRegisteredGraph: calls.prepare, releaseRegisteredGraph: calls.releaseGraph }));
@@ -16,6 +17,14 @@ beforeEach(() => {
 const request: WorkerPrepareInput = { modelId: 'user/fixture', resolvedModel: resolvedModelFixture({ modelId: 'user/fixture' }), options: { profile: 'cpu-wasm32' } };
 
 describe('registered graph runtime retirement', () => {
+  it('keeps the graph and runtime when no idle model can make room', async () => {
+    const original = new ResidentModelLimitError();
+    calls.prepare.mockRejectedValueOnce(original);
+    await expect(prepare({ request, signal: undefined, onProgress() {}, purpose: 'text' })).rejects.toBe(original);
+    expect(calls.releaseGraph).not.toHaveBeenCalled();
+    expect(calls.releaseRuntime).not.toHaveBeenCalled();
+  });
+
   it.each(['trap', 'cleanup'] as const)('retires the shared module on %s while preserving the preparation error', async kind => {
     const original = kind === 'trap' ? new WebAssembly.RuntimeError('primary trap') : new Error('primary failure');
     calls.prepare.mockRejectedValueOnce(original);

@@ -143,7 +143,7 @@ export function createLlamaCppGeneration({ request, generate }: {
         case 'reasoning-unsupported': throw new UnsupportedReasoningError({ message: 'This model template does not support the requested thinking control.' });
         case 'unavailable': case 'invalid-gguf': case 'duplicate-model': case 'missing-model': case 'storage-error':
         case 'runtime-error': case 'template-unsupported': case 'context-full': case 'unsupported-input':
-        case 'busy': case 'worker-failed': case 'audio-model-unsupported': case 'audio-reference-required':
+        case 'resident-model-limit': case 'busy': case 'worker-failed': case 'audio-model-unsupported': case 'audio-reference-required':
         case 'audio-reference-invalid': case 'audio-output-empty': throw error;
         default: {
           const exhaustive: never = code;

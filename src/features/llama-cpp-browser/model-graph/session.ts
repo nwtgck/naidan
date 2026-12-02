@@ -7,7 +7,7 @@ import { notifyWorkerLoadedModelsChanged } from '@/features/llama-cpp-browser/wo
 import { setWorkerModelActivity } from '@/features/llama-cpp-browser/worker/model-activity';
 import { openModelFileAccess } from '@/features/llama-cpp-browser/worker/model-file-access';
 import { sameModelFile } from '@/features/llama-cpp-browser/worker/model-file-identity';
-import { releaseSession as releaseNativeSession, prepareRuntime, releaseModelSession, getModelFileAccessMode } from '@/features/llama-cpp-browser/worker/session';
+import { releaseSession as releaseNativeSession, prepareRuntime, releaseModelSession, getModelFileAccessMode, makeRoomForResidentModel } from '@/features/llama-cpp-browser/worker/session';
 import { parseModelGraphDefinitions } from './definition';
 import { bindModelGraphBoundary } from './native-boundary';
 import { createModelGraphEngine } from './engine';
@@ -110,10 +110,15 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
   purpose: 'text' | 'vision' | 'audio' | 'live',
   request: WorkerPrepareInput, signal: AbortSignal | undefined, onProgress: ({ progress }: { progress: Progress }) => void,
 }): Promise<RegisteredGraphSession | undefined> {
-  const registrations = request.modelGraphRegistrations ?? [];
-  if (!registrations.length) {
+  async function fallBackToNative(): Promise<undefined> {
+    // Finish the normal graph teardown before native decides what other
+    // residents it needs to evict for its own allocation.
     await releaseRegisteredGraph();
     return undefined;
+  }
+  const registrations = request.modelGraphRegistrations ?? [];
+  if (!registrations.length) {
+    return fallBackToNative();
   }
   signal?.throwIfAborted();
   const fileAccess = getModelFileAccessMode();
@@ -126,8 +131,7 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
   }
   const matching = registrations.filter(value => value.rule.architecture === architecture);
   if (!matching.length) {
-    await releaseRegisteredGraph();
-    return undefined;
+    return fallBackToNative();
   }
   if (matching.length !== 1) {
     throw new Error('Conflicting registered model graph rules');
@@ -144,8 +148,7 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
     && await sameFiles({ left: retained.request, right: request })) {
     const selected = selectModelGraphRegistration({ registrations, architecture, nativeRecognized: retained.session.boundary.architectureKnown({ name: architecture }) });
     if (!selected) {
-      await releaseRegisteredGraph();
-      return undefined;
+      return fallBackToNative();
     }
     checkPurpose();
     retained.session.execution = { ...retained.session.execution, label: selected.label };
@@ -156,7 +159,16 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
     logDiagnostic({ diagnostic: { event: 'model-reused', modelExecution: retained.session.execution } });
     return retained.session;
   }
-  await releaseRegisteredGraph();
+  const previousGraph = retained;
+  if (previousGraph !== undefined) {
+    // The architecture registry is the same across these runtime profiles.
+    const selected = selectModelGraphRegistration({ registrations, architecture, nativeRecognized: previousGraph.session.boundary.architectureKnown({ name: architecture }) });
+    if (!selected) {
+      return fallBackToNative();
+    }
+    checkPurpose();
+    await releaseRegisteredGraph();
+  }
   // This query reuses the native runtime without releasing its loaded model.
   // Inapplicable "unknown only" rules therefore do not destroy prompt caches.
   const { core } = await prepareRuntime({ request, signal, onProgress });
@@ -166,8 +178,6 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
     return undefined;
   }
   checkPurpose();
-  // Only an actually selected graph replaces the native model, not the runtime.
-  await releaseModelSession({ request });
   setWorkerModelActivity({ model: request.resolvedModel, phase: 'loading' });
   let vocabulary: RegisteredGraphSession['vocabulary'] | undefined;
   let engine: RegisteredGraphSession['engine'] | undefined;
@@ -193,6 +203,10 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
     if (inventory.architecture !== architecture) {
       throw new Error('Model metadata changed during request admission');
     }
+    await makeRoomForResidentModel({ request, replaceMatchingNativeModel: true, signal });
+    // Only a validated graph replaces the native model, not the runtime.
+    await releaseModelSession({ request });
+    signal?.throwIfAborted();
     vocabulary = await boundary.createVocabulary({ metadata: copyModelGraphVocabularyMetadata({ gguf: ggufs[0]!, signal }) });
     const vocabularySize = await core.api.llama_vocab_n_tokens(vocabulary.vocab);
     if (vocabularySize !== inventory.vocabularySize) {

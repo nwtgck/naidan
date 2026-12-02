@@ -1,4 +1,5 @@
-import type { BrowserInferenceWorkerEngine, BrowserInferenceWorkerMode, BrowserInferenceWorkerModes, LlamaCppBrowserModelPlacement } from '@/01-models/types';
+import type { BrowserInferenceWorkerEngine, BrowserInferenceWorkerMode, BrowserInferenceWorkerModes, LlamaCppBrowserModelPlacement, LlamaCppBrowserSettings } from '@/01-models/types';
+import { maxResidentModelsSchema } from '@/features/llama-cpp-browser/types';
 
 export const BROWSER_INFERENCE_WORKER_ENGINES = ['llamaCppBrowser', 'stableDiffusionCppBrowser', 'speechCppBrowser'] as const satisfies readonly BrowserInferenceWorkerEngine[];
 export const DEFAULT_LLAMA_CPP_BROWSER_MODEL_PLACEMENT = 'per_engine' satisfies LlamaCppBrowserModelPlacement;
@@ -16,6 +17,7 @@ type ActualWorkerMode = {
 
 let preferredModes: BrowserInferenceWorkerModes = {};
 let preferredModelPlacement: LlamaCppBrowserModelPlacement | undefined;
+let preferredMaxResidentModels: LlamaCppBrowserSettings['maxResidentModels'];
 const availabilityByEngine = new Map<BrowserInferenceWorkerEngine, BrowserInferenceWorkerAvailability>();
 const defaultModeOwner = {};
 const actualModesByEngine = new Map<BrowserInferenceWorkerEngine, Map<object, ActualWorkerMode>>();
@@ -27,10 +29,12 @@ function notify(): void {
   }
 }
 
-export function setBrowserInferenceWorkerPreferences({ modes, modelPlacement }: {
+export function setBrowserInferenceWorkerPreferences({ modes, modelPlacement, maxResidentModels }: {
   modes: BrowserInferenceWorkerModes | undefined,
   modelPlacement: LlamaCppBrowserModelPlacement | undefined,
+  maxResidentModels?: LlamaCppBrowserSettings['maxResidentModels'],
 }): void {
+  preferredMaxResidentModels = maxResidentModelsSchema.safeParse(maxResidentModels).data;
   const nextModes = {
     llamaCppBrowser: modes?.llamaCppBrowser ?? 'dedicated',
     stableDiffusionCppBrowser: modes?.stableDiffusionCppBrowser ?? 'dedicated',
@@ -50,6 +54,10 @@ export function getBrowserInferenceWorkerMode({ engine }: { engine: BrowserInfer
 
 export function getLlamaCppBrowserModelPlacementPreference(): LlamaCppBrowserModelPlacement | undefined {
   return preferredModelPlacement;
+}
+
+export function getLlamaCppBrowserMaxResidentModelsPreference(): LlamaCppBrowserSettings['maxResidentModels'] {
+  return preferredMaxResidentModels;
 }
 
 export function getBrowserInferenceWorkerAvailability({ engine }: { engine: BrowserInferenceWorkerEngine }): BrowserInferenceWorkerAvailability {

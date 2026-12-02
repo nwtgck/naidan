@@ -12,7 +12,7 @@ import type { DeletionPlan, DeletionResult } from '@/features/llama-cpp-browser/
 import type { Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import { z } from 'zod';
 import { profileCapabilitiesSchema, type ProfileCapabilities } from '@/features/llama-cpp-browser/runtime/profile-capabilities';
-import { generateInputSchema, profileSchema, runtimeOptionsSchema } from '@/features/llama-cpp-browser/types';
+import { generateInputSchema, maxResidentModelsSchema, profileSchema, runtimeOptionsSchema } from '@/features/llama-cpp-browser/types';
 import type { WorkerProxy, WorkerCapability } from '@/utils/worker-transport';
 import type { ModelDirectoryInput, GenerateInput, GenerationResult, GenerationCallback, GenerationEvent, LocalModel, Progress, RuntimeOptions } from '@/features/llama-cpp-browser/types';
 
@@ -120,11 +120,11 @@ const workerMeasurementSchema = z.object({
   error: 'SWA cache measurements cannot run alongside vision or Q2 placement measurements.',
 });
 
-const workerGenerateBaseSchema = generateInputSchema.extend({ options: runtimeOptionsSchema.extend({ profile: profileSchema }), measurement: workerMeasurementSchema.optional(), assetBaseURL: z.url().optional(), resolvedModel: workerResolvedModelSchema, modelGraphRegistrations: modelGraphRequestRegistrationsSchema.optional() }).strict();
+const workerGenerateBaseSchema = generateInputSchema.extend({ options: runtimeOptionsSchema.extend({ profile: profileSchema }), measurement: workerMeasurementSchema.optional(), assetBaseURL: z.url().optional(), resolvedModel: workerResolvedModelSchema, modelGraphRegistrations: modelGraphRequestRegistrationsSchema.optional(), maxResidentModels: maxResidentModelsSchema.optional() }).strict();
 export const workerGenerateInputSchema = workerGenerateBaseSchema.refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' });
 export type WorkerGenerateInput = z.infer<typeof workerGenerateInputSchema>;
 
-const workerPrepareBaseSchema = workerGenerateBaseSchema.pick({ modelId: true, options: true, debug: true, assetBaseURL: true, resolvedModel: true, modelGraphRegistrations: true }).strict();
+const workerPrepareBaseSchema = workerGenerateBaseSchema.pick({ modelId: true, options: true, debug: true, assetBaseURL: true, resolvedModel: true, modelGraphRegistrations: true, maxResidentModels: true }).strict();
 export const workerPrepareInputSchema = workerPrepareBaseSchema.refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' });
 export type WorkerPrepareInput = z.infer<typeof workerPrepareInputSchema>;
 export const workerPrepareCallSchema = workerPrepareBaseSchema.extend({ generationId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' });
@@ -133,14 +133,14 @@ export type WorkerPrepareCall = z.infer<typeof workerPrepareCallSchema>;
 export const workerGenerateCallSchema = workerGenerateBaseSchema.extend({ generationId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' });
 export type WorkerGenerateCall = z.infer<typeof workerGenerateCallSchema>;
 
-const workerAudioBaseSchema = audioGenerationInputSchema.extend({ options: runtimeOptionsSchema.extend({ profile: profileSchema }), assetBaseURL: z.url().optional(), resolvedModel: workerResolvedModelSchema, modelGraphRegistrations: modelGraphRequestRegistrationsSchema.optional() }).strict();
+const workerAudioBaseSchema = audioGenerationInputSchema.extend({ options: runtimeOptionsSchema.extend({ profile: profileSchema }), assetBaseURL: z.url().optional(), resolvedModel: workerResolvedModelSchema, modelGraphRegistrations: modelGraphRequestRegistrationsSchema.optional(), maxResidentModels: maxResidentModelsSchema.optional() }).strict();
 export const workerAudioInputSchema = workerAudioBaseSchema.refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' });
 export type WorkerAudioInput = z.infer<typeof workerAudioInputSchema>;
 export const workerAudioCallSchema = workerAudioBaseSchema.extend({ generationId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' });
 export type WorkerAudioCall = z.infer<typeof workerAudioCallSchema>;
 
-export type AcceptedGenerateInput = GenerateInput & { resolvedModel: ResolvedModel };
-export type AcceptedAudioInput = AudioGenerationInput & { resolvedModel: ResolvedModel };
+export type AcceptedGenerateInput = GenerateInput & { resolvedModel: ResolvedModel } & Pick<WorkerPrepareInput, 'maxResidentModels'>;
+export type AcceptedAudioInput = AudioGenerationInput & { resolvedModel: ResolvedModel } & Pick<WorkerPrepareInput, 'maxResidentModels'>;
 
 type ModelWorkerCall<T extends object> = WorkerCapability<T, typeof FILE_SYSTEM_HANDLE_CLONING_REQUIRES_SUCCESSFUL_RUNTIME_FEATURE_DETECTION> | PortableModelRequest<T>;
 export type PortableLiveCall = {

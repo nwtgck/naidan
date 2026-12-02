@@ -11,7 +11,7 @@ import { canReportModelId, type WorkerModelFile as ModelFile } from './model-tra
 import type { Core } from "@/features/llama-cpp-browser/runtime/core";
 import { mountReadOnlyFile } from "@/features/llama-cpp-browser/runtime/read-only-file";
 import { createModelReadCache } from "@/features/llama-cpp-browser/runtime/model-read-cache";
-import { LlamaCppBrowserError, chatContextTokensSchema, defaultChatContextTokens, errorCode, usesWebGpu, type LlamaCppProfile, type Progress, type RuntimeOptions } from "@/features/llama-cpp-browser/types";
+import { LlamaCppBrowserError, ResidentModelLimitError, chatContextTokensSchema, defaultChatContextTokens, defaultMaxResidentModels, errorCode, usesWebGpu, type LlamaCppProfile, type Progress, type RuntimeOptions } from "@/features/llama-cpp-browser/types";
 import { loadRuntime } from "@/features/llama-cpp-browser/runtime/load-runtime";
 import { resolveRuntimeProfile } from "@/features/llama-cpp-browser/runtime/detect-profile";
 import { logDiagnostic, logFailure } from "@/features/llama-cpp-browser/debug-log";
@@ -44,6 +44,8 @@ let nextMountId = 0;
 const singleSlot: ResidentSlot = { resident: undefined, mountDirectory: undefined, sourceScopeId: undefined };
 const mediaSlot: ResidentSlot = { resident: undefined, mountDirectory: '/resident-models/media', sourceScopeId: undefined };
 const modelSlots = new Map<string, ResidentSlot>();
+const residentUseOrder = new WeakMap<ResidentSlot, number>();
+let nextResidentUse = 0;
 const releasingResidents = new Set<ResidentModel>();
 
 export function readNativeLoadedModels({ sourceScopeId }: { sourceScopeId: string | undefined }): WorkerLoadedModels {
@@ -331,7 +333,16 @@ async function invalidateModelSlots({ modelId, sourceScope }: { modelId: string,
 }
 
 
-type SessionRequest = Pick<WorkerGenerateInput, 'modelId' | 'options' | 'assetBaseURL' | 'debug' | 'measurement' | 'resolvedModel'>;
+function hasResidentForModel({ modelId, sourceScopeId }: { modelId: string, sourceScopeId: string | undefined }): boolean {
+  for (const slot of modelSlots.values()) {
+    if (slot.sourceScopeId === sourceScopeId && slot.resident?.modelId === modelId) {
+      return true;
+    }
+  }
+  return false;
+}
+
+type SessionRequest = Pick<WorkerGenerateInput, 'modelId' | 'options' | 'assetBaseURL' | 'debug' | 'measurement' | 'resolvedModel' | 'maxResidentModels'>;
 
 function readSourceScopeId({ resolvedModel }: { resolvedModel: SessionRequest['resolvedModel'] }): string | undefined {
   const primaryFile = resolvedModel.directory.primaryFile;
@@ -354,6 +365,52 @@ function modelSlotKey({ resolvedModel, sourceScopeId }: { resolvedModel: Session
   }
 }
 
+/** The ordinary Worker and the Shared owner serialize admission. Use a logical
+ * counter so eviction needs neither timers nor GPU synchronization. */
+export async function makeRoomForResidentModel({ request, replaceMatchingNativeModel, signal }: {
+  request: SessionRequest, replaceMatchingNativeModel: boolean, signal: AbortSignal | undefined,
+}): Promise<void> {
+  function checkCancelled(): void {
+    if (signal?.aborted) {
+      throw new LlamaCppBrowserError({ code: 'aborted', cause: signal.reason });
+    }
+  }
+  checkCancelled();
+  if (!retainsMultipleModels()) {
+    return;
+  }
+  const limit = request.maxResidentModels ?? defaultMaxResidentModels;
+  if (limit === 'unlimited') {
+    return;
+  }
+  const replacedSlot = replaceMatchingNativeModel ? findNativeModelSlot({ request })?.slot : undefined;
+  const loaded = modelSlots.size + Number(mediaSlot.resident !== undefined);
+  const needed = loaded + 1 - Number(replacedSlot?.resident !== undefined) - limit;
+  if (needed <= 0) {
+    return;
+  }
+  // Media and live sessions have their own lifetime. Only idle chat-cache
+  // slots are eviction candidates. Keep inventory iteration order independent.
+  const candidates = [...modelSlots].filter(([, slot]) => slot !== replacedSlot && slot.resident !== undefined);
+  if (candidates.length < needed) {
+    throw new ResidentModelLimitError();
+  }
+  candidates.sort(([, left], [, right]) => (residentUseOrder.get(left) ?? 0) - (residentUseOrder.get(right) ?? 0));
+  for (const [key, slot] of candidates.slice(0, needed)) {
+    checkCancelled();
+    modelSlots.delete(key);
+    await releaseSlot({ slot });
+  }
+  checkCancelled();
+}
+
+function findNativeModelSlot({ request }: { request: SessionRequest }): { key: string, slot: ResidentSlot } | undefined {
+  const sourceScopeId = readSourceScopeId({ resolvedModel: request.resolvedModel });
+  const key = modelSlotKey({ resolvedModel: request.resolvedModel, sourceScopeId });
+  const slot = modelSlots.get(key);
+  return slot === undefined ? undefined : { key, slot };
+}
+
 /** A registered graph supersedes its matching native model in this runtime. */
 export async function releaseModelSession({ request }: { request: SessionRequest }): Promise<void> {
   if (!retainsMultipleModels()) {
@@ -361,10 +418,9 @@ export async function releaseModelSession({ request }: { request: SessionRequest
     return;
   }
   if (request.resolvedModel) {
-    const sourceScopeId = readSourceScopeId({ resolvedModel: request.resolvedModel });
-    const key = modelSlotKey({ resolvedModel: request.resolvedModel, sourceScopeId });
-    const slot = modelSlots.get(key);
-    if (slot) {
+    const found = findNativeModelSlot({ request });
+    if (found !== undefined) {
+      const { key, slot } = found;
       modelSlots.delete(key);
       await releaseSlot({ slot });
     }
@@ -464,7 +520,9 @@ export async function prepareAudioSession({ request, contextTokens, audioBackend
   if (request.measurement?.swaCacheMode !== undefined) {
     requireSupportedSwaCacheMeasurement({ measurement: request.measurement, textGeneration: false });
   }
-  await releaseMediaSession();
+  if (!retainsMultipleModels()) {
+    await releaseMediaSession();
+  }
   return prepareResidentSession({ request, onProgress, signal, purpose: { kind: 'audio', contextTokens, audioBackend } });
 }
 
@@ -477,7 +535,9 @@ export async function prepareLiveSession({ request, onProgress, signal }: {
   if (request.measurement?.swaCacheMode !== undefined) {
     requireSupportedSwaCacheMeasurement({ measurement: request.measurement, textGeneration: false });
   }
-  await releaseMediaSession();
+  if (!retainsMultipleModels()) {
+    await releaseMediaSession();
+  }
   // TODO(live-conversation): Only the three WebGPU JSPI artifacts export the
   // required mtmd APIs. CPU and Asyncify profiles are not supported here.
   return prepareResidentSession({ request, onProgress, signal, purpose: { kind: 'live', contextTokens: request.options.contextTokens ?? 8192 } });
@@ -518,7 +578,7 @@ function canKeepOtherResidents({ error }: { error: unknown }): boolean {
   }
   const code = errorCode({ error });
   switch (code) {
-  case 'aborted': case 'storage-error': case 'missing-model': case 'invalid-gguf': case 'unsupported-input': case 'audio-model-unsupported': case 'unavailable': return true;
+  case 'aborted': case 'storage-error': case 'missing-model': case 'invalid-gguf': case 'unsupported-input': case 'audio-model-unsupported': case 'unavailable': case 'resident-model-limit': return true;
   case 'runtime-error': case 'worker-failed': case 'busy': case 'duplicate-model': case 'template-unsupported': case 'reasoning-unsupported': case 'context-full': case 'audio-reference-required': case 'audio-reference-invalid': case 'audio-output-empty': return false;
   default: {
     const exhaustive: never = code;
@@ -546,7 +606,7 @@ async function prepareResidentSession({ request, purpose, onProgress, signal }: 
       setWorkerModelActivity({ model: request.resolvedModel, phase: 'loading' });
     }
     try {
-      return await prepareWithOptionalStorageFallback({ request, purpose, onProgress, signal, slot: singleSlot });
+      return await prepareWithOptionalStorageFallback({ request, purpose, onProgress, signal, slot: singleSlot, beforeLoad: undefined });
     } finally {
       if (initialResident !== singleSlot.resident || initialModelId !== singleSlot.resident?.modelId) {
         notifyWorkerLoadedModelsChanged();
@@ -556,12 +616,19 @@ async function prepareResidentSession({ request, purpose, onProgress, signal }: 
   if (!request.resolvedModel || request.resolvedModel.modelId !== request.modelId) {
     throw new LlamaCppBrowserError({ code: 'missing-model' });
   }
+  if (signal?.aborted) {
+    throw new LlamaCppBrowserError({ code: 'aborted', cause: signal.reason });
+  }
   const sourceScopeId = readSourceScopeId({ resolvedModel: request.resolvedModel });
+  const replacingMedia = mediaSlot.resident !== undefined;
   let key: string | undefined;
   switch (purpose.kind) {
-  case 'chat': key = modelSlotKey({ resolvedModel: request.resolvedModel, sourceScopeId });
+  case 'chat':
+    key = modelSlotKey({ resolvedModel: request.resolvedModel, sourceScopeId });
     break;
-  case 'audio': case 'live': break;
+  case 'audio': case 'live':
+    await releaseMediaSession();
+    break;
   default: {
     const exhaustive: never = purpose;
     throw new Error(String(exhaustive));
@@ -570,6 +637,10 @@ async function prepareResidentSession({ request, purpose, onProgress, signal }: 
   const slot = key === undefined ? mediaSlot : modelSlots.get(key) ?? { resident: undefined, mountDirectory: `/resident-models/${++nextMountId}`, sourceScopeId };
   const initialResident = slot.resident;
   const initialModelId = initialResident?.modelId;
+  const replacing = key === undefined
+    ? replacingMedia
+    : initialResident !== undefined || hasResidentForModel({ modelId: request.modelId, sourceScopeId });
+  const beforeLoad = replacing ? undefined : () => makeRoomForResidentModel({ request, replaceMatchingNativeModel: false, signal });
   try {
     if (!initialResident) {
       setWorkerModelActivity({ model: request.resolvedModel, phase: 'loading' });
@@ -582,11 +653,12 @@ async function prepareResidentSession({ request, purpose, onProgress, signal }: 
       // same public name. Clear its old slot within the accepting source scope.
       await invalidateModelSlots({ modelId: request.modelId, sourceScope: { sourceScopeId } });
     }
-    const prepared = await prepareWithOptionalStorageFallback({ request, purpose, onProgress, signal, slot });
+    const prepared = await prepareWithOptionalStorageFallback({ request, purpose, onProgress, signal, slot, beforeLoad });
     if (key !== undefined) {
       // The owned model, file readers and context are ready together. Never
       // expose an incompletely initialized candidate as a cache hit.
       modelSlots.set(key, slot);
+      residentUseOrder.set(slot, ++nextResidentUse);
     }
     return prepared;
   } catch (error) {
@@ -609,25 +681,26 @@ async function prepareResidentSession({ request, purpose, onProgress, signal }: 
   }
 }
 
-async function prepareWithOptionalStorageFallback({ request, purpose, onProgress, signal, slot }: {
+async function prepareWithOptionalStorageFallback({ request, purpose, onProgress, signal, slot, beforeLoad }: {
   request: SessionRequest, purpose: SessionPurpose, onProgress: ({ progress }: { progress: Progress }) => void,
-  signal: AbortSignal | undefined, slot: ResidentSlot,
+  signal: AbortSignal | undefined, slot: ResidentSlot, beforeLoad: (() => Promise<void>) | undefined,
 }) {
   try {
-    return await prepareResidentSessionAttempt({ request, purpose, onProgress, signal, storage: 'automatic', slot });
+    return await prepareResidentSessionAttempt({ request, purpose, onProgress, signal, storage: 'automatic', slot, beforeLoad });
   } catch (error) {
     if (!(error instanceof RetryWithoutOptionalExpertStorage)) {
       throw error;
     }
-    return prepareResidentSessionAttempt({ request, purpose, onProgress, signal, storage: 'fallback', slot });
+    return prepareResidentSessionAttempt({ request, purpose, onProgress, signal, storage: 'fallback', slot, beforeLoad });
   }
 }
 
-async function prepareResidentSessionAttempt({ request, purpose, onProgress, signal, storage, slot }: {
+async function prepareResidentSessionAttempt({ request, purpose, onProgress, signal, storage, slot, beforeLoad }: {
   request: SessionRequest, purpose: SessionPurpose,
   onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined,
   storage: 'automatic' | 'fallback',
   slot: ResidentSlot,
+  beforeLoad: (() => Promise<void>) | undefined,
 }) {
   const checkCancelled = (): void => {
     if (signal?.aborted) {
@@ -787,6 +860,10 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
       }) : undefined;
       readingMetadata = false;
       checkCancelled();
+      if (beforeLoad !== undefined) {
+        await beforeLoad();
+        checkCancelled();
+      }
       const params = core.allocRecord({ name: "llama_model_params" });
       allocations.push(params);
       await api.llama_model_default_params(params);

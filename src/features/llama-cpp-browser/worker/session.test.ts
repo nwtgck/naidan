@@ -104,8 +104,8 @@ describe('multiple native resident models', () => {
     return { ...request({ debug: 'off' }), modelId, resolvedModel: { modelId, location: { kind: 'opfs-user', rootName: modelId }, directory: host.directory! } };
   }
 
-  function prepare({ modelId, signal }: { modelId: string, signal?: AbortSignal }) {
-    return prepareGenerationSession({ request: inputFor({ modelId }), signal, onProgress: () => {} });
+  function prepare({ modelId, signal, maxResidentModels }: { modelId: string, signal?: AbortSignal, maxResidentModels?: WorkerGenerateInput['maxResidentModels'] }) {
+    return prepareGenerationSession({ request: { ...inputFor({ modelId }), maxResidentModels }, signal, onProgress: () => {} });
   }
 
   beforeEach(() => {
@@ -115,6 +115,86 @@ describe('multiple native resident models', () => {
   });
 
   afterEach(() => vi.unstubAllGlobals());
+
+  it.each([undefined, 4])('evicts the least recently used model at the four-model limit with preference %s', async maxResidentModels => {
+    const first = await prepare({ modelId: 'A', maxResidentModels });
+    await prepare({ modelId: 'B', maxResidentModels });
+    await prepare({ modelId: 'C', maxResidentModels });
+    await prepare({ modelId: 'D', maxResidentModels });
+    expect((await prepare({ modelId: 'A', maxResidentModels: 1 })).cache).toBe(first.cache);
+    expect(host.core!.api.llama_model_load_from_file).toHaveBeenCalledTimes(4);
+    expect(host.core!.api.llama_model_free).not.toHaveBeenCalled();
+    await prepare({ modelId: 'E', maxResidentModels });
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 4, modelIds: ['A', 'C', 'D', 'E'] });
+    expect(host.core!.api.llama_model_free).toHaveBeenCalledOnce();
+    expect((await prepare({ modelId: 'A', maxResidentModels })).cache).toBe(first.cache);
+  });
+
+  it('uses an explicit unlimited override and makes only the required room when the limit is lowered', async () => {
+    await prepare({ modelId: 'A', maxResidentModels: 1 });
+    for (const modelId of ['B', 'C', 'D', 'E']) {
+      await prepare({ modelId, maxResidentModels: 'unlimited' });
+    }
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 5, modelIds: ['A', 'B', 'C', 'D', 'E'] });
+    expect(host.core!.api.llama_model_free).not.toHaveBeenCalled();
+    await prepare({ modelId: 'C', maxResidentModels: 2 });
+    expect(host.core!.api.llama_model_free).not.toHaveBeenCalled();
+    await prepare({ modelId: 'F', maxResidentModels: 2 });
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 2, modelIds: ['C', 'F'] });
+    expect(host.core!.api.llama_model_free).toHaveBeenCalledTimes(4);
+  });
+
+  it('awaits an eviction and stops the remaining evictions when admission is cancelled', async () => {
+    await prepare({ modelId: 'A' });
+    await prepare({ modelId: 'B' });
+    await prepare({ modelId: 'C' });
+    const core = host.core!;
+    const controller = new AbortController();
+    const destructor = Promise.withResolvers<void>();
+    using _cleanup = { [Symbol.dispose]: () => destructor.resolve() };
+    vi.mocked(core.api.llama_model_free).mockReturnValueOnce(destructor.promise);
+    const pending = prepare({ modelId: 'D', maxResidentModels: 1, signal: controller.signal });
+    void pending.catch(() => {});
+    await vi.waitFor(() => expect(core.api.llama_model_free).toHaveBeenCalledOnce());
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledTimes(3);
+    controller.abort(new Error('cancelled during eviction'));
+    destructor.resolve();
+    await expect(pending).rejects.toThrow('aborted');
+    expect(core.api.llama_model_free).toHaveBeenCalledOnce();
+    expect(core.api.llama_backend_free).not.toHaveBeenCalled();
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 2, modelIds: ['B', 'C'] });
+  });
+
+  it('keeps existing models when a new request is invalid before loading', async () => {
+    await prepare({ modelId: 'A', maxResidentModels: 1 });
+    const input = inputFor({ modelId: 'B' });
+    const directory = { ...input.resolvedModel.directory, projectorFile: undefined };
+    await expect(prepareAudioSession({
+      request: { ...input, resolvedModel: { ...input.resolvedModel, directory }, maxResidentModels: 1 },
+      contextTokens: 4096,
+      audioBackend: 'cpu',
+      signal: undefined,
+      onProgress() {},
+    })).rejects.toThrow('audio-model-unsupported');
+    expect(host.core!.api.llama_model_free).not.toHaveBeenCalled();
+  });
+
+  it('only reports a resident limit error when every occupied slot is protected', async () => {
+    await prepareAudioSession({ request: inputFor({ modelId: 'A' }), contextTokens: 64, audioBackend: 'cpu', onProgress: () => {}, signal: undefined });
+    await expect(prepare({ modelId: 'B', maxResidentModels: 1 })).rejects.toThrow('resident-model-limit');
+    expect(host.core!.api.llama_model_free).not.toHaveBeenCalled();
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 1, modelIds: ['A'] });
+  });
+
+  it('preserves the native failure and retires the runtime if an eviction destructor fails', async () => {
+    await prepare({ modelId: 'A', maxResidentModels: 1 });
+    const core = host.core!;
+    vi.mocked(core.api.llama_model_free).mockRejectedValueOnce(new Error('model destructor failed'));
+    await expect(prepare({ modelId: 'B', maxResidentModels: 1 })).rejects.toThrow('model destructor failed');
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledOnce();
+    expect(core.api.llama_backend_free).toHaveBeenCalledOnce();
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 0, modelIds: [] });
+  });
 
   it('reuses A after B and keeps identical relative paths in distinct mount directories', async () => {
     const core = host.core!;
@@ -194,7 +274,7 @@ describe('multiple native resident models', () => {
     const a = await prepare({ modelId: 'A' });
     using open = vi.spyOn(modelFileModule, 'openModelFileAccess');
     open.mockRejectedValueOnce(new LlamaCppBrowserError({ code: 'storage-error' }));
-    await expect(prepare({ modelId: 'B' })).rejects.toThrow('storage-error');
+    await expect(prepare({ modelId: 'B', maxResidentModels: 1 })).rejects.toThrow('storage-error');
     await expect(prepare({ modelId: 'C', signal: AbortSignal.abort(new Error('cancelled')) })).rejects.toThrow('aborted');
     expect(core.api.llama_backend_free).not.toHaveBeenCalled();
     expect(core.api.llama_model_free).not.toHaveBeenCalled();

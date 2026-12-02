@@ -113,6 +113,7 @@ const _initialized = ref(false);
 watch(() => ({
   modes: _initialized.value ? _settings.value.experimental?.browserInferenceWorkers : undefined,
   modelPlacement: _initialized.value ? _settings.value.experimental?.llamaCppBrowser?.modelPlacement : undefined,
+  maxResidentModels: _initialized.value ? _settings.value.experimental?.llamaCppBrowser?.maxResidentModels : undefined,
 }), setBrowserInferenceWorkerPreferences, { immediate: true, flush: 'sync' });
 const _isOnboardingDismissed = ref(false);
 const _onboardingDraft = ref<{ url: string, type: EndpointType, headers?: [string, string][], modelIds: string[], selectedModelId: string } | null>(null);
@@ -258,7 +259,7 @@ storageService.subscribeToChanges({
                   weshTool: undefined,
                   debugPanelTab: undefined,
                   browserInferenceWorkers: undefined,
-                  llamaCppBrowser: experimental.llamaCppBrowser === undefined ? undefined : { ...experimental.llamaCppBrowser, modelPlacement: undefined },
+                  llamaCppBrowser: experimental.llamaCppBrowser === undefined ? undefined : { ...experimental.llamaCppBrowser, modelPlacement: undefined, maxResidentModels: undefined },
                 },
               };
             break;

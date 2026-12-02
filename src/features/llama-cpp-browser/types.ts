@@ -30,6 +30,8 @@ export const minimumChatContextTokens = 512;
 export const maximumChatContextTokens = 1048576;
 export const chatContextTokensSchema = z.number().int().min(minimumChatContextTokens).max(maximumChatContextTokens);
 export const defaultChatContextTokens = 32768;
+export const defaultMaxResidentModels = 4;
+export const maxResidentModelsSchema = z.union([z.number().int().positive(), z.literal('unlimited')]);
 export const visionBf16StorageSchema = z.enum(['legacy-expand', 'retain-checked']);
 
 export const runtimeOptionsSchema = z.object({
@@ -55,7 +57,7 @@ export const modelsSchema = z.array(modelSchema);
 export const errorCodeSchema = z.enum([
   'unavailable', 'invalid-gguf', 'duplicate-model', 'missing-model', 'storage-error',
   'runtime-error', 'template-unsupported', 'reasoning-unsupported', 'context-full', 'unsupported-input',
-  'busy', 'aborted', 'worker-failed', 'audio-model-unsupported', 'audio-reference-required', 'audio-reference-invalid', 'audio-output-empty',
+  'resident-model-limit', 'busy', 'aborted', 'worker-failed', 'audio-model-unsupported', 'audio-reference-required', 'audio-reference-invalid', 'audio-output-empty',
 ]);
 export type ErrorCode = z.infer<typeof errorCodeSchema>;
 export class LlamaCppBrowserError extends Error {
@@ -69,6 +71,12 @@ export class LlamaCppBrowserError extends Error {
 export class RuntimeControlTimeoutError extends LlamaCppBrowserError {
   constructor() {
     super({ code: 'worker-failed' });
+  }
+}
+
+export class ResidentModelLimitError extends LlamaCppBrowserError {
+  constructor() {
+    super({ code: 'resident-model-limit' });
   }
 }
 

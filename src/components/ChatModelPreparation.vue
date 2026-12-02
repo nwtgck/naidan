@@ -25,6 +25,7 @@ const operationError = computed(() => {
   switch (error) {
   case 'not-empty': return lazyStrings.ChatLocalModelInput__this_chat_already_has_messages();
   case 'unavailable': return lazyStrings.LlamaCppBrowserModelLaunch__unavailable_here();
+  case 'resident-model-limit': return lazyStrings.llamaCppBrowser__resident_model_limit_reached();
   case undefined: case 'invalid-gguf': case 'duplicate-model': case 'missing-model': case 'storage-error':
   case 'runtime-error': case 'template-unsupported': case 'reasoning-unsupported': case 'context-full': case 'unsupported-input':
   case 'busy': case 'aborted': case 'worker-failed': case 'audio-model-unsupported': case 'audio-reference-required':

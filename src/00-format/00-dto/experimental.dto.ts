@@ -215,6 +215,7 @@ export const ExperimentalLlamaCppBrowserSettingsDtoSchema = resolveMissingAsUnde
   visionBf16Storage: missingAsUndefined(dtozod.enum(['legacy-expand', 'retain-checked'])),
   contextTokens: missingAsUndefined(dtozod.number()),
   modelPlacement: missingAsUndefined(dtozod.enum(['per_engine', 'per_model'])),
+  maxResidentModels: missingAsUndefined(dtozod.union([dtozod.number(), dtozod.literal('unlimited')])),
   modelDownloadDestination: missingAsUndefined(dtozod.discriminatedUnion('kind', [
     dtozod.object({ kind: dtozod.literal('opfs') }),
     dtozod.object({ kind: dtozod.literal('host'), directoryId: dtozod.string() }),

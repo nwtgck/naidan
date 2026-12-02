@@ -1,10 +1,17 @@
 <script setup lang="ts">
-import { onScopeDispose, ref, useId, useTemplateRef, watch } from 'vue';
+import { computed, onScopeDispose, ref, useId, useTemplateRef, watch } from 'vue';
 import { CheckIcon, ChevronDownIcon, CopyIcon } from 'lucide-vue-next';
 import SettingsCollapse from '@/components/SettingsCollapse.vue';
 import { lazyStrings } from '@/strings';
+import { parseLlamaCppBrowserErrorMessage } from '@/features/llama-cpp-browser/types';
 
 const props = defineProps<{ summary: string | undefined, details: string | undefined }>();
+const summary = computed(() => {
+  const message = props.summary;
+  return message !== undefined && parseLlamaCppBrowserErrorMessage({ message })?.code === 'resident-model-limit'
+    ? lazyStrings.llamaCppBrowser__resident_model_limit_reached()
+    : message;
+});
 const expanded = ref(false);
 const visited = ref(false);
 const copyStatus = ref<'copied' | 'failed'>();

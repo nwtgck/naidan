@@ -189,10 +189,14 @@ import { BrowserInferenceWorkerSettings__could_not_save_inference_settings } fro
 import { BrowserInferenceWorkerSettings__could_not_start_sharing_across_tabs } from '@/strings/messages/BrowserInferenceWorkerSettings__could_not_start_sharing_across_tabs/zh-Hans';
 import { BrowserInferenceWorkerSettings__currently_using_inference_mode } from '@/strings/messages/BrowserInferenceWorkerSettings__currently_using_inference_mode/zh-Hans';
 import { BrowserInferenceWorkerSettings__dedicatedworker_and_sharedworker } from '@/strings/messages/BrowserInferenceWorkerSettings__dedicatedworker_and_sharedworker/zh-Hans';
+import { BrowserInferenceWorkerSettings__default_model_limit } from '@/strings/messages/BrowserInferenceWorkerSettings__default_model_limit/zh-Hans';
 import { BrowserInferenceWorkerSettings__how_browser_inference_runs } from '@/strings/messages/BrowserInferenceWorkerSettings__how_browser_inference_runs/zh-Hans';
 import { BrowserInferenceWorkerSettings__how_to_use_llama_cpp_models } from '@/strings/messages/BrowserInferenceWorkerSettings__how_to_use_llama_cpp_models/zh-Hans';
 import { BrowserInferenceWorkerSettings__inference_settings_differ_by_engine } from '@/strings/messages/BrowserInferenceWorkerSettings__inference_settings_differ_by_engine/zh-Hans';
 import { BrowserInferenceWorkerSettings__keep_loaded_models_or_use_them_together } from '@/strings/messages/BrowserInferenceWorkerSettings__keep_loaded_models_or_use_them_together/zh-Hans';
+import { BrowserInferenceWorkerSettings__maximum_models_in_one_worker } from '@/strings/messages/BrowserInferenceWorkerSettings__maximum_models_in_one_worker/zh-Hans';
+import { BrowserInferenceWorkerSettings__model_limit_applies_when_models_use_one_worker } from '@/strings/messages/BrowserInferenceWorkerSettings__model_limit_applies_when_models_use_one_worker/zh-Hans';
+import { BrowserInferenceWorkerSettings__no_model_limit } from '@/strings/messages/BrowserInferenceWorkerSettings__no_model_limit/zh-Hans';
 import { BrowserInferenceWorkerSettings__preset_applies_to_engines_that_can_share } from '@/strings/messages/BrowserInferenceWorkerSettings__preset_applies_to_engines_that_can_share/zh-Hans';
 import { BrowserInferenceWorkerSettings__reuse_loaded_models_across_tabs } from '@/strings/messages/BrowserInferenceWorkerSettings__reuse_loaded_models_across_tabs/zh-Hans';
 import { BrowserInferenceWorkerSettings__run_in_each_tab } from '@/strings/messages/BrowserInferenceWorkerSettings__run_in_each_tab/zh-Hans';
@@ -3797,6 +3801,7 @@ import { llamaCppBrowser__profile } from '@/strings/messages/llamaCppBrowser__pr
 import { llamaCppBrowser__ready } from '@/strings/messages/llamaCppBrowser__ready/zh-Hans';
 import { llamaCppBrowser__refresh_models } from '@/strings/messages/llamaCppBrowser__refresh_models/zh-Hans';
 import { llamaCppBrowser__release_runtime } from '@/strings/messages/llamaCppBrowser__release_runtime/zh-Hans';
+import { llamaCppBrowser__resident_model_limit_reached } from '@/strings/messages/llamaCppBrowser__resident_model_limit_reached/zh-Hans';
 import { llamaCppBrowser__runs_in_your_browser } from '@/strings/messages/llamaCppBrowser__runs_in_your_browser/zh-Hans';
 import { llamaCppBrowser__runs_llama_cpp_in_the_browser_and_supports_many_gguf_models } from '@/strings/messages/llamaCppBrowser__runs_llama_cpp_in_the_browser_and_supports_many_gguf_models/zh-Hans';
 import { llamaCppBrowser__size_not_checked } from '@/strings/messages/llamaCppBrowser__size_not_checked/zh-Hans';
@@ -4842,10 +4847,14 @@ export const catalog = {
   BrowserInferenceWorkerSettings__could_not_start_sharing_across_tabs,
   BrowserInferenceWorkerSettings__currently_using_inference_mode,
   BrowserInferenceWorkerSettings__dedicatedworker_and_sharedworker,
+  BrowserInferenceWorkerSettings__default_model_limit,
   BrowserInferenceWorkerSettings__how_browser_inference_runs,
   BrowserInferenceWorkerSettings__how_to_use_llama_cpp_models,
   BrowserInferenceWorkerSettings__inference_settings_differ_by_engine,
   BrowserInferenceWorkerSettings__keep_loaded_models_or_use_them_together,
+  BrowserInferenceWorkerSettings__maximum_models_in_one_worker,
+  BrowserInferenceWorkerSettings__model_limit_applies_when_models_use_one_worker,
+  BrowserInferenceWorkerSettings__no_model_limit,
   BrowserInferenceWorkerSettings__preset_applies_to_engines_that_can_share,
   BrowserInferenceWorkerSettings__reuse_loaded_models_across_tabs,
   BrowserInferenceWorkerSettings__run_in_each_tab,
@@ -8450,6 +8459,7 @@ export const catalog = {
   llamaCppBrowser__ready,
   llamaCppBrowser__refresh_models,
   llamaCppBrowser__release_runtime,
+  llamaCppBrowser__resident_model_limit_reached,
   llamaCppBrowser__runs_in_your_browser,
   llamaCppBrowser__runs_llama_cpp_in_the_browser_and_supports_many_gguf_models,
   llamaCppBrowser__size_not_checked,

@@ -1,0 +1,1 @@
+export const llamaCppBrowser__resident_model_limit_reached = (): string => "Dieser Worker konnte keinen Platz für ein weiteres Modell schaffen. Gib in den Engine-Ressourcen ein Modell frei und versuche es erneut.";

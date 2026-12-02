@@ -425,6 +425,7 @@ export type LlamaCppBrowserSettings = {
   visionBf16Storage?: 'legacy-expand' | 'retain-checked',
   contextTokens?: number,
   modelPlacement?: LlamaCppBrowserModelPlacement,
+  maxResidentModels?: number | 'unlimited',
   modelDownloadDestination?: { kind: 'opfs' } | { kind: 'host', directoryId: HostModelDirectoryId },
 };
 

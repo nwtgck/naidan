@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onScopeDispose, ref, shallowRef, useId } from 'vue';
+import { computed, onScopeDispose, ref, shallowRef, useId, watch } from 'vue';
 import { ChevronDownIcon } from 'lucide-vue-next';
-import type { BrowserInferenceWorkerEngine, BrowserInferenceWorkerMode, BrowserInferenceWorkerModes, LlamaCppBrowserModelPlacement, Settings } from '@/01-models/types';
+import type { BrowserInferenceWorkerEngine, BrowserInferenceWorkerMode, BrowserInferenceWorkerModes, LlamaCppBrowserModelPlacement, LlamaCppBrowserSettings, Settings } from '@/01-models/types';
 import { useSettings } from '@/composables/useSettings';
 import LlamaCppBrowserModelActionButton from '@/features/llama-cpp-browser/components/LlamaCppBrowserModelActionButton.vue';
+import { defaultMaxResidentModels, maxResidentModelsSchema } from '@/features/llama-cpp-browser/types';
 import {
   BROWSER_INFERENCE_WORKER_ENGINES,
   DEFAULT_LLAMA_CPP_BROWSER_MODEL_PLACEMENT,
@@ -18,8 +19,9 @@ import RadioButton from './RadioButton.vue';
 
 type SettingChange =
   | { kind: 'modes', modes: BrowserInferenceWorkerModes }
-  | { kind: 'placement', placement: LlamaCppBrowserModelPlacement | undefined };
-type SettingField = BrowserInferenceWorkerEngine | 'placement';
+  | { kind: 'placement', placement: LlamaCppBrowserModelPlacement | undefined }
+  | { kind: 'resident_model_limit', value: LlamaCppBrowserSettings['maxResidentModels'] };
+type SettingField = BrowserInferenceWorkerEngine | 'placement' | 'resident_model_limit';
 type PendingChange = { change: SettingChange, fields: SettingField[], isCurrent(): boolean };
 
 const { settings, initialized, captureExperimentalStorage, updateExperimentalForStorage } = useSettings();
@@ -80,8 +82,18 @@ const displayedChoices = computed(() => {
   return {
     modes: experimental?.browserInferenceWorkers ?? {},
     placement: experimental?.llamaCppBrowser?.modelPlacement,
+    maxResidentModels: maxResidentModelsSchema.safeParse(experimental?.llamaCppBrowser?.maxResidentModels).data,
   };
 });
+const limitInputValue = computed(() => {
+  const value = displayedChoices.value.maxResidentModels;
+  return typeof value === 'number' ? String(value) : '';
+});
+const limitDraft = ref<number | string>(limitInputValue.value);
+watch([() => displayedChoices.value.maxResidentModels, () => settings.value.storageType], () => {
+  limitDraft.value = limitInputValue.value;
+});
+const limitSaveFailed = computed(() => failedSaves.value.get('resident_model_limit')?.() === true);
 const availableEngines = computed(() => engineStates.value.filter(({ availability }) => allowsSharing({ availability })));
 const currentMode = computed<BrowserInferenceWorkerMode | 'mixed'>(() => {
   const engines = availableEngines.value;
@@ -95,6 +107,7 @@ const currentMode = computed<BrowserInferenceWorkerMode | 'mixed'>(() => {
   return 'mixed';
 });
 const savingUnavailable = computed(() => !initialized.value);
+const limitDisabled = computed(() => savingUnavailable.value || (displayedChoices.value.placement ?? DEFAULT_LLAMA_CPP_BROWSER_MODEL_PLACEMENT) !== 'per_engine');
 const presetDisabled = computed(() => savingUnavailable.value || availableEngines.value.length === 0);
 const unavailableReason = computed(() => engineStates.value.find(({ availability }) => availability.status === 'unavailable')?.availability);
 
@@ -144,10 +157,32 @@ function applyChange({ experimental, change }: { experimental: Settings['experim
   switch (change.kind) {
   case 'modes': return { ...experimental, browserInferenceWorkers: { ...experimental?.browserInferenceWorkers, ...change.modes } };
   case 'placement': return { ...experimental, llamaCppBrowser: { ...experimental?.llamaCppBrowser, modelPlacement: change.placement } };
+  case 'resident_model_limit': return { ...experimental, llamaCppBrowser: { ...experimental?.llamaCppBrowser, maxResidentModels: change.value } };
   default: {
     const exhaustive: never = change;
     return exhaustive;
   }
+  }
+}
+
+function chooseLimit({ value }: { value: LlamaCppBrowserSettings['maxResidentModels'] }): void {
+  if (limitDisabled.value || displayedChoices.value.maxResidentModels === value) {
+    return;
+  }
+  save({ change: { kind: 'resident_model_limit', value } });
+}
+
+function editLimit({ event }: { event: Event }): void {
+  if (!limitDisabled.value && event.target instanceof HTMLInputElement) {
+    const value = maxResidentModelsSchema.safeParse(event.target.valueAsNumber).data;
+    if (typeof value === 'number') {
+      chooseLimit({ value });
+    } else if (event.target.value === '' && !event.target.validity.badInput) {
+      chooseLimit({ value: undefined });
+    } else {
+      limitDraft.value = limitInputValue.value;
+      event.target.value = limitInputValue.value;
+    }
   }
 }
 
@@ -159,6 +194,7 @@ function save({ change }: { change: SettingChange }): void {
   const fields = ((): SettingField[] => {
     switch (change.kind) {
     case 'placement': return ['placement'];
+    case 'resident_model_limit': return ['resident_model_limit'];
     case 'modes': return BROWSER_INFERENCE_WORKER_ENGINES.filter(engine => change.modes[engine] !== undefined);
     default: {
       const exhaustive: never = change;
@@ -278,6 +314,22 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
         {{ lazyStrings.LlamaCppBrowserRuntimeSettings__reset_to_default() }}
       </LlamaCppBrowserModelActionButton>
       <p v-if="failedSaves.get('placement')?.()" role="alert" tw-class="leading-relaxed text-amber-700 dark:text-amber-400" data-testid="browser-inference-model-placement-save-failed">{{ lazyStrings.BrowserInferenceWorkerSettings__could_not_save_inference_settings() }}</p>
+    </fieldset>
+    <fieldset :disabled="limitDisabled" tw-class="mt-3 min-w-0 space-y-2 text-xs sm:ml-12" data-testid="browser-inference-resident-model-limit-settings">
+      <legend tw-class="mb-2 font-medium text-gray-600 dark:text-gray-300">{{ lazyStrings.BrowserInferenceWorkerSettings__maximum_models_in_one_worker() }}</legend>
+      <div tw-class="flex flex-wrap items-center gap-x-4 gap-y-2 text-gray-600 dark:text-gray-400">
+        <input v-model.number="limitDraft" type="number" min="1" step="1" :placeholder="displayedChoices.maxResidentModels === undefined ? String(defaultMaxResidentModels) : undefined" :aria-label="lazyStrings.BrowserInferenceWorkerSettings__maximum_models_in_one_worker()" :aria-describedby="`${groupName}-resident-limit-help`" tw-class="h-8 w-20 rounded-lg border border-gray-200 bg-white/70 px-2 tabular-nums focus-visible:border-amber-500/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/40 disabled:opacity-40 dark:border-gray-700 dark:bg-gray-900/35" data-testid="browser-inference-resident-model-limit-value" @change="editLimit({ event: $event })" @keydown.enter.prevent="editLimit({ event: $event })" />
+        <LlamaCppBrowserModelActionButton tone="amber" :disabled="limitDisabled || displayedChoices.maxResidentModels === undefined" :aria-pressed="displayedChoices.maxResidentModels === undefined" data-testid="browser-inference-resident-model-limit-default" @click="chooseLimit({ value: undefined })">
+          {{ lazyStrings.BrowserInferenceWorkerSettings__default_model_limit({ count: defaultMaxResidentModels }) }}
+        </LlamaCppBrowserModelActionButton>
+        <LlamaCppBrowserModelActionButton tone="amber" :disabled="limitDisabled || displayedChoices.maxResidentModels === 'unlimited'" :aria-pressed="displayedChoices.maxResidentModels === 'unlimited'" data-testid="browser-inference-resident-model-limit-unlimited" @click="chooseLimit({ value: 'unlimited' })">
+          {{ lazyStrings.BrowserInferenceWorkerSettings__no_model_limit() }}
+        </LlamaCppBrowserModelActionButton>
+      </div>
+      <div :id="`${groupName}-resident-limit-help`" tw-class="grid">
+        <p :aria-hidden="limitSaveFailed" :tw-class="['col-start-1 row-start-1 leading-relaxed text-gray-600 dark:text-gray-400', limitSaveFailed && 'invisible']">{{ lazyStrings.BrowserInferenceWorkerSettings__model_limit_applies_when_models_use_one_worker() }}</p>
+        <p :role="limitSaveFailed ? 'alert' : undefined" :aria-hidden="!limitSaveFailed" :tw-class="['col-start-1 row-start-1 leading-relaxed text-amber-700 dark:text-amber-400', !limitSaveFailed && 'invisible']" data-testid="browser-inference-resident-model-limit-save-failed">{{ lazyStrings.BrowserInferenceWorkerSettings__could_not_save_inference_settings() }}</p>
+      </div>
     </fieldset>
   </div>
 </template>

@@ -17,7 +17,7 @@ import { modelGraphRequestRegistrations } from './request-registry';
 import type { Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 
 const host = vi.hoisted(() => ({ core: undefined as Core | undefined, bytes: new Uint8Array(), releaseNative: vi.fn(), closes: vi.fn() }));
-vi.mock('@/features/llama-cpp-browser/worker/session', () => ({ prepareRuntime: async () => ({ core: host.core!, profile: 'cpu-wasm32' }), releaseSession: host.releaseNative, releaseModelSession: host.releaseNative, getModelFileAccessMode: () => 'default' }));
+vi.mock('@/features/llama-cpp-browser/worker/session', () => ({ prepareRuntime: async () => ({ core: host.core!, profile: 'cpu-wasm32' }), releaseSession: host.releaseNative, releaseModelSession: host.releaseNative, getModelFileAccessMode: () => 'default', makeRoomForResidentModel: async () => {} }));
 vi.mock('@/features/llama-cpp-browser/worker/model-file-access', () => ({
   openModelFileAccess: async () => ({
     getSize: () => host.bytes.length,

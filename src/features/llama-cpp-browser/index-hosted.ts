@@ -10,10 +10,10 @@ import { audioGenerationInputSchema } from '@/features/audio-generation/types';
 import { profileCapabilitiesSchema, resolveProfilePreference, type ProfileCapabilities, type ProfileState } from './runtime/profile-capabilities';
 import { defaultRuntimeOptions, parseRuntimeOptions } from '@/features/llama-cpp-browser/runtime/profile-policy';
 import { createLlamaCppWorkerClient } from '@/features/llama-cpp-browser/worker/client';
-import { DEFAULT_LLAMA_CPP_BROWSER_MODEL_PLACEMENT, getBrowserInferenceWorkerAvailability, getBrowserInferenceWorkerMode, getLlamaCppBrowserModelPlacementPreference, setBrowserInferenceWorkerActualMode, subscribeBrowserInferenceWorkerState } from '@/logic/browser-inference-worker-config';
+import { DEFAULT_LLAMA_CPP_BROWSER_MODEL_PLACEMENT, getBrowserInferenceWorkerAvailability, getBrowserInferenceWorkerMode, getLlamaCppBrowserMaxResidentModelsPreference, getLlamaCppBrowserModelPlacementPreference, setBrowserInferenceWorkerActualMode, subscribeBrowserInferenceWorkerState } from '@/logic/browser-inference-worker-config';
 import { observeSharedInferenceWorkers } from '@/logic/shared-inference-worker-discovery';
 import type { createSharedLlamaResourceClient } from '@/features/llama-cpp-browser/worker/shared-resource-client';
-import { combineWorkerLoadedModels, combineWorkerModelActivity, isDiscoverableLlamaCppSharedWorkerName, llamaCppSharedMultiResidentRole, llamaCppSharedWorkerEngine, llamaCppSharedWorkerPageNamePrefix, llamaCppSharedWorkerRole, modelReleaseAdmissionMs, type AcceptedGenerateInput, type LlamaCppWorkerClient, type LlamaCppWorkerRoute, type ReleaseLoadedModelResult } from './worker/types';
+import { combineWorkerLoadedModels, combineWorkerModelActivity, isDiscoverableLlamaCppSharedWorkerName, llamaCppSharedMultiResidentRole, llamaCppSharedWorkerEngine, llamaCppSharedWorkerPageNamePrefix, llamaCppSharedWorkerRole, modelReleaseAdmissionMs, type AcceptedGenerateInput, type LlamaCppWorkerClient, type LlamaCppWorkerRoute, type ReleaseLoadedModelResult, type WorkerPrepareInput } from './worker/types';
 import { errorCode, generateInputSchema, LlamaCppBrowserError, RuntimeControlTimeoutError, type EngineState, type Progress, type RuntimeOptions, type GenerateInput, type GenerationResult } from './types';
 import type { LlamaCppBrowserService, LlamaCppPerformanceScope } from './service-contract';
 import { logDiagnostic, logFailure } from './debug-log';
@@ -21,11 +21,12 @@ import type { BrowserInferenceResourceControl, BrowserInferenceResourceStatus } 
 import { combineRuntimeMemory } from './worker/resource-memory';
 import { performanceContextUsage, readTrialResidentMemory } from './performance/observations';
 
-/** Capture concrete file resources before an operation waits for its lane. */
+/** Capture concrete file resources and the limit before an operation waits for its lane. */
 function acceptModelRequest<T extends { modelId: string }>({ request, signal }: {
   request: T, signal: AbortSignal | undefined,
-}): Promise<T & { resolvedModel: ResolvedModel }> {
-  const pending = resolveModel({ modelId: request.modelId, signal }).then(resolvedModel => ({ ...request, resolvedModel }));
+}): Promise<T & { resolvedModel: ResolvedModel } & Pick<WorkerPrepareInput, 'maxResidentModels'>> {
+  const maxResidentModels = getLlamaCppBrowserMaxResidentModelsPreference();
+  const pending = resolveModel({ modelId: request.modelId, signal }).then(resolvedModel => ({ ...request, resolvedModel, ...(maxResidentModels === undefined ? {} : { maxResidentModels }) }));
   // A queued operation may not await its accepted resources immediately.
   void pending.catch(() => {});
   return pending;
@@ -447,7 +448,7 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
         // A bad source or unsupported request for one model can leave other residents usable.
         const localModelFailure = route?.residency === 'multiple' && (failure === 'missing-model' || failure === 'invalid-gguf'
           || failure === 'storage-error' || failure === 'unsupported-input' || failure === 'audio-model-unsupported' || failure === 'unavailable');
-        const reusable = (stopSignal.aborted || localModelFailure || failure === 'aborted' || failure === 'context-full' || failure === 'template-unsupported'
+        const reusable = (stopSignal.aborted || localModelFailure || failure === 'aborted' || failure === 'context-full' || failure === 'resident-model-limit' || failure === 'template-unsupported'
           || failure === 'reasoning-unsupported' || (failure === 'busy' && prefersSharedWorker)) && client?.canReuse();
         if (!reusable) {
           if (client) {
@@ -464,7 +465,7 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
           break;
         case 'unavailable': case 'invalid-gguf': case 'duplicate-model': case 'missing-model':
         case 'storage-error': case 'runtime-error': case 'template-unsupported': case 'reasoning-unsupported': case 'context-full':
-        case 'unsupported-input': case 'busy': case 'worker-failed':
+        case 'unsupported-input': case 'resident-model-limit': case 'busy': case 'worker-failed':
         case 'audio-model-unsupported': case 'audio-reference-required': case 'audio-reference-invalid': case 'audio-output-empty':
           publish({ next: { status: 'error', code } });
           logFailure({ stage: 'session', error });
@@ -846,7 +847,7 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
               const requestOptions = optionCapture.forMessages({ messages: acceptedInput.messages });
               const acceptedRequest = acceptedModel === undefined
                 ? acceptModelRequest({ request: acceptedInput, signal })
-                : acceptedModel.then(({ resolvedModel }) => ({ ...acceptedInput, resolvedModel }));
+                : acceptedModel.then(accepted => ({ ...acceptedInput, ...accepted }));
               void acceptedRequest.catch(() => {});
               const local = new AbortController();
               const sources = [...new Set([signal, controller.signal].filter(value => value !== undefined))];

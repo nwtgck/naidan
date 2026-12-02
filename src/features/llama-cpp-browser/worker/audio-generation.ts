@@ -67,7 +67,7 @@ export async function synthesizeAudio({ core, context, projector, request, onPro
   onProgress: ({ progress }: { progress: Progress }) => void, cancellationSignal: AbortSignal | undefined, shouldComplete?: () => boolean, preview?: NativeAudioPreview,
 }): Promise<AudioGenerationResult> {
   // The wire schema also includes transport-only fields; validate the model input separately.
-  const { assetBaseURL: _assetBaseURL, resolvedModel: _resolvedModel, modelGraphRegistrations: _modelGraphRegistrations, ...input } = request;
+  const { assetBaseURL: _assetBaseURL, resolvedModel: _resolvedModel, modelGraphRegistrations: _modelGraphRegistrations, maxResidentModels: _maxResidentModels, ...input } = request;
   const accepted = audioGenerationInputSchema.parse(exactObject<AudioGenerationInput>()(input));
   const api = core.api;
   let stage: DiagnosticStage = 'audio-info';
