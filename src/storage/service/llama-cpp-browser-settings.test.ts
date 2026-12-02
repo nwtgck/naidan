@@ -113,3 +113,36 @@ it('persists independent worker preferences and model placement through the norm
   expect(localStorage.getItem(settingsKey)).toBe(raw);
   void cleanup;
 });
+
+it('leaves default inference preferences absent after rewriting an older settings record', async () => {
+  using cleanup = {
+    [Symbol.dispose]() {
+      localStorage.removeItem(settingsKey);
+    },
+  };
+  const provider = new LocalStorageProvider();
+  await provider.saveSettings({
+    settings: {
+      ...DEFAULT_SETTINGS,
+      endpoint: { type: 'llama_cpp_browser' },
+      storageType: 'local',
+      experimental: { locale: 'ja', llamaCppBrowser: { contextTokens: 8192 } },
+    },
+  });
+  const reopened = new LocalStorageProvider();
+  const restored = await reopened.loadSettings();
+  if (!restored) {
+    throw new Error('Expected persisted settings');
+  }
+  expect(restored.experimental?.browserInferenceWorkers).toBeUndefined();
+  expect(restored.experimental?.llamaCppBrowser?.modelPlacement).toBeUndefined();
+  await reopened.saveSettings({
+    settings: { ...restored, experimental: { ...restored.experimental, debugPanelTab: 'engine_resources' } },
+  });
+  const raw = localStorage.getItem(settingsKey);
+  if (raw === null) {
+    throw new Error('Expected a rewritten settings record');
+  }
+  expect(JSON.parse(raw).experimental).toStrictEqual({ locale: 'ja', llamaCppBrowser: { contextTokens: 8192 }, debugPanelTab: 'engine_resources' });
+  void cleanup;
+});

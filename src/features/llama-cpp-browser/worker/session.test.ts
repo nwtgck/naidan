@@ -10,10 +10,12 @@ import type { loadProjector, loadProjectorForBackend } from './projector';
 import { workerGenerateCallSchema, type WorkerGenerateInput } from './types';
 import * as modelReadModule from '@/features/llama-cpp-browser/runtime/model-read-cache';
 import * as modelFileModule from './model-file-access';
+import * as modelFileIdentity from './model-file-identity';
 import * as q2PlacementModule from './q2-placement';
 import type { ModelFileSource } from '@/features/llama-cpp-browser/runtime/model-file-source';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
-import { configureModelResidency, invalidateStoredModel, prepareSession, prepareGenerationSession, prepareAudioSession, prepareLiveSession, releaseMediaSession, releaseSession, releaseTemporarySourceScope } from './session';
+import { configureModelResidency, invalidateStoredModel, prepareSession, prepareGenerationSession, prepareAudioSession, prepareLiveSession, readNativeLoadedModels, releaseMediaSession, releaseNativeLoadedModel, releaseSession, releaseTemporarySourceScope } from './session';
+import { subscribeWorkerLoadedModelsChanged } from './loaded-model-events';
 
 const host = vi.hoisted(() => ({ core: undefined as Core | undefined, directory: undefined as (Omit<ModelDirectory, 'files'> & { files: StoredModelFile[] }) | undefined, load: vi.fn<typeof loadProjector>(), loadAudio: vi.fn<typeof loadProjectorForBackend>() }));
 vi.mock('../runtime/load-runtime', () => ({ loadRuntime: async () => host.core }));
@@ -148,6 +150,9 @@ describe('multiple native resident models', () => {
     loads.mockResolvedValueOnce(10n).mockResolvedValueOnce(12n).mockResolvedValueOnce(14n);
     const firstSourceScopeId = '00000000-0000-4000-8000-000000000001';
     const secondSourceScopeId = '00000000-0000-4000-8000-000000000002';
+    const observerSourceScopeId = '00000000-0000-4000-8000-000000000003';
+    const changes = vi.fn();
+    using _models = { [Symbol.dispose]: subscribeWorkerLoadedModelsChanged({ listener: () => changes(readNativeLoadedModels({ sourceScopeId: observerSourceScopeId })) }) };
     const prepareTemporary = ({ sourceScopeId, registrationRevision, content }: { sourceScopeId: string, registrationRevision: number, content: string }) => {
       const modelId = 'temp/Models';
       const entry = {
@@ -166,6 +171,9 @@ describe('multiple native resident models', () => {
     };
     const first = await prepareTemporary({ sourceScopeId: firstSourceScopeId, registrationRevision: 1, content: 'a' });
     const second = await prepareTemporary({ sourceScopeId: secondSourceScopeId, registrationRevision: 1, content: 'b' });
+    expect(changes.mock.calls).toEqual([[{ loadedModelCount: 1, modelIds: [] }], [{ loadedModelCount: 2, modelIds: [] }]]);
+    expect(readNativeLoadedModels({ sourceScopeId: secondSourceScopeId })).toEqual({ loadedModelCount: 2, modelIds: ['temp/Models'] });
+    await expect(releaseNativeLoadedModel({ modelId: 'temp/Models', sourceScopeId: observerSourceScopeId })).resolves.toBe(false);
     expect((await prepareTemporary({ sourceScopeId: firstSourceScopeId, registrationRevision: 1, content: 'a' })).cache).toBe(first.cache);
     expect(core.api.llama_model_free).not.toHaveBeenCalled();
     const replaced = await prepareTemporary({ sourceScopeId: firstSourceScopeId, registrationRevision: 2, content: 'c' });
@@ -175,6 +183,7 @@ describe('multiple native resident models', () => {
     expect(loads).toHaveBeenCalledTimes(3);
     await releaseTemporarySourceScope({ sourceScopeId: firstSourceScopeId });
     await releaseTemporarySourceScope({ sourceScopeId: firstSourceScopeId });
+    expect(changes).toHaveBeenLastCalledWith({ loadedModelCount: 1, modelIds: [] });
     expect(vi.mocked(core.api.llama_model_free).mock.calls).toEqual([[first.model], [replaced.model]]);
     expect((await prepareTemporary({ sourceScopeId: secondSourceScopeId, registrationRevision: 1, content: 'b' })).cache).toBe(second.cache);
     expect(loads).toHaveBeenCalledTimes(3);
@@ -191,6 +200,69 @@ describe('multiple native resident models', () => {
     expect(core.api.llama_model_free).not.toHaveBeenCalled();
     expect((await prepare({ modelId: 'A' })).cache).toBe(a.cache);
     expect(core.api.llama_model_load_from_file).toHaveBeenCalledOnce();
+  });
+
+  it('keeps each model in the reported residency until its destructor settles', async () => {
+    await prepare({ modelId: 'A' });
+    await prepare({ modelId: 'B' });
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    using _cleanup = {
+      [Symbol.dispose]: () => {
+        first.resolve();
+        second.resolve();
+      },
+    };
+    const releases = vi.mocked(host.core!.api.llama_model_free);
+    releases.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const released = releaseSession({ releaseRuntime: false });
+
+    await vi.waitFor(() => expect(releases).toHaveBeenCalledOnce());
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 2, modelIds: ['A', 'B'] });
+    first.resolve();
+    await vi.waitFor(() => expect(releases).toHaveBeenCalledTimes(2));
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 1, modelIds: ['B'] });
+    second.resolve();
+    await released;
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 0, modelIds: [] });
+  });
+
+  it('releases one named resident without retiring unrelated model or heap state', async () => {
+    const core = host.core!;
+    vi.mocked(core.api.llama_model_load_from_file).mockResolvedValueOnce(10n).mockResolvedValueOnce(12n);
+    const first = await prepare({ modelId: 'A' });
+    const target = await prepare({ modelId: 'B' });
+    await expect(releaseNativeLoadedModel({ modelId: 'B', sourceScopeId: undefined })).resolves.toBe(true);
+    expect(core.api.llama_model_free).toHaveBeenCalledExactlyOnceWith(target.model);
+    expect(core.api.llama_backend_free).not.toHaveBeenCalled();
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 1, modelIds: ['A'] });
+    expect((await prepare({ modelId: 'A' })).cache).toBe(first.cache);
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports an in-place saved name even when the multiple-model preparation is cancelled', async () => {
+    const file = new File(['x'], 'Model.gguf');
+    const entry = { relativePath: 'Model.gguf', file, storageKind: 'temp' as const, registrationRevision: 1 };
+    const modelId = '~user/Repo/Model';
+    const resolvedModel = {
+      modelId,
+      location: { kind: 'local-files' as const, rootPath: 'temp/Repo', sourceId: 'first-source', rootName: 'Repo', savedRootName: undefined },
+      directory: { files: [entry], primaryFile: entry, projectorFile: undefined },
+    };
+    const first = { ...request({ debug: 'off' }), modelId, resolvedModel };
+    await prepareSession({ request: first, onProgress: () => {}, signal: undefined });
+    const savedId = 'user/Repo-2/Model';
+    const saved = { ...first, modelId: savedId, resolvedModel: { ...resolvedModel, modelId: savedId, location: { ...resolvedModel.location, savedRootName: 'Repo-2' } } };
+    const changes = vi.fn();
+    const controller = new AbortController();
+    using _models = { [Symbol.dispose]: subscribeWorkerLoadedModelsChanged({ listener: () => changes(readNativeLoadedModels({ sourceScopeId: undefined })) }) };
+    using _sameFile = vi.spyOn(modelFileIdentity, 'sameModelFile').mockImplementationOnce(async () => {
+      controller.abort();
+      return true;
+    });
+    await expect(prepareSession({ request: saved, onProgress: () => {}, signal: controller.signal })).rejects.toThrow('aborted');
+    expect(changes).toHaveBeenCalledExactlyOnceWith({ loadedModelCount: 1, modelIds: [savedId] });
+    expect(host.core!.api.llama_model_load_from_file).toHaveBeenCalledOnce();
   });
 
   it('retires an unhealthy runtime without inferring an OOM from a null model pointer', async () => {
@@ -1689,9 +1761,12 @@ describe('temporary resident model cache', () => {
     const modelId = '~user/Repo/Model';
     const resolvedModel = { modelId, location: { kind: 'local-files' as const, rootPath: 'temp/Repo', sourceId: 'first-source', rootName: 'Repo', savedRootName: undefined }, directory: { files: [entry], primaryFile: entry, projectorFile: undefined } };
     const first = { ...request({ debug: 'off' }), modelId, resolvedModel };
+    const changes = vi.fn();
+    using _models = { [Symbol.dispose]: subscribeWorkerLoadedModelsChanged({ listener: () => changes(readNativeLoadedModels({ sourceScopeId: undefined })) }) };
     await prepareSession({ request: first, onProgress: () => {}, signal: undefined });
     const saved = { ...first, modelId: 'user/Repo-2/Model', resolvedModel: { ...resolvedModel, modelId: 'user/Repo-2/Model', location: { ...resolvedModel.location, savedRootName: 'Repo-2' } } };
     await prepareSession({ request: saved, onProgress: () => {}, signal: undefined });
+    expect(changes.mock.calls).toEqual([[{ loadedModelCount: 1, modelIds: [modelId] }], [{ loadedModelCount: 1, modelIds: [saved.modelId] }]]);
     expect(host.core!.api.llama_model_load_from_file).toHaveBeenCalledTimes(1);
     expect(host.core!.api.llama_model_free).not.toHaveBeenCalled();
     const replacement = { ...saved, resolvedModel: { ...saved.resolvedModel, location: { ...saved.resolvedModel.location, sourceId: 'different-source' } } };

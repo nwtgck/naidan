@@ -4,6 +4,7 @@ import { gpuProfilingProfile } from '@/features/llama-cpp-browser/types';
 import type { GpuProfileMeasurement } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
 import { createNativeGraphCounters } from './native-graph-counters';
 import { sampleMemoryDiagnostics } from '@/features/llama-cpp-browser/runtime/memory-diagnostics';
+import { setWorkerModelActivity } from './model-activity';
 import { createCheckpointPerformance } from './checkpoint-performance';
 import { copyNativeUtf8 } from '@/features/llama-cpp-browser/runtime/native-utf8';
 import { createDeliveryDecode } from './delivery-decode';
@@ -570,6 +571,9 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     }
     const prefillYield = createPrefillYieldPacing({ now: () => performance.now() });
     setStage({ value: 'prefill-decode' });
+    if (multimodal || reusedTokens < tokenCount) {
+      setWorkerModelActivity({ model: request.resolvedModel, phase: 'running' });
+    }
     if (multimodal) {
       checkCancelled();
       nextPosition = await multimodal.evaluate({ context, capacity });
@@ -877,6 +881,9 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       }
     }
     const speedTracker = createGenerationSpeedTracker({ onEvent });
+    if (generated < maximum) {
+      setWorkerModelActivity({ model: request.resolvedModel, phase: 'running' });
+    }
     for (; generated < maximum; generated++) {
       checkCancelled();
       setStage({ value: 'native-sample' });

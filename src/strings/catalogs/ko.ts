@@ -746,6 +746,7 @@ import { DebugPanel__application_state_synchronized } from '@/strings/messages/D
 import { DebugPanel__clear_logs } from '@/strings/messages/DebugPanel__clear_logs/ko';
 import { DebugPanel__close_panel } from '@/strings/messages/DebugPanel__close_panel/ko';
 import { DebugPanel__development_tools } from '@/strings/messages/DebugPanel__development_tools/ko';
+import { DebugPanel__engine_resources } from '@/strings/messages/DebugPanel__engine_resources/ko';
 import { DebugPanel__error_count } from '@/strings/messages/DebugPanel__error_count/ko';
 import { DebugPanel__explore_opfs } from '@/strings/messages/DebugPanel__explore_opfs/ko';
 import { DebugPanel__intentional_test_error_triggered_by_user } from '@/strings/messages/DebugPanel__intentional_test_error_triggered_by_user/ko';
@@ -907,6 +908,38 @@ import { EditorV4__undo } from '@/strings/messages/EditorV4__undo/ko';
 import { EditorV4__use_regular_expression } from '@/strings/messages/EditorV4__use_regular_expression/ko';
 import { EditorV4__word_wrap } from '@/strings/messages/EditorV4__word_wrap/ko';
 import { EndpointPresetButtons__connection_presets } from '@/strings/messages/EndpointPresetButtons__connection_presets/ko';
+import { EngineResourcesPanel__about_memory_sampling } from '@/strings/messages/EngineResourcesPanel__about_memory_sampling/ko';
+import { EngineResourcesPanel__by_engine } from '@/strings/messages/EngineResourcesPanel__by_engine/ko';
+import { EngineResourcesPanel__could_not_release_engine } from '@/strings/messages/EngineResourcesPanel__could_not_release_engine/ko';
+import { EngineResourcesPanel__could_not_release_model } from '@/strings/messages/EngineResourcesPanel__could_not_release_model/ko';
+import { EngineResourcesPanel__could_not_stop_engine_yet } from '@/strings/messages/EngineResourcesPanel__could_not_stop_engine_yet/ko';
+import { EngineResourcesPanel__dedicated_worker } from '@/strings/messages/EngineResourcesPanel__dedicated_worker/ko';
+import { EngineResourcesPanel__image_model } from '@/strings/messages/EngineResourcesPanel__image_model/ko';
+import { EngineResourcesPanel__inference_running } from '@/strings/messages/EngineResourcesPanel__inference_running/ko';
+import { EngineResourcesPanel__loaded_models } from '@/strings/messages/EngineResourcesPanel__loaded_models/ko';
+import { EngineResourcesPanel__loading_model } from '@/strings/messages/EngineResourcesPanel__loading_model/ko';
+import { EngineResourcesPanel__memory_data_unavailable } from '@/strings/messages/EngineResourcesPanel__memory_data_unavailable/ko';
+import { EngineResourcesPanel__memory_not_measured } from '@/strings/messages/EngineResourcesPanel__memory_not_measured/ko';
+import { EngineResourcesPanel__memory_sample_note } from '@/strings/messages/EngineResourcesPanel__memory_sample_note/ko';
+import { EngineResourcesPanel__model_list_unavailable } from '@/strings/messages/EngineResourcesPanel__model_list_unavailable/ko';
+import { EngineResourcesPanel__model_manager_device_buffers } from '@/strings/messages/EngineResourcesPanel__model_manager_device_buffers/ko';
+import { EngineResourcesPanel__no_loaded_models } from '@/strings/messages/EngineResourcesPanel__no_loaded_models/ko';
+import { EngineResourcesPanel__nothing_loaded } from '@/strings/messages/EngineResourcesPanel__nothing_loaded/ko';
+import { EngineResourcesPanel__other_loaded_models } from '@/strings/messages/EngineResourcesPanel__other_loaded_models/ko';
+import { EngineResourcesPanel__refresh_information } from '@/strings/messages/EngineResourcesPanel__refresh_information/ko';
+import { EngineResourcesPanel__release } from '@/strings/messages/EngineResourcesPanel__release/ko';
+import { EngineResourcesPanel__release_all } from '@/strings/messages/EngineResourcesPanel__release_all/ko';
+import { EngineResourcesPanel__releasing } from '@/strings/messages/EngineResourcesPanel__releasing/ko';
+import { EngineResourcesPanel__resources_loaded } from '@/strings/messages/EngineResourcesPanel__resources_loaded/ko';
+import { EngineResourcesPanel__shared_and_dedicated_workers } from '@/strings/messages/EngineResourcesPanel__shared_and_dedicated_workers/ko';
+import { EngineResourcesPanel__shared_worker } from '@/strings/messages/EngineResourcesPanel__shared_worker/ko';
+import { EngineResourcesPanel__speech_recognition_model } from '@/strings/messages/EngineResourcesPanel__speech_recognition_model/ko';
+import { EngineResourcesPanel__stop_inference_and_release } from '@/strings/messages/EngineResourcesPanel__stop_inference_and_release/ko';
+import { EngineResourcesPanel__stop_inference_and_release_all } from '@/strings/messages/EngineResourcesPanel__stop_inference_and_release_all/ko';
+import { EngineResourcesPanel__unavailable } from '@/strings/messages/EngineResourcesPanel__unavailable/ko';
+import { EngineResourcesPanel__voice_conversation_model } from '@/strings/messages/EngineResourcesPanel__voice_conversation_model/ko';
+import { EngineResourcesPanel__wasm_bar_scale } from '@/strings/messages/EngineResourcesPanel__wasm_bar_scale/ko';
+import { EngineResourcesPanel__wasm_linear_memory } from '@/strings/messages/EngineResourcesPanel__wasm_linear_memory/ko';
 import { ExperimentalFeatureRow__details } from '@/strings/messages/ExperimentalFeatureRow__details/ko';
 import { ExperimentalFeatureRow__details_for } from '@/strings/messages/ExperimentalFeatureRow__details_for/ko';
 import { ExperimentalFeatureRow__disabled } from '@/strings/messages/ExperimentalFeatureRow__disabled/ko';
@@ -5324,6 +5357,7 @@ export const catalog = {
   DebugPanel__clear_logs,
   DebugPanel__close_panel,
   DebugPanel__development_tools,
+  DebugPanel__engine_resources,
   DebugPanel__error_count,
   DebugPanel__explore_opfs,
   DebugPanel__intentional_test_error_triggered_by_user,
@@ -5485,6 +5519,38 @@ export const catalog = {
   EditorV4__use_regular_expression,
   EditorV4__word_wrap,
   EndpointPresetButtons__connection_presets,
+  EngineResourcesPanel__about_memory_sampling,
+  EngineResourcesPanel__by_engine,
+  EngineResourcesPanel__could_not_release_engine,
+  EngineResourcesPanel__could_not_release_model,
+  EngineResourcesPanel__could_not_stop_engine_yet,
+  EngineResourcesPanel__dedicated_worker,
+  EngineResourcesPanel__image_model,
+  EngineResourcesPanel__inference_running,
+  EngineResourcesPanel__loaded_models,
+  EngineResourcesPanel__loading_model,
+  EngineResourcesPanel__memory_data_unavailable,
+  EngineResourcesPanel__memory_not_measured,
+  EngineResourcesPanel__memory_sample_note,
+  EngineResourcesPanel__model_list_unavailable,
+  EngineResourcesPanel__model_manager_device_buffers,
+  EngineResourcesPanel__no_loaded_models,
+  EngineResourcesPanel__nothing_loaded,
+  EngineResourcesPanel__other_loaded_models,
+  EngineResourcesPanel__refresh_information,
+  EngineResourcesPanel__release,
+  EngineResourcesPanel__release_all,
+  EngineResourcesPanel__releasing,
+  EngineResourcesPanel__resources_loaded,
+  EngineResourcesPanel__shared_and_dedicated_workers,
+  EngineResourcesPanel__shared_worker,
+  EngineResourcesPanel__speech_recognition_model,
+  EngineResourcesPanel__stop_inference_and_release,
+  EngineResourcesPanel__stop_inference_and_release_all,
+  EngineResourcesPanel__unavailable,
+  EngineResourcesPanel__voice_conversation_model,
+  EngineResourcesPanel__wasm_bar_scale,
+  EngineResourcesPanel__wasm_linear_memory,
   ExperimentalFeatureRow__details,
   ExperimentalFeatureRow__details_for,
   ExperimentalFeatureRow__disabled,

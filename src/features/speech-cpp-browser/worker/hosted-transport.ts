@@ -2,12 +2,27 @@ import { getBrowserInferenceWorkerActualMode, getBrowserInferenceWorkerMode, set
 import { openSharedWorkerConnection, SharedWorkerConnectionError, sharedWorkerStartupTimeoutMs, type SharedWorkerConnection } from '@/utils/shared-worker-connection';
 import { postWorkerNotification, releaseWorkerRemote, subscribeWorkerNotifications, workerTransfer, type WorkerRemote } from '@/utils/worker-transport';
 import { storedSpeechModelSource } from '@/features/speech-cpp-browser/model-source';
+import type { SharedSpeechModelCount } from '@/features/speech-cpp-browser/resources';
 import { speechError, SpeechRuntimeError } from '@/features/speech-cpp-browser/types';
 import type { SpeechRecognitionWorker } from '@/features/speech-cpp-browser/recognition/worker/protocol';
 import type { SpeechWorker } from './protocol';
-import { sharedDialogueLoadResultSchema, sharedDialogueStartResultSchema, sharedRecognitionLoadResultSchema, sharedSpeechCancelSchema, sharedSpeechInvalidatedSchema, sharedSpeechWorkerEngine, type SharedDialogueWorker, type SharedRecognitionWorker, type SharedSpeechWorkerRole } from './shared-protocol';
+import { sharedDialogueLoadResultSchema, sharedDialogueStartResultSchema, sharedRecognitionLoadResultSchema, sharedSpeechCancelSchema, sharedSpeechInvalidatedSchema, sharedSpeechReleaseResultSchema, sharedSpeechResourceActivityNotificationSchema, sharedSpeechResourceActivitySchema, sharedSpeechWorkerEngine, type SharedDialogueWorker, type SharedRecognitionWorker, type SharedSpeechModelResource, type SharedSpeechResourceActivity, type SharedSpeechWorkerRole } from './shared-protocol';
 import type { SpeechInvestigationContext } from './investigation-context';
 import type { SpeechInvestigationWireObserver } from './investigation-protocol';
+
+const resourceReleaseTimeoutMs = 3000;
+
+async function waitForResourceRelease<T>({ pending, deadlineMs }: { pending: Promise<T>, deadlineMs: number }): Promise<T | 'failed'> {
+  const deadline = Promise.withResolvers<'failed'>();
+  const timer = setTimeout(() => deadline.resolve('failed'), Math.max(0, deadlineMs - Date.now()));
+  try {
+    // A delayed response does not close the port. The worker admits requests
+    // before the deadline, and only admitted requests can finish later.
+    return await Promise.race([pending, deadline.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export type SpeechWorkerTransport<Api> = {
   endpoint: Worker | MessagePort;
@@ -18,6 +33,14 @@ export type SpeechWorkerTransport<Api> = {
   close(): void;
   cancel(): void;
   subscribeFailure({ listener }: { listener: () => void }): () => void;
+  resourceControl?: {
+    release(): Promise<'idle' | 'released' | 'busy' | 'failed'>;
+    releaseModel({ request }: { request: SharedSpeechModelResource }): Promise<'idle' | 'released' | 'busy' | 'failed'>;
+    needsReload(): boolean;
+    isRunning(): boolean;
+    getModelCount(): SharedSpeechModelCount;
+    subscribe({ listener }: { listener: () => void }): () => void;
+  };
 };
 
 export function createDedicatedSpeechTransport<Api>({ worker, wrap, cancel }: { worker: Worker, wrap: () => WorkerRemote<Api>, cancel: () => void }): SpeechWorkerTransport<Api> {
@@ -128,7 +151,7 @@ function createSpeechSharedWorker({ role, isolated }: { role: SharedSpeechWorker
   const scope = isolated ? `:investigation:${crypto.randomUUID()}` : '';
   const name = 'naidan-speech-cpp-browser:' + __PWA_BUILD_ID__ + ':' + basePath + scope;
   const worker = new SharedWorker(new URL('./shared-entry.ts', import.meta.url), { type: 'module', name });
-  return { worker, engine: sharedSpeechWorkerEngine, role, buildId: __PWA_BUILD_ID__, startupTimeoutMs: sharedWorkerStartupTimeoutMs };
+  return { worker, sharedWorkerName: name, engine: sharedSpeechWorkerEngine, role, buildId: __PWA_BUILD_ID__, startupTimeoutMs: sharedWorkerStartupTimeoutMs };
 }
 
 export function recordSpeechWorkerTransport({ investigation, observer, transport }: {
@@ -152,25 +175,113 @@ export function recordSpeechWorkerTransport({ investigation, observer, transport
   }
 }
 
-function createSharedSpeechBinding<Api>({ connection }: { connection: SharedWorkerConnection<Api> }) {
+function createSharedSpeechBinding<Api extends Pick<SharedDialogueWorker, 'getResourceActivity' | 'releaseResources' | 'releaseModelResource'>>({ connection, sharedWorkerName, role }: { connection: SharedWorkerConnection<Api>, sharedWorkerName: string, role: SharedSpeechWorkerRole }) {
   let modelGeneration: number | undefined;
   let invalidatedGeneration = 0;
+  let releasedGeneration = 0;
+  let models: SharedSpeechModelCount = { sharedWorkerName, snapshot: undefined };
+  const resourceListeners = new Set<() => void>();
+  function notifyResourceListeners(): void {
+    for (const listener of resourceListeners) {
+      listener();
+    }
+  }
+  function reportReleased({ generation }: { generation: number }): void {
+    releasedGeneration = Math.max(releasedGeneration, generation);
+    notifyResourceListeners();
+  }
+  function reportActivity({ activity }: { activity: SharedSpeechResourceActivity }): void {
+    if (connection.signal.aborted || activity.revision <= (models.snapshot?.revision ?? -1)) {
+      return;
+    }
+    models = { sharedWorkerName, snapshot: activity };
+    notifyResourceListeners();
+  }
   const unsubscribe = subscribeWorkerNotifications({
     endpoint: connection.endpoint,
     schema: sharedSpeechInvalidatedSchema,
     listener({ value }) {
+      if (value.reason !== undefined) {
+        reportReleased({ generation: value.modelGeneration });
+        return;
+      }
       invalidatedGeneration = Math.max(invalidatedGeneration, value.modelGeneration);
       if (modelGeneration !== undefined && modelGeneration <= invalidatedGeneration) {
         connection.close();
       }
     },
   });
-  connection.signal.addEventListener('abort', unsubscribe, { once: true });
+  const unsubscribeActivity = subscribeWorkerNotifications({
+    endpoint: connection.endpoint,
+    schema: sharedSpeechResourceActivityNotificationSchema,
+    listener: ({ value: { type: _type, ...activity } }) => reportActivity({ activity }),
+  });
+  connection.signal.addEventListener('abort', () => {
+    unsubscribe();
+    unsubscribeActivity();
+  }, { once: true });
+  // Attach the listener first so a transition that races the snapshot wins.
+  void Promise.resolve().then(() => connection.call({ operation: ({ remote }) => remote.getResourceActivity() })).then(value => {
+    reportActivity({ activity: sharedSpeechResourceActivitySchema.parse(value) });
+  }).catch(() => undefined);
   return {
     endpoint: connection.endpoint,
     shared: true as const,
     fallbackReason: undefined,
     close: connection.close,
+    resourceControl: {
+      async release() {
+        const generation = modelGeneration;
+        const deadlineMs = Date.now() + resourceReleaseTimeoutMs;
+        const pending = connection.call({ operation: ({ remote }) => remote.releaseResources({ deadlineMs }) }).then(value => {
+          const result = sharedSpeechReleaseResultSchema.parse(value);
+          switch (result) {
+          case 'released': case 'idle':
+            if (generation !== undefined) {
+              reportReleased({ generation });
+            }
+            return result;
+          case 'busy': return result;
+          default: {
+            const exhaustive: never = result;
+            return exhaustive;
+          }
+          }
+        });
+        return waitForResourceRelease({ pending, deadlineMs });
+      },
+      async releaseModel({ request }: { request: SharedSpeechModelResource }) {
+        if (models.snapshot?.workerInstanceId !== request.workerInstanceId) {
+          return 'idle' as const;
+        }
+        const deadlineMs = Date.now() + resourceReleaseTimeoutMs;
+        const pending = connection.call({ operation: ({ remote }) => remote.releaseModelResource({ request, deadlineMs }) }).then(value => {
+          const result = sharedSpeechReleaseResultSchema.parse(value);
+          switch (result) {
+          case 'released':
+            if (request.role === role && request.modelGeneration === modelGeneration) {
+              reportReleased({ generation: request.modelGeneration });
+            }
+            return result;
+          case 'idle': case 'busy': return result;
+          default: {
+            const exhaustive: never = result;
+            return exhaustive;
+          }
+          }
+        });
+        return waitForResourceRelease({ pending, deadlineMs });
+      },
+      needsReload: () => modelGeneration !== undefined && modelGeneration <= releasedGeneration,
+      isRunning: () => models.snapshot?.running ?? false,
+      getModelCount: () => models,
+      subscribe({ listener }: { listener: () => void }) {
+        resourceListeners.add(listener);
+        return () => {
+          resourceListeners.delete(listener);
+        };
+      },
+    },
     generation() {
       if (modelGeneration === undefined) {
         throw speechError({ code: 'invalid_state', message: 'Speech model is not activated' });
@@ -185,7 +296,7 @@ function createSharedSpeechBinding<Api>({ connection }: { connection: SharedWork
       modelGeneration = generation;
     },
     cancel() {
-      if (modelGeneration !== undefined) {
+      if (modelGeneration !== undefined && modelGeneration > releasedGeneration) {
         postWorkerNotification({ endpoint: connection.endpoint, schema: sharedSpeechCancelSchema, value: { type: 'naidan_shared_speech_cancel_v1', modelGeneration } });
       }
     },
@@ -200,8 +311,9 @@ function createSharedSpeechBinding<Api>({ connection }: { connection: SharedWork
 }
 
 export async function openSharedSpeechDialogueTransport({ isolated }: { isolated: boolean }): Promise<SpeechWorkerTransport<SpeechWorker>> {
-  const connection = await openSharedWorkerConnection<SharedDialogueWorker>(createSpeechSharedWorker({ role: 'dialogue', isolated }));
-  const binding = createSharedSpeechBinding({ connection });
+  const worker = createSpeechSharedWorker({ role: 'dialogue', isolated });
+  const connection = await openSharedWorkerConnection<SharedDialogueWorker>(worker);
+  const binding = createSharedSpeechBinding({ connection, sharedWorkerName: worker.sharedWorkerName, role: 'dialogue' });
   return {
     ...binding,
     isolated,
@@ -247,15 +359,18 @@ export async function openSharedSpeechDialogueTransport({ isolated }: { isolated
       },
       cancel: binding.cancel,
       async releaseModel() {
-        await connection.call({ operation: ({ remote }) => remote.releaseModel({ modelGeneration: binding.generation() }) });
+        if (!binding.resourceControl.needsReload()) {
+          await connection.call({ operation: ({ remote }) => remote.releaseModel({ modelGeneration: binding.generation() }) });
+        }
       },
     },
   };
 }
 
 export async function openSharedSpeechRecognitionTransport({ isolated }: { isolated: boolean }): Promise<SpeechWorkerTransport<SpeechRecognitionWorker>> {
-  const connection = await openSharedWorkerConnection<SharedRecognitionWorker>(createSpeechSharedWorker({ role: 'recognition', isolated }));
-  const binding = createSharedSpeechBinding({ connection });
+  const worker = createSpeechSharedWorker({ role: 'recognition', isolated });
+  const connection = await openSharedWorkerConnection<SharedRecognitionWorker>(worker);
+  const binding = createSharedSpeechBinding({ connection, sharedWorkerName: worker.sharedWorkerName, role: 'recognition' });
   return {
     ...binding,
     isolated,
@@ -283,7 +398,9 @@ export async function openSharedSpeechRecognitionTransport({ isolated }: { isola
         return connection.call<Awaited<ReturnType<SpeechRecognitionWorker['transcribe']>>>({ operation: ({ remote }) => remote.transcribe(value) });
       },
       async releaseModel() {
-        await connection.call({ operation: ({ remote }) => remote.releaseModel({ modelGeneration: binding.generation() }) });
+        if (!binding.resourceControl.needsReload()) {
+          await connection.call({ operation: ({ remote }) => remote.releaseModel({ modelGeneration: binding.generation() }) });
+        }
       },
     },
   };

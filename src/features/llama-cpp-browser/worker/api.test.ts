@@ -7,7 +7,7 @@ import { audioNativeFixture } from '@/features/audio-generation/test-utils/nativ
 import { defaultAudioParameters } from '@/features/audio-generation/types';
 import type { generateAudio } from './audio-generation';
 import type { prepareAudioSession, prepareSession } from './session';
-import type { WorkerPrepareCall } from './types';
+import { modelReleaseAdmissionMs, runtimeControlNow, type WorkerPrepareCall } from './types';
 import type { WorkerAudioCall } from './types';
 import { readDiagnostics } from '@/features/llama-cpp-browser/test-utils/diagnostics.test-support';
 import { performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
@@ -22,13 +22,15 @@ import type { generate } from "./generation";
 import type { createLiveSessionController } from './live-session';
 import type { SharedWorkerServerConnection } from '@/utils/shared-worker-connection';
 import { createSharedLlamaOwner } from './shared-owner';
+import { notifyWorkerLoadedModelsChanged } from './loaded-model-events';
+import { clearWorkerModelActivity, setWorkerModelActivity } from './model-activity';
 import type { WorkerResolvedModel } from './model-transport-schema';
 
 import { importModelGraphRegistrations, setModelGraphUseRule } from '@/features/llama-cpp-browser/model-graph/registry';
 import { modelGraphRequestRegistrations } from '@/features/llama-cpp-browser/model-graph/request-registry';
 import { llamaGraphFixture } from '@/features/llama-cpp-browser/model-graph/fixtures.test-support';
 const graphCalls = vi.hoisted(() => ({ prepare: vi.fn(), generate: vi.fn(), release: vi.fn() }));
-vi.mock('../model-graph/worker-router', () => ({ prepare: graphCalls.prepare, generateWithRegisteredGraph: graphCalls.generate, releaseRegisteredGraph: graphCalls.release }));
+vi.mock('../model-graph/worker-router', () => ({ prepare: graphCalls.prepare, generateWithRegisteredGraph: graphCalls.generate, releaseRegisteredGraph: graphCalls.release, readRegisteredGraphModel: () => undefined }));
 
 const visionCreated = vi.hoisted(() => vi.fn());
 vi.mock('./vision-measurement', async importOriginal => {
@@ -53,7 +55,7 @@ const liveCalls = vi.hoisted(() => ({
   interrupt: vi.fn(),
 }));
 vi.mock('@/features/llama-cpp-browser/runtime/model-mutation-lock', () => ({ withModelMutationLock: calls.mutation }));
-vi.mock("@/features/llama-cpp-browser/runtime/detect-profile", () => ({ probeRuntimeProfiles: calls.probe }));
+vi.mock("@/features/llama-cpp-browser/runtime/detect-profile", () => ({ probeRuntimeProfiles: calls.probe, probeRuntimeProfilesWithStorage: calls.probe }));
 vi.mock("../runtime/model-directory", () => ({ importModelDirectory: calls.importDirectory }));
 vi.mock("./audio-generation", () => ({ generateAudio: calls.audio }));
 vi.mock("./generation", () => ({ generate: calls.generate }));
@@ -62,6 +64,8 @@ vi.mock("./session", () => ({
   prepareSession: calls.prepare,
   prepareAudioSession: calls.prepareAudio,
   invalidateStoredModel: calls.release,
+  readNativeLoadedModels: () => ({ loadedModelCount: 1, modelIds: ['user/local.gguf'] }),
+  readRuntimeMemory: () => ({ wasmCapacityBytes: 2 ** 30, runtimeProfiles: ['cpu-wasm32'] }),
   releaseSession: calls.releaseSession,
   releaseMediaSession: () => calls.releaseSession({ releaseRuntime: false }),
 }));
@@ -144,12 +148,12 @@ it('releases a newly opened live session when the opening progress acknowledgeme
   await expect(api.release()).resolves.toBeUndefined();
 });
 
-function testConnection({ connectionId, lifetime, isOwnerAlive }: {
-  connectionId: string, lifetime: AbortController, isOwnerAlive: () => Promise<boolean>,
+function testConnection({ connectionId, lifetime, isOwnerAlive, postMessage }: {
+  connectionId: string, lifetime: AbortController, isOwnerAlive: () => Promise<boolean>, postMessage?: MessagePort['postMessage'],
 }): SharedWorkerServerConnection {
   return {
     connectionId,
-    endpoint: new EventTarget() as MessagePort,
+    endpoint: Object.assign(new EventTarget(), { postMessage }) as MessagePort,
     signal: lifetime.signal,
     isOwnerAlive,
     revoke: () => lifetime.abort(),
@@ -193,6 +197,215 @@ it('does not unload a Shared runtime with another live owner and releases when t
   await released.promise;
   expect(release).toHaveBeenCalledOnce();
   await expect(pageB.release()).rejects.toMatchObject({ name: 'AbortError' });
+});
+
+it('stops a Shared generation with an unacknowledged callback before manual release', async () => {
+  const first = new AbortController();
+  const second = new AbortController();
+  const acknowledgement = deferred();
+  const delivered = deferred();
+  const nativeExited = vi.fn();
+  const cancelGeneration = vi.fn(async () => {});
+  const release = vi.fn(async () => {});
+  const api = createWorkerApi();
+  const generate = vi.fn<typeof api.generate>().mockImplementationOnce(async (_request, _onEvent, onProgress) => {
+    try {
+      await onProgress({ phase: 'loading', completed: 0, total: 1 });
+      return completed();
+    } finally {
+      nativeExited();
+    }
+  }).mockResolvedValue(completed());
+  const owner = createSharedLlamaOwner({ api: { ...api, generate, cancelGeneration, release }, retire: vi.fn(), releaseTemporarySourceScope: async () => {} });
+  const pageA = owner.forConnection({ connection: testConnection({ connectionId: 'a', lifetime: first, isOwnerAlive: async () => true }) });
+  const pageB = owner.forConnection({ connection: testConnection({ connectionId: 'b', lifetime: second, isOwnerAlive: async () => true }) });
+  const assetBaseURL = new URL('/profiles/', location.href).href;
+  const running = pageA.generate({ ...request({ generationId: 1 }), assetBaseURL }, async () => {}, async () => {
+    delivered.resolve();
+    await acknowledgement.promise;
+  });
+  const stopped = expect(running).rejects.toThrow('aborted');
+  await delivered.promise;
+  await expect(pageB.stopAndReleaseRuntime({ expiresAt: runtimeControlNow() + modelReleaseAdmissionMs })).resolves.toBeUndefined();
+  await stopped;
+  expect(cancelGeneration).toHaveBeenCalledExactlyOnceWith({ generationId: 1 });
+  expect(nativeExited.mock.invocationCallOrder[0]).toBeLessThan(release.mock.invocationCallOrder[0]!);
+  expect(first.signal.aborted).toBe(false);
+  expect(second.signal.aborted).toBe(false);
+  acknowledgement.resolve();
+  await expect(pageA.generate({ ...request({ generationId: 2 }), assetBaseURL }, async () => {}, () => {})).resolves.toEqual(completed());
+  first.abort();
+  second.abort();
+});
+
+it('closes a connected page’s idle Shared live session before manual release', async () => {
+  const first = new AbortController();
+  const second = new AbortController();
+  const api = createWorkerApi();
+  const sessionId = 'live-session';
+  const live = vi.fn<typeof api.live>()
+    .mockResolvedValueOnce({ type: 'opened', sessionId, inputSampleRate: 16000, outputSampleRate: 24000, vision: 'unavailable', contextTokens: 1024 })
+    .mockResolvedValueOnce({ type: 'accepted' });
+  const release = vi.fn(async () => {});
+  const owner = createSharedLlamaOwner({ api: { ...api, live, release }, retire: vi.fn(), releaseTemporarySourceScope: async () => {} });
+  const pageA = owner.forConnection({ connection: testConnection({ connectionId: 'a', lifetime: first, isOwnerAlive: async () => true }) });
+  const pageB = owner.forConnection({ connection: testConnection({ connectionId: 'b', lifetime: second, isOwnerAlive: async () => true }) });
+  const { generationId, ...prepare } = preparation({ generationId: 1 });
+  const assetBaseURL = new URL('/profiles/', location.href).href;
+
+  await pageA.live({ generationId, request: { type: 'open', sessionId, prepare: { ...prepare, assetBaseURL }, instructions: '', tools: [] } }, async () => {}, () => {});
+  await expect(pageB.stopAndReleaseRuntime({ expiresAt: runtimeControlNow() + modelReleaseAdmissionMs })).resolves.toBeUndefined();
+  expect(live).toHaveBeenLastCalledWith(expect.objectContaining({ request: { type: 'command', sessionId, command: { type: 'close' } } }), expect.any(Function), expect.any(Function));
+  expect(live.mock.invocationCallOrder[1]).toBeLessThan(release.mock.invocationCallOrder[0]!);
+  expect(first.signal.aborted).toBe(false);
+  expect(second.signal.aborted).toBe(false);
+  first.abort();
+  second.abort();
+});
+
+it.each(['target', 'different', 'private'] as const)('preserves ownership boundaries for a Shared selective release (%s)', async kind => {
+  const first = new AbortController();
+  const second = new AbortController();
+  const firstId = '00000000-0000-4000-8000-000000000001';
+  const secondId = '00000000-0000-4000-8000-000000000002';
+  const delivered = deferred();
+  const acknowledgement = deferred();
+  using _cleanup = {
+    [Symbol.dispose]: () => {
+      acknowledgement.resolve();
+      first.abort();
+      second.abort();
+    },
+  };
+  const cancelGeneration = vi.fn(async () => {});
+  const releaseLoadedModel = vi.fn(async () => 'released' as const);
+  const assetBaseURL = new URL('/profiles/', location.href).href;
+  const target = kind === 'private' ? 'temp/Model' : 'user/local.gguf';
+  const resolvedModel = kind === 'private' ? temporarySnapshot({ sourceScopeId: firstId }) : resolvedModelFixture({ modelId: kind === 'different' ? 'user/other.gguf' : target });
+  const api = createWorkerApi();
+  const generate = vi.fn<typeof api.generate>().mockImplementation(async (_request, _onEvent, onProgress) => {
+    await onProgress({ phase: 'generating', completed: 0, total: 1 });
+    return completed();
+  });
+  const owner = createSharedLlamaOwner({
+    api: {
+      ...api,
+      generate,
+      cancelGeneration,
+      releaseLoadedModel,
+      async readLoadedModels() {
+        return { loadedModelCount: 2, modelIds: [target] };
+      },
+    },
+    retire: vi.fn(),
+    releaseTemporarySourceScope: async () => {},
+  });
+  const generatingPage = owner.forConnection({ connection: testConnection({ connectionId: firstId, lifetime: first, isOwnerAlive: async () => true }) });
+  const postMessage = vi.fn();
+  const releasingPage = owner.forConnection({ connection: testConnection({ connectionId: secondId, lifetime: second, isOwnerAlive: async () => true, postMessage }) });
+  const running = generatingPage.generate({ ...request({ generationId: 1 }), modelId: resolvedModel.modelId, resolvedModel, assetBaseURL }, async () => {}, async () => {
+    delivered.resolve();
+    await acknowledgement.promise;
+  });
+  const settled = kind === 'target' ? expect(running).rejects.toThrow('aborted') : expect(running).resolves.toEqual(completed());
+  await delivered.promise;
+  const expired = runtimeControlNow() - 1;
+  await expect(releasingPage.releaseLoadedModel({ modelId: target, sourceScopeId: firstId, expiresAt: expired })).resolves.toBe('busy');
+  await expect(releasingPage.stopAndReleaseRuntime({ expiresAt: expired })).rejects.toThrow('busy');
+  expect(cancelGeneration).not.toHaveBeenCalled();
+  expect(releaseLoadedModel).not.toHaveBeenCalled();
+  expect(postMessage).not.toHaveBeenCalledWith({ kind: 'naidan-llama-cpp-runtime-stop' });
+  const expiresAt = runtimeControlNow() + modelReleaseAdmissionMs;
+  const released = releasingPage.releaseLoadedModel({ modelId: target, sourceScopeId: firstId, expiresAt });
+  if (kind === 'target') {
+    await vi.waitFor(() => expect(cancelGeneration).toHaveBeenCalledExactlyOnceWith({ generationId: 1 }));
+  } else {
+    await Promise.resolve();
+    expect(cancelGeneration).not.toHaveBeenCalled();
+    expect(releaseLoadedModel).not.toHaveBeenCalled();
+    acknowledgement.resolve();
+  }
+  await settled;
+  await expect(released).resolves.toBe('released');
+  expect(releaseLoadedModel).toHaveBeenCalledExactlyOnceWith({ modelId: target, sourceScopeId: secondId, expiresAt });
+  if (kind !== 'target') {
+    expect(cancelGeneration).not.toHaveBeenCalled();
+  }
+});
+
+it('reports Shared activity to other ports and only reads memory after the native lease drains', async () => {
+  const activeLifetime = new AbortController();
+  const observingLifetime = new AbortController();
+  const joiningLifetime = new AbortController();
+  using _activity = { [Symbol.dispose]: () => clearWorkerModelActivity() };
+  const native = Promise.withResolvers<ReturnType<typeof completed>>();
+  const admitted = deferred();
+  const api = createWorkerApi();
+  const inspectRuntimeMemory = vi.fn(api.inspectRuntimeMemory);
+  const readLoadedModels = vi.fn(api.readLoadedModels);
+  const postMessage = vi.fn();
+  const joiningPostMessage = vi.fn();
+  const owner = createSharedLlamaOwner({
+    api: {
+      ...api,
+      generate: () => {
+        admitted.resolve();
+        return native.promise;
+      },
+      inspectRuntimeMemory,
+      readLoadedModels,
+    },
+    retire: vi.fn(),
+    releaseTemporarySourceScope: async () => {},
+  });
+  const pageA = owner.forConnection({ connection: testConnection({ connectionId: 'a', lifetime: activeLifetime, isOwnerAlive: async () => true }) });
+  const pageB = owner.forConnection({ connection: testConnection({ connectionId: 'b', lifetime: observingLifetime, isOwnerAlive: async () => true, postMessage }) });
+  const assetBaseURL = new URL('/profiles/', location.href).href;
+  const running = pageA.generate({ ...request({ generationId: 1 }), assetBaseURL }, async () => {}, () => {});
+  await admitted.promise;
+  expect(postMessage).toHaveBeenCalledExactlyOnceWith({ kind: 'naidan-llama-cpp-runtime-activity', busy: true });
+  await expect(pageB.inspectRuntimeMemory({ sourceScopeId: undefined })).resolves.toBeUndefined();
+  expect(inspectRuntimeMemory).not.toHaveBeenCalled();
+
+  const model = resolvedModelFixture({ modelId: 'user/local.gguf' });
+  setWorkerModelActivity({ model, phase: 'loading' });
+  expect(postMessage).toHaveBeenLastCalledWith({ kind: 'naidan-llama-cpp-model-activity', activity: { loadingModelIds: ['user/local.gguf'], runningModelIds: [] } });
+
+  const capabilities = { recommended: 'cpu-wasm32', profiles: [{ profile: 'cpu-wasm32', status: 'available' }] };
+  calls.probe.mockResolvedValueOnce(capabilities);
+  const joiningPage = owner.forConnection({ connection: testConnection({ connectionId: 'c', lifetime: joiningLifetime, isOwnerAlive: async () => true, postMessage: joiningPostMessage }) });
+  await expect(joiningPage.probeSnapshot({ file: new File([new Uint8Array([71])], 'probe') })).resolves.toEqual({
+    capabilities,
+    busy: true,
+    models: { loadedModelCount: 1, modelIds: ['user/local.gguf'] },
+    activity: { loadingModelIds: ['user/local.gguf'], runningModelIds: [] },
+  });
+
+  setWorkerModelActivity({ model, phase: 'running' });
+  setWorkerModelActivity({ model, phase: 'running' });
+  expect(joiningPostMessage).toHaveBeenCalledExactlyOnceWith({ kind: 'naidan-llama-cpp-model-activity', activity: { loadingModelIds: [], runningModelIds: ['user/local.gguf'] } });
+  clearWorkerModelActivity();
+  native.resolve(completed());
+  await running;
+  expect(postMessage).toHaveBeenLastCalledWith({ kind: 'naidan-llama-cpp-runtime-activity', busy: false });
+  expect(joiningPostMessage).toHaveBeenLastCalledWith({ kind: 'naidan-llama-cpp-runtime-activity', busy: false });
+  await expect(pageB.inspectRuntimeMemory({ sourceScopeId: 'a' })).resolves.toEqual({ wasmCapacityBytes: 2 ** 30, runtimeProfiles: ['cpu-wasm32'], loadedModelCount: 1, modelIds: ['user/local.gguf'] });
+  expect(inspectRuntimeMemory).toHaveBeenCalledExactlyOnceWith({ sourceScopeId: 'b' });
+  await expect(pageB.readLoadedModels({ sourceScopeId: 'a' })).resolves.toEqual({ loadedModelCount: 1, modelIds: ['user/local.gguf'] });
+  expect(readLoadedModels).toHaveBeenLastCalledWith({ sourceScopeId: 'b' });
+  notifyWorkerLoadedModelsChanged();
+  await vi.waitFor(() => expect(postMessage).toHaveBeenLastCalledWith({
+    kind: 'naidan-llama-cpp-loaded-models',
+    models: { loadedModelCount: 1, modelIds: ['user/local.gguf'] },
+  }));
+  const observerMessages = joiningPostMessage.mock.calls.length;
+  setWorkerModelActivity({ model: temporarySnapshot({ sourceScopeId: 'b' }), phase: 'loading' });
+  expect(postMessage).toHaveBeenLastCalledWith({ kind: 'naidan-llama-cpp-model-activity', activity: { loadingModelIds: ['temp/Model'], runningModelIds: [] } });
+  expect(joiningPostMessage).toHaveBeenCalledTimes(observerMessages);
+  clearWorkerModelActivity();
+  activeLifetime.abort();
+  observingLifetime.abort();
+  joiningLifetime.abort();
 });
 
 it('closes the live session of a detached page before another page restarts the Shared runtime', async () => {

@@ -86,6 +86,14 @@ it('reports native errors through the same execution result without exposing a w
   await expect(job.result).resolves.toEqual({ status: 'failed', message: 'test failure' });
 });
 
+it('treats an engine release as cancellation without requiring the form signal to abort', async () => {
+  const { execution, args, gate } = setup();
+  const job = execution.start(args);
+  gate.reject(new DOMException('Image runtime released', 'AbortError'));
+  expect(args.signal.aborted).toBe(false);
+  await expect(job.result).resolves.toEqual({ status: 'cancelled' });
+});
+
 it('retained-model bookkeeping remains in the local adapter', async () => {
   const { execution, args, gate, onModelResident } = setup();
   const job = execution.start(args);

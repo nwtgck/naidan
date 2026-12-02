@@ -1,0 +1,447 @@
+<script setup lang="ts">
+import { computed, nextTick, onScopeDispose, reactive, ref, shallowRef, useId, watch } from 'vue';
+import { ActivityIcon, ChevronDownIcon, InfoIcon, PowerOffIcon, RefreshCwIcon } from 'lucide-vue-next';
+import type { BrowserInferenceLoadedModel, BrowserInferenceLoadedModels, BrowserInferenceResourceControl, BrowserInferenceResourceReleaseResult, BrowserInferenceResourceSnapshot, BrowserInferenceResourceStatus } from '@/01-models/browser-inference-resources';
+import type { BrowserInferenceWorkerEngine } from '@/01-models/types';
+import { llamaCppBrowserResources } from '@/features/llama-cpp-browser';
+import { speechCppBrowserResources } from '@/features/speech-cpp-browser/resources';
+import { stableDiffusionCppBrowserResources } from '@/features/stable-diffusion-cpp-browser/inference/engine';
+import { BROWSER_INFERENCE_WORKER_ENGINES, getBrowserInferenceWorkerActualMode, subscribeBrowserInferenceWorkerState } from '@/logic/browser-inference-worker-config';
+import { lazyStrings } from '@/strings';
+
+const controls: Record<BrowserInferenceWorkerEngine, BrowserInferenceResourceControl> = {
+  llamaCppBrowser: llamaCppBrowserResources,
+  stableDiffusionCppBrowser: stableDiffusionCppBrowserResources,
+  speechCppBrowser: speechCppBrowserResources,
+};
+const names = { llamaCppBrowser: 'llama.cpp', stableDiffusionCppBrowser: 'stable-diffusion.cpp', speechCppBrowser: 'speech.cpp' };
+const paneId = useId();
+const rows = BROWSER_INFERENCE_WORKER_ENGINES.map(engine => reactive({
+  engine,
+  status: controls[engine].getStatus(),
+  mode: getBrowserInferenceWorkerActualMode({ engine })?.mode,
+  loadedModels: controls[engine].getLoadedModels?.(),
+  modelActivity: controls[engine].getModelActivity?.(),
+  snapshot: undefined as BrowserInferenceResourceSnapshot | undefined,
+  memoryUnavailable: false,
+  releaseResult: undefined as BrowserInferenceResourceReleaseResult | undefined,
+  releasing: false,
+  revision: 0,
+}));
+type EngineRow = (typeof rows)[number];
+
+const refreshing = ref(false);
+const showEngines = ref(false);
+const showSampleNote = ref(false);
+const releasingModels = reactive(new Set<string>());
+const failedModels = reactive(new Set<string>());
+const anyBusy = computed(() => rows.some(row => row.status === 'busy'));
+const anyReleasing = computed(() => rows.some(row => row.releasing));
+const canRefresh = computed(() => !refreshing.value && !anyBusy.value && !rows.some(row => row.releasing)
+  && rows.some(row => row.status === 'resident' && controls[row.engine].inspectMemory !== undefined));
+const capacityScale = computed(() => {
+  const largest = Math.max(0, ...rows.map(row => row.snapshot?.wasmCapacityBytes ?? 0));
+  return 2 ** Math.ceil(Math.log2(Math.max(1048576, largest)));
+});
+const numberFormat = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
+
+function getDisplayModels({ row }: { row: EngineRow }): BrowserInferenceLoadedModels | undefined {
+  if (controls[row.engine].getLoadedModels) {
+    return row.loadedModels;
+  }
+  const { loadedModelCount, modelIds } = row.snapshot ?? {};
+  const count = loadedModelCount ?? modelIds?.length;
+  return count === undefined ? undefined : { loadedModelCount: count, modelIds };
+}
+
+const displayedRows = computed(() => rows.map(row => ({ row, models: getDisplayModels({ row }) })));
+const modelGroups = computed(() => displayedRows.value.map(({ row, models }) => {
+  const entries: readonly BrowserInferenceLoadedModel[] = models?.models ?? models?.modelIds?.map(modelId => ({ resourceId: modelId, modelId })) ?? [];
+  return { row, entries, known: models !== undefined, unlistedCount: Math.max(0, (models?.loadedModelCount ?? 0) - entries.length) };
+}));
+const currentModelRows = computed(() => modelGroups.value.flatMap(({ row, entries }) => {
+  const loadedIds = new Set(entries.map(entry => entry.resourceId));
+  const loading = row.modelActivity?.loadingModels ?? [];
+  const loadingIds = new Set(loading.map(entry => entry.resourceId));
+  const runningIds = new Set(row.modelActivity?.runningResourceIds);
+  return [
+    ...loading.filter(entry => !loadedIds.has(entry.resourceId)).map(entry => ({
+      row,
+      entry,
+      key: `${row.engine}:${entry.resourceId}`,
+      loaded: false,
+      loading: true,
+      running: false,
+    })),
+    ...entries.map(entry => ({
+      row,
+      entry,
+      key: `${row.engine}:${entry.resourceId}`,
+      loaded: true,
+      loading: loadingIds.has(entry.resourceId),
+      running: runningIds.has(entry.resourceId),
+    })),
+  ];
+}));
+type ModelRow = (typeof currentModelRows.value)[number];
+const unlistedModels = computed(() => modelGroups.value.reduce((count, group) => count + group.unlistedCount, 0));
+const hasUnknownInventory = computed(() => modelGroups.value.some(({ row, known }) => !known && canRelease({ row })));
+const modelOrder = shallowRef<{ key: string, engine: BrowserInferenceWorkerEngine, loaded: boolean }[]>([]);
+const modelRows = computed(() => {
+  const byKey = new Map(currentModelRows.value.map(item => [item.key, item]));
+  return modelOrder.value.flatMap(({ key }) => {
+    const item = byKey.get(key);
+    return item ? [item] : [];
+  });
+});
+
+watch(currentModelRows, current => {
+  const currentOrder = current.map(({ key, row, loaded }) => ({ key, engine: row.engine, loaded }));
+  const byKey = new Map(currentOrder.map(item => [item.key, item]));
+  const unconfirmed = new Set(modelGroups.value.filter(group => !group.known).map(group => group.row.engine));
+  const retained = modelOrder.value.flatMap(item => {
+    const observed = byKey.get(item.key);
+    // A retiring Worker can temporarily hide its engine's entire inventory.
+    const rememberConfirmedLoad = item.loaded && unconfirmed.has(item.engine);
+    if (observed) {
+      byKey.delete(item.key);
+      return [{ ...observed, loaded: observed.loaded || rememberConfirmedLoad }];
+    }
+    return rememberConfirmedLoad ? [item] : [];
+  });
+  modelOrder.value = [...retained, ...byKey.values()];
+  const keys = new Set(modelOrder.value.map(item => item.key));
+  for (const key of failedModels) {
+    if (!keys.has(key)) {
+      failedModels.delete(key);
+    }
+  }
+}, { immediate: true });
+
+function formatCapacity({ bytes }: { bytes: number }): string {
+  return `${numberFormat.format(bytes / 1048576)} MiB`;
+}
+
+function statusLabel({ status }: { status: BrowserInferenceResourceStatus }): string | undefined {
+  switch (status) {
+  case 'unavailable': return lazyStrings.EngineResourcesPanel__unavailable();
+  case 'idle': return lazyStrings.EngineResourcesPanel__nothing_loaded();
+  case 'resident': return lazyStrings.EngineResourcesPanel__resources_loaded();
+  case 'busy': return lazyStrings.EngineResourcesPanel__inference_running();
+  default: {
+    const exhaustive: never = status;
+    return exhaustive;
+  }
+  }
+}
+
+function modelLabel({ role, engine }: { role: BrowserInferenceLoadedModel['role'], engine: BrowserInferenceWorkerEngine }): string | undefined {
+  switch (role) {
+  case 'image': return lazyStrings.EngineResourcesPanel__image_model();
+  case 'speech_dialogue': return lazyStrings.EngineResourcesPanel__voice_conversation_model();
+  case 'speech_recognition': return lazyStrings.EngineResourcesPanel__speech_recognition_model();
+  case undefined: return names[engine];
+  default: {
+    const exhaustive: never = role;
+    return exhaustive;
+  }
+  }
+}
+
+function readStatus({ row }: { row: EngineRow }): void {
+  row.loadedModels = controls[row.engine].getLoadedModels?.();
+  row.modelActivity = controls[row.engine].getModelActivity?.();
+  const status = controls[row.engine].getStatus();
+  const mode = getBrowserInferenceWorkerActualMode({ engine: row.engine })?.mode;
+  if (row.status === status && row.mode === mode) {
+    return;
+  }
+  const modeChanged = row.mode !== mode;
+  row.status = status;
+  row.mode = mode;
+  row.revision++;
+  if (modeChanged || status === 'idle' || status === 'unavailable') {
+    row.snapshot = undefined;
+    row.memoryUnavailable = false;
+  }
+}
+
+for (const row of rows) {
+  onScopeDispose(controls[row.engine].subscribe({ listener: () => readStatus({ row }) }));
+}
+onScopeDispose(subscribeBrowserInferenceWorkerState({
+  listener: () => {
+    for (const row of rows) {
+      readStatus({ row });
+    }
+  },
+}));
+let disposed = false;
+onScopeDispose(() => {
+  disposed = true;
+});
+
+async function refreshMemory(): Promise<void> {
+  if (!canRefresh.value) {
+    return;
+  }
+  refreshing.value = true;
+  try {
+    await Promise.all(rows.map(async row => {
+      const readMemory = controls[row.engine].inspectMemory;
+      if (!readMemory || row.status !== 'resident') {
+        return;
+      }
+      const revision = row.revision;
+      const sample = await readMemory().then(snapshot => ({ snapshot }), () => undefined);
+      if (!disposed && revision === row.revision && !row.releasing) {
+        if (sample) {
+          row.snapshot = sample.snapshot;
+        }
+        row.memoryUnavailable = row.snapshot?.wasmCapacityBytes === undefined;
+      }
+    }));
+  } finally {
+    refreshing.value = false;
+  }
+}
+
+function canRelease({ row }: { row: EngineRow }): boolean {
+  return !row.releasing && (row.status === 'resident' || row.status === 'busy'
+    || (row.status === 'idle' && (row.mode === 'shared' || row.mode === 'mixed')));
+}
+
+async function release({ row }: { row: EngineRow }): Promise<void> {
+  if (row.releasing || row.status === 'unavailable') {
+    return;
+  }
+  row.releasing = true;
+  row.releaseResult = undefined;
+  row.revision++;
+  try {
+    const result = await controls[row.engine].release();
+    row.releaseResult = result;
+    if (result === 'released' || result === 'idle') {
+      row.snapshot = undefined;
+    }
+  } catch {
+    row.releaseResult = 'failed';
+  } finally {
+    readStatus({ row });
+    row.releasing = false;
+  }
+}
+
+async function releaseAll(): Promise<void> {
+  await Promise.all(rows.map(row => release({ row })));
+}
+
+async function releaseModel({ item, event }: { item: ModelRow, event: MouseEvent }): Promise<void> {
+  const { row, entry, key } = item;
+  const releaseResource = controls[row.engine].releaseModel;
+  if (!releaseResource || !item.loaded || row.releasing || releasingModels.has(key)) {
+    return;
+  }
+  const button = event.currentTarget;
+  const modelItem = button instanceof HTMLButtonElement && document.activeElement === button ? button.closest('li') : undefined;
+  const adjacentAction = modelItem?.nextElementSibling?.querySelector('button') ?? modelItem?.previousElementSibling?.querySelector('button');
+  releasingModels.add(key);
+  failedModels.delete(key);
+  row.revision++;
+  try {
+    const result = await releaseResource({ resourceId: entry.resourceId });
+    switch (result) {
+    case 'released':
+      row.snapshot = undefined;
+      break;
+    case 'idle': break;
+    case 'failed': case 'busy':
+      failedModels.add(key);
+      break;
+    default: {
+      const exhaustive: never = result;
+      throw new Error(String(exhaustive));
+    }
+    }
+  } catch {
+    failedModels.add(key);
+  } finally {
+    readStatus({ row });
+    releasingModels.delete(key);
+  }
+  await nextTick();
+  if (modelItem && !modelItem.isConnected && document.activeElement === document.body) {
+    if (adjacentAction?.isConnected && !adjacentAction.disabled) {
+      adjacentAction.focus();
+    } else {
+      document.getElementById(`${paneId}-engine-toggle`)?.focus();
+    }
+  }
+}
+
+defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
+</script>
+
+<template>
+  <div tw-class="space-y-2.5 text-xs text-gray-700 dark:text-gray-200" data-testid="engine-resources-panel">
+    <div tw-class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+      <button
+        type="button" :id="`${paneId}-engine-toggle`" :aria-expanded="showEngines" :aria-controls="`${paneId}-engines`" @click="showEngines = !showEngines"
+        data-testid="engine-resources-by-engine"
+        tw-class="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 font-medium text-gray-600 transition-colors hover:bg-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 dark:text-gray-300 dark:hover:bg-gray-800"
+      >
+        {{ lazyStrings.EngineResourcesPanel__by_engine() }}
+        <ChevronDownIcon aria-hidden="true" :tw-class="['h-3.5 w-3.5 transition-transform motion-reduce:transition-none', showEngines ? 'rotate-180' : '']" />
+      </button>
+      <div tw-class="ml-auto flex flex-wrap gap-2">
+        <button
+          v-if="showEngines" type="button" :disabled="!canRefresh" :aria-busy="refreshing" @click="refreshMemory"
+          data-testid="engine-resources-refresh"
+          tw-class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 font-medium text-gray-600 transition-colors enabled:hover:bg-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 disabled:opacity-40 dark:text-gray-300 dark:enabled:hover:bg-gray-800"
+        >
+          <RefreshCwIcon aria-hidden="true" tw-class="h-3.5 w-3.5" />
+          {{ lazyStrings.EngineResourcesPanel__refresh_information() }}
+        </button>
+        <button
+          type="button" :disabled="anyReleasing || !rows.some(row => canRelease({ row }))" :aria-busy="anyReleasing" @click="releaseAll"
+          data-testid="engine-resources-release-all"
+          tw-class="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-2.5 py-1.5 font-medium text-gray-700 transition-colors enabled:hover:border-amber-300 enabled:hover:text-amber-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 disabled:opacity-40 dark:border-gray-700 dark:bg-gray-800 dark:text-gray-200 dark:enabled:hover:border-amber-600 dark:enabled:hover:text-amber-300"
+        >
+          <PowerOffIcon aria-hidden="true" tw-class="h-3.5 w-3.5" />
+          {{ anyReleasing ? lazyStrings.EngineResourcesPanel__releasing() : anyBusy ? lazyStrings.EngineResourcesPanel__stop_inference_and_release_all() : lazyStrings.EngineResourcesPanel__release_all() }}
+        </button>
+      </div>
+    </div>
+    <div v-if="showEngines" :id="`${paneId}-engines`" tw-class="space-y-2">
+      <button
+        type="button" :aria-expanded="showSampleNote" :aria-controls="`${paneId}-sample-note`" @click="showSampleNote = !showSampleNote"
+        data-testid="engine-resources-memory-info"
+        tw-class="inline-flex items-center gap-1.5 rounded-md px-1.5 py-1 text-[11px] text-gray-500 hover:text-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 dark:text-gray-400 dark:hover:text-gray-200"
+      >
+        <InfoIcon aria-hidden="true" tw-class="h-3.5 w-3.5" />
+        {{ lazyStrings.EngineResourcesPanel__about_memory_sampling() }}
+      </button>
+      <div v-show="showSampleNote" :id="`${paneId}-sample-note`" tw-class="max-w-xl space-y-1 px-1.5 text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">
+        <p>{{ lazyStrings.EngineResourcesPanel__memory_sample_note() }}</p>
+        <template v-for="row in rows" :key="row.engine">
+          <p v-if="row.snapshot?.runtimeProfiles?.length" tw-class="break-words">{{ names[row.engine] }} · <code>{{ row.snapshot.runtimeProfiles.join(' · ') }}</code></p>
+        </template>
+      </div>
+      <div tw-class="grid auto-rows-fr gap-2 md:grid-cols-3" data-testid="engine-resources-cards">
+        <section
+          v-for="{ row, models } in displayedRows" :key="row.engine" :aria-labelledby="`${paneId}-${row.engine}`" :data-testid="`engine-resources-${row.engine}`"
+          tw-class="flex min-w-0 flex-col gap-1.5 rounded-xl border border-gray-200/80 bg-white px-2.5 py-2 dark:border-gray-700/70 dark:bg-gray-800/30"
+        >
+          <div tw-class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <h3 :id="`${paneId}-${row.engine}`" tw-class="font-semibold text-gray-900 dark:text-gray-100">{{ names[row.engine] }}</h3>
+            <p role="status" :tw-class="['flex items-center gap-1 text-[11px]', row.status === 'busy' ? 'font-medium text-amber-800 dark:text-amber-300' : 'text-gray-500 dark:text-gray-400']">
+              <ActivityIcon v-if="row.status === 'busy'" aria-hidden="true" tw-class="h-3 w-3 shrink-0" />
+              {{ row.releasing ? lazyStrings.EngineResourcesPanel__releasing() : statusLabel({ status: row.status }) }}
+            </p>
+            <span v-if="row.mode !== undefined" :tw-class="['ml-auto rounded-md px-1 py-0.5 text-[10px] font-medium', row.mode === 'dedicated' ? 'bg-gray-100 text-gray-600 dark:bg-gray-800 dark:text-gray-300' : 'bg-blue-50 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300']">
+              {{ row.mode === 'shared' ? lazyStrings.EngineResourcesPanel__shared_worker() : row.mode === 'mixed' ? lazyStrings.EngineResourcesPanel__shared_and_dedicated_workers() : lazyStrings.EngineResourcesPanel__dedicated_worker() }}
+            </span>
+          </div>
+          <div tw-class="tabular-nums" data-testid="engine-resources-memory">
+            <div tw-class="flex h-4 min-w-0 items-baseline justify-between gap-2 text-[11px]">
+              <span :id="`${paneId}-${row.engine}-wasm`" :title="lazyStrings.EngineResourcesPanel__wasm_linear_memory()" tw-class="truncate text-gray-500 dark:text-gray-400">{{ lazyStrings.EngineResourcesPanel__wasm_linear_memory() }}</span>
+              <strong v-if="row.snapshot?.wasmCapacityBytes !== undefined" tw-class="shrink-0 font-semibold text-gray-900 dark:text-gray-100">{{ formatCapacity({ bytes: row.snapshot.wasmCapacityBytes }) }}</strong>
+              <span v-else-if="row.status === 'resident' || row.status === 'busy'" tw-class="shrink-0 text-gray-500 dark:text-gray-400">{{ row.memoryUnavailable || controls[row.engine].inspectMemory === undefined ? lazyStrings.EngineResourcesPanel__memory_data_unavailable() : lazyStrings.EngineResourcesPanel__memory_not_measured() }}</span>
+              <span v-else aria-hidden="true" tw-class="text-gray-400">—</span>
+            </div>
+            <div tw-class="mt-0.5 h-1">
+              <meter v-if="row.snapshot?.wasmCapacityBytes !== undefined" :value="row.snapshot.wasmCapacityBytes" :max="capacityScale" :aria-labelledby="`${paneId}-${row.engine}-wasm`" class="engine-memory-meter" />
+            </div>
+            <div tw-class="h-4">
+              <div v-if="row.snapshot?.trackedDeviceBufferBytes !== undefined" tw-class="flex min-w-0 items-baseline justify-between gap-2 text-[11px] text-gray-500 dark:text-gray-400">
+                <span :title="lazyStrings.EngineResourcesPanel__model_manager_device_buffers()" tw-class="truncate">{{ lazyStrings.EngineResourcesPanel__model_manager_device_buffers() }}</span>
+                <span tw-class="shrink-0">{{ formatCapacity({ bytes: Number(row.snapshot.trackedDeviceBufferBytes) }) }}</span>
+              </div>
+            </div>
+          </div>
+          <div tw-class="border-t border-gray-100 pt-1 dark:border-gray-700/60">
+            <div tw-class="flex h-7 items-center">
+              <p v-if="models" tw-class="px-1.5 py-1 font-medium tabular-nums text-gray-600 dark:text-gray-300">{{ lazyStrings.EngineResourcesPanel__loaded_models({ count: models.loadedModelCount }) }}</p>
+            </div>
+          </div>
+          <p v-if="row.releaseResult === 'failed' || row.releaseResult === 'busy'" role="alert" tw-class="text-amber-800 dark:text-amber-300">
+            {{ row.releaseResult === 'busy' ? lazyStrings.EngineResourcesPanel__could_not_stop_engine_yet() : lazyStrings.EngineResourcesPanel__could_not_release_engine() }}
+          </p>
+          <button
+            type="button" :disabled="!canRelease({ row })" :aria-labelledby="`${paneId}-${row.engine}-release ${paneId}-${row.engine}`"
+            :data-testid="`engine-resources-release-${row.engine}`" @click="release({ row })"
+            tw-class="mt-auto inline-flex items-center gap-1.5 self-start rounded-lg bg-gray-50 px-2.5 py-1.5 font-medium text-gray-700 transition-colors enabled:hover:bg-amber-50 enabled:hover:text-amber-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-300 dark:enabled:hover:bg-amber-950/40 dark:enabled:hover:text-amber-300"
+          >
+            <PowerOffIcon aria-hidden="true" tw-class="h-3.5 w-3.5 shrink-0" />
+            <span :id="`${paneId}-${row.engine}-release`">{{ row.status === 'busy' ? lazyStrings.EngineResourcesPanel__stop_inference_and_release() : lazyStrings.EngineResourcesPanel__release() }}</span>
+          </button>
+        </section>
+      </div>
+      <p tw-class="h-4 text-[11px] text-gray-500 dark:text-gray-400"><template v-if="rows.some(row => row.snapshot?.wasmCapacityBytes !== undefined)">{{ lazyStrings.EngineResourcesPanel__wasm_bar_scale({ capacity: formatCapacity({ bytes: capacityScale }) }) }}</template></p>
+    </div>
+    <div v-else data-testid="engine-resources-model-list">
+      <p v-if="modelRows.length === 0 && unlistedModels === 0" role="status" tw-class="rounded-xl border border-dashed border-gray-200 px-3 py-4 text-center text-gray-500 dark:border-gray-700 dark:text-gray-400">
+        {{ anyReleasing || releasingModels.size > 0 ? lazyStrings.EngineResourcesPanel__releasing() : hasUnknownInventory ? lazyStrings.EngineResourcesPanel__model_list_unavailable() : lazyStrings.EngineResourcesPanel__no_loaded_models() }}
+      </p>
+      <ul v-else tw-class="divide-y divide-gray-100 rounded-xl border border-gray-200/80 bg-white dark:divide-gray-800 dark:border-gray-700/70 dark:bg-gray-800/30">
+        <li v-for="(item, index) in modelRows" :key="item.key" tw-class="flex items-center gap-3 px-3 py-2" data-testid="engine-resources-model">
+          <div tw-class="min-w-0 flex-1 space-y-0.5">
+            <p :id="`${paneId}-model-name-${index}`" tw-class="min-w-0 break-all font-medium leading-relaxed text-gray-900 dark:text-gray-100">
+              <code v-if="item.entry.modelId !== undefined">{{ item.entry.modelId }}</code>
+              <template v-else>{{ modelLabel({ role: item.entry.role, engine: item.row.engine }) }}</template>
+            </p>
+            <p tw-class="flex flex-wrap items-center gap-x-2 text-[11px] text-gray-500 dark:text-gray-400">
+              <span>{{ names[item.row.engine] }}</span>
+              <span v-if="item.row.releasing && !releasingModels.has(item.key)">{{ lazyStrings.EngineResourcesPanel__releasing() }}</span>
+              <span v-else-if="item.loading" tw-class="text-blue-700 dark:text-blue-300">{{ lazyStrings.EngineResourcesPanel__loading_model() }}</span>
+              <span v-else-if="item.running" tw-class="text-amber-800 dark:text-amber-300">{{ lazyStrings.EngineResourcesPanel__inference_running() }}</span>
+              <span v-if="item.row.mode === 'shared'">{{ lazyStrings.EngineResourcesPanel__shared_worker() }}</span>
+              <span v-else-if="item.row.mode === 'mixed'">{{ lazyStrings.EngineResourcesPanel__shared_and_dedicated_workers() }}</span>
+            </p>
+            <p v-if="failedModels.has(item.key)" role="alert" tw-class="text-[11px] text-amber-800 dark:text-amber-300">{{ lazyStrings.EngineResourcesPanel__could_not_release_model() }}</p>
+          </div>
+          <button
+            v-if="item.loaded && controls[item.row.engine].releaseModel" type="button" :disabled="item.row.releasing || releasingModels.has(item.key)"
+            :aria-labelledby="`${paneId}-model-action-${index} ${paneId}-model-name-${index}`"
+            :aria-busy="releasingModels.has(item.key)" @click="releaseModel({ item, event: $event })"
+            tw-class="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-gray-50 px-2.5 py-1.5 font-medium text-gray-700 transition-colors enabled:hover:bg-amber-50 enabled:hover:text-amber-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 disabled:opacity-40 dark:bg-gray-800 dark:text-gray-300 dark:enabled:hover:bg-amber-950/40 dark:enabled:hover:text-amber-300"
+            data-testid="engine-resources-release-model"
+          >
+            <PowerOffIcon aria-hidden="true" tw-class="h-3.5 w-3.5 shrink-0" />
+            <span :id="`${paneId}-model-action-${index}`">{{ releasingModels.has(item.key) ? lazyStrings.EngineResourcesPanel__releasing() : lazyStrings.EngineResourcesPanel__release() }}</span>
+          </button>
+        </li>
+        <li v-if="unlistedModels > 0" tw-class="px-3 py-2 text-[11px] text-gray-500 dark:text-gray-400">{{ lazyStrings.EngineResourcesPanel__other_loaded_models({ count: unlistedModels }) }}</li>
+      </ul>
+      <template v-for="row in rows" :key="row.engine">
+        <p v-if="row.releaseResult === 'failed' || row.releaseResult === 'busy'" role="alert" tw-class="mt-1 text-[11px] text-amber-800 dark:text-amber-300">
+          {{ names[row.engine] }} · {{ row.releaseResult === 'busy' ? lazyStrings.EngineResourcesPanel__could_not_stop_engine_yet() : lazyStrings.EngineResourcesPanel__could_not_release_engine() }}
+        </p>
+      </template>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.engine-memory-meter {
+  display: block;
+  width: 100%;
+  height: 0.25rem;
+  accent-color: #3b82f6;
+}
+
+.engine-memory-meter::-webkit-meter-bar {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  border: 0;
+}
+
+.engine-memory-meter::-webkit-meter-optimum-value {
+  background: #3b82f6;
+  border-radius: 9999px;
+}
+
+.engine-memory-meter::-moz-meter-bar {
+  background: #3b82f6;
+  border-radius: 9999px;
+}
+</style>

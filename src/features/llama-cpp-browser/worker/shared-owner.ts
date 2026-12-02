@@ -8,11 +8,14 @@ import type { ProfileCapabilities } from '@/features/llama-cpp-browser/runtime/p
 import { postWorkerNotification, type WorkerServerApi } from '@/utils/worker-transport';
 import type { SharedWorkerServerConnection } from '@/utils/shared-worker-connection';
 import { liveRequestSchema } from './live-protocol';
-import type { WorkerResolvedModel } from './model-transport-schema';
-import type { LlamaCppWorkerApi } from './types';
+import { canReportModelId, type WorkerResolvedModel } from './model-transport-schema';
+import { modelReleaseAdmissionMs, releaseLoadedModelRequestSchema, runtimeControlNow, sharedRuntimeActivitySchema, sharedRuntimeStopSchema, workerLoadedModelsNoticeSchema, workerModelActivityNoticeSchema, type LlamaCppWorkerApi, type ReleaseLoadedModelResult, type SharedProfileSnapshot } from './types';
+import { createLoadedModelsPublisher, subscribeWorkerLoadedModelsChanged } from './loaded-model-events';
+import { readWorkerModelActivity, subscribeWorkerModelActivity } from './model-activity';
 
 export interface LlamaCppSharedWorkerApi extends LlamaCppWorkerApi {
-  probeSnapshot({ file }: { file: File }): Promise<ProfileCapabilities>;
+  probeSnapshot({ file }: { file: File }): Promise<SharedProfileSnapshot>;
+  stopAndReleaseRuntime({ expiresAt }: { expiresAt: number }): Promise<void>;
 }
 
 const acknowledgementTimeoutMs = 30_000;
@@ -27,31 +30,33 @@ declare const FileReaderSync: { new(): {
   readAsArrayBuffer(blob: Blob): ArrayBuffer,
 } };
 
-async function acknowledge({ deliver, connection }: {
+async function acknowledge({ deliver, connection, signal }: {
   deliver: () => void | Promise<void>,
   connection: SharedWorkerServerConnection,
+  signal: AbortSignal,
 }): Promise<void> {
-  connection.signal.throwIfAborted();
+  signal.throwIfAborted();
   const pending = Promise.withResolvers<void>();
-  const abort = () => pending.reject(connection.signal.reason);
-  connection.signal.addEventListener('abort', abort, { once: true });
+  const abort = () => pending.reject(signal.reason);
+  signal.addEventListener('abort', abort, { once: true });
   const timer = setTimeout(() => connection.revoke({ reason: 'lease-expired' }), acknowledgementTimeoutMs);
   try {
     void Promise.resolve(deliver()).then(pending.resolve, pending.reject);
     await pending.promise;
   } finally {
     clearTimeout(timer);
-    connection.signal.removeEventListener('abort', abort);
+    signal.removeEventListener('abort', abort);
   }
 }
 
-function forwardCallback<T>({ callback, connection }: {
+function forwardCallback<T>({ callback, connection, signal }: {
   // eslint-disable-next-line local-rules-named-args/require-named-args -- Mirrors the top-level, positional Comlink callback sent by the client.
   callback: (value: T) => void | Promise<void>,
   connection: SharedWorkerServerConnection,
+  signal: AbortSignal,
 }) {
   // eslint-disable-next-line local-rules-named-args/require-named-args -- Supplies the same positional Comlink callback to the existing Worker RPC.
-  return (value: T) => acknowledge({ deliver: () => callback(value), connection });
+  return (value: T) => acknowledge({ deliver: () => callback(value), connection, signal });
 }
 
 export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScope }: {
@@ -59,17 +64,21 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
   retire: () => void,
   releaseTemporarySourceScope: ({ sourceScopeId }: { sourceScopeId: string }) => Promise<void>,
 }) {
-  let active: { connection: SharedWorkerServerConnection, generationId: number } | undefined;
+  let active: { connection: SharedWorkerServerConnection, generationId: number, stop: AbortController, settled: Promise<void>, cancelableModel: WorkerResolvedModel | undefined } | undefined;
   let live: { connection: SharedWorkerServerConnection, sessionId: string } | undefined;
   let closingLive: Promise<void> | undefined;
   let releasing: Promise<void> | undefined;
+  let manualRelease: Promise<void> | undefined;
   let runtimeUsed = false;
   let retired = false;
   const connections = new Set<SharedWorkerServerConnection>();
+  const modelPublishers = new WeakMap<SharedWorkerServerConnection, ReturnType<typeof createLoadedModelsPublisher>>();
+  const previousModelActivity = new WeakMap<SharedWorkerServerConnection, string>();
   const temporarySources = new Set<string>();
   const detachedTemporarySources = new Set<string>();
   let profileProbe: Promise<ProfileCapabilities> | undefined;
   let assetBaseURL: string | undefined;
+  let previousBusy = false;
   subscribeMemoryDiagnostics({
     listener: ({ diagnostic }) => {
       if (active !== undefined && !active.connection.signal.aborted) {
@@ -77,11 +86,53 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
       }
     },
   });
+  subscribeWorkerLoadedModelsChanged({
+    listener: () => {
+      for (const connection of connections) {
+        void api.readLoadedModels({ sourceScopeId: connection.connectionId }).then(models => {
+          if (!connection.signal.aborted) {
+            modelPublishers.get(connection)?.({ models });
+          }
+        }).catch(() => {});
+      }
+    },
+  });
+  subscribeWorkerModelActivity({
+    listener: () => {
+      for (const connection of connections) {
+        if (connection.signal.aborted) {
+          continue;
+        }
+        const activity = readWorkerModelActivity({ sourceScopeId: connection.connectionId });
+        const snapshot = JSON.stringify(activity);
+        if (previousModelActivity.get(connection) !== snapshot) {
+          previousModelActivity.set(connection, snapshot);
+          postWorkerNotification({ endpoint: connection.endpoint, schema: workerModelActivityNoticeSchema, value: { kind: 'naidan-llama-cpp-model-activity', activity } });
+        }
+      }
+    },
+  });
+
+  function isBusy(): boolean {
+    return !retired && Boolean(active || live || closingLive || releasing || manualRelease);
+  }
+
+  function publishActivity(): void {
+    const busy = isBusy();
+    if (busy === previousBusy) {
+      return;
+    }
+    previousBusy = busy;
+    for (const connection of connections) {
+      postWorkerNotification({ endpoint: connection.endpoint, schema: sharedRuntimeActivitySchema, value: { kind: 'naidan-llama-cpp-runtime-activity', busy } });
+    }
+  }
 
   function retireRuntime(): void {
     if (!retired) {
       retired = true;
       live = undefined;
+      publishActivity();
       // Let the operation's terminal reply post before its ports are closed.
       setTimeout(retire, 0);
     }
@@ -96,12 +147,14 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
       throw error;
     }).finally(() => {
       releasing = undefined;
+      publishActivity();
     });
+    publishActivity();
     return releasing;
   }
 
   function releaseUnusedRuntime(): void {
-    if (!runtimeUsed || retired || active || live || closingLive || releasing) {
+    if (!runtimeUsed || retired || active || live || closingLive || releasing || manualRelease) {
       return;
     }
     if (connections.size === 0) {
@@ -118,7 +171,9 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
       releasing = releaseDetached().catch(retireRuntime).finally(() => {
         releasing = undefined;
         releaseUnusedRuntime();
+        publishActivity();
       });
+      publishActivity();
     }
   }
 
@@ -142,7 +197,7 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
 
   function closeAbandonedLive(): void {
     const abandoned = live;
-    if (!abandoned || active || closingLive || !abandoned.connection.signal.aborted) {
+    if (!abandoned || active || closingLive || manualRelease || !abandoned.connection.signal.aborted) {
       return;
     }
     live = undefined;
@@ -152,7 +207,9 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
     }, async () => {}, () => {}).then(() => {}, retireRuntime).finally(() => {
       closingLive = undefined;
       releaseUnusedRuntime();
+      publishActivity();
     });
+    publishActivity();
   }
 
   async function disconnectAbsentOwners({ owners }: { owners: SharedWorkerServerConnection[] }): Promise<void> {
@@ -178,11 +235,12 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
     assetBaseURL = url;
   }
 
-  async function run<T>({ connection, generationId, sessionId, operation }: {
+  async function run<T>({ connection, generationId, sessionId, cancelableModel, operation }: {
     connection: SharedWorkerServerConnection,
     generationId: number,
     sessionId: string | undefined,
-    operation: () => Promise<T>,
+    cancelableModel: WorkerResolvedModel | undefined,
+    operation: ({ signal }: { signal: AbortSignal }) => Promise<T>,
   }): Promise<T> {
     connection.signal.throwIfAborted();
     if (!active && (live || temporarySources.size > 0)) {
@@ -200,14 +258,22 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
     if (retired) {
       throw new LlamaCppBrowserError({ code: 'worker-failed' });
     }
-    if (active || closingLive || releasing || (live && (live.connection !== connection || live.sessionId !== sessionId))) {
+    if (active || closingLive || releasing || manualRelease || (live && (live.connection !== connection || live.sessionId !== sessionId))) {
       throw new LlamaCppBrowserError({ code: 'busy' });
     }
-    active = { connection, generationId };
+    const stop = new AbortController();
+    const settled = Promise.withResolvers<void>();
+    active = { connection, generationId, stop, settled: settled.promise, cancelableModel };
     runtimeUsed = true;
+    publishActivity();
     try {
-      return await operation();
+      const result = await operation({ signal: AbortSignal.any([connection.signal, stop.signal]) });
+      stop.signal.throwIfAborted();
+      return result;
     } catch (error) {
+      if (stop.signal.aborted) {
+        throw new LlamaCppBrowserError({ code: 'aborted', cause: error });
+      }
       if (errorCode({ error }) === 'runtime-error' && error instanceof LlamaCppBrowserError) {
         // A native/runtime failure may have invalidated the GPU device. The
         // shared realm survives one tab's disposal, so the owner must retire it.
@@ -218,11 +284,118 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
       active = undefined;
       closeAbandonedLive();
       releaseUnusedRuntime();
+      publishActivity();
+      settled.resolve();
+    }
+  }
+
+  function stopAndReleaseRuntime(): Promise<void> {
+    if (manualRelease) {
+      return manualRelease;
+    }
+    const completion = Promise.withResolvers<void>();
+    manualRelease = completion.promise;
+    publishActivity();
+    const stopping = active;
+    for (const connection of connections) {
+      postWorkerNotification({ endpoint: connection.endpoint, schema: sharedRuntimeStopSchema, value: { kind: 'naidan-llama-cpp-runtime-stop' } });
+    }
+    if (stopping) {
+      stopping.stop.abort(new LlamaCppBrowserError({ code: 'aborted' }));
+      void api.cancelGeneration({ generationId: stopping.generationId }).catch(() => {});
+    }
+    async function finish(): Promise<void> {
+      await stopping?.settled;
+      await waitForCleanup();
+      const session = live;
+      live = undefined;
+      if (session) {
+        await api.live({
+          request: { type: 'command', sessionId: session.sessionId, command: { type: 'close' } },
+          generationId: Number.MAX_SAFE_INTEGER,
+        }, async () => {}, () => {});
+      }
+      await releaseRuntime();
+    }
+    void finish().then(() => {
+      manualRelease = undefined;
+      publishActivity();
+      completion.resolve();
+    }, error => {
+      manualRelease = undefined;
+      retireRuntime();
+      completion.reject(error);
+    });
+    return completion.promise;
+  }
+
+  async function releaseVisibleLoadedModel({ modelId, connection, expiresAt }: { modelId: string, connection: SharedWorkerServerConnection, expiresAt: number }): Promise<ReleaseLoadedModelResult> {
+    const sourceScopeId = connection.connectionId;
+    releaseLoadedModelRequestSchema.parse({ modelId, sourceScopeId, expiresAt });
+    const deadline = Math.min(expiresAt, runtimeControlNow() + modelReleaseAdmissionMs);
+    if (deadline <= runtimeControlNow()) {
+      return 'busy';
+    }
+    const visible = await api.readLoadedModels({ sourceScopeId });
+    if (!visible.modelIds?.includes(modelId)) {
+      return 'idle';
+    }
+    async function waitForBoundary({ pending }: { pending: Promise<void> }): Promise<boolean> {
+      const budget = deadline - runtimeControlNow();
+      if (budget <= 0) {
+        return false;
+      }
+      const elapsed = Promise.withResolvers<boolean>();
+      const timer = setTimeout(() => elapsed.resolve(false), budget);
+      try {
+        return await Promise.race([pending.then(() => true), elapsed.promise]);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    while (true) {
+      connection.signal.throwIfAborted();
+      if (retired) {
+        throw new LlamaCppBrowserError({ code: 'worker-failed' });
+      }
+      if (deadline <= runtimeControlNow() || manualRelease || live || closingLive) {
+        return 'busy';
+      }
+      if (releasing) {
+        if (!await waitForBoundary({ pending: releasing })) {
+          return 'busy';
+        }
+        continue;
+      }
+      const work = active;
+      if (work) {
+        const model = work.cancelableModel;
+        if (!work.stop.signal.aborted && model?.modelId === modelId && canReportModelId({ files: model.directory.files, sourceScopeId })) {
+          work.stop.abort(new LlamaCppBrowserError({ code: 'aborted' }));
+          void api.cancelGeneration({ generationId: work.generationId }).catch(() => {});
+        }
+        if (!await waitForBoundary({ pending: work.settled })) {
+          return 'busy';
+        }
+        continue;
+      }
+      const released = api.releaseLoadedModel({ modelId, sourceScopeId, expiresAt: deadline });
+      releasing = released.then(() => {}, () => {}).finally(() => {
+        releasing = undefined;
+        releaseUnusedRuntime();
+        publishActivity();
+      });
+      publishActivity();
+      return released;
     }
   }
 
   function forConnection({ connection }: { connection: SharedWorkerServerConnection }): WorkerServerApi<LlamaCppSharedWorkerApi> {
     connections.add(connection);
+    previousModelActivity.set(connection, JSON.stringify({ loadingModelIds: [], runningModelIds: [] }));
+    modelPublishers.set(connection, createLoadedModelsPublisher({
+      deliver: ({ models }) => postWorkerNotification({ endpoint: connection.endpoint, schema: workerLoadedModelsNoticeSchema, value: { kind: 'naidan-llama-cpp-loaded-models', models } }),
+    }));
     const owned = ({ generationId }: { generationId: number }) =>
       !connection.signal.aborted && active?.connection === connection && active.generationId === generationId;
     const unavailable = async (): Promise<never> => {
@@ -251,7 +424,11 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
             await navigator.locks.request('naidan-llama-cpp-browser-shared-probe', async () => {});
           },
         });
-        return profileProbe;
+        const capabilities = await profileProbe;
+        const models = await api.readLoadedModels({ sourceScopeId: connection.connectionId });
+        const activity = readWorkerModelActivity({ sourceScopeId: connection.connectionId });
+        previousModelActivity.set(connection, JSON.stringify(activity));
+        return { capabilities, busy: isBusy(), models, activity };
       },
       async probeProfiles() {
         if (!profileProbe) {
@@ -266,8 +443,9 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
           connection,
           generationId,
           sessionId: request.sessionId,
-          operation: async () => {
-            const invoke = () => api.live(call, forwardCallback({ callback: onEvent, connection }), forwardCallback({ callback: onProgress, connection }));
+          cancelableModel: undefined,
+          operation: async ({ signal }) => {
+            const invoke = () => api.live(call, forwardCallback({ callback: onEvent, connection, signal }), forwardCallback({ callback: onProgress, connection, signal }));
             switch (request.type) {
             case 'open': {
               checkAssetBase({ url: request.prepare.assetBaseURL });
@@ -305,10 +483,11 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
           connection,
           generationId: request.generationId,
           sessionId: undefined,
-          operation: () => {
+          cancelableModel: request.resolvedModel,
+          operation: ({ signal }) => {
             checkAssetBase({ url: request.assetBaseURL });
             checkSourceScope({ model: request.resolvedModel, connection });
-            return api.prepareVision(request, forwardCallback({ callback: progress, connection }));
+            return api.prepareVision(request, forwardCallback({ callback: progress, connection, signal }));
           },
         });
       },
@@ -318,10 +497,11 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
           connection,
           generationId: request.generationId,
           sessionId: undefined,
-          operation: () => {
+          cancelableModel: request.resolvedModel,
+          operation: ({ signal }) => {
             checkAssetBase({ url: request.assetBaseURL });
             checkSourceScope({ model: request.resolvedModel, connection });
-            return api.prepareModel(request, forwardCallback({ callback: progress, connection }));
+            return api.prepareModel(request, forwardCallback({ callback: progress, connection, signal }));
           },
         });
       },
@@ -331,13 +511,14 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
           connection,
           generationId: request.generationId,
           sessionId: undefined,
-          operation: () => {
+          cancelableModel: request.resolvedModel,
+          operation: ({ signal }) => {
             checkAssetBase({ url: request.assetBaseURL });
             checkSourceScope({ model: request.resolvedModel, connection });
             return api.generateAudio(request,
-              forwardCallback({ callback: progress, connection }),
-              forwardCallback({ callback: diagnostic, connection }),
-              preview && forwardCallback({ callback: preview, connection }));
+              forwardCallback({ callback: progress, connection, signal }),
+              forwardCallback({ callback: diagnostic, connection, signal }),
+              preview && forwardCallback({ callback: preview, connection, signal }));
           },
         });
       },
@@ -347,14 +528,15 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
           connection,
           generationId: request.generationId,
           sessionId: undefined,
-          operation: () => {
+          cancelableModel: request.resolvedModel,
+          operation: ({ signal }) => {
             checkAssetBase({ url: request.assetBaseURL });
             checkSourceScope({ model: request.resolvedModel, connection });
             return api.generate(request,
-              forwardCallback({ callback: event, connection }),
-              forwardCallback({ callback: progress, connection }),
-              diagnostic && forwardCallback({ callback: diagnostic, connection }),
-              summary && forwardCallback({ callback: summary, connection }));
+              forwardCallback({ callback: event, connection, signal }),
+              forwardCallback({ callback: progress, connection, signal }),
+              diagnostic && forwardCallback({ callback: diagnostic, connection, signal }),
+              summary && forwardCallback({ callback: summary, connection, signal }));
           },
         });
       },
@@ -379,6 +561,29 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
       importDirectory: unavailable,
       removeModel: unavailable,
       listModelEntries: unavailable,
+      readLoadedModels() {
+        connection.signal.throwIfAborted();
+        return api.readLoadedModels({ sourceScopeId: connection.connectionId });
+      },
+      async inspectRuntimeMemory() {
+        connection.signal.throwIfAborted();
+        return retired || isBusy() ? undefined : api.inspectRuntimeMemory({ sourceScopeId: connection.connectionId });
+      },
+      releaseLoadedModel({ modelId, expiresAt }) {
+        connection.signal.throwIfAborted();
+        return releaseVisibleLoadedModel({ modelId, connection, expiresAt });
+      },
+      async stopAndReleaseRuntime({ expiresAt }) {
+        connection.signal.throwIfAborted();
+        const deadline = z.number().positive().parse(expiresAt);
+        if (deadline <= runtimeControlNow()) {
+          throw new LlamaCppBrowserError({ code: 'busy' });
+        }
+        if (retired) {
+          throw new LlamaCppBrowserError({ code: 'worker-failed' });
+        }
+        return stopAndReleaseRuntime();
+      },
       async release() {
         connection.signal.throwIfAborted();
         const owners = [...connections].filter(other => other !== connection);
@@ -389,7 +594,7 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
           await waitForCleanup();
         }
         connection.signal.throwIfAborted();
-        if (retired || active || live || closingLive || releasing || [...connections].some(other => other !== connection)) {
+        if (retired || active || live || closingLive || releasing || manualRelease || [...connections].some(other => other !== connection)) {
           throw new LlamaCppBrowserError({ code: 'busy' });
         }
         await releaseRuntime();

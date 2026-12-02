@@ -5,6 +5,7 @@ import type { Core } from '@/features/llama-cpp-browser/runtime/core';
 import { LlamaCppBrowserError, type Progress } from '@/features/llama-cpp-browser/types';
 import { logFailure, logOperation, type DiagnosticStage } from '@/features/llama-cpp-browser/debug-log';
 import { prepareAudioSession, releaseMediaSession } from './session';
+import { setWorkerModelActivity } from './model-activity';
 import { createAudioCooperator } from './audio-cooperate';
 import { readAudioField, readAudioScalar } from './audio-memory';
 import type { WorkerAudioInput } from './types';
@@ -162,6 +163,7 @@ export async function synthesizeAudio({ core, context, projector, request, onPro
       throw new LlamaCppBrowserError({ code: 'runtime-error' });
     }
     stage = 'audio-prompt';
+    setWorkerModelActivity({ model: request.resolvedModel, phase: 'running' });
     let processed = 0;
     while (true) {
       await yieldControl({ force: false });

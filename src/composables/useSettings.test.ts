@@ -215,13 +215,14 @@ describe('useSettings Initialization and Bootstrap', () => {
       ...DEFAULT_SETTINGS,
       endpoint: { type: 'llama_cpp_browser' },
       storageType: 'local',
-      experimental: { browserInferenceWorkers: { llamaCppBrowser: 'shared' }, llamaCppBrowser: { modelPlacement: 'per_model', contextTokens: 8192 } },
+      experimental: { browserInferenceWorkers: { llamaCppBrowser: 'shared' }, llamaCppBrowser: { modelPlacement: 'per_model', contextTokens: 8192 }, debugPanelTab: 'engine_resources' },
     } satisfies Settings;
     expect(getBrowserInferenceWorkerMode({ engine: 'llamaCppBrowser' })).toBe('dedicated');
     mocks.loadSettings.mockResolvedValue(saved);
     await init({ storageTypeOverride: undefined, dataZipBase64: undefined, modelRefresh: 'deferred' });
     expect(getBrowserInferenceWorkerMode({ engine: 'llamaCppBrowser' })).toBe('shared');
     expect(getLlamaCppBrowserModelPlacementPreference()).toBe('per_model');
+    expect(settings.value.experimental?.debugPanelTab).toBe('engine_resources');
     mocks.loadSettings.mockResolvedValue({ ...saved, experimental: { ...saved.experimental, browserInferenceWorkers: { speechCppBrowser: 'shared' } } });
     await synchronizeSettings({ event: { type: 'settings', timestamp: 1 } });
     expect(getBrowserInferenceWorkerMode({ engine: 'llamaCppBrowser' })).toBe('dedicated');
@@ -230,6 +231,7 @@ describe('useSettings Initialization and Bootstrap', () => {
     await synchronizeSettings({ event: { type: 'migration', timestamp: 2 } });
     expect(getBrowserInferenceWorkerMode({ engine: 'speechCppBrowser' })).toBe('dedicated');
     expect(getLlamaCppBrowserModelPlacementPreference()).toBeUndefined();
+    expect(settings.value.experimental?.debugPanelTab).toBeUndefined();
     expect(settings.value.experimental?.llamaCppBrowser?.contextTokens).toBe(8192);
     expect(mocks.updateSettings).not.toHaveBeenCalled();
   });

@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getBrowserInferenceWorkerActualMode, getBrowserInferenceWorkerAvailability, setBrowserInferenceWorkerPreferences } from '@/logic/browser-inference-worker-config';
-import { SharedWorkerConnectionError } from '@/utils/shared-worker-connection';
+import { SharedWorkerConnectionError, sharedWorkerStartupTimeoutMs } from '@/utils/shared-worker-connection';
 import { requestFixture } from '@/features/stable-diffusion-cpp-browser/test-fixtures';
 import type { WorkerResult } from '@/features/stable-diffusion-cpp-browser/types';
 import { createImageClient } from './client-hosted';
-import type { SharedImageWorker } from './types';
+import { sharedImageEngineBusyMessage, type ImageWorkerModelActivity, type SharedImageWorker } from './types';
+import { createOwnedImageEngine } from '@/features/stable-diffusion-cpp-browser/inference/owned-engine';
 
 const mocks = vi.hoisted(() => ({
   open: vi.fn(),
@@ -14,8 +15,11 @@ const mocks = vi.hoisted(() => ({
   terminate: vi.fn(),
   close: vi.fn(),
   releaseResident: vi.fn(),
+  releaseResources: vi.fn(),
+  inspectResourceMemory: vi.fn(),
   probe: vi.fn(),
   generate: vi.fn(),
+  endpoints: [] as EventTarget[],
 }));
 vi.mock('@/utils/shared-worker-connection', async importOriginal => ({
   ...await importOriginal<typeof import('@/utils/shared-worker-connection')>(),
@@ -28,9 +32,12 @@ vi.mock('@/utils/worker-transport', async importOriginal => ({
 }));
 
 const finished: WorkerResult = { cancelled: true, modelResident: true };
+const firstResourceId = '00000000-0000-4000-8000-000000000001';
+const secondResourceId = '00000000-0000-4000-8000-000000000002';
 
 beforeEach(() => {
   vi.resetAllMocks();
+  mocks.endpoints.length = 0;
   vi.stubGlobal('Worker', class extends EventTarget {
     constructor() {
       super();
@@ -52,15 +59,17 @@ beforeEach(() => {
   mocks.dedicatedGenerate.mockResolvedValue(finished);
   mocks.open.mockImplementation(async () => {
     const controller = new AbortController();
+    const endpoint = new EventTarget();
+    mocks.endpoints.push(endpoint);
     return {
       signal: controller.signal,
-      endpoint: new EventTarget(),
+      endpoint,
       close() {
         mocks.close();
         controller.abort(new SharedWorkerConnectionError({ reason: 'closed' }));
       },
-      async call<T>({ operation }: { operation: ({ remote }: { remote: Pick<SharedImageWorker, 'probe' | 'generate' | 'releaseResident'> }) => Promise<T> }) {
-        return operation({ remote: { probe: mocks.probe, generate: mocks.generate, releaseResident: mocks.releaseResident } });
+      async call<T>({ operation }: { operation: ({ remote }: { remote: Pick<SharedImageWorker, 'probe' | 'generate' | 'releaseResident' | 'releaseResources' | 'inspectResourceMemory'> }) => Promise<T> }) {
+        return operation({ remote: { probe: mocks.probe, generate: mocks.generate, releaseResident: mocks.releaseResident, releaseResources: mocks.releaseResources, inspectResourceMemory: mocks.inspectResourceMemory } });
       },
     };
   });
@@ -70,6 +79,10 @@ afterEach(() => {
   setBrowserInferenceWorkerPreferences({ modes: undefined, modelPlacement: undefined });
   vi.unstubAllGlobals();
 });
+
+function updateActivity({ active, ...activity }: ImageWorkerModelActivity & { active: boolean }): void {
+  mocks.endpoints[0]!.dispatchEvent(new MessageEvent('message', { data: { type: 'naidan-image-shared-activity-v1', active, ...activity } }));
+}
 
 it('uses a live Shared port until its generation completes, then applies the Dedicated preference', async () => {
   const pending = Promise.withResolvers<WorkerResult>();
@@ -121,6 +134,214 @@ it('does not clear a replacement connection when a released port finally acknowl
   await vi.waitFor(() => expect(mocks.close).toHaveBeenCalledOnce());
   expect(onReleased).toHaveBeenCalledOnce();
   expect(getBrowserInferenceWorkerActualMode({ engine: 'stableDiffusionCppBrowser' })?.mode).toBe('shared');
+});
+
+it('uses the existing Shared connection for manual resource release and the next generation', async () => {
+  const onReleased = vi.fn();
+  const client = createImageClient({ onReleased });
+  using state = {
+    [Symbol.dispose]() {
+      client.dispose();
+    },
+  };
+  void state;
+  const args = { request: requestFixture(), signal: new AbortController().signal, onProgress() {} };
+  await expect(client.releaseResources!()).resolves.toBe('idle');
+  expect(mocks.open).not.toHaveBeenCalled();
+  await client.generate(args);
+  mocks.releaseResources.mockResolvedValueOnce('released');
+  await expect(client.releaseResources!()).resolves.toBe('released');
+  expect(onReleased).toHaveBeenCalledOnce();
+  expect(mocks.close).not.toHaveBeenCalled();
+  await client.generate(args);
+  expect(mocks.open).toHaveBeenCalledOnce();
+  expect(mocks.generate).toHaveBeenCalledTimes(2);
+});
+
+it('times out a Shared release without closing the port or clearing a newer run on late acknowledgement', async () => {
+  vi.useFakeTimers();
+  const acknowledgement = Promise.withResolvers<'released'>();
+  mocks.releaseResources.mockReturnValueOnce(acknowledgement.promise);
+  const onReleased = vi.fn();
+  const client = createImageClient({ onReleased });
+  using lifetime = {
+    [Symbol.dispose]() {
+      client.dispose();
+      vi.useRealTimers();
+    },
+  };
+  const args = { request: requestFixture(), signal: new AbortController().signal, onProgress() {} };
+  await client.generate(args);
+  const deadlineAt = Date.now() + sharedWorkerStartupTimeoutMs;
+  const releasing = client.releaseResources!();
+  expect(mocks.releaseResources).toHaveBeenCalledExactlyOnceWith({ resourceId: undefined, deadlineAt });
+  await vi.advanceTimersByTimeAsync(sharedWorkerStartupTimeoutMs);
+  await expect(releasing).resolves.toBe('failed');
+  expect(mocks.close).not.toHaveBeenCalled();
+  expect(onReleased).not.toHaveBeenCalled();
+
+  await client.generate(args);
+  acknowledgement.resolve('released');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(mocks.open).toHaveBeenCalledOnce();
+  expect(onReleased).not.toHaveBeenCalled();
+  void lifetime;
+});
+
+it('keeps an attached observer and reports resource busy until the foreign run drains', async () => {
+  mocks.probe.mockImplementationOnce(async () => {
+    updateActivity({ active: true, resourceId: undefined });
+    return true;
+  });
+  mocks.generate.mockRejectedValueOnce(new Error(sharedImageEngineBusyMessage));
+  const engine = createOwnedImageEngine({ createClient: createImageClient });
+  const client = engine.createOwner({ onReleased: undefined });
+  const listener = vi.fn(() => ({ status: engine.resources.getStatus(), loaded: engine.resources.getLoadedModels?.()?.loadedModelCount }));
+  const unsubscribe = engine.resources.subscribe({ listener });
+  using lifetime = {
+    [Symbol.dispose]() {
+      unsubscribe();
+      client.dispose();
+    },
+  };
+  const args = { request: requestFixture(), signal: new AbortController().signal, onProgress() {} };
+  await expect(client.generate(args)).rejects.toThrow(sharedImageEngineBusyMessage);
+  expect(mocks.close).not.toHaveBeenCalled();
+  expect(listener).toHaveLastReturnedWith({ status: 'busy', loaded: 0 });
+  const beforeLoading = listener.mock.calls.length;
+  updateActivity({ active: true, loadingResourceId: firstResourceId });
+  expect(listener).toHaveBeenCalledTimes(beforeLoading + 1);
+  expect(engine.resources.getModelActivity?.()).toEqual({ loadingModels: [{ resourceId: firstResourceId, role: 'image' }] });
+  updateActivity({ active: true, resourceId: firstResourceId, runningResourceId: firstResourceId });
+  expect(listener).toHaveLastReturnedWith({ status: 'busy', loaded: 1 });
+  expect(engine.resources.getModelActivity?.()).toEqual({ runningResourceIds: [firstResourceId] });
+  const beforeReady = listener.mock.calls.length;
+  updateActivity({ active: true, resourceId: firstResourceId });
+  expect(listener).toHaveBeenCalledTimes(beforeReady + 1);
+  expect(engine.resources.getModelActivity?.()).toBeUndefined();
+  updateActivity({ active: false, resourceId: firstResourceId });
+  expect(listener).toHaveLastReturnedWith({ status: 'resident', loaded: 1 });
+  const memory = { wasmCapacityBytes: 1024, loadedModelCount: 1, runtimeProfiles: ['webgpu-wasm32-asyncify'] };
+  mocks.inspectResourceMemory.mockResolvedValueOnce(memory);
+  await expect(engine.resources.inspectMemory?.()).resolves.toEqual(memory);
+  expect(mocks.inspectResourceMemory).toHaveBeenCalledExactlyOnceWith({ resourceId: firstResourceId });
+  await expect(client.inspectEngine()).resolves.toEqual({ status: 'unavailable', reason: 'not-loaded' });
+  updateActivity({ active: false, resourceId: undefined });
+  expect(listener).toHaveLastReturnedWith({ status: 'idle', loaded: 0 });
+  expect(mocks.open).toHaveBeenCalledOnce();
+  void lifetime;
+});
+
+it('clears local ownership after a foreign run drains empty and preserves a newer local run', async () => {
+  const engine = createOwnedImageEngine({ createClient: createImageClient });
+  const onReleased = vi.fn();
+  const client = engine.createOwner({ onReleased });
+  using lifetime = {
+    [Symbol.dispose]() {
+      client.dispose();
+    },
+  };
+  const args = { request: requestFixture(), signal: new AbortController().signal, onProgress() {} };
+  await client.generate(args);
+  updateActivity({ active: false, resourceId: firstResourceId });
+  updateActivity({ active: true, resourceId: firstResourceId });
+  updateActivity({ active: true, resourceId: undefined });
+  expect(onReleased).not.toHaveBeenCalled();
+  expect(engine.resources.getStatus()).toBe('busy');
+  updateActivity({ active: false, resourceId: undefined });
+  expect(onReleased).toHaveBeenCalledOnce();
+  expect(engine.resources.getStatus()).toBe('idle');
+  expect(engine.resources.getLoadedModels?.()).toEqual({ loadedModelCount: 0 });
+  expect(mocks.close).not.toHaveBeenCalled();
+
+  await client.generate(args);
+  updateActivity({ active: false, resourceId: secondResourceId });
+  updateActivity({ active: true, resourceId: secondResourceId });
+  const pending = Promise.withResolvers<WorkerResult>();
+  mocks.generate.mockReturnValueOnce(pending.promise);
+  const newRun = client.generate(args);
+  await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(3));
+  updateActivity({ active: false, resourceId: undefined });
+  expect(onReleased).toHaveBeenCalledOnce();
+  updateActivity({ active: false, resourceId: secondResourceId });
+  pending.resolve(finished);
+  await newRun;
+  expect(engine.resources.getStatus()).toBe('resident');
+  expect(mocks.open).toHaveBeenCalledOnce();
+  void lifetime;
+});
+
+it('keeps a peer batch reserved for another model when the old Shared model is released', async () => {
+  const engine = createOwnedImageEngine({ createClient: createImageClient });
+  const client = engine.createOwner({ onReleased: undefined });
+  using lifetime = {
+    [Symbol.dispose]() {
+      client.dispose();
+    },
+  };
+  const args = { request: requestFixture(), signal: new AbortController().signal, onProgress() {} };
+  await client.generate(args);
+  updateActivity({ active: false, resourceId: firstResourceId });
+  expect(engine.resources.getLoadedModels?.()).toEqual({ loadedModelCount: 1, models: [{ resourceId: firstResourceId, role: 'image' }] });
+  await expect(engine.resources.releaseModel!({ resourceId: secondResourceId })).resolves.toBe('idle');
+  expect(mocks.releaseResources).not.toHaveBeenCalled();
+  mocks.releaseResources.mockResolvedValueOnce('idle');
+  await expect(engine.resources.releaseModel!({ resourceId: firstResourceId })).resolves.toBe('idle');
+  expect(mocks.releaseResources).toHaveBeenCalledExactlyOnceWith({ resourceId: firstResourceId, deadlineAt: expect.any(Number) });
+
+  const batch = client.reserve!({ signal: args.signal });
+  function releaseFromPeer({ resourceId }: { resourceId: string }): void {
+    updateActivity({ active: false, resourceId: undefined });
+    mocks.endpoints[0]!.dispatchEvent(new MessageEvent('message', { data: { type: 'naidan-image-resources-released-v1', resourceId } }));
+  }
+  releaseFromPeer({ resourceId: firstResourceId });
+  updateActivity({ active: false, resourceId: secondResourceId });
+  await expect(client.generate({ ...args, request: requestFixture() })).resolves.toEqual(finished);
+  releaseFromPeer({ resourceId: secondResourceId });
+  await expect(client.generate(args)).rejects.toMatchObject({ name: 'AbortError' });
+  batch.release();
+  expect(mocks.open).toHaveBeenCalledOnce();
+  void lifetime;
+});
+
+it.each([
+  { resourceId: secondResourceId, status: 'resident' },
+  { resourceId: undefined, status: 'idle' },
+])('clears the obsolete local owner when foreign replacement drains $status during local admission', async ({ resourceId, status }) => {
+  const engine = createOwnedImageEngine({ createClient: createImageClient });
+  const onReleased = vi.fn();
+  const client = engine.createOwner({ onReleased });
+  using lifetime = {
+    [Symbol.dispose]() {
+      client.dispose();
+    },
+  };
+  const args = { request: requestFixture(), signal: new AbortController().signal, onProgress() {} };
+  mocks.generate.mockImplementationOnce(async () => {
+    updateActivity({ active: false, resourceId: firstResourceId });
+    return finished;
+  });
+  await client.generate(args);
+  expect(engine.resources.getLoadedModels?.()).toMatchObject({ models: [{ resourceId: firstResourceId }] });
+  updateActivity({ active: true, resourceId: firstResourceId });
+  const pending = Promise.withResolvers<WorkerResult>();
+  mocks.generate.mockReturnValueOnce(pending.promise);
+  const attempted = client.generate(args);
+  await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(2));
+  updateActivity({ active: true, loadingResourceId: secondResourceId });
+  updateActivity({ active: false, resourceId });
+  expect(onReleased).not.toHaveBeenCalled();
+
+  const rejected = expect(attempted).rejects.toThrow(sharedImageEngineBusyMessage);
+  pending.reject(new Error(sharedImageEngineBusyMessage));
+  await rejected;
+  expect(onReleased).toHaveBeenCalledOnce();
+  await expect(client.inspectEngine()).resolves.toEqual({ status: 'unavailable', reason: 'not-loaded' });
+  expect(engine.resources.getStatus()).toBe(status);
+  expect(engine.resources.getLoadedModels?.()).toEqual(resourceId === undefined ? { loadedModelCount: 0 }
+    : { loadedModelCount: 1, models: [{ resourceId, role: 'image' }] });
+  expect(mocks.close).not.toHaveBeenCalled();
+  void lifetime;
 });
 
 it('keeps an ambiguous Shared startup timeout from launching a duplicate Dedicated inference', async () => {

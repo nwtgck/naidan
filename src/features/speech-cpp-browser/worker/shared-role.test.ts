@@ -91,6 +91,30 @@ it('releases an idle model for its live owner when the other binding has a verif
   expect(cancel).not.toHaveBeenCalled();
 });
 
+it.each(['release', 'replacement'] as const)('keeps the native model counted until %s finishes closing it', async transition => {
+  const role = createSharedSpeechRole({ artifact, baseUrl });
+  using first = createConnection({ connectionId: 'first' });
+  using second = createConnection({ connectionId: 'second' });
+  const closeGate = Promise.withResolvers<void>();
+  const value = { ...storedFixture(), artifact, baseUrl };
+  const opts = { close: vi.fn(() => closeGate.promise), load: vi.fn(async () => 'loaded'), reuse: vi.fn(() => 'reused'), cancel: vi.fn() };
+  const initial = await role.activate({ connection: first.connection, value, ...opts });
+  const updated = transition === 'release'
+    ? role.release({ connection: first.connection, modelGeneration: initial.modelGeneration, close: opts.close })
+    : role.activate({ connection: second.connection, value: { ...value, source: undefined }, ...opts });
+  try {
+    expect(opts.close).toHaveBeenCalledOnce();
+    expect(opts.load).toHaveBeenCalledOnce();
+    expect(() => role.assertBinding({ connection: first.connection, modelGeneration: initial.modelGeneration })).toThrow('expired');
+    expect(role.getNativeModelGeneration()).toBe(initial.modelGeneration);
+    await expect(role.releaseModelResource({ modelGeneration: initial.modelGeneration, close: opts.close })).resolves.toBe('busy');
+  } finally {
+    closeGate.resolve();
+    await updated;
+  }
+  expect(role.getNativeModelGeneration()).toBe(transition === 'replacement' ? initial.modelGeneration + 1 : undefined);
+});
+
 it.each(['distinct path', 'changed size', 'changed lastModified'] as const)('replaces a managed resident after %s', async change => {
   const role = createSharedSpeechRole({ artifact, baseUrl });
   using first = createConnection({ connectionId: 'first' });
@@ -106,4 +130,52 @@ it.each(['distinct path', 'changed size', 'changed lastModified'] as const)('rep
   expect(opts.load).toHaveBeenLastCalledWith({ request: { file: nextFile, artifact, baseUrl, investigation: undefined } });
   expect(opts.reuse).not.toHaveBeenCalled();
   expect(opts.close).toHaveBeenCalledOnce();
+});
+
+it('does not start a replacement after release cancels its activation during the previous native close', async () => {
+  const role = createSharedSpeechRole({ artifact, baseUrl });
+  using first = createConnection({ connectionId: 'first' });
+  using second = createConnection({ connectionId: 'second' });
+  const nativeClose = Promise.withResolvers<void>();
+  const value = { ...storedFixture(), artifact, baseUrl };
+  const operations = { close: vi.fn(async () => {}), load: vi.fn(async () => 'loaded'), reuse: vi.fn(() => 'reused'), cancel: vi.fn() };
+  await role.activate({ connection: first.connection, value, ...operations });
+  operations.close.mockReturnValueOnce(nativeClose.promise);
+
+  const opening = role.activate({ connection: second.connection, value: { ...value, source: undefined }, ...operations });
+  const cancelled = expect(opening).rejects.toThrow('Speech model load was cancelled');
+  const release = role.releaseResources({ close: operations.close });
+  try {
+    await vi.waitFor(() => expect(operations.cancel).toHaveBeenCalledOnce());
+    expect(operations.load).toHaveBeenCalledOnce();
+  } finally {
+    nativeClose.resolve();
+    await cancelled;
+    await release;
+  }
+  await expect(release).resolves.toBe('released');
+  expect(operations.load).toHaveBeenCalledOnce();
+  expect(role.getNativeModelGeneration()).toBeUndefined();
+  expect(role.getLoadingModelGeneration()).toBeUndefined();
+  expect(second.connection.signal.aborted).toBe(false);
+});
+
+it('closes a native load that returns after its activation was cancelled', async () => {
+  const role = createSharedSpeechRole({ artifact, baseUrl });
+  using fixture = createConnection({ connectionId: 'first' });
+  const nativeLoad = Promise.withResolvers<string>();
+  const close = vi.fn(async () => {}), cancel = vi.fn();
+  const opening = role.activate({ connection: fixture.connection, value: { ...storedFixture(), artifact, baseUrl }, close, load: () => nativeLoad.promise, reuse: () => 'reused', cancel });
+  const cancelled = expect(opening).rejects.toThrow('Speech model load was cancelled');
+  const release = role.releaseResources({ close });
+  try {
+    await vi.waitFor(() => expect(cancel).toHaveBeenCalledOnce());
+    expect(close).not.toHaveBeenCalled();
+  } finally {
+    nativeLoad.resolve('loaded');
+    await cancelled;
+    await release;
+  }
+  expect(close).toHaveBeenCalled();
+  expect(role.getNativeModelGeneration()).toBeUndefined();
 });

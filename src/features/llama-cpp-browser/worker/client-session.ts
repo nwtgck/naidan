@@ -11,9 +11,19 @@ import { profileCapabilitiesSchema } from '@/features/llama-cpp-browser/runtime/
 import { deletionPlanSchema, deletionResultSchema } from '@/features/llama-cpp-browser/runtime/deletion-plan';
 import { classifyFailure, diagnosticSchema, dispatchLimitDetails, logDiagnostic, logFailure, type Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import { errorDetails } from '@/features/llama-cpp-browser/error-details';
-import { prepareWorkerCapability, workerProxy, type WorkerRemote } from '@/utils/worker-transport';
+import { prepareWorkerCapability, subscribeWorkerNotifications, workerProxy, type WorkerRemote } from '@/utils/worker-transport';
 import { errorCode, generationEventSchema, generationResultSchema, LlamaCppBrowserError, modelSchema, modelsSchema, progressSchema, type LocalModel, type Progress } from '@/features/llama-cpp-browser/types';
-import { workerAudioCallSchema, workerPrepareCallSchema, workerGenerateCallSchema, type PortableLiveCall, type LlamaCppWorkerApi, type LlamaCppWorkerClient } from './types';
+import { modelReleaseAdmissionMs, releaseLoadedModelResultSchema, runtimeControlNow, workerAudioCallSchema, workerPrepareCallSchema, workerGenerateCallSchema, workerModelResourceNoticeSchema, workerRuntimeMemorySchema, type PortableLiveCall, type LlamaCppWorkerApi, type LlamaCppWorkerClient, type WorkerLoadedModels, type WorkerModelActivity } from './types';
+
+export async function waitForRuntimeControl<T>({ result }: { result: Promise<T> }): Promise<T> {
+  const timeout = Promise.withResolvers<never>();
+  const timer = setTimeout(() => timeout.reject(new LlamaCppBrowserError({ code: 'worker-failed' })), 10000);
+  try {
+    return await Promise.race([result, timeout.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 // Both transports share cancellation, validation and callback lifetime rules.
 export function createLlamaCppWorkerSessionClient({ worker, remote, disposeTransport, getAssetBaseURL, transportSignal, connectionId, ready, residency }: {
@@ -27,6 +37,28 @@ export function createLlamaCppWorkerSessionClient({ worker, remote, disposeTrans
   residency?: 'single' | 'multiple',
 }): LlamaCppWorkerClient {
   const stopObservingMemory = observeWorkerMemory({ worker });
+  let loadedModels: WorkerLoadedModels = { loadedModelCount: 0, modelIds: [] };
+  let modelActivity: WorkerModelActivity = { loadingModelIds: [], runningModelIds: [] };
+  const modelResourceListeners = new Set<() => void>();
+  const stopObservingModels = transportSignal === undefined ? subscribeWorkerNotifications({
+    endpoint: worker,
+    schema: workerModelResourceNoticeSchema,
+    listener: ({ value }) => {
+      switch (value.kind) {
+      case 'naidan-llama-cpp-loaded-models': loadedModels = value.models;
+        break;
+      case 'naidan-llama-cpp-model-activity': modelActivity = value.activity;
+        break;
+      default: {
+        const exhaustive: never = value;
+        throw new Error(String(exhaustive));
+      }
+      }
+      for (const listener of modelResourceListeners) {
+        listener();
+      }
+    },
+  }) : undefined;
   const modelTransport = createModelTransport({ multiple: residency === 'multiple', shareAcrossTabs: transportSignal !== undefined, sourceScopeId: connectionId });
   let disposed = false;
   const disposeListeners = new Set<() => void>();
@@ -90,6 +122,8 @@ export function createLlamaCppWorkerSessionClient({ worker, remote, disposeTrans
     const completion = Promise.withResolvers<void>();
     disposal = completion.promise;
     stopObservingMemory();
+    stopObservingModels?.();
+    modelResourceListeners.clear();
     disposed = true;
     modelTransport.clear();
     debugEnabled = false;
@@ -373,6 +407,23 @@ export function createLlamaCppWorkerSessionClient({ worker, remote, disposeTrans
       }
     },
     probeProfiles: async ({ signal }) => profileCapabilitiesSchema.parse(await invoke({ call: () => remote.probeProfiles(), signal, onAbort: undefined, abortTimeoutMs: undefined })),
+    getLoadedModels: () => !disposed && transportSignal === undefined ? loadedModels : undefined,
+    getModelActivity: () => !disposed && transportSignal === undefined ? modelActivity : undefined,
+    subscribeModelResources({ listener }) {
+      modelResourceListeners.add(listener);
+    },
+    async inspectRuntimeMemory() {
+      if (disposed || rejectActive) {
+        return undefined;
+      }
+      const snapshot = await waitForRuntimeControl({ result: remote.inspectRuntimeMemory({ sourceScopeId: undefined }) });
+      return disposed ? undefined : workerRuntimeMemorySchema.optional().parse(snapshot);
+    },
+    async releaseLoadedModel({ modelId }) {
+      const expiresAt = runtimeControlNow() + modelReleaseAdmissionMs;
+      const result = invoke({ call: () => remote.releaseLoadedModel({ modelId, sourceScopeId: undefined, expiresAt }), signal: undefined, onAbort: undefined, abortTimeoutMs: undefined });
+      return releaseLoadedModelResultSchema.parse(await waitForRuntimeControl({ result }));
+    },
     listModelEntries: async ({ signal }) => modelsSchema.parse(await invoke({ call: () => remote.listModelEntries(), signal, onAbort: undefined, abortTimeoutMs: undefined })),
     importModel: ({ file, onProgress, signal }) => importWithCancellation({
       signal,

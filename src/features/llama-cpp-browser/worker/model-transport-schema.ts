@@ -24,6 +24,19 @@ export type WorkerResolvedModel = ResolvedModel<WorkerModelFile>;
 export type PortableResolvedModel = ResolvedModel<PortableModelFile>;
 export type PortableModelRequest<T> = Omit<T, 'resolvedModel'> & { resolvedModel: PortableResolvedModel };
 
+export function canReportModelId({ files, sourceScopeId }: { files: readonly WorkerModelFile[], sourceScopeId: string | undefined }): boolean {
+  return sourceScopeId === undefined || files.every(file => {
+    switch (file.storageKind) {
+    case 'temp': return 'sourceScopeId' in file && file.sourceScopeId === sourceScopeId;
+    case 'opfs': case 'host': return true;
+    default: {
+      const exhaustive: never = file;
+      return exhaustive;
+    }
+    }
+  });
+}
+
 function sameWorkerModelFile({ entry, selected }: { entry: WorkerModelFile, selected: WorkerModelFile }): boolean {
   if ('snapshotId' in entry || 'snapshotId' in selected) {
     return 'snapshotId' in entry && 'snapshotId' in selected

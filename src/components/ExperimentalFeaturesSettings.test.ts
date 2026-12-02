@@ -8,7 +8,7 @@ import { useWeshToolSettings } from '@/composables/useWeshToolSettings';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import type { Settings } from '@/01-models/types';
 import type { useSettings } from '@/composables/useSettings';
-import { setBrowserInferenceWorkerActualMode, setBrowserInferenceWorkerAvailability } from '@/logic/browser-inference-worker-config';
+import { BROWSER_INFERENCE_WORKER_ENGINES, setBrowserInferenceWorkerActualMode, setBrowserInferenceWorkerAvailability } from '@/logic/browser-inference-worker-config';
 
 const {
   mockFakeLmDebugModeAvailability,
@@ -450,6 +450,52 @@ describe('ExperimentalFeaturesSettings.vue', () => {
     expect(mockSettings.value.experimental.browserInferenceWorkers?.llamaCppBrowser).toBe('shared');
     await detailsToggle.trigger('click');
     expect(details.find('input').exists()).toBe(false);
+    void cleanup;
+  });
+
+  it.each([
+    {
+      changedRadio: 'browser-inference-worker-shared',
+      openDetails: false,
+      expected: { locale: 'ja', browserInferenceWorkers: { llamaCppBrowser: 'shared', stableDiffusionCppBrowser: 'shared', speechCppBrowser: 'shared' } },
+    },
+    {
+      changedRadio: 'browser-inference-model-placement-per_model',
+      openDetails: false,
+      expected: { locale: 'ja', llamaCppBrowser: { modelPlacement: 'per_model' } },
+    },
+    {
+      changedRadio: 'browser-inference-worker-llamaCppBrowser-shared',
+      openDetails: true,
+      expected: { locale: 'ja', browserInferenceWorkers: { llamaCppBrowser: 'shared' } },
+    },
+  ])('displays unset inference defaults without persisting them when changing $changedRadio', async ({ changedRadio, openDetails, expected }) => {
+    vi.stubGlobal('__BUILD_MODE_IS_STANDALONE__', false);
+    vi.stubGlobal('SharedWorker', class {});
+    for (const engine of BROWSER_INFERENCE_WORKER_ENGINES) {
+      setBrowserInferenceWorkerAvailability({ engine, availability: { status: 'available' } });
+    }
+    mockSettings.value.experimental = { locale: 'ja' };
+    const wrapper = mount(ExperimentalFeaturesSettings);
+    using cleanup = {
+      [Symbol.dispose]() {
+        wrapper.unmount();
+        vi.unstubAllGlobals();
+      },
+    };
+
+    expect(wrapper.get<HTMLInputElement>('[data-testid="browser-inference-worker-dedicated"]').element.checked).toBe(true);
+    expect(wrapper.get<HTMLInputElement>('[data-testid="browser-inference-model-placement-per_engine"]').element.checked).toBe(true);
+    expect(mockSettings.value.experimental).toStrictEqual({ locale: 'ja' });
+    expect(mockUpdateExperimentalForStorage).not.toHaveBeenCalled();
+
+    if (openDetails) {
+      await wrapper.get('[data-testid="browser-inference-worker-details-toggle"]').trigger('click');
+    }
+    await wrapper.get<HTMLInputElement>(`[data-testid="${changedRadio}"]`).setValue();
+    await flushPromises();
+    expect(mockUpdateExperimentalForStorage).toHaveBeenCalledOnce();
+    expect(mockSettings.value.experimental).toStrictEqual(expected);
     void cleanup;
   });
 

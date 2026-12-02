@@ -7,6 +7,8 @@ import { captureLiveCheckpoint, createLiveAllocations, freeLiveCheckpoint, resto
 import { createLiveTemplateRenderer, deriveLiveTemplate, sliceLivePrompt, type LiveTemplate } from './live-template';
 import { evaluateLiveParts, decodeLiveRows } from './live-input';
 import { generateLiveAnswer } from './live-output';
+import { setWorkerModelActivity } from './model-activity';
+import type { WorkerResolvedModel } from './model-transport-schema';
 
 type Turn = {
   id: string, phase: 'input' | 'responding' | 'tools' | 'complete',
@@ -16,6 +18,7 @@ type Turn = {
 };
 type Session = {
   id: string, native: LiveNative, info: LiveInfo, template: LiveTemplate,
+  resolvedModel: WorkerResolvedModel,
   render: ReturnType<typeof createLiveTemplateRenderer>,
   footer: string, turns: number, usedToolIds: Set<string>, stream: bigint, turn: Turn | undefined, discardedTurnId: string | undefined,
 };
@@ -146,6 +149,7 @@ export function createLiveSessionController() {
           });
           session = {
             id: request.sessionId,
+            resolvedModel: request.prepare.resolvedModel,
             info,
             template,
             render,
@@ -274,6 +278,7 @@ export function createLiveSessionController() {
             answer: undefined,
           };
           interrupted = false;
+          setWorkerModelActivity({ model: current.resolvedModel, phase: 'running' });
           await evaluateLiveParts({
             native,
             parts: [
@@ -285,6 +290,8 @@ export function createLiveSessionController() {
           return { type: 'accepted' };
         }
         case 'audio': {
+          // The continuous input encoder runs per packet. Model activity
+          // follows turn evaluation, avoiding a start/stop notice per frame.
           const turn = current.turn!;
           if (turn.samples + command.pcm.length > current.info.inputSampleRate * 180) {
             throw new Error('Live input exceeded three minutes');
@@ -342,6 +349,7 @@ export function createLiveSessionController() {
             await core.api.llama_memory_clear(native.memory, 1);
             const temporary: Session = { ...current, stream: 0n, native: { ...native, position: 0 } };
             try {
+              setWorkerModelActivity({ model: current.resolvedModel, phase: 'running' });
               await evaluateLiveParts({ native: temporary.native, parts: [{ type: 'text', text: template.firstHeader, isInput: false }] });
               const allocations = createLiveAllocations({ core });
               try {
@@ -453,6 +461,7 @@ export function createLiveSessionController() {
                 offset += part.text.length;
                 return start < end ? [{ type: 'text' as const, text: part.text.slice(0, end - start), isInput: part.isInput }] : [];
               });
+              setWorkerModelActivity({ model: current.resolvedModel, phase: 'running' });
               await evaluateLiveParts({ native, parts: [{ type: 'text', text: current.template.assistantFooter, isInput: false }, ...inputParts] });
               prepared = continuation;
               continuation = undefined;
@@ -473,6 +482,7 @@ export function createLiveSessionController() {
           }
           try {
             turn.phase = 'responding';
+            setWorkerModelActivity({ model: current.resolvedModel, phase: 'running' });
             const answer = await generateLiveAnswer({
               native,
               prepared,

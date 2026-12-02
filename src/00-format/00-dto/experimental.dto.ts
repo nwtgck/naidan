@@ -323,6 +323,7 @@ export const ExperimentalSettingsDtoSchema = resolveMissingAsUndefined(dtozod.ob
     inlineStats: missingAsUndefined(dtozod.enum(['on_demand', 'always'])),
     llamaCppServerTimings: missingAsUndefined(dtozod.enum(['auto', 'enabled', 'disabled'])),
   }))),
+  debugPanelTab: missingAsUndefined(dtozod.enum(['system_events', 'llama_cpp_browser', 'engine_resources'])),
   sidebarSendMessageReorder: missingAsUndefined(dtozod.union([
     dtozod.literal('disabled'),
     dtozod.literal('move_sent_chat'),

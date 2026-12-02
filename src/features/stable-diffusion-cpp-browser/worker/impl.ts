@@ -6,7 +6,7 @@ import { installImageWebGpu } from './webgpu';
 import { releaseWorkerRemote, type WorkerRemote, type WorkerServerApi } from '@/utils/worker-transport';
 import { getProfileConfiguration, requestSchema, responseSchema, progressSchema, previewControlSchema, previewFrameSchema, cancelControlSchema, cancelledResultSchema,
   type Progress, type PreviewFrame, type PreviewControl, type Request } from '@/features/stable-diffusion-cpp-browser/types';
-import type { ImageWorker, Report } from './types';
+import type { ImageWorker, ImageWorkerModelActivity, Report } from './types';
 import { createImageGenerationSession } from './session';
 import { createPreviewOutput } from './preview-output';
 import { encodeImagePixels } from './image-output';
@@ -17,16 +17,34 @@ declare const FileReaderSync: { new (): SyncBlobReader };
 
 /** Long-lived only after success. The transport owns physical retirement and
  * never automatically retries generation after a failed native instance. */
-export function createImageWorker({ reportDiagnostic, reportPreview }: {
+export function createImageWorker({ reportDiagnostic, reportPreview, reportModelActivity }: {
   reportDiagnostic: ImageDiagnosticListener | undefined,
   reportPreview?: ({ frame }: { frame: PreviewFrame }) => void,
+  reportModelActivity?: ({ activity }: { activity: ImageWorkerModelActivity }) => void,
 }): WorkerServerApi<ImageWorker> & { releaseIdle(): Promise<void>; isFailed(): boolean } {
   let busy = false, failed = false, identity: string | undefined;
+  let resourceId: string | undefined, contextLoaded = false;
   let session: ReturnType<typeof createImageGenerationSession> | undefined;
   let observed: ReturnType<typeof observeImageGpu> | undefined, boundary: ReturnType<typeof installImageWebGpu> | undefined;
   let current: { request: Request, trace: ReturnType<typeof createImageTrace>, phase: Progress['phase'], latest: PreviewControl, cancelRequested: boolean,
     measured: boolean, finishPerformance: ({ outcome }: { outcome: MeasurementOutcome }) => void,
     log: ({ message, level }: { message: string, level?: number }) => void } | undefined;
+  function notifyModelActivity(): void {
+    if (reportModelActivity === undefined) {
+      return;
+    }
+    try {
+      if (busy && !failed) {
+        resourceId ??= crypto.randomUUID();
+      }
+      let activity: ImageWorkerModelActivity = {};
+      if (resourceId !== undefined && !failed) {
+        activity = contextLoaded ? { resourceId, runningResourceId: busy ? resourceId : undefined }
+          : { loadingResourceId: busy ? resourceId : undefined };
+      }
+      reportModelActivity({ activity });
+    } catch { /* Resource observers cannot interrupt inference. */ }
+  }
   const emitCurrent = ({ ...entry }: { message?: ImageDiagnosticInput['message'], event: ImageDiagnosticInput['event'], stage: ImageDiagnosticInput['stage'], fields: ImageDiagnosticInput['fields'] }) => {
     if (entry.event === 'failed' || entry.event === 'gpu' && /^(?:uncaptured GPU error:|device lost:|GPU error scope:)/.test(entry.message ?? '')) {
       failed = true;
@@ -213,6 +231,7 @@ export function createImageWorker({ reportDiagnostic, reportPreview }: {
       });
       performanceTrace.settings();
       try {
+        notifyModelActivity();
         if (!session) {
           if (typeof FileReaderSync !== 'function') {
             throw new Error('Synchronous file reading is unavailable in this Worker');
@@ -273,7 +292,15 @@ export function createImageWorker({ reportDiagnostic, reportPreview }: {
           if (core.pointerBytes !== profile.pointerBytes) {
             throw new Error('Image profile pointer width mismatch');
           }
-          session = createImageGenerationSession({ core, helpers, reader: new FileReaderSync() });
+          session = createImageGenerationSession({
+            core,
+            helpers,
+            reader: new FileReaderSync(),
+            onModelLoaded() {
+              contextLoaded = true;
+              notifyModelActivity();
+            },
+          });
         }
         performanceTrace.phase({ next: 'prepare' });
         const run: Parameters<typeof session.generate>[0]['run'] = {
@@ -350,6 +377,7 @@ export function createImageWorker({ reportDiagnostic, reportPreview }: {
         }
         current = undefined;
         busy = false;
+        notifyModelActivity();
         // Explicitly close the per-run Comlink callback port without awaiting a
         // renderer acknowledgement. It must not accumulate in a retained worker.
         try {
@@ -414,6 +442,8 @@ export function createImageWorker({ reportDiagnostic, reportPreview }: {
         await session?.close();
         session = undefined;
         identity = undefined;
+        resourceId = undefined;
+        contextLoaded = false;
       } catch (error) {
         failed = true;
         throw error;
@@ -423,6 +453,7 @@ export function createImageWorker({ reportDiagnostic, reportPreview }: {
         observed?.dispose();
         observed = undefined;
         busy = false;
+        notifyModelActivity();
       }
     },
   };

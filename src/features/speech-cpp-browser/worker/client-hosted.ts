@@ -6,9 +6,10 @@ import { createUnavailableSpeechClient } from './client-unavailable';
 import type { SpeechClient, SpeechObservers } from './types';
 import { speechInvestigationEnvelopeSchema } from './investigation-protocol';
 import { speechHostedUnavailableReason } from '@/features/speech-cpp-browser/runtime/hosted-capability';
+import { createSpeechResourceOwner } from '@/features/speech-cpp-browser/resources';
 import { createDedicatedSpeechTransport, openSharedSpeechDialogueTransport, openSpeechHostedTransport, recordSpeechWorkerTransport, speechTransportNeedsRebind, type BoundSpeechWorkerTransport } from './hosted-transport';
 
-type WorkerState = BoundSpeechWorkerTransport<SpeechWorker> & { file: File, controller: AbortController, unsubscribe: (() => void)[], investigationCleanup?: () => void };
+type WorkerState = BoundSpeechWorkerTransport<SpeechWorker> & { file: File, modelGeneration: number, controller: AbortController, unsubscribe: (() => void)[], investigationCleanup?: () => void };
 
 /** Lazy hosted Worker; microphone PCM is bounded before it reaches Comlink. */
 export function createSpeechClient({ observers }: { observers: SpeechObservers }): SpeechClient {
@@ -27,12 +28,79 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
   const artifact = configuration.artifact;
   let state: SpeechState = { phase: 'unloaded', model: undefined, queuedSamples: 0, completion: undefined, failure: undefined, loadProgress: undefined };
   let workerState: WorkerState | undefined;
+  let releasedSelection: { file: File, model: NonNullable<SpeechState['model']> } | undefined;
   let disposed = false, stopping = false, pumping: Promise<void> | undefined;
   let inputSampleRate = 0, retainedSamples = 0, generation = 0;
+  let loadingModelGeneration: number | undefined;
   let queuedSamples = 0, inputFrameNumerator = 0, inputFrameDenominator = 1, inputFrameIndex = 0;
   let finishingInput = false;
   const queue: Float32Array<ArrayBuffer>[] = [];
+  const resource = createSpeechResourceOwner({
+    role: 'dialogue',
+    hasSharedControl: () => workerState?.resourceControl !== undefined && !workerState.controller.signal.aborted,
+    getModelState: () => workerState?.resourceControl?.getModelCount() ?? (state.model === undefined ? undefined : workerState?.modelGeneration),
+    getModelActivity() {
+      switch (state.phase) {
+      case 'loading_model': return { loadingModelGeneration };
+      case 'starting': case 'running': case 'stopping': return { runningModelGeneration: workerState?.modelGeneration };
+      case 'unloaded': case 'ready': case 'completed': case 'failed': case 'disposed': return {};
+      default: {
+        const exhaustive: never = state.phase;
+        return exhaustive;
+      }
+      }
+    },
+    stopAndReleaseSharedModel: async ({ request }) => workerState?.resourceControl?.releaseModel({ request }) ?? 'idle',
+    getStatus() {
+      if (workerState?.resourceControl?.isRunning()) {
+        return 'busy';
+      }
+      switch (state.phase) {
+      case 'loading_model': case 'starting': case 'running': case 'stopping': return 'busy';
+      case 'ready': case 'completed': {
+        const count = workerState?.resourceControl?.getModelCount().snapshot?.loadedModelCount;
+        const resident = count === undefined ? workerState !== undefined && !workerState.resourceControl?.needsReload() : count > 0;
+        return resident ? 'resident' : 'idle';
+      }
+      case 'unloaded': case 'failed': case 'disposed': return 'idle';
+      default: {
+        const exhaustive: never = state.phase;
+        return exhaustive;
+      }
+      }
+    },
+    async stopAndRelease({ modelGeneration }) {
+      if (modelGeneration !== undefined && modelGeneration !== generation) {
+        return 'busy';
+      }
+      const target = workerState;
+      if (target?.resourceControl !== undefined) {
+        return target.resourceControl.release();
+      }
+      if (target !== undefined && state.model !== undefined) {
+        releasedSelection = { file: target.file, model: state.model };
+      }
+      try {
+        await operations.releaseModel();
+      } catch (error) {
+        if (workerState === target) {
+          throw error;
+        }
+        // The dedicated Worker was terminated even if its cleanup RPC failed.
+      }
+      return 'released';
+    },
+  });
+  let notifiedPhase = state.phase;
+  function resetState({ failure }: { failure: SpeechFailure | undefined }): void {
+    const model = disposed ? undefined : releasedSelection?.model;
+    state = { phase: disposed ? 'disposed' : model !== undefined ? 'ready' : failure === undefined ? 'unloaded' : 'failed', model, queuedSamples: 0, completion: undefined, failure: disposed || model !== undefined ? undefined : failure, loadProgress: undefined };
+  }
   function notify(): void {
+    if (notifiedPhase !== state.phase) {
+      notifiedPhase = state.phase;
+      resource.refresh();
+    }
     try {
       observers.onState({ state: { ...state, queuedSamples: retainedSamples } });
     } catch { /* Observational only. */ }
@@ -79,7 +147,7 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
       retainedSamples = 0;
       finishingInput = false;
       pumping = undefined;
-      state = { phase: disposed ? 'disposed' : failure === undefined ? 'unloaded' : 'failed', model: undefined, queuedSamples: 0, completion: undefined, failure: disposed ? undefined : failure, loadProgress: undefined };
+      resetState({ failure });
       notify();
     }
   }
@@ -186,13 +254,13 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
     } finally {
       retire({ target, failure: undefined });
       if (workerState === undefined || workerState === target) {
-        state = { phase: disposed ? 'disposed' : 'unloaded', model: undefined, queuedSamples: 0, completion: undefined, failure: undefined, loadProgress: undefined };
+        resetState({ failure: undefined });
         notify();
       }
     }
   }
 
-  const client: SpeechClient = {
+  const operations: SpeechClient = {
     capability: { kind: 'available' },
     getState: () => ({ ...state, queuedSamples: retainedSamples }),
     async loadModel({ file, investigation }) {
@@ -206,7 +274,9 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
       if (disposed || ownGeneration !== generation) {
         throw speechError({ code: 'invalid_state', message: 'Speech client is disposed' });
       }
+      loadingModelGeneration = ownGeneration;
       state = { phase: 'loading_model', model: undefined, queuedSamples: 0, completion: undefined, failure: undefined, loadProgress: { stage: 'preparing_runtime' } };
+      resource.refresh();
       notify();
       let transport: BoundSpeechWorkerTransport<SpeechWorker>;
       try {
@@ -232,11 +302,13 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
         transport.close();
         throw speechError({ code: 'invalid_state', message: 'Speech model load was superseded' });
       }
-      const target: WorkerState = { ...transport, file, controller: new AbortController(), unsubscribe: [] };
+      const target: WorkerState = { ...transport, file, modelGeneration: ownGeneration, controller: new AbortController(), unsubscribe: [] };
       workerState = target;
       recordSpeechWorkerTransport({ investigation, observer: observers.onInvestigation, transport: target });
       try {
-
+        if (target.resourceControl !== undefined) {
+          target.unsubscribe.push(target.resourceControl.subscribe({ listener: resource.refresh }));
+        }
         target.unsubscribe.push(subscribeWorkerNotifications({
           endpoint: target.endpoint,
           schema: speechStateEnvelopeSchema,
@@ -291,6 +363,10 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
       }
     },
     async start({ options, investigation }) {
+      const reload = releasedSelection?.file ?? (workerState?.resourceControl?.needsReload() ? workerState.file : undefined);
+      if (reload !== undefined) {
+        await client.loadModel({ file: reload, ...(investigation === undefined ? {} : { investigation }) });
+      }
       const current = requireWorker();
       switch (state.phase) {
       case 'ready': case 'completed': break;
@@ -397,6 +473,29 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
         retire({ target: workerState, failure: undefined });
       }
     },
+  };
+  const client: SpeechClient = {
+    ...operations,
+    loadModel: ({ ...input }) => resource.run({
+      operation: () => {
+        releasedSelection = undefined;
+        return operations.loadModel(input);
+      },
+    }),
+    start: ({ ...input }) => resource.run({ operation: () => operations.start(input) }),
+    stop: ({ ...input }) => resource.run({ operation: () => operations.stop(input) }),
+    releaseModel: () => resource.run({
+      operation: () => {
+        releasedSelection = undefined;
+        return operations.releaseModel();
+      },
+    }),
+    dispose: () => resource.run({
+      operation: () => {
+        releasedSelection = undefined;
+        return operations.dispose();
+      },
+    }),
   };
   return client;
 }

@@ -71,8 +71,8 @@ export function nativeVaeTile({ modelVersion, requested, policy, enabled }: {
 /** One immutable model composition per worker. Only per-image allocations are
  * freed between successful runs; the client retires the worker on composition
  * changes, forced cancellation or failure. Graceful cancellation waits for native cleanup. A native trap is never followed by a free. */
-export function createImageGenerationSession({ core, helpers, reader }: {
-  core: Core, helpers: Pick<HostHelpers, 'mountReadOnlyFile'>, reader: SyncBlobReader,
+export function createImageGenerationSession({ core, helpers, reader, onModelLoaded }: {
+  core: Core, helpers: Pick<HostHelpers, 'mountReadOnlyFile'>, reader: SyncBlobReader, onModelLoaded?: () => void,
 }) {
   if (core.pointerBytes !== 4 && core.pointerBytes !== 8) {
     throw new Error('Unsupported native pointer width');
@@ -496,6 +496,9 @@ export function createImageGenerationSession({ core, helpers, reader }: {
       throw new Error('This context does not support image generation');
     }
     modelVersion = core.readUtf8(await core.api.sd_get_model_version_name(context), 256) ?? 'Unknown';
+    try {
+      onModelLoaded?.();
+    } catch { /* Resource observers cannot interrupt inference. */ }
   }
   async function generate({ run: { ...run } }: { run: Run }): Promise<(ImagePixels & { modelVersion: string, uniformOutput: boolean, sampling?: ImageGenerationSampling }) | CancelledResult> {
     if (closed || failed || poisoned || active) {

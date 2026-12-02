@@ -244,8 +244,8 @@ storageService.subscribeToChanges({
           case 'settings': break;
           case 'migration': {
             // Republish the provider boundary for mounted editors and clear the
-            // Volume and Wesh tool preferences and browser inference preferences
-            // from the removed Settings record.
+            // Volume and Wesh tool preferences, browser inference preferences,
+            // and the last debug panel tab from the removed Settings record.
             const previous = _settings.value;
             const experimental = previous.experimental;
             _settings.value = experimental === undefined
@@ -256,6 +256,7 @@ storageService.subscribeToChanges({
                   ...experimental,
                   volume: undefined,
                   weshTool: undefined,
+                  debugPanelTab: undefined,
                   browserInferenceWorkers: undefined,
                   llamaCppBrowser: experimental.llamaCppBrowser === undefined ? undefined : { ...experimental.llamaCppBrowser, modelPlacement: undefined },
                 },

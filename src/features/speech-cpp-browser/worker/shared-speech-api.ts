@@ -4,7 +4,7 @@ import { postWorkerNotification, subscribeWorkerNotifications, type WorkerServer
 import type { SharedWorkerServerConnection } from '@/utils/shared-worker-connection';
 import { createSpeechDialogueWorker } from './dialogue-worker';
 import { speechStateEnvelopeSchema, type SpeechWorkerLoadRequest } from './protocol';
-import { sharedSpeechCancelSchema, sharedSpeechReferenceSchema, type SharedDialogueWorker, type SharedRecognitionWorker } from './shared-protocol';
+import { sharedSpeechCancelSchema, sharedSpeechModelResourceReleaseRequestSchema, sharedSpeechReferenceSchema, sharedSpeechReleaseRequestSchema, sharedSpeechResourceActivityNotificationSchema, type SharedDialogueWorker, type SharedRecognitionWorker, type SharedSpeechModelResource, type SharedSpeechResourceActivity } from './shared-protocol';
 import { createSharedSpeechRole } from './shared-role';
 
 type Role = ReturnType<typeof createSharedSpeechRole>;
@@ -28,7 +28,12 @@ function bindConnection({ role, connection }: { role: Role, connection: SharedWo
 }
 
 export function createSharedSpeechApi({ artifact, baseUrl }: { artifact: SpeechWorkerLoadRequest['artifact'], baseUrl: string }) {
-  const dialogueRole = createSharedSpeechRole({ artifact, baseUrl });
+  let clearing: Promise<'idle' | 'released'> | undefined;
+  const workerInstanceId = crypto.randomUUID();
+  let activity: SharedSpeechResourceActivity = { workerInstanceId, revision: 0, running: false, loadedModelCount: 0 };
+  const connections = new Set<SharedWorkerServerConnection>();
+  const isReleasingResources = () => clearing !== undefined;
+  const dialogueRole = createSharedSpeechRole({ artifact, baseUrl, isReleasingResources, onActivityChange: publishResourceActivity });
   const dialogue = createSpeechDialogueWorker({
     endpoint: dialogueRole.endpoint,
     onState({ state }) {
@@ -38,6 +43,10 @@ export function createSharedSpeechApi({ artifact, baseUrl }: { artifact: SpeechW
       }
       switch (state.phase) {
       case 'failed': case 'completed': {
+        if (state.failure !== undefined) {
+          // The dialogue worker reports failure after its model cleanup.
+          dialogueRole.modelReleased();
+        }
         if (reservation === undefined) {
           break;
         }
@@ -62,8 +71,96 @@ export function createSharedSpeechApi({ artifact, baseUrl }: { artifact: SpeechW
       }
     },
   });
-  const recognitionRole = createSharedSpeechRole({ artifact, baseUrl });
+  const recognitionRole = createSharedSpeechRole({ artifact, baseUrl, isReleasingResources, onActivityChange: publishResourceActivity });
   const recognition = createSpeechRecognitionWorker({ endpoint: recognitionRole.endpoint });
+
+  function publishResourceActivity(): void {
+    const running = dialogueRole.active()?.kind === 'inference' || recognitionRole.active()?.kind === 'inference';
+    const dialogueModelGeneration = dialogueRole.getNativeModelGeneration();
+    const recognitionModelGeneration = recognitionRole.getNativeModelGeneration();
+    const dialogueLoadingModelGeneration = dialogueRole.getLoadingModelGeneration();
+    const recognitionLoadingModelGeneration = recognitionRole.getLoadingModelGeneration();
+    const dialogueRunningModelGeneration = dialogueRole.getRunningModelGeneration();
+    const recognitionRunningModelGeneration = recognitionRole.getRunningModelGeneration();
+    if (activity.running === running
+      && activity.dialogueModelGeneration === dialogueModelGeneration && activity.recognitionModelGeneration === recognitionModelGeneration
+      && activity.dialogueLoadingModelGeneration === dialogueLoadingModelGeneration && activity.recognitionLoadingModelGeneration === recognitionLoadingModelGeneration
+      && activity.dialogueRunningModelGeneration === dialogueRunningModelGeneration && activity.recognitionRunningModelGeneration === recognitionRunningModelGeneration) {
+      return;
+    }
+    activity = {
+      workerInstanceId,
+      revision: activity.revision + 1,
+      running,
+      loadedModelCount: Number(dialogueModelGeneration !== undefined) + Number(recognitionModelGeneration !== undefined),
+      ...(dialogueModelGeneration === undefined ? {} : { dialogueModelGeneration }),
+      ...(recognitionModelGeneration === undefined ? {} : { recognitionModelGeneration }),
+      ...(dialogueLoadingModelGeneration === undefined ? {} : { dialogueLoadingModelGeneration }),
+      ...(recognitionLoadingModelGeneration === undefined ? {} : { recognitionLoadingModelGeneration }),
+      ...(dialogueRunningModelGeneration === undefined ? {} : { dialogueRunningModelGeneration }),
+      ...(recognitionRunningModelGeneration === undefined ? {} : { recognitionRunningModelGeneration }),
+    };
+    for (const { endpoint } of connections) {
+      postWorkerNotification({ endpoint, schema: sharedSpeechResourceActivityNotificationSchema, value: { type: 'naidan_shared_speech_resource_activity_v1', ...activity } });
+    }
+  }
+
+  function observeResourceActivity({ connection }: { connection: SharedWorkerServerConnection }): void {
+    connections.add(connection);
+    connection.signal.addEventListener('abort', () => connections.delete(connection), { once: true });
+  }
+
+  async function stopAndReleaseModelResource({ connection, request, deadlineMs }: { connection: SharedWorkerServerConnection, request: SharedSpeechModelResource, deadlineMs: number }): Promise<'idle' | 'released' | 'busy'> {
+    connection.signal.throwIfAborted();
+    const accepted = sharedSpeechModelResourceReleaseRequestSchema.parse({ request, deadlineMs });
+    if (Date.now() >= accepted.deadlineMs) {
+      return 'busy';
+    }
+    const { role, modelGeneration, workerInstanceId: requestedWorkerInstanceId } = accepted.request;
+    if (requestedWorkerInstanceId !== workerInstanceId) {
+      return 'idle';
+    }
+    switch (role) {
+    case 'dialogue': return dialogueRole.releaseModelResource({ modelGeneration, close: dialogue.api.releaseModel });
+    case 'recognition': return recognitionRole.releaseModelResource({ modelGeneration, close: recognition.api.releaseModel });
+    default: {
+      const exhaustive: never = role;
+      throw new Error(String(exhaustive));
+    }
+    }
+  }
+
+  async function stopAndReleaseResources({ connection, deadlineMs }: { connection: SharedWorkerServerConnection, deadlineMs: number }): Promise<'idle' | 'released' | 'busy'> {
+    connection.signal.throwIfAborted();
+    const accepted = sharedSpeechReleaseRequestSchema.parse({ deadlineMs });
+    if (Date.now() >= accepted.deadlineMs) {
+      return 'busy';
+    }
+    clearing ??= Promise.resolve().then(async () => {
+      // Keep admission closed for both roles until both have drained, including
+      // when one native destructor fails.
+      const results = await Promise.allSettled([
+        dialogueRole.releaseResources({ close: dialogue.api.releaseModel }),
+        recognitionRole.releaseResources({ close: recognition.api.releaseModel }),
+      ]);
+      let released = false;
+      for (const result of results) {
+        switch (result.status) {
+        case 'fulfilled': released ||= result.value === 'released';
+          break;
+        case 'rejected': throw result.reason;
+        default: {
+          const exhaustive: never = result;
+          throw new Error(String(exhaustive));
+        }
+        }
+      }
+      return released ? 'released' : 'idle';
+    }).finally(() => {
+      clearing = undefined;
+    });
+    return clearing;
+  }
 
   function dialogueNativeIdle(): boolean {
     const { phase, queuedSamples } = dialogue.getState();
@@ -86,6 +183,7 @@ export function createSharedSpeechApi({ artifact, baseUrl }: { artifact: SpeechW
   return {
     openDialogue({ connection }: { connection: SharedWorkerServerConnection }): WorkerServerApi<SharedDialogueWorker> {
       bindConnection({ role: dialogueRole, connection });
+      observeResourceActivity({ connection });
       function assertBinding({ modelGeneration }: { modelGeneration: number }): void {
         dialogueRole.assertBinding({ connection, ...sharedSpeechReferenceSchema.parse({ modelGeneration }) });
       }
@@ -152,10 +250,14 @@ export function createSharedSpeechApi({ artifact, baseUrl }: { artifact: SpeechW
         releaseModel({ modelGeneration }) {
           return dialogueRole.release({ connection, ...sharedSpeechReferenceSchema.parse({ modelGeneration }), close: dialogue.api.releaseModel });
         },
+        releaseResources: ({ deadlineMs }) => stopAndReleaseResources({ connection, deadlineMs }),
+        releaseModelResource: ({ request, deadlineMs }) => stopAndReleaseModelResource({ connection, request, deadlineMs }),
+        getResourceActivity: async () => activity,
       };
     },
     openRecognition({ connection }: { connection: SharedWorkerServerConnection }): WorkerServerApi<SharedRecognitionWorker> {
       bindConnection({ role: recognitionRole, connection });
+      observeResourceActivity({ connection });
       return {
         async loadModel({ request }) {
           try {
@@ -200,7 +302,7 @@ export function createSharedSpeechApi({ artifact, baseUrl }: { artifact: SpeechW
               // Let the caller consume its typed failure while native cleanup
               // still holds the lane. Its client will close the binding.
               cleanupPending = true;
-              void recognition.api.releaseModel().catch(() => undefined).finally(reservation.finish);
+              void recognitionRole.releaseNativeModel({ close: recognition.api.releaseModel }).catch(() => undefined).finally(reservation.finish);
             }
             return result;
           } catch (error) {
@@ -214,6 +316,9 @@ export function createSharedSpeechApi({ artifact, baseUrl }: { artifact: SpeechW
         releaseModel({ modelGeneration }) {
           return recognitionRole.release({ connection, ...sharedSpeechReferenceSchema.parse({ modelGeneration }), close: recognition.api.releaseModel });
         },
+        releaseResources: ({ deadlineMs }) => stopAndReleaseResources({ connection, deadlineMs }),
+        releaseModelResource: ({ request, deadlineMs }) => stopAndReleaseModelResource({ connection, request, deadlineMs }),
+        getResourceActivity: async () => activity,
       };
     },
   };

@@ -6,8 +6,9 @@ import { recognitionCancelSchema, recognitionLoadProgressSchema, recognitionProg
 import { createUnavailableSpeechRecognitionClient } from './client-unavailable';
 import { speechInvestigationEnvelopeSchema } from '@/features/speech-cpp-browser/worker/investigation-protocol';
 import { createDedicatedSpeechTransport, openSharedSpeechRecognitionTransport, openSpeechHostedTransport, recordSpeechWorkerTransport, speechTransportNeedsRebind, type BoundSpeechWorkerTransport } from '@/features/speech-cpp-browser/worker/hosted-transport';
+import { createSpeechResourceOwner } from '@/features/speech-cpp-browser/resources';
 
-type WorkerState = BoundSpeechWorkerTransport<SpeechRecognitionWorker> & { file: File, lifetime: AbortController, unsubscribe: (() => void)[], investigationCleanup?: () => void };
+type WorkerState = BoundSpeechWorkerTransport<SpeechRecognitionWorker> & { file: File, modelGeneration: number, lifetime: AbortController, unsubscribe: (() => void)[], investigationCleanup?: () => void };
 
 export function createSpeechRecognitionClient({ observers }: { observers: SpeechRecognitionObservers }): SpeechRecognitionClient {
   switch (configuration.kind) {
@@ -34,9 +35,72 @@ export function createSpeechRecognitionClient({ observers }: { observers: Speech
   const artifact = configuration.artifact;
   let state = initialSpeechRecognitionState();
   let target: WorkerState | undefined;
+  let releasedSelection: { file: File, model: NonNullable<typeof state.model> } | undefined;
   let active: Promise<unknown> | undefined;
   let disposed = false, generation = 0;
+  let loadingModelGeneration: number | undefined;
+  const resource = createSpeechResourceOwner({
+    role: 'recognition',
+    hasSharedControl: () => target?.resourceControl !== undefined && !target.lifetime.signal.aborted,
+    getModelState: () => target?.resourceControl?.getModelCount() ?? (state.model === undefined ? undefined : target?.modelGeneration),
+    getModelActivity() {
+      switch (state.phase) {
+      case 'loading_model': return { loadingModelGeneration };
+      case 'recognizing': case 'cancelling': return { runningModelGeneration: target?.modelGeneration };
+      case 'unloaded': case 'ready': case 'failed': case 'disposed': return {};
+      default: {
+        const exhaustive: never = state.phase;
+        return exhaustive;
+      }
+      }
+    },
+    stopAndReleaseSharedModel: async ({ request }) => target?.resourceControl?.releaseModel({ request }) ?? 'idle',
+    getStatus() {
+      if (target?.resourceControl?.isRunning()) {
+        return 'busy';
+      }
+      switch (state.phase) {
+      case 'loading_model': case 'recognizing': case 'cancelling': return 'busy';
+      case 'ready': {
+        const count = target?.resourceControl?.getModelCount().snapshot?.loadedModelCount;
+        const resident = count === undefined ? target !== undefined && !target.resourceControl?.needsReload() : count > 0;
+        return resident ? 'resident' : 'idle';
+      }
+      case 'unloaded': case 'failed': case 'disposed': return 'idle';
+      default: {
+        const exhaustive: never = state.phase;
+        return exhaustive;
+      }
+      }
+    },
+    async stopAndRelease({ modelGeneration }) {
+      if (modelGeneration !== undefined && modelGeneration !== generation) {
+        return 'busy';
+      }
+      const workerState = target;
+      if (workerState?.resourceControl !== undefined) {
+        return workerState.resourceControl.release();
+      }
+      if (workerState !== undefined && state.model !== undefined) {
+        releasedSelection = { file: workerState.file, model: state.model };
+      }
+      try {
+        await operations.releaseModel();
+      } catch (error) {
+        if (target === workerState) {
+          throw error;
+        }
+        // The dedicated Worker was terminated even if its cleanup RPC failed.
+      }
+      return 'released';
+    },
+  });
+  let notifiedPhase = state.phase;
   function notify(): void {
+    if (notifiedPhase !== state.phase) {
+      notifiedPhase = state.phase;
+      resource.refresh();
+    }
     try {
       observers.onState({ state });
     } catch { /* Observational only. */ }
@@ -79,7 +143,8 @@ export function createSpeechRecognitionClient({ observers }: { observers: Speech
     if (target === workerState) {
       target = undefined;
       active = undefined;
-      state = { ...initialSpeechRecognitionState(), phase: disposed ? 'disposed' : failure === undefined ? 'unloaded' : 'failed', failure };
+      const model = disposed ? undefined : releasedSelection?.model;
+      state = { ...initialSpeechRecognitionState(), phase: disposed ? 'disposed' : model !== undefined ? 'ready' : failure === undefined ? 'unloaded' : 'failed', model, failure: model === undefined ? failure : undefined };
       notify();
     }
   }
@@ -118,7 +183,7 @@ export function createSpeechRecognitionClient({ observers }: { observers: Speech
       retire({ workerState: previous, failure: undefined });
     }
   }
-  const client: SpeechRecognitionClient = {
+  const operations: SpeechRecognitionClient = {
     capability: { kind: 'available' },
     getState: () => state,
     async loadModel({ file, investigation }) {
@@ -132,7 +197,9 @@ export function createSpeechRecognitionClient({ observers }: { observers: Speech
       if (disposed || ownGeneration !== generation) {
         throw speechError({ code: 'invalid_state', message: 'Recognition model load was superseded' });
       }
+      loadingModelGeneration = ownGeneration;
       state = { ...initialSpeechRecognitionState(), phase: 'loading_model', loadProgress: { stage: 'preparing_runtime' } };
+      resource.refresh();
       notify();
       let workerState: WorkerState | undefined;
       try {
@@ -151,11 +218,14 @@ export function createSpeechRecognitionClient({ observers }: { observers: Speech
           transport.close();
           throw speechError({ code: 'invalid_state', message: 'Recognition model load was superseded' });
         }
-        const current: WorkerState = { ...transport, file, lifetime: new AbortController(), unsubscribe: [] };
+        const current: WorkerState = { ...transport, file, modelGeneration: ownGeneration, lifetime: new AbortController(), unsubscribe: [] };
         workerState = current;
         target = current;
         recordSpeechWorkerTransport({ investigation, observer: observers.onInvestigation, transport: current });
 
+        if (current.resourceControl !== undefined) {
+          current.unsubscribe.push(current.resourceControl.subscribe({ listener: resource.refresh }));
+        }
         current.unsubscribe.push(subscribeWorkerNotifications({
           endpoint: current.endpoint,
           schema: recognitionLoadProgressSchema,
@@ -216,6 +286,10 @@ export function createSpeechRecognitionClient({ observers }: { observers: Speech
       }
     },
     async transcribe({ samples, sampleRate, language, investigation }) {
+      const reload = releasedSelection?.file ?? (target?.resourceControl?.needsReload() ? target.file : undefined);
+      if (reload !== undefined) {
+        await client.loadModel({ file: reload, ...(investigation === undefined ? {} : { investigation }) });
+      }
       if (target !== undefined && !disposed && state.phase === 'ready' && active === undefined && speechTransportNeedsRebind({ transport: target, investigation })) {
         await client.loadModel({ file: target.file, ...(investigation === undefined ? {} : { investigation }) });
       }
@@ -297,6 +371,11 @@ export function createSpeechRecognitionClient({ observers }: { observers: Speech
     },
     async releaseModel() {
       generation++;
+      if (target === undefined && !disposed) {
+        state = initialSpeechRecognitionState();
+        notify();
+        return;
+      }
       await release({ unload: true });
     },
     async dispose() {
@@ -309,6 +388,29 @@ export function createSpeechRecognitionClient({ observers }: { observers: Speech
         notify();
       }
     },
+  };
+  const client: SpeechRecognitionClient = {
+    ...operations,
+    loadModel: ({ ...input }) => resource.run({
+      operation: () => {
+        releasedSelection = undefined;
+        return operations.loadModel(input);
+      },
+    }),
+    transcribe: ({ ...input }) => resource.run({ operation: () => operations.transcribe(input) }),
+    cancel: () => resource.run({ operation: operations.cancel }),
+    releaseModel: () => resource.run({
+      operation: () => {
+        releasedSelection = undefined;
+        return operations.releaseModel();
+      },
+    }),
+    dispose: () => resource.run({
+      operation: () => {
+        releasedSelection = undefined;
+        return operations.dispose();
+      },
+    }),
   };
   return client;
 }

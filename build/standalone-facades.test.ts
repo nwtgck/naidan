@@ -2,8 +2,18 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { createStandaloneFacadeAliases, STANDALONE_FACADES } from './standalone-facades.js';
+import { stableDiffusionCppBrowserResources } from '@/features/stable-diffusion-cpp-browser/inference/engine-standalone';
 
 describe('standalone facades', () => {
+  it('resolves the image engine resource facade to an unavailable standalone controller', async () => {
+    const facadePath = '@/features/stable-diffusion-cpp-browser/inference/engine';
+    const aliases = createStandaloneFacadeAliases({ resolvePath: path => `/repo/${path}` });
+    const alias = aliases.find(({ find }) => find instanceof RegExp && find.test(facadePath));
+    expect(alias?.replacement).toBe('/repo/src/features/stable-diffusion-cpp-browser/inference/engine-standalone.ts');
+    expect(stableDiffusionCppBrowserResources.getStatus()).toBe('unavailable');
+    await expect(stableDiffusionCppBrowserResources.release()).resolves.toBe('idle');
+  });
+
   it('keeps speech on its Worker-free standalone client', () => {
     const facadePath = '@/features/speech-cpp-browser/worker/client';
     const standalonePath = 'src/features/speech-cpp-browser/worker/client-standalone.ts';

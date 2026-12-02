@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { requestFixture } from '@/features/stable-diffusion-cpp-browser/test-fixtures';
+import { engineSnapshotFixture } from '@/features/stable-diffusion-cpp-browser/test-utils/engine-state.test-support';
 import type { WorkerResult } from '@/features/stable-diffusion-cpp-browser/types';
 import { createSharedImageOwner } from './shared-owner';
-import type { SharedImageWorker } from './types';
+import { sharedImageActivitySchema, sharedImageResourcesReleasedSchema, type ImageWorkerModelActivity, type SharedImageWorker } from './types';
+import { sharedWorkerStartupTimeoutMs } from '@/utils/shared-worker-connection';
+
+type ReportModelActivity = ({ activity }: { activity: ImageWorkerModelActivity }) => void;
 
 const mocks = vi.hoisted(() => ({
   create: vi.fn(),
@@ -11,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   inspect: vi.fn(),
   release: vi.fn(),
   encodeImagePixels: vi.fn(),
+  reportModelActivity: undefined as ReportModelActivity | undefined,
 }));
 vi.mock('./impl', () => ({
   createImageWorker: mocks.create,
@@ -20,13 +25,17 @@ const result: WorkerResult = { cancelled: true, modelResident: true };
 
 beforeEach(() => {
   vi.resetAllMocks();
-  mocks.create.mockImplementation(() => ({
-    cancel: mocks.cancel,
-    generate: mocks.generate,
-    inspectEngine: mocks.inspect,
-    releaseIdle: mocks.release,
-    isFailed: () => false,
-  }));
+  mocks.reportModelActivity = undefined;
+  mocks.create.mockImplementation(({ reportModelActivity }: { reportModelActivity?: ReportModelActivity }) => {
+    mocks.reportModelActivity = reportModelActivity;
+    return {
+      cancel: mocks.cancel,
+      generate: mocks.generate,
+      inspectEngine: mocks.inspect,
+      releaseIdle: mocks.release,
+      isFailed: () => false,
+    };
+  });
   mocks.generate.mockResolvedValue(result);
   mocks.inspect.mockResolvedValue({ status: 'unavailable', reason: 'released' });
 });
@@ -43,6 +52,7 @@ function attach({ owner, connectionId, isOwnerAlive = async () => true }: {
   });
   return {
     api,
+    notices: channel.port2,
     detach: () => controller.abort(),
     [Symbol.dispose]() {
       controller.abort();
@@ -69,6 +79,10 @@ function managedRequest({ repository = 'org/first', lastModified = 1 }: { reposi
       loras: [],
     },
   };
+}
+
+function releaseRequest({ resourceId }: { resourceId: string | undefined }): Parameters<SharedImageWorker['releaseResources']>[0] {
+  return { resourceId, deadlineAt: Date.now() + sharedWorkerStartupTimeoutMs };
 }
 
 it('keeps native ownership until cancellation settles and reuses a markerless OPFS model across ports', async () => {
@@ -147,6 +161,240 @@ it('releases explicitly once remaining attached ports are proven gone', async ()
   await first.api.releaseResident();
   expect(isOwnerAlive).toHaveBeenCalledTimes(2);
   expect(mocks.release).toHaveBeenCalledOnce();
+});
+
+it('stops another port, drains generation and releases the Shared runtime without revoking either connection', async () => {
+  const owner = createSharedImageOwner({ shutdown: vi.fn() });
+  using first = attach({ owner, connectionId: 'first' });
+  using second = attach({ owner, connectionId: 'second' });
+  const stopNotice = Promise.withResolvers<unknown>();
+  second.notices.addEventListener('message', event => {
+    if (sharedImageResourcesReleasedSchema.safeParse(event.data).success) {
+      stopNotice.resolve(event.data);
+    }
+  });
+  second.notices.start();
+  await first.api.generate(managedRequest(), vi.fn());
+  const native = Promise.withResolvers<WorkerResult>();
+  const cleanup = Promise.withResolvers<void>();
+  mocks.generate.mockReturnValueOnce(native.promise);
+  mocks.release.mockReturnValueOnce(cleanup.promise);
+  const generation = second.api.generate(managedRequest(), vi.fn());
+  await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledTimes(2));
+  const releasing = first.api.releaseResources(releaseRequest({ resourceId: undefined }));
+  await vi.waitFor(() => expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith({ control: { type: 'naidan-image-cancel-v1', runId: 1 } }));
+  expect(mocks.release).not.toHaveBeenCalled();
+  native.resolve(result);
+  await expect(generation).resolves.toEqual({ cancelled: true, modelResident: false });
+  await vi.waitFor(() => expect(mocks.release).toHaveBeenCalledOnce());
+  await expect(first.api.generate(managedRequest(), vi.fn())).rejects.toThrow('busy');
+  cleanup.resolve();
+  await expect(releasing).resolves.toBe('released');
+  await expect(stopNotice.promise).resolves.toEqual({ type: 'naidan-image-resources-released-v1' });
+  await expect(second.api.inspectEngine()).resolves.toEqual({ status: 'unavailable', reason: 'not-loaded' });
+  await expect(second.api.generate(managedRequest(), vi.fn())).resolves.toEqual(result);
+  expect(mocks.create).toHaveBeenCalledTimes(2);
+});
+
+it('reports loading and running model activity to attached ports and replays current activity on attach', async () => {
+  const owner = createSharedImageOwner({ shutdown: vi.fn() });
+  using producer = attach({ owner, connectionId: 'producer' });
+  const native = Promise.withResolvers<WorkerResult>();
+  mocks.generate.mockReturnValueOnce(native.promise);
+  const generation = producer.api.generate(managedRequest(), vi.fn());
+  await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
+
+  using observer = attach({ owner, connectionId: 'observer' });
+  const activity: [boolean, string | undefined, string | undefined, string | undefined][] = [];
+  observer.notices.addEventListener('message', event => {
+    const update = sharedImageActivitySchema.safeParse(event.data);
+    if (update.success) {
+      const { active, resourceId, loadingResourceId, runningResourceId } = update.data;
+      activity.push([active, resourceId, loadingResourceId, runningResourceId]);
+    }
+  });
+  observer.notices.start();
+  await observer.api.probe({ file: new File([new Uint8Array([42])], 'probe'), profile: 'webgpu-wasm32-asyncify' });
+  await vi.waitFor(() => expect(activity).toEqual([[true, undefined, undefined, undefined]]));
+  const resourceId = crypto.randomUUID();
+  expect(mocks.reportModelActivity).toBeTypeOf('function');
+  mocks.reportModelActivity?.({ activity: { loadingResourceId: resourceId } });
+  await vi.waitFor(() => expect(activity.at(-1)).toEqual([true, undefined, resourceId, undefined]));
+  mocks.reportModelActivity?.({ activity: { resourceId, runningResourceId: resourceId } });
+  await vi.waitFor(() => expect(activity.at(-1)).toEqual([true, resourceId, undefined, resourceId]));
+
+  using late = attach({ owner, connectionId: 'late' });
+  const current = Promise.withResolvers<unknown>();
+  late.notices.addEventListener('message', event => current.resolve(event.data), { once: true });
+  late.notices.start();
+  await late.api.probe({ file: new File([new Uint8Array([42])], 'probe'), profile: 'webgpu-wasm32-asyncify' });
+  await expect(current.promise).resolves.toMatchObject({ active: true, resourceId, runningResourceId: resourceId });
+  mocks.reportModelActivity?.({ activity: { resourceId } });
+  native.resolve(result);
+  await generation;
+  await vi.waitFor(() => expect(activity.at(-1)).toEqual([false, resourceId, undefined, undefined]));
+  await expect(producer.api.releaseResources(releaseRequest({ resourceId }))).resolves.toBe('released');
+  await vi.waitFor(() => expect(activity.at(-1)).toEqual([false, undefined, undefined, undefined]));
+});
+
+it('only stops the selected Shared model, including while another model replaces it', async () => {
+  const owner = createSharedImageOwner({ shutdown: vi.fn() });
+  using first = attach({ owner, connectionId: 'first' });
+  using second = attach({ owner, connectionId: 'second' });
+  const loaded: string[] = [];
+  const activity: (ImageWorkerModelActivity & { active: boolean })[] = [];
+  first.notices.addEventListener('message', event => {
+    const update = sharedImageActivitySchema.safeParse(event.data);
+    const resourceId = update.success ? update.data.resourceId : undefined;
+    if (update.success) {
+      activity.push(update.data);
+    }
+    if (resourceId !== undefined && !loaded.includes(resourceId)) {
+      loaded.push(resourceId);
+    }
+  });
+  first.notices.start();
+  const originalResourceId = crypto.randomUUID();
+  mocks.generate.mockImplementationOnce(async () => {
+    mocks.reportModelActivity?.({ activity: { resourceId: originalResourceId, runningResourceId: originalResourceId } });
+    return result;
+  });
+  await first.api.generate(managedRequest(), vi.fn());
+  await vi.waitFor(() => expect(loaded).toHaveLength(1));
+  const firstResourceId = loaded[0]!;
+
+  const cleanup = Promise.withResolvers<void>();
+  const native = Promise.withResolvers<WorkerResult>();
+  using settle = {
+    [Symbol.dispose]() {
+      cleanup.resolve();
+      native.resolve(result);
+    },
+  };
+  mocks.release.mockReturnValueOnce(cleanup.promise);
+  const nextResourceId = crypto.randomUUID();
+  mocks.generate.mockImplementationOnce(() => {
+    mocks.reportModelActivity?.({ activity: { loadingResourceId: nextResourceId } });
+    mocks.reportModelActivity?.({ activity: { resourceId: nextResourceId, runningResourceId: nextResourceId } });
+    return native.promise;
+  });
+  const pending = second.api.generate(managedRequest({ repository: 'org/second' }), vi.fn());
+  await vi.waitFor(() => expect(mocks.release).toHaveBeenCalledOnce());
+  await vi.waitFor(() => expect(activity.at(-1)).toMatchObject({ active: true, resourceId: firstResourceId }));
+  expect(activity.at(-1)?.runningResourceId).toBeUndefined();
+  await expect(first.api.releaseResources(releaseRequest({ resourceId: firstResourceId }))).resolves.toBe('busy');
+  expect(mocks.cancel).not.toHaveBeenCalled();
+  cleanup.resolve();
+  await vi.waitFor(() => expect(loaded).toHaveLength(2));
+  await expect(first.api.releaseResources(releaseRequest({ resourceId: firstResourceId }))).resolves.toBe('idle');
+  expect(mocks.cancel).not.toHaveBeenCalled();
+
+  const releasing = first.api.releaseResources(releaseRequest({ resourceId: loaded[1]! }));
+  await vi.waitFor(() => expect(mocks.cancel).toHaveBeenCalledOnce());
+  native.resolve(result);
+  await expect(pending).resolves.toEqual({ cancelled: true, modelResident: false });
+  await expect(releasing).resolves.toBe('released');
+  expect(mocks.release).toHaveBeenCalledTimes(2);
+  void settle;
+});
+
+it('rejects overlapping global and same-model releases while announcing the accepted scope once', async () => {
+  const owner = createSharedImageOwner({ shutdown: vi.fn() });
+  using first = attach({ owner, connectionId: 'first' });
+  using second = attach({ owner, connectionId: 'second' });
+  const resourceId = crypto.randomUUID();
+  const notices = vi.fn();
+  second.notices.addEventListener('message', event => {
+    const update = sharedImageResourcesReleasedSchema.safeParse(event.data);
+    if (update.success) {
+      notices(update.data);
+    }
+  });
+  second.notices.start();
+  mocks.generate.mockImplementationOnce(async () => {
+    mocks.reportModelActivity?.({ activity: { resourceId } });
+    return result;
+  });
+  await first.api.generate(managedRequest(), vi.fn());
+  await second.api.generate(managedRequest(), vi.fn());
+  const cleanup = Promise.withResolvers<void>();
+  using settle = {
+    [Symbol.dispose]() {
+      cleanup.resolve();
+    },
+  };
+  mocks.release.mockReturnValueOnce(cleanup.promise);
+  const scoped = first.api.releaseResources(releaseRequest({ resourceId }));
+  await vi.waitFor(() => expect(mocks.release).toHaveBeenCalledOnce());
+  await expect(second.api.releaseResources(releaseRequest({ resourceId: undefined }))).resolves.toBe('busy');
+  await expect(second.api.releaseResources(releaseRequest({ resourceId }))).resolves.toBe('busy');
+  expect(notices).not.toHaveBeenCalled();
+  cleanup.resolve();
+  await expect(scoped).resolves.toBe('released');
+  await vi.waitFor(() => expect(notices).toHaveBeenCalledExactlyOnceWith({ type: 'naidan-image-resources-released-v1', resourceId }));
+  expect(mocks.release).toHaveBeenCalledOnce();
+  void settle;
+});
+
+it('rejects a release first received after its deadline before stopping or unloading the model', async () => {
+  const owner = createSharedImageOwner({ shutdown: vi.fn() });
+  using producer = attach({ owner, connectionId: 'producer' });
+  using controller = attach({ owner, connectionId: 'controller' });
+  const native = Promise.withResolvers<WorkerResult>();
+  using settle = {
+    [Symbol.dispose]() {
+      native.resolve(result);
+    },
+  };
+  mocks.generate.mockReturnValueOnce(native.promise);
+  const generation = producer.api.generate(managedRequest(), vi.fn());
+  await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
+  const expired = { resourceId: undefined, deadlineAt: Date.now() - 1 };
+  await expect(controller.api.releaseResources(expired)).rejects.toThrow('expired');
+  expect(mocks.cancel).not.toHaveBeenCalled();
+  native.resolve(result);
+  await expect(generation).resolves.toEqual(result);
+  await expect(controller.api.releaseResources(expired)).rejects.toThrow('expired');
+  expect(mocks.release).not.toHaveBeenCalled();
+  void settle;
+});
+
+it('allows a late observer to measure the exact idle Shared resource without binding it as an owner', async () => {
+  const owner = createSharedImageOwner({ shutdown: vi.fn() });
+  using producer = attach({ owner, connectionId: 'producer' });
+  const resourceId = crypto.randomUUID();
+  const finished = Promise.withResolvers<WorkerResult>();
+  using settle = {
+    [Symbol.dispose]() {
+      finished.resolve(result);
+    },
+  };
+  mocks.generate.mockImplementationOnce(() => {
+    mocks.reportModelActivity?.({ activity: { resourceId, runningResourceId: resourceId } });
+    return finished.promise;
+  });
+  const generation = producer.api.generate(managedRequest(), vi.fn());
+  await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
+  using observer = attach({ owner, connectionId: 'observer' });
+  await expect(observer.api.inspectResourceMemory({ resourceId })).resolves.toBeUndefined();
+  finished.resolve(result);
+  await generation;
+  await expect(observer.api.inspectEngine()).resolves.toEqual({ status: 'unavailable', reason: 'not-loaded' });
+  await expect(observer.api.inspectResourceMemory({ resourceId: crypto.randomUUID() })).resolves.toBeUndefined();
+  expect(mocks.inspect).not.toHaveBeenCalled();
+
+  mocks.inspect.mockRejectedValueOnce(new Error('Measurement failed'));
+  await expect(observer.api.inspectResourceMemory({ resourceId })).rejects.toThrow('Measurement failed');
+  const snapshot = engineSnapshotFixture();
+  mocks.inspect.mockResolvedValueOnce({ status: 'ready', snapshot });
+  await expect(observer.api.inspectResourceMemory({ resourceId })).resolves.toEqual({
+    wasmCapacityBytes: snapshot.wasmCapacityBytes,
+    loadedModelCount: 1,
+    runtimeProfiles: [snapshot.profile],
+    trackedDeviceBufferBytes: snapshot.memory.managerDeviceBufferBytes,
+  });
+  expect(mocks.create).toHaveBeenCalledOnce();
+  void settle;
 });
 
 it('rejects a Shared realm whose canvas cannot encode the generated PNG', async () => {

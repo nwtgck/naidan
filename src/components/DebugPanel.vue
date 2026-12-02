@@ -2,11 +2,12 @@
 import { twClasses, twClassString } from 'virtual:naidan-tailwind';
 import { ensureStrings, lazyStrings } from '@/strings';
 import { idToRaw } from '@/01-models/ids';
-import { ref } from 'vue';
+import { defineAsyncComponent, ref } from 'vue';
 import LlamaCppMemoryPanel from '@/features/llama-cpp-browser/components/LlamaCppMemoryPanel.vue';
 import { useGlobalEvents, type GlobalEvent } from '@/composables/useGlobalEvents';
 import { useFileExplorerModal } from '@/features/file-explorer/composables/useFileExplorerModal';
 import { useLayout } from '@/composables/useLayout';
+import { debugPanelTabs as tabs, useDebugPanelTab } from '@/composables/useDebugPanelTab';
 import { useEventTargetListener } from '@/composables/useEventTargetListener';
 import {
   TerminalIcon, Trash2Icon, AlertCircleIcon, XIcon, SkullIcon,
@@ -16,33 +17,32 @@ import {
 const { events, eventCount, errorCount, clearEvents, addErrorEvent, addInfoEvent } = useGlobalEvents();
 const { openFileExplorer } = useFileExplorerModal();
 const { isDebugOpen, toggleDebug } = useLayout();
+const { selectedTab, selectTab } = useDebugPanelTab();
 const isMenuOpen = ref(false);
-const selectedTab = ref<'events' | 'llama'>('events');
+const EngineResourcesPanel = defineAsyncComponent(() => import('./EngineResourcesPanel.vue'));
 
 function navigateTabs({ event }: { event: KeyboardEvent }): void {
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
     return;
   }
   event.preventDefault();
-  if (event.key === 'Home') {
-    selectedTab.value = 'events';
-  } else if (event.key === 'End') {
-    selectedTab.value = 'llama';
-  } else {
-    switch (selectedTab.value) {
-    case 'events': selectedTab.value = 'llama';
-      break;
-    case 'llama': selectedTab.value = 'events';
-      break;
-    default: {
-      const exhaustive: never = selectedTab.value;
-      throw new Error(String(exhaustive));
-    }
-    }
+  const index = tabs.indexOf(selectedTab.value);
+  let tab: (typeof tabs)[number];
+  switch (event.key) {
+  case 'Home': tab = tabs[0];
+    break;
+  case 'End': tab = tabs[2];
+    break;
+  case 'ArrowLeft': tab = tabs[(index + tabs.length - 1) % tabs.length] ?? tabs[0];
+    break;
+  case 'ArrowRight': tab = tabs[(index + 1) % tabs.length] ?? tabs[0];
+    break;
+  default: return;
   }
+  selectTab({ tab });
   const target = event.currentTarget;
   if (target instanceof HTMLElement) {
-    target.querySelector<HTMLButtonElement>(`[data-tab="${selectedTab.value}"]`)?.focus();
+    target.querySelector<HTMLButtonElement>(`[data-tab="${tab}"]`)?.focus();
   }
 }
 
@@ -148,8 +148,9 @@ defineExpose({
         <div tw-class="flex items-center gap-2 min-w-0 max-w-full">
           <TerminalIcon tw-class="w-4 h-4 shrink-0 text-blue-500/60" />
           <div role="tablist" @keydown="navigateTabs({ event: $event })" tw-class="flex items-center gap-0.5 min-w-0 overflow-x-auto rounded-lg bg-gray-100 dark:bg-gray-800/60 p-0.5">
-            <button id="debug-events-tab" role="tab" data-tab="events" data-testid="debug-events-tab" :aria-selected="selectedTab === 'events'" :tabindex="selectedTab === 'events' ? 0 : -1" aria-controls="debug-events-content" @click="selectedTab = 'events'" :tw-class="['text-xs font-medium leading-4 whitespace-nowrap px-2.5 py-1 rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40', selectedTab === 'events' ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 shadow-sm ring-1 ring-gray-200/60 dark:ring-gray-600/60' : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 hover:bg-white/60 dark:hover:bg-gray-700/40']">{{ lazyStrings.DebugPanel__system_events() }}</button>
-            <button id="debug-llama-tab" role="tab" data-tab="llama" data-testid="debug-llama-tab" :aria-selected="selectedTab === 'llama'" :tabindex="selectedTab === 'llama' ? 0 : -1" aria-controls="debug-llama-content" @click="selectedTab = 'llama'" :tw-class="['text-xs font-medium leading-4 whitespace-nowrap px-2.5 py-1 rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40', selectedTab === 'llama' ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 shadow-sm ring-1 ring-gray-200/60 dark:ring-gray-600/60' : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 hover:bg-white/60 dark:hover:bg-gray-700/40']">{{ lazyStrings.LlamaCppMemoryPanel__llama_cpp_browser() }}</button>
+            <button id="debug-events-tab" role="tab" data-tab="system_events" data-testid="debug-events-tab" :aria-selected="selectedTab === 'system_events'" :tabindex="selectedTab === 'system_events' ? 0 : -1" aria-controls="debug-events-content" @click="selectTab({ tab: 'system_events' })" :tw-class="['text-xs font-medium leading-4 whitespace-nowrap px-2.5 py-1 rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40', selectedTab === 'system_events' ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 shadow-sm ring-1 ring-gray-200/60 dark:ring-gray-600/60' : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 hover:bg-white/60 dark:hover:bg-gray-700/40']">{{ lazyStrings.DebugPanel__system_events() }}</button>
+            <button id="debug-llama-tab" role="tab" data-tab="llama_cpp_browser" data-testid="debug-llama-tab" :aria-selected="selectedTab === 'llama_cpp_browser'" :tabindex="selectedTab === 'llama_cpp_browser' ? 0 : -1" aria-controls="debug-llama-content" @click="selectTab({ tab: 'llama_cpp_browser' })" :tw-class="['text-xs font-medium leading-4 whitespace-nowrap px-2.5 py-1 rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40', selectedTab === 'llama_cpp_browser' ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 shadow-sm ring-1 ring-gray-200/60 dark:ring-gray-600/60' : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 hover:bg-white/60 dark:hover:bg-gray-700/40']">{{ lazyStrings.LlamaCppMemoryPanel__llama_cpp_browser() }}</button>
+            <button id="debug-resources-tab" role="tab" data-tab="engine_resources" data-testid="debug-resources-tab" :aria-selected="selectedTab === 'engine_resources'" :tabindex="selectedTab === 'engine_resources' ? 0 : -1" aria-controls="debug-resources-content" @click="selectTab({ tab: 'engine_resources' })" :tw-class="['text-xs font-medium leading-4 whitespace-nowrap px-2.5 py-1 rounded-md transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40', selectedTab === 'engine_resources' ? 'bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 shadow-sm ring-1 ring-gray-200/60 dark:ring-gray-600/60' : 'text-gray-500 dark:text-gray-400 hover:text-gray-800 dark:hover:text-gray-200 hover:bg-white/60 dark:hover:bg-gray-700/40']">{{ lazyStrings.DebugPanel__engine_resources() }}</button>
           </div>
         </div>
 
@@ -236,7 +237,7 @@ defineExpose({
     </div>
 
     <!-- Content Area -->
-    <div v-show="selectedTab === 'events'" id="debug-events-content" role="tabpanel" tabindex="0" aria-labelledby="debug-events-tab" tw-class="min-h-0 flex-1 overflow-y-auto bg-gray-50/30 dark:bg-gray-900 p-3 space-y-2" data-testid="debug-content-area">
+    <div v-show="selectedTab === 'system_events'" id="debug-events-content" role="tabpanel" tabindex="0" aria-labelledby="debug-events-tab" tw-class="min-h-0 flex-1 overflow-y-auto bg-gray-50/30 dark:bg-gray-900 p-3 space-y-2" data-testid="debug-content-area">
       <div v-if="eventCount === 0" tw-class="flex flex-col items-center justify-center h-full text-gray-500 dark:text-gray-400 gap-3">
         <div tw-class="p-2.5 rounded-xl bg-gray-100 dark:bg-gray-800/70">
           <TerminalIcon tw-class="w-5 h-5 text-gray-400 dark:text-gray-500" />
@@ -261,8 +262,11 @@ defineExpose({
         </div>
       </div>
     </div>
-    <div v-show="selectedTab === 'llama'" id="debug-llama-content" role="tabpanel" tabindex="0" aria-labelledby="debug-llama-tab" tw-class="min-h-0 flex-1 overflow-y-auto bg-gray-50/30 dark:bg-gray-900 p-3">
+    <div v-show="selectedTab === 'llama_cpp_browser'" id="debug-llama-content" role="tabpanel" tabindex="0" aria-labelledby="debug-llama-tab" tw-class="min-h-0 flex-1 overflow-y-auto bg-gray-50/30 dark:bg-gray-900 p-3">
       <LlamaCppMemoryPanel />
+    </div>
+    <div v-show="selectedTab === 'engine_resources'" id="debug-resources-content" role="tabpanel" tabindex="0" aria-labelledby="debug-resources-tab" tw-class="min-h-0 flex-1 overflow-y-auto bg-gray-50/30 dark:bg-gray-900 p-3">
+      <EngineResourcesPanel v-if="selectedTab === 'engine_resources'" />
     </div>
   </div>
 </template>

@@ -15,7 +15,27 @@ const sharedSpeechControl = {
   type: z.literal('naidan_shared_speech_cancel_v1'),
 };
 export const sharedSpeechCancelSchema = z.object(sharedSpeechControl).strict();
-export const sharedSpeechInvalidatedSchema = z.object({ type: z.literal('naidan_shared_speech_invalidated_v1'), modelGeneration }).strict();
+export const sharedSpeechInvalidatedSchema = z.object({ type: z.literal('naidan_shared_speech_invalidated_v1'), modelGeneration, reason: z.literal('released').optional() }).strict();
+export const sharedSpeechReleaseRequestSchema = z.object({ deadlineMs: z.number().int().positive().safe() }).strict();
+export const sharedSpeechReleaseResultSchema = z.enum(['idle', 'released', 'busy']);
+const workerInstanceId = z.uuid();
+export const sharedSpeechModelResourceSchema = z.object({ role: z.enum(sharedSpeechWorkerRoles), workerInstanceId, modelGeneration }).strict();
+export const sharedSpeechModelResourceReleaseRequestSchema = sharedSpeechReleaseRequestSchema.extend({ request: sharedSpeechModelResourceSchema });
+export type SharedSpeechModelResource = z.infer<typeof sharedSpeechModelResourceSchema>;
+export const sharedSpeechResourceActivitySchema = z.object({
+  workerInstanceId,
+  revision: z.number().int().nonnegative().safe(),
+  running: z.boolean(),
+  loadedModelCount: z.number().int().min(0).max(2),
+  dialogueModelGeneration: modelGeneration.optional(),
+  recognitionModelGeneration: modelGeneration.optional(),
+  dialogueLoadingModelGeneration: modelGeneration.optional(),
+  recognitionLoadingModelGeneration: modelGeneration.optional(),
+  dialogueRunningModelGeneration: modelGeneration.optional(),
+  recognitionRunningModelGeneration: modelGeneration.optional(),
+}).strict();
+export const sharedSpeechResourceActivityNotificationSchema = sharedSpeechResourceActivitySchema.extend({ type: z.literal('naidan_shared_speech_resource_activity_v1') });
+export type SharedSpeechResourceActivity = z.infer<typeof sharedSpeechResourceActivitySchema>;
 export const sharedSpeechLoadSchema = speechLoadSchema.extend({ source: storedSpeechModelSourceSchema.optional() }).strict();
 const failedOperation = z.object({ kind: z.literal('failed'), failure: speechFailureSchema });
 export const sharedDialogueStartResultSchema = z.discriminatedUnion('kind', [
@@ -42,11 +62,17 @@ export type SharedDialogueWorker = {
   push({ request, modelGeneration }: { request: Parameters<SpeechWorker['push']>[0], modelGeneration: number }): Promise<void>;
   stop({ request, modelGeneration }: { request: Parameters<SpeechWorker['stop']>[0], modelGeneration: number }): Promise<void>;
   releaseModel({ modelGeneration }: { modelGeneration: number }): Promise<void>;
+  releaseResources({ deadlineMs }: { deadlineMs: number }): Promise<z.infer<typeof sharedSpeechReleaseResultSchema>>;
+  releaseModelResource({ request, deadlineMs }: { request: SharedSpeechModelResource, deadlineMs: number }): Promise<z.infer<typeof sharedSpeechReleaseResultSchema>>;
+  getResourceActivity(): Promise<SharedSpeechResourceActivity>;
 };
 export type SharedRecognitionWorker = {
   loadModel({ request }: { request: SharedSpeechLoadRequest }): Promise<SharedRecognitionLoadResult>;
   transcribe({ request, modelGeneration }: { request: Parameters<SpeechRecognitionWorker['transcribe']>[0], modelGeneration: number }): ReturnType<SpeechRecognitionWorker['transcribe']>;
   releaseModel({ modelGeneration }: { modelGeneration: number }): Promise<void>;
+  releaseResources({ deadlineMs }: { deadlineMs: number }): Promise<z.infer<typeof sharedSpeechReleaseResultSchema>>;
+  releaseModelResource({ request, deadlineMs }: { request: SharedSpeechModelResource, deadlineMs: number }): Promise<z.infer<typeof sharedSpeechReleaseResultSchema>>;
+  getResourceActivity(): Promise<SharedSpeechResourceActivity>;
 };
 export type SharedSpeechWorker = SharedDialogueWorker | SharedRecognitionWorker;
 

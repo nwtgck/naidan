@@ -105,7 +105,7 @@ export function readSpeechArtifacts({ rootDir, mode }: { rootDir: string, mode: 
   };
 }
 
-const standaloneFiles = new Set(['types.ts', 'artifacts.ts', 'models.ts', 'model-source.ts', 'worker/model-file.ts', 'worker/types.ts', 'worker/client-standalone.ts', 'worker/client-unavailable.ts', 'recognition/types.ts', 'recognition/models.ts', 'recognition/model-file.ts', 'recognition/model-catalog.ts', 'recognition/controller.ts', 'recognition/worker/client-standalone.ts', 'recognition/worker/client-unavailable.ts', 'investigation/types.ts', 'investigation/recorder.ts', 'investigation/collection.ts', 'investigation/archive.ts', 'investigation-binding.ts']);
+const standaloneFiles = new Set(['types.ts', 'artifacts.ts', 'models.ts', 'model-source.ts', 'resources.ts', 'runtime/hosted-capability.ts', 'worker/model-file.ts', 'worker/types.ts', 'worker/client-standalone.ts', 'worker/client-unavailable.ts', 'recognition/types.ts', 'recognition/models.ts', 'recognition/model-file.ts', 'recognition/model-catalog.ts', 'recognition/controller.ts', 'recognition/worker/client-standalone.ts', 'recognition/worker/client-unavailable.ts', 'investigation/types.ts', 'investigation/recorder.ts', 'investigation/collection.ts', 'investigation/archive.ts', 'investigation-binding.ts']);
 
 function assertStandaloneModule({ rootDir, id }: { rootDir: string, id: string }): void {
   const clean = id.split('?')[0]?.replaceAll('\\', '/') ?? '';

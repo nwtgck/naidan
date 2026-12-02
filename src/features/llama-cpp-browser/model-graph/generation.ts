@@ -6,6 +6,7 @@ import { createChatSampler } from '@/features/llama-cpp-browser/worker/chat-samp
 import { createGenerationPerformance } from '@/features/llama-cpp-browser/worker/generation-performance';
 import { createGenerationSpeedTracker } from '@/features/llama-cpp-browser/worker/generation-speed';
 import { createGenerationYieldPacing } from '@/features/llama-cpp-browser/worker/generation-yield-pacing';
+import { setWorkerModelActivity } from '@/features/llama-cpp-browser/worker/model-activity';
 import { createOutputPacing } from '@/features/llama-cpp-browser/worker/output-pacing';
 import { createChatOutput } from '@/features/llama-cpp-browser/worker/output-stream';
 import { createTokenRenderer } from '@/features/llama-cpp-browser/worker/token-renderer';
@@ -93,6 +94,7 @@ export async function generateWithRegisteredGraph({ request, signal, onEvent, on
     await engine.reset();
     measured.counters.memoryReset = { requestedClears: 1, skippedInitialClears: 0 };
     logDiagnostic({ diagnostic: { event: 'prefill-start', modelExecution: execution } });
+    setWorkerModelActivity({ model: request.resolvedModel, phase: 'running' });
     for (let offset = 0; offset < promptTokens.length; offset += batchSize) {
       check();
       measured.enter({ next: 'prefill-decode' });

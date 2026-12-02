@@ -19,10 +19,11 @@ import type { WorkerServerApi } from "@/utils/worker-transport";
 import { errorCode, progressSchema, modelDirectoryInputSchema, generationResultSchema, generationEventSchema, LlamaCppBrowserError, modelSchema, modelsSchema, type LocalModel, type Progress } from "@/features/llama-cpp-browser/types";
 import { importStoredModel, listStoredModels, removeStoredModel, withModelReadLocks, withModelStoreLock } from "@/features/llama-cpp-browser/runtime/model-store";
 import { withModelMutationLock } from '@/features/llama-cpp-browser/runtime/model-mutation-lock';
-import { configureModelResidency, invalidateStoredModel, releaseSession, prepareSession } from "./session";
+import { configureModelResidency, invalidateStoredModel, readNativeLoadedModels, readRuntimeMemory, releaseNativeLoadedModel, releaseSession, prepareSession } from "./session";
 import { generate } from "./generation";
-import { workerAudioCallSchema, workerPrepareCallSchema, workerGenerateCallSchema, workerResidencySchema, type LlamaCppWorkerApi, type WorkerPrepareInput } from "./types";
+import { releaseLoadedModelRequestSchema, runtimeControlNow, workerAudioCallSchema, workerPrepareCallSchema, workerGenerateCallSchema, workerResidencySchema, workerRuntimeModelIdsSchema, type LlamaCppWorkerApi, type WorkerLoadedModels, type WorkerPrepareInput } from "./types";
 import type { WorkerResolvedModel } from './model-transport-schema';
+import { clearWorkerModelActivity } from './model-activity';
 
 type ModelRead = { model: WorkerResolvedModel, signal: AbortSignal };
 
@@ -85,6 +86,17 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
     return coordinatedReads && model ? { model, signal } : undefined;
   }
   let modelGraphs: typeof import('@/features/llama-cpp-browser/model-graph/worker-router') | undefined;
+  function loadedModelsForScope({ sourceScopeId }: { sourceScopeId: string | undefined }): WorkerLoadedModels {
+    const scope = z.string().min(1).max(256).optional().parse(sourceScopeId);
+    const native = readNativeLoadedModels({ sourceScopeId: scope });
+    const graph = modelGraphs?.readRegisteredGraphModel({ sourceScopeId: scope });
+    const ids = new Set(native.modelIds);
+    if (graph?.modelId !== undefined) {
+      ids.add(graph.modelId);
+    }
+    const modelIds = workerRuntimeModelIdsSchema.safeParse([...ids]);
+    return { loadedModelCount: native.loadedModelCount + (graph === undefined ? 0 : 1), modelIds: modelIds.success ? modelIds.data : undefined };
+  }
   const graphRouter = async ({ request }: { request: WorkerPrepareInput }) => {
     if (request.modelGraphRegistrations?.length && !modelGraphs) {
       modelGraphs = await import('@/features/llama-cpp-browser/model-graph/worker-router');
@@ -114,6 +126,8 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
   };
 
   let active: { generationId: number, controller: AbortController, finishAudio?: () => void, previewAudio?: ({ requestVersion }: { requestVersion: number }) => void } | undefined;
+  let releasingLoadedModel = false;
+  const isBusy = (): boolean => active !== undefined || releasingLoadedModel || live.ownsSession();
   // Single-file and folder imports must share this lifetime: cancellation is
   // acknowledged only after the importer has closed its streams and rolled back.
   async function importWithCancellation({ generationId, report, operation }: {
@@ -121,7 +135,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
     report: ({ progress }: { progress: Progress }) => void | Promise<void>,
     operation: ({ signal, onProgress }: { signal: AbortSignal, onProgress: ({ progress }: { progress: Progress }) => void }) => Promise<LocalModel>,
   }): Promise<LocalModel> {
-    if (active || live.ownsSession()) {
+    if (isBusy()) {
       throw new LlamaCppBrowserError({ code: 'busy' });
     }
     const controller = new AbortController();
@@ -152,7 +166,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
   }
   return {
     async configureResidency({ mode, fileAccess }) {
-      if (active || live.ownsSession()) {
+      if (isBusy()) {
         throw new LlamaCppBrowserError({ code: 'busy' });
       }
       configureModelResidency(workerResidencySchema.parse({ mode, fileAccess }));
@@ -161,7 +175,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
     // eslint-disable-next-line local-rules-named-args/require-named-args -- Direct Comlink boundary with top-level event proxies.
     async live(call, onEvent, onProgress) {
       const { request, generationId } = z.object({ request: liveRequestSchema, generationId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().parse(call);
-      if (active) {
+      if (active || releasingLoadedModel) {
         throw new LlamaCppBrowserError({ code: 'busy' });
       }
       const controller = new AbortController();
@@ -221,6 +235,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
         responseReady = true;
         return result;
       } finally {
+        clearWorkerModelActivity();
         try {
           let acknowledged = false;
           try {
@@ -254,7 +269,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
     // eslint-disable-next-line local-rules-named-args/require-named-args -- Direct Comlink method with a top-level progress proxy.
     async prepareVision(request, onProgress) {
       const { generationId, ...accepted } = workerPrepareCallSchema.parse(request);
-      if (active || live.ownsSession()) {
+      if (isBusy()) {
         throw new LlamaCppBrowserError({ code: 'busy' });
       }
       const controller = new AbortController();
@@ -278,6 +293,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
           },
         });
       } finally {
+        clearWorkerModelActivity();
         try {
           await events.finish();
         } finally {
@@ -288,7 +304,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
     // eslint-disable-next-line local-rules-named-args/require-named-args -- Direct Comlink server signature with a top-level callback.
     async prepareModel(request, onProgress) {
       const { generationId, ...accepted } = workerPrepareCallSchema.parse(request);
-      if (active || live.ownsSession()) {
+      if (isBusy()) {
         throw new LlamaCppBrowserError({ code: 'busy' });
       }
       const controller = new AbortController();
@@ -314,6 +330,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
           },
         });
       } finally {
+        clearWorkerModelActivity();
         try {
           await events.finish();
         } finally {
@@ -324,7 +341,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
     // eslint-disable-next-line local-rules-named-args/require-named-args -- Direct Comlink server signature with top-level proxy callbacks.
     async generateAudio(request, onProgress, onDiagnostic, onPreview) {
       const { generationId, ...accepted } = workerAudioCallSchema.parse(request);
-      if (active || live.ownsSession()) {
+      if (isBusy()) {
         throw new LlamaCppBrowserError({ code: 'busy' });
       }
       const controller = new AbortController();
@@ -390,6 +407,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
         // rather than cloning a second full waveform across the worker boundary.
         return workerTransfer({ value: result, transferables: [result.wav.buffer as ArrayBuffer] });
       } finally {
+        clearWorkerModelActivity();
         unsubscribe();
         try {
           await events.finish();
@@ -400,13 +418,40 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
     },
     verifyStorage,
     async probeProfiles() {
-      if (active || live.ownsSession()) {
+      if (isBusy()) {
         throw new LlamaCppBrowserError({ code: 'busy' });
       }
       return profileCapabilitiesSchema.parse(await probeRuntimeProfiles());
     },
+    async readLoadedModels({ sourceScopeId }) {
+      return loadedModelsForScope({ sourceScopeId });
+    },
+    async inspectRuntimeMemory({ sourceScopeId }) {
+      if (isBusy()) {
+        return undefined;
+      }
+      return { ...readRuntimeMemory(), ...loadedModelsForScope({ sourceScopeId }) };
+    },
+    async releaseLoadedModel({ modelId, sourceScopeId, expiresAt }) {
+      const target = releaseLoadedModelRequestSchema.parse({ modelId, sourceScopeId, expiresAt });
+      if (isBusy() || target.expiresAt <= runtimeControlNow()) {
+        return 'busy';
+      }
+      releasingLoadedModel = true;
+      try {
+        const graph = modelGraphs?.readRegisteredGraphModel({ sourceScopeId: target.sourceScopeId });
+        const releaseGraph = graph?.modelId === target.modelId;
+        if (releaseGraph) {
+          await modelGraphs?.releaseRegisteredGraph();
+        }
+        const releasedNative = await releaseNativeLoadedModel({ modelId: target.modelId, sourceScopeId: target.sourceScopeId });
+        return releaseGraph || releasedNative ? 'released' : 'idle';
+      } finally {
+        releasingLoadedModel = false;
+      }
+    },
     async release() {
-      if (active || live.ownsSession()) {
+      if (isBusy()) {
         throw new LlamaCppBrowserError({ code: 'busy' });
       }
       // A failing graph destructor must not keep the shared runtime alive.
@@ -441,7 +486,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
     removeModel: (request) => guarded({
       operation: () => withModelMutationLock({
         operation: async () => {
-          if (active || live.ownsSession()) {
+          if (isBusy()) {
             throw new LlamaCppBrowserError({ code: 'busy' });
           }
           await modelGraphs?.releaseRegisteredGraph();
@@ -493,7 +538,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
       const measuredAt = accepted.measurement ? performance.now() : undefined;
       const preparationEvents: NonNullable<NonNullable<Diagnostic['performance']>['preparationEvents']> = [];
       let vision: ReturnType<typeof import('./vision-measurement')['createVisionMeasurement']> | undefined;
-      if (active || live.ownsSession()) {
+      if (isBusy()) {
         throw new LlamaCppBrowserError({ code: "busy" });
       }
       const controller = new AbortController();
@@ -599,6 +644,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
         });
         return generationResultSchema.parse(result);
       } finally {
+        clearWorkerModelActivity();
         unsubscribe();
         stopGpuMeasurement?.();
         let visionSummary: VisionDiagnostic | undefined;

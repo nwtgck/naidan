@@ -2194,6 +2194,7 @@ export const settingsToDomain = ({ dto }: { dto: SettingsDto }): Settings => {
       unimplementedLauncherEntries,
       audioTranscription,
       generationSpeed,
+      debugPanelTab,
       sidebarSendMessageReorder,
       globalSearch,
       fileExplorer,
@@ -2265,6 +2266,7 @@ export const settingsToDomain = ({ dto }: { dto: SettingsDto }): Settings => {
         unhandledGenerationSpeed satisfies Record<PropertyKey, never>;
         return exactObject<NonNullable<NonNullable<Settings['experimental']>['generationSpeed']>>()({ status, inlineStats, llamaCppServerTimings });
       })(),
+      debugPanelTab,
       sidebarSendMessageReorder: sidebarSendMessageReorder ?? 'disabled',
       globalSearch: globalSearchDomain,
       fileExplorer: fileExplorerSettingsToDomain({ dto: fileExplorer }),
@@ -2377,6 +2379,7 @@ export const settingsToDto = ({ domain }: { domain: Settings }): SettingsDto => 
       unimplementedLauncherEntries,
       audioTranscription,
       generationSpeed,
+      debugPanelTab,
       sidebarSendMessageReorder,
       globalSearch,
       fileExplorer,
@@ -2471,6 +2474,7 @@ export const settingsToDto = ({ domain }: { domain: Settings }): SettingsDto => 
         unhandledGenerationSpeed satisfies Record<PropertyKey, never>;
         return exactObject<NonNullable<NonNullable<SettingsDto['experimental']>['generationSpeed']>>()({ status, inlineStats, llamaCppServerTimings });
       })(),
+      debugPanelTab,
       sidebarSendMessageReorder: (() => {
         switch (sidebarSendMessageReorder) {
         case 'move_sent_chat': return 'move_sent_chat';

@@ -167,8 +167,9 @@ describe('optional image build integration', () => {
     const id = ({ file }: { file: string }) => path.join(rootDir, 'src/features/stable-diffusion-cpp-browser', file);
     expect(() => assertStandaloneImageModule({ rootDir, id: id({ file: 'components/ImageEngineState.vue' }) })).not.toThrow();
     expect(() => assertStandaloneImageModule({ rootDir, id: id({ file: 'use-image-engine-state.ts' }) })).not.toThrow();
+    expect(() => assertStandaloneImageModule({ rootDir, id: id({ file: 'inference/engine-standalone.ts' }) })).not.toThrow();
     expect(() => assertStandaloneImageModule({ rootDir, id: '/fixture/node_modules/stable-diffusion-cpp-browser-core/runtimes/stable-diffusion-cpp-browser-core/host/index.mjs' })).toThrow('Hosted image artifact');
-    for (const file of ['engine-state.ts', 'worker/engine-state.ts', 'worker/client-hosted.ts', 'worker/impl.ts']) {
+    for (const file of ['engine-state.ts', 'inference/engine.ts', 'inference/owned-engine.ts', 'worker/engine-state.ts', 'worker/client-hosted.ts', 'worker/impl.ts']) {
       expect(() => assertStandaloneImageModule({ rootDir, id: id({ file }) })).toThrow('Hosted image implementation');
     }
   });

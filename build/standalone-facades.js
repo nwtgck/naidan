@@ -7,6 +7,7 @@ export const STANDALONE_FACADES = [
   { facadePath: '@/features/naidan-rpc-integration/handlers/inference/resources-factory', standalonePath: 'src/features/naidan-rpc-integration/handlers/inference/resources-standalone.ts' },
   { facadePath: '@/features/image-generation/components/ImageGenerationTranslationDefaults.vue', standalonePath: 'src/features/image-generation/components/ImageGenerationTranslationUnavailable.vue' },
   { facadePath: '@/features/stable-diffusion-cpp-browser/use-image-benchmark', standalonePath: 'src/features/stable-diffusion-cpp-browser/use-image-benchmark-standalone.ts' },
+  { facadePath: '@/features/stable-diffusion-cpp-browser/inference/engine', standalonePath: 'src/features/stable-diffusion-cpp-browser/inference/engine-standalone.ts' },
   { facadePath: '@/features/stable-diffusion-cpp-browser/worker/client', standalonePath: 'src/features/stable-diffusion-cpp-browser/worker/client-standalone.ts' },
   { facadePath: '@/features/speech-cpp-browser/worker/client', standalonePath: 'src/features/speech-cpp-browser/worker/client-standalone.ts' },
   { facadePath: '@/features/speech-cpp-browser/recognition/worker/client', standalonePath: 'src/features/speech-cpp-browser/recognition/worker/client-standalone.ts' },

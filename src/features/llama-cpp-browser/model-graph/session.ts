@@ -2,6 +2,9 @@ import { logDiagnostic } from '@/features/llama-cpp-browser/debug-log';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
 import { defaultChatContextTokens, usesWebGpu, gpuProfilingProfile, LlamaCppBrowserError, type Progress } from '@/features/llama-cpp-browser/types';
 import type { WorkerPrepareInput } from '@/features/llama-cpp-browser/worker/types';
+import { canReportModelId } from '@/features/llama-cpp-browser/worker/model-transport-schema';
+import { notifyWorkerLoadedModelsChanged } from '@/features/llama-cpp-browser/worker/loaded-model-events';
+import { setWorkerModelActivity } from '@/features/llama-cpp-browser/worker/model-activity';
 import { openModelFileAccess } from '@/features/llama-cpp-browser/worker/model-file-access';
 import { sameModelFile } from '@/features/llama-cpp-browser/worker/model-file-identity';
 import { releaseSession as releaseNativeSession, prepareRuntime, releaseModelSession, getModelFileAccessMode } from '@/features/llama-cpp-browser/worker/session';
@@ -23,6 +26,16 @@ export type RegisteredGraphSession = {
 };
 type Retained = { request: WorkerPrepareInput, registration: ModelGraphRequestRegistration, session: RegisteredGraphSession };
 let retained: Retained | undefined;
+let releasing: Retained | undefined;
+
+export function readRegisteredGraphModel({ sourceScopeId }: { sourceScopeId: string | undefined }): { modelId: string | undefined } | undefined {
+  const current = retained ?? releasing;
+  if (!current) {
+    return undefined;
+  }
+  const { modelId, resolvedModel } = current.request;
+  return { modelId: canReportModelId({ files: resolvedModel.directory.files, sourceScopeId }) ? modelId : undefined };
+}
 
 export async function releaseRegisteredGraph(): Promise<void> {
   const current = retained;
@@ -30,6 +43,7 @@ export async function releaseRegisteredGraph(): Promise<void> {
   if (!current) {
     return;
   }
+  releasing = current;
   const { engine, vocabulary } = current.session;
   let failure: unknown;
   try {
@@ -42,6 +56,8 @@ export async function releaseRegisteredGraph(): Promise<void> {
   } catch (error) {
     failure ??= error;
   }
+  releasing = undefined;
+  notifyWorkerLoadedModelsChanged();
   if (failure !== undefined) {
     try {
       await releaseNativeSession({ releaseRuntime: true });
@@ -117,6 +133,10 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
     }
     checkPurpose();
     retained.session.execution = { ...retained.session.execution, label: selected.label };
+    if (retained.request.modelId !== request.modelId) {
+      retained.request = { ...retained.request, modelId: request.modelId, resolvedModel: { ...retained.request.resolvedModel, modelId: request.modelId } };
+      notifyWorkerLoadedModelsChanged();
+    }
     logDiagnostic({ diagnostic: { event: 'model-reused', modelExecution: retained.session.execution } });
     return retained.session;
   }
@@ -132,6 +152,7 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
   checkPurpose();
   // Only an actually selected graph replaces the native model, not the runtime.
   await releaseModelSession({ request });
+  setWorkerModelActivity({ model: request.resolvedModel, phase: 'loading' });
   let vocabulary: RegisteredGraphSession['vocabulary'] | undefined;
   let engine: RegisteredGraphSession['engine'] | undefined;
   const accesses: Awaited<ReturnType<typeof openModelFileAccess>>[] = [];
@@ -226,6 +247,7 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
   if (result === undefined) {
     throw new Error('Registered graph preparation did not produce an owner');
   }
+  notifyWorkerLoadedModelsChanged();
   return result;
 }
 

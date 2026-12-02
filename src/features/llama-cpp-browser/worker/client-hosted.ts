@@ -1,14 +1,14 @@
-import { releaseWorkerRemote, wrapWorkerRemote } from '@/utils/worker-transport';
+import { releaseWorkerRemote, subscribeWorkerNotifications, wrapWorkerRemote } from '@/utils/worker-transport';
 import { openSharedWorkerConnection, SharedWorkerConnectionError, sharedWorkerStartupTimeoutMs } from '@/utils/shared-worker-connection';
 import { LlamaCppBrowserError, usesWebGpu, type RuntimeOptions } from '@/features/llama-cpp-browser/types';
-import { profileCapabilitiesSchema, resolveProfilePreference } from '@/features/llama-cpp-browser/runtime/profile-capabilities';
+import { resolveProfilePreference } from '@/features/llama-cpp-browser/runtime/profile-capabilities';
 import { isLiveCloseCommand } from '@/features/llama-cpp-browser/live-types';
 import { setBrowserInferenceWorkerActualMode, setBrowserInferenceWorkerAvailability } from '@/logic/browser-inference-worker-config';
 import { hasLocalRepositoryReferencePrefix } from '@/01-models/llama-cpp-browser-model-id';
 import { isTemporaryModelReference } from '@/features/llama-cpp-browser/temporary-model-reference';
-import { createLlamaCppWorkerSessionClient } from './client-session';
+import { createLlamaCppWorkerSessionClient, waitForRuntimeControl } from './client-session';
 import type { LlamaCppSharedWorkerApi } from './shared-owner';
-import { llamaCppSharedMultiResidentRole, llamaCppSharedWorkerEngine, llamaCppSharedWorkerRole, type LlamaCppWorkerApi, type LlamaCppWorkerClient, type LlamaCppWorkerRoute } from './types';
+import { combineWorkerLoadedModels, combineWorkerModelActivity, llamaCppSharedMultiResidentRole, llamaCppSharedWorkerEngine, llamaCppSharedWorkerRole, modelReleaseAdmissionMs, releaseLoadedModelResultSchema, runtimeControlNow, sharedProfileSnapshotSchema, sharedRuntimeNotificationSchema, type LlamaCppWorkerApi, type LlamaCppWorkerClient, type LlamaCppWorkerRoute, type WorkerLoadedModels, type WorkerModelActivity } from './types';
 
 function assetBaseURL(): string {
   return new URL(`${import.meta.env.BASE_URL}llama-cpp-browser-runtime/profiles/`, document.baseURI).href;
@@ -72,12 +72,41 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
   let usedDedicatedInference = false;
   let disposed = false;
   const statusOwner = {};
+  const sharedConnectionStatusOwner = {};
   const listeners = new Set<() => void>();
+  let sharedStop = new AbortController();
+  let invocationScope: { stopSignal: AbortSignal, onSharedStop(): void, owner: LlamaCppWorkerClient | undefined } | undefined;
+  const runtimeActivityListeners = new Set<({ busy }: { busy: boolean }) => void>();
+  const modelResourceListeners = new Set<() => void>();
+  let sharedBusy = false;
+  let sharedLoadedModels: WorkerLoadedModels | undefined;
+  let sharedModelActivity: WorkerModelActivity | undefined;
+  let stopSharedRuntime: (() => Promise<void>) | undefined;
+  let releaseSharedLoadedModel: LlamaCppWorkerClient['releaseSharedLoadedModel'];
+  let unsubscribeRuntimeNotifications: (() => void) | undefined;
+
+  function publishSharedActivity({ busy }: { busy: boolean }): void {
+    if (busy !== sharedBusy) {
+      sharedBusy = busy;
+      for (const listener of runtimeActivityListeners) {
+        listener({ busy });
+      }
+    }
+  }
+
+  function publishModelResources(): void {
+    for (const listener of modelResourceListeners) {
+      listener();
+    }
+  }
   const dedicatedClient = () => {
     if (disposed) {
       throw new LlamaCppBrowserError({ code: 'worker-failed' });
     }
-    dedicated ??= createDedicatedClient({ route });
+    if (dedicated === undefined) {
+      dedicated = createDedicatedClient({ route });
+      dedicated.subscribeModelResources?.({ listener: publishModelResources });
+    }
     return dedicated;
   };
   const dispose = async () => {
@@ -85,11 +114,16 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
       return;
     }
     disposed = true;
+    unsubscribeRuntimeNotifications?.();
+    invocationScope = undefined;
+    runtimeActivityListeners.clear();
+    modelResourceListeners.clear();
     try {
       await shared?.dispose();
       await dedicated?.dispose();
       await initializing;
     } finally {
+      setBrowserInferenceWorkerActualMode({ engine: llamaCppSharedWorkerEngine, owner: sharedConnectionStatusOwner, mode: undefined, reason: undefined });
       setBrowserInferenceWorkerActualMode({ engine: llamaCppSharedWorkerEngine, owner: statusOwner, mode: undefined, reason: undefined });
       for (const listener of listeners) {
         listener();
@@ -117,11 +151,78 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
           connection.close();
           return undefined;
         }
+        stopSharedRuntime = () => {
+          const expiresAt = runtimeControlNow() + modelReleaseAdmissionMs;
+          return waitForRuntimeControl({ result: connection.call({ operation: ({ remote }) => remote.stopAndReleaseRuntime({ expiresAt }) }) });
+        };
+        releaseSharedLoadedModel = async ({ modelId }) => {
+          const expiresAt = runtimeControlNow() + modelReleaseAdmissionMs;
+          return releaseLoadedModelResultSchema.parse(await waitForRuntimeControl({
+            result: connection.call({ operation: ({ remote }) => remote.releaseLoadedModel({ modelId, sourceScopeId: undefined, expiresAt }) }),
+          }));
+        };
+        let activityRevision = 0;
+        let modelsRevision = 0;
+        let modelActivityRevision = 0;
+        unsubscribeRuntimeNotifications = subscribeWorkerNotifications({
+          endpoint: connection.endpoint,
+          schema: sharedRuntimeNotificationSchema,
+          listener: ({ value }) => {
+            switch (value.kind) {
+            case 'naidan-llama-cpp-runtime-stop': {
+              const previous = sharedStop;
+              sharedStop = new AbortController();
+              previous.abort();
+              if (shared !== undefined && liveClient === shared) {
+                liveClient = undefined;
+              }
+              // A wrapper can keep a Shared port while inference uses another
+              // physical Worker. The port's stop applies only to its owner.
+              if (shared !== undefined && invocationScope?.owner === shared) {
+                invocationScope.onSharedStop();
+              }
+              break;
+            }
+            case 'naidan-llama-cpp-runtime-activity':
+              activityRevision++;
+              publishSharedActivity({ busy: value.busy });
+              break;
+            case 'naidan-llama-cpp-loaded-models':
+              modelsRevision++;
+              sharedLoadedModels = value.models;
+              publishModelResources();
+              break;
+            case 'naidan-llama-cpp-model-activity':
+              modelActivityRevision++;
+              sharedModelActivity = value.activity;
+              publishModelResources();
+              break;
+            default: {
+              const exhaustive: never = value;
+              throw new Error(String(exhaustive));
+            }
+            }
+          },
+        });
         const timeout = setTimeout(connection.close, sharedWorkerStartupTimeoutMs);
         try {
-          sharedProfiles = profileCapabilitiesSchema.parse(await connection.call({
+          const revision = activityRevision;
+          const loadedRevision = modelsRevision;
+          const activeModelRevision = modelActivityRevision;
+          const snapshot = sharedProfileSnapshotSchema.parse(await connection.call({
             operation: ({ remote }) => remote.probeSnapshot({ file: new File([new Uint8Array([71])], 'probe') }),
           }));
+          sharedProfiles = snapshot.capabilities;
+          if (revision === activityRevision) {
+            publishSharedActivity({ busy: snapshot.busy });
+          }
+          if (loadedRevision === modelsRevision) {
+            sharedLoadedModels = snapshot.models;
+          }
+          if (activeModelRevision === modelActivityRevision) {
+            sharedModelActivity = snapshot.activity;
+          }
+          publishModelResources();
         } finally {
           clearTimeout(timeout);
         }
@@ -147,9 +248,17 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
             void dispose();
           },
         });
+        setBrowserInferenceWorkerActualMode({ engine: llamaCppSharedWorkerEngine, owner: sharedConnectionStatusOwner, mode: 'shared', reason: undefined });
         setBrowserInferenceWorkerAvailability({ engine: llamaCppSharedWorkerEngine, availability: { status: 'available' } });
         return client;
       } catch (error) {
+        unsubscribeRuntimeNotifications?.();
+        publishSharedActivity({ busy: false });
+        sharedLoadedModels = undefined;
+        sharedModelActivity = undefined;
+        publishModelResources();
+        stopSharedRuntime = undefined;
+        releaseSharedLoadedModel = undefined;
         connection.close();
         throw error;
       }
@@ -184,16 +293,30 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
   }
 
   async function forInference({ profile, signal }: { profile: RuntimeOptions['profile'], signal: AbortSignal | undefined }): Promise<LlamaCppWorkerClient> {
+    const scope = invocationScope;
+    if (scope) {
+      scope.owner = undefined;
+    }
     const client = await initializeShared({ signal });
     const selected = resolveProfilePreference({ preference: profile, capabilities: sharedProfiles });
     if (client && sharedProfiles?.profiles.some(entry => entry.profile === selected && entry.status === 'available')) {
+      if (scope) {
+        if (scope.stopSignal.aborted) {
+          scope.onSharedStop();
+          throw new LlamaCppBrowserError({ code: 'aborted' });
+        }
+        scope.owner = client;
+      }
       usedSharedInference = true;
-      setBrowserInferenceWorkerActualMode({ engine: llamaCppSharedWorkerEngine, owner: statusOwner, mode: 'shared', reason: undefined });
       return client;
     }
     usedDedicatedInference = true;
     setBrowserInferenceWorkerActualMode({ engine: llamaCppSharedWorkerEngine, owner: statusOwner, mode: 'dedicated', reason: 'startup-failed' });
-    return dedicatedClient();
+    const fallback = dedicatedClient();
+    if (scope) {
+      scope.owner = fallback;
+    }
+    return fallback;
   }
 
   return {
@@ -270,6 +393,65 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
       if (usedDedicatedInference) {
         await dedicated?.releaseRuntime({ signal });
       }
+    },
+    async stopAndReleaseSharedRuntime() {
+      await stopSharedRuntime?.();
+    },
+    async releaseSharedLoadedModel({ modelId }) {
+      return sharedLoadedModels?.modelIds?.includes(modelId) ? (await releaseSharedLoadedModel?.({ modelId })) ?? 'idle' : 'idle';
+    },
+    async releaseLoadedModel({ modelId }) {
+      return dedicated?.getLoadedModels?.()?.modelIds?.includes(modelId) ? (await dedicated.releaseLoadedModel?.({ modelId })) ?? 'idle' : 'idle';
+    },
+    captureSharedRuntimeStop: () => sharedStop.signal,
+    bindInvocationScope({ sharedStopSignal, onSharedStop }) {
+      const scope = { stopSignal: sharedStopSignal ?? sharedStop.signal, onSharedStop, owner: undefined };
+      invocationScope = scope;
+      return () => {
+        if (invocationScope === scope) {
+          invocationScope = undefined;
+        }
+      };
+    },
+    subscribeSharedRuntimeActivity({ listener }) {
+      runtimeActivityListeners.add(listener);
+      listener({ busy: sharedBusy });
+    },
+    getLoadedModels() {
+      if (disposed) {
+        return undefined;
+      }
+      const summaries = [sharedLoadedModels, dedicated?.getLoadedModels?.()].filter(summary => summary !== undefined);
+      return summaries.length > 0 ? combineWorkerLoadedModels({ snapshots: summaries }) : undefined;
+    },
+    getModelActivity() {
+      if (disposed) {
+        return undefined;
+      }
+      const activities = [sharedModelActivity, dedicated?.getModelActivity?.()].filter(activity => activity !== undefined);
+      return combineWorkerModelActivity({ snapshots: activities });
+    },
+    subscribeModelResources({ listener }) {
+      modelResourceListeners.add(listener);
+    },
+    async inspectRuntimeMemory() {
+      if (disposed || sharedBusy) {
+        return undefined;
+      }
+      const clients = [shared, dedicated].filter(client => client !== undefined);
+      if (clients.length === 0) {
+        return undefined;
+      }
+      const snapshots = await Promise.all(clients.map(client => client.inspectRuntimeMemory?.()));
+      const measured = snapshots.filter(snapshot => snapshot !== undefined);
+      if (disposed || sharedBusy || measured.length !== snapshots.length) {
+        return undefined;
+      }
+      return {
+        wasmCapacityBytes: measured.reduce((total, snapshot) => total + snapshot.wasmCapacityBytes, 0),
+        runtimeProfiles: [...new Set(measured.flatMap(snapshot => snapshot.runtimeProfiles))],
+        ...combineWorkerLoadedModels({ snapshots: measured }),
+      };
     },
     subscribeDisposed({ listener }) {
       listeners.add(listener);

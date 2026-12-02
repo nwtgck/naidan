@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getBrowserInferenceWorkerActualMode, setBrowserInferenceWorkerPreferences } from '@/logic/browser-inference-worker-config';
 import { openSharedSpeechDialogueTransport, openSharedSpeechRecognitionTransport, openSpeechHostedTransport, recordSpeechWorkerTransport } from './hosted-transport';
+import type { SharedDialogueWorker } from './shared-protocol';
 
 const attach = vi.hoisted(() => vi.fn());
 vi.mock('@/utils/shared-worker-connection', async importOriginal => ({
@@ -56,6 +57,125 @@ it('uses the same named worker for both normal speech roles and isolated instanc
   void dialogueConnection;
   void recognitionConnection;
   void investigationConnection;
+});
+
+it('keeps a released shared model selection on its connection without sending another native unload', async () => {
+  const channel = new MessageChannel();
+  const controller = new AbortController();
+  const releaseModel = vi.fn(async () => {});
+  const workerApi = { loadModel: async () => ({ kind: 'loaded', modelGeneration: 1 }), releaseModel } satisfies Partial<SharedDialogueWorker>;
+  attach.mockResolvedValueOnce({
+    endpoint: channel.port1,
+    signal: controller.signal,
+    close() {
+      controller.abort();
+      channel.port1.close();
+      channel.port2.close();
+    },
+    call<T>({ operation }: { operation: ({ remote }: { remote: typeof workerApi }) => Promise<T> }) {
+      return operation({ remote: workerApi });
+    },
+  });
+  const dialogue = await openSharedSpeechDialogueTransport({ isolated: false });
+  using connection = { [Symbol.dispose]: dialogue.close };
+  const artifact = { profile: 'webgpu-wasm32-jspi', modulePath: 'core.js', wasmPath: 'core.wasm', helpersPath: 'host.js', schemaSha256: 'a'.repeat(64), wasmSha256: 'b'.repeat(64), wasmBytes: 8 } as const;
+  await dialogue.remote.loadModel({ file: new File(['haru'], 'model.gguf'), artifact, baseUrl: 'https://example.test/' });
+  expect(dialogue.resourceControl?.needsReload()).toBe(false);
+  channel.port2.postMessage({ type: 'naidan_shared_speech_invalidated_v1', modelGeneration: 1, reason: 'released' });
+  await vi.waitFor(() => expect(dialogue.resourceControl?.needsReload()).toBe(true));
+  expect(controller.signal.aborted).toBe(false);
+  await dialogue.remote.releaseModel();
+  expect(releaseModel).not.toHaveBeenCalled();
+  void connection;
+});
+
+it('keeps a newer activity notification when the initial snapshot arrives late', async () => {
+  const channel = new MessageChannel();
+  const controller = new AbortController();
+  const workerInstanceId = '00000000-0000-4000-8000-000000000001';
+  const activitySnapshot = Promise.withResolvers<Awaited<ReturnType<SharedDialogueWorker['getResourceActivity']>>>();
+  const workerApi = { getResourceActivity: () => activitySnapshot.promise } satisfies Partial<SharedDialogueWorker>;
+  attach.mockResolvedValueOnce({
+    endpoint: channel.port1,
+    signal: controller.signal,
+    close() {
+      controller.abort();
+      channel.port1.close();
+      channel.port2.close();
+    },
+    call<T>({ operation }: { operation: ({ remote }: { remote: typeof workerApi }) => Promise<T> }) {
+      return operation({ remote: workerApi });
+    },
+  });
+  const dialogue = await openSharedSpeechDialogueTransport({ isolated: false });
+  using connection = { [Symbol.dispose]: dialogue.close };
+  const resource = dialogue.resourceControl;
+  channel.port2.postMessage({ type: 'naidan_shared_speech_resource_activity_v1', workerInstanceId, revision: 2, running: true, loadedModelCount: 1, recognitionModelGeneration: 1 });
+  await vi.waitFor(() => expect(resource?.isRunning()).toBe(true));
+
+  activitySnapshot.resolve({ workerInstanceId, revision: 1, running: false, loadedModelCount: 0 });
+  await new Promise(resolve => setImmediate(resolve));
+  expect(resource?.isRunning()).toBe(true);
+  expect(resource?.getModelCount().snapshot?.loadedModelCount).toBe(1);
+  channel.port2.postMessage({ type: 'naidan_shared_speech_resource_activity_v1', workerInstanceId, revision: 3, running: false, loadedModelCount: 0 });
+  await vi.waitFor(() => expect(resource?.isRunning()).toBe(false));
+  void connection;
+});
+
+it.each(['model', 'engine'] as const)('bounds %s release without closing the speech port', async scope => {
+  vi.useFakeTimers();
+  using timers = { [Symbol.dispose]: () => vi.useRealTimers() };
+  const channel = new MessageChannel();
+  const controller = new AbortController();
+  const workerInstanceId = '00000000-0000-4000-8000-000000000001';
+  const pending = Promise.withResolvers<'released' | 'busy'>();
+  const workerApi = {
+    getResourceActivity: async () => ({ workerInstanceId, revision: 2, running: true, loadedModelCount: 2, dialogueModelGeneration: 1, recognitionModelGeneration: 1 }),
+    loadModel: async () => ({ kind: 'loaded', modelGeneration: 1 }),
+    releaseResources: vi.fn(() => pending.promise),
+    releaseModelResource: vi.fn(() => pending.promise),
+  } satisfies Partial<SharedDialogueWorker>;
+  attach.mockResolvedValueOnce({
+    endpoint: channel.port1,
+    signal: controller.signal,
+    close() {
+      controller.abort();
+      channel.port1.close();
+      channel.port2.close();
+    },
+    call<T>({ operation }: { operation: ({ remote }: { remote: typeof workerApi }) => Promise<T> }) {
+      return operation({ remote: workerApi });
+    },
+  });
+  const dialogue = await openSharedSpeechDialogueTransport({ isolated: false });
+  using connection = { [Symbol.dispose]: dialogue.close };
+  const artifact = { profile: 'webgpu-wasm32-jspi', modulePath: 'core.js', wasmPath: 'core.wasm', helpersPath: 'host.js', schemaSha256: 'a'.repeat(64), wasmSha256: 'b'.repeat(64), wasmBytes: 8 } as const;
+  await dialogue.remote.loadModel({ file: new File(['haru'], 'model.gguf'), artifact, baseUrl: 'https://example.test/' });
+  await vi.advanceTimersByTimeAsync(0);
+
+  const request = { workerInstanceId, role: 'recognition' as const, modelGeneration: 1 };
+  const deadlineMs = Date.now() + 3000;
+  const release = scope === 'model' ? dialogue.resourceControl?.releaseModel({ request }) : dialogue.resourceControl?.release();
+  await vi.advanceTimersByTimeAsync(3000);
+  await expect(release).resolves.toBe('failed');
+  switch (scope) {
+  case 'model': expect(workerApi.releaseModelResource).toHaveBeenCalledExactlyOnceWith({ request, deadlineMs });
+    break;
+  case 'engine': expect(workerApi.releaseResources).toHaveBeenCalledExactlyOnceWith({ deadlineMs });
+    break;
+  default: {
+    const exhaustive: never = scope;
+    throw new Error(String(exhaustive));
+  }
+  }
+  expect(controller.signal.aborted).toBe(false);
+
+  pending.resolve(scope === 'model' ? 'released' : 'busy');
+  await vi.advanceTimersByTimeAsync(0);
+  expect(dialogue.resourceControl?.needsReload()).toBe(false);
+  expect(controller.signal.aborted).toBe(false);
+  void connection;
+  void timers;
 });
 
 it('records the actual Dedicated worker and Shared startup failure in an investigation', async () => {

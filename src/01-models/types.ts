@@ -533,6 +533,7 @@ export interface Settings {
       inlineStats?: 'on_demand' | 'always',
       llamaCppServerTimings?: LlamaCppServerTimingsMode,
     },
+    debugPanelTab?: 'system_events' | 'llama_cpp_browser' | 'engine_resources',
     sidebarSendMessageReorder?: 'disabled' | 'move_sent_chat',
     globalSearch?: {
       scope?: 'all' | 'current_thread' | 'title_only',
