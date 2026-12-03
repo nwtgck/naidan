@@ -1520,7 +1520,7 @@ user:Q ;assistant: R
       const path = core.pointerBytes === 8 ? view.getBigUint64(0, true) : BigInt(view.getUint32(0, true));
       return core.api.llama_model_load_from_file(path, params);
     });
-    core.expertStorageRecovery = { initialize, reload };
+    core.expertStorageRecovery = { initialize, reload, loadWithOutputLimit: undefined };
     const freeModel = vi.spyOn(core.api, 'llama_model_free');
     const setField = vi.spyOn(core, 'setField');
     using _cleanupResource = {
@@ -4630,7 +4630,9 @@ describe('measurement contracts with supplied native Wasm', () => {
       expect(diagnosticSchema.parse(reports[0]).performance?.firstLogits).toBeUndefined();
       const detailed = await generate({ request: { ...req, measurement: { sequence: 'fresh', observation: 'placement' } }, ...input, onSummary });
       expectSameGenerationResult({ actual: detailed, expected: ordinary });
-      expect(logits).toHaveBeenCalledExactlyOnceWith(session.context, -1);
+      const detailedContext = sessionTesting.residentContext();
+      expect(detailedContext).toBeDefined();
+      expect(logits).toHaveBeenCalledExactlyOnceWith(detailedContext, -1);
       expect(diagnosticSchema.parse(reports[1]).performance?.firstLogits).toEqual({
         finite: count - 4,
         nan: 1,
