@@ -187,7 +187,8 @@ export async function acquireRepositoryModel({ selection, usage, models, capture
         return result.selection;
       }
       break;
-    case 'queued': case 'resolving': case 'downloading': case 'pausing': case 'paused': case 'failed': case 'cancelled': break;
+    case 'failed': throw new LlamaCppBrowserError({ code: 'storage-error', ...(result.errorDetails === undefined ? {} : { details: result.errorDetails }) });
+    case 'queued': case 'resolving': case 'downloading': case 'pausing': case 'paused': case 'cancelled': break;
     default: throw new Error(String(result.status satisfies never));
     }
     throw new LlamaCppBrowserError({ code: 'storage-error' });

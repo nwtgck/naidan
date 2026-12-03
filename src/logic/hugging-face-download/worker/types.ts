@@ -3,8 +3,10 @@ import type { WorkerProxy, WorkerCapability } from '@/utils/worker-transport';
 import type { HuggingFaceDownloadRequest } from '@/logic/hugging-face-download/acquire';
 import type { DownloadStreamFetch } from '@/logic/hugging-face-download/fetch-types';
 import type { FileDownloadProgress } from '@/logic/hugging-face-download/progress';
+import type { HuggingFaceFile } from '@/logic/hugging-face-download/source';
 export type FileDownloadRequest = {
   files: HuggingFaceDownloadRequest['files'],
+  knownFiles?: readonly HuggingFaceFile[],
   destination: HuggingFaceDownloadRequest['destination'],
   expectedRoot: FileSystemDirectoryHandle | undefined,
   validation: 'model-weight' | 'none',

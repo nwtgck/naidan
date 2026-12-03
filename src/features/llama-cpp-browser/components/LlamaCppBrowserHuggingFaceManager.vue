@@ -5,6 +5,8 @@ import CspMessageHint from '@/components/csp/CspMessageHint.vue';
 import LlamaCppBrowserHuggingFaceSearch from './LlamaCppBrowserHuggingFaceSearch.vue';
 import { useModelDownloadDestination } from '@/features/llama-cpp-browser/composables/useModelDownloadDestination';
 import { destinationKey, type ModelDestination } from '@/features/llama-cpp-browser/runtime/model-destination';
+import { downloadFailureDetails } from '@/features/llama-cpp-browser/error-details';
+import LlamaCppBrowserErrorDetails from './LlamaCppBrowserErrorDetails.vue';
 import LlamaCppBrowserDownloadJob from './LlamaCppBrowserDownloadJob.vue';
 import LlamaCppBrowserDownloadPlanFiles from './LlamaCppBrowserDownloadPlanFiles.vue';
 import { getDownloadQueue, jobIsBusy } from '@/features/llama-cpp-browser/hugging-face/download-queue';
@@ -42,6 +44,7 @@ const queue = getDownloadQueue();
 const repositoryJobs = computed(() => queue.jobs.value.filter(job => job.source === 'repository' && job.status !== 'complete' && job.status !== 'cancelled'));
 const queuedDownloadBusy = computed(() => queue.jobs.value.some(job => jobIsBusy({ job })));
 const error = ref<DownloadConflict | 'failed' | 'changed'>();
+const failureDetails = ref<string>();
 const failureContext = ref<'metadata'>();
 const pending = shallowRef<(DownloadJournal & { destination: ModelDestination })[]>([]);
 const errorMessage = computed(() => {
@@ -182,12 +185,11 @@ async function refresh(): Promise<void> {
     if (!disposed && version === refreshVersion) {
       pending.value = journals.map(journal => ({ ...journal, destination: requestedDestination }));
     }
-  } catch {
-    if (!disposed && version === refreshVersion) {
-      if (error.value === undefined) {
-        failureContext.value = undefined;
-      }
-      error.value ??= 'failed';
+  } catch (cause) {
+    if (!disposed && version === refreshVersion && error.value === undefined) {
+      error.value = 'failed';
+      failureDetails.value = downloadFailureDetails({ error: cause });
+      failureContext.value = undefined;
     }
   }
 }
@@ -206,6 +208,7 @@ async function inspect({ input: requestedInput }: { input: string }): Promise<vo
   const controller = new AbortController();
   active.value = controller;
   error.value = undefined;
+  failureDetails.value = undefined;
   failureContext.value = undefined;
   let readingMetadata = false;
   try {
@@ -247,9 +250,10 @@ async function inspect({ input: requestedInput }: { input: string }): Promise<vo
     }
     catalog.value = next;
     checkedInput.value = submittedQuery;
-  } catch {
+  } catch (cause) {
     if (!controller.signal.aborted) {
       error.value = 'failed';
+      failureDetails.value = downloadFailureDetails({ error: cause });
       failureContext.value = readingMetadata ? 'metadata' : undefined;
     }
   } finally {
@@ -263,6 +267,7 @@ async function download({ selection, destination: requestedDestination }: { sele
     return;
   }
   error.value = undefined;
+  failureDetails.value = undefined;
   failureContext.value = undefined;
   authorizing.value = true;
   try {
@@ -273,9 +278,10 @@ async function download({ selection, destination: requestedDestination }: { sele
       return;
     }
     queue.enqueue({ key: selectionKey({ selection }), repository: selection.repository, destination: authorized.destination, expectedRoot: authorized.expectedRoot, source: 'repository', prepare: async () => selection });
-  } catch {
+  } catch (cause) {
     if (!disposed) {
       error.value = 'failed';
+      failureDetails.value = downloadFailureDetails({ error: cause });
     }
   } finally {
     authorizing.value = false;
@@ -297,6 +303,7 @@ async function remove({ repository, destination: requestedDestination }: { repos
   }
   deleting.value = true;
   error.value = undefined;
+  failureDetails.value = undefined;
   failureContext.value = undefined;
   try {
     await downloadDestination.authorize({ destination: requestedDestination });
@@ -332,8 +339,9 @@ async function remove({ repository, destination: requestedDestination }: { repos
     }
     await refresh();
     emit('changed');
-  } catch {
+  } catch (cause) {
     error.value = 'failed';
+    failureDetails.value = downloadFailureDetails({ error: cause });
   } finally {
     deleting.value = false;
   }
@@ -374,10 +382,11 @@ watch([selectionToCheck, () => props.disabled, active, deleting, localCheckVersi
       lastAnnouncedSelection = identity;
       emit('modelReady', model);
     }
-  } catch {
+  } catch (cause) {
     if (!cancelled && !disposed) {
       localAvailability.value = 'unavailable';
       error.value = 'failed';
+      failureDetails.value = downloadFailureDetails({ error: cause });
       failureContext.value = undefined;
     }
   }
@@ -478,7 +487,7 @@ defineExpose({ inspectRepository, ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {}
     <CspMessageHint v-if="catalog && localAvailability === 'missing'" :target="{ kind: 'huggingface-download' }" activity-for-display-only="download" presentation="compact" />
     <div v-for="job in repositoryJobs" :key="job.id" data-testid="llama-hf-download-job" tw-class="space-y-2 rounded-xl border border-gray-100 dark:border-gray-800 p-3">
       <p :tw-class="['text-gray-500 dark:text-gray-400 break-all', isSettingsTypography ? 'text-xs' : 'text-[10px]']">Hugging Face · {{ job.repository }} · {{ downloadDestination.label({ destination: job.destination }) }}</p>
-      <LlamaCppBrowserDownloadJob :accept-local-input="undefined" appearance="manager" :job="job" :disabled="disabled || deleting" @resume="job.selection && download({ selection: job.selection, destination: job.destination })" />
+      <LlamaCppBrowserDownloadJob :accept-local-input="undefined" appearance="manager" :job="job" :disabled="disabled || deleting" @resume="queue.resume({ id: job.id })" />
       <button v-if="job.status === 'paused' || job.status === 'failed'" type="button" data-testid="llama-hf-delete" :disabled="disabled || active !== undefined || deleting || queuedDownloadBusy" :tw-class="['inline-flex items-center gap-1.5 px-2 py-1.5 rounded-lg font-bold text-gray-400 hover:text-red-600 dark:hover:text-red-400 disabled:opacity-50 disabled:cursor-not-allowed', isSettingsTypography ? 'text-sm' : 'text-[10px]']" @click="remove({ repository: job.repository, destination: job.destination })"><Trash2Icon tw-class="w-3 h-3" />{{ lazyStrings.LlamaCppBrowserHuggingFaceManager__cancel_and_delete() }}</button>
     </div>
     <details v-if="catalog" ref="details" data-testid="llama-hf-details" tw-class="text-xs text-gray-500 dark:text-gray-400">
@@ -506,7 +515,7 @@ defineExpose({ inspectRepository, ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {}
         <div data-testid="llama-hf-files"><LlamaCppBrowserDownloadPlanFiles :repository="catalog.repository" :revision="catalog.revision" :files="selectedFiles" /></div>
       </div>
     </details>
-    <p v-if="error" role="alert" tw-class="flex items-start gap-2 rounded-xl p-3 bg-red-50 dark:bg-red-900/10 text-xs text-red-700 dark:text-red-400"><AlertCircleIcon tw-class="w-4 h-4 shrink-0" />{{ errorMessage }}</p>
+    <LlamaCppBrowserErrorDetails v-if="error" :summary="errorMessage" :details="failureDetails" tw-class="rounded-xl bg-red-50 p-3 dark:bg-red-900/10" />
     <CspMessageHint v-if="error === 'failed' && failureContext === 'metadata'" :target="{ kind: 'huggingface-metadata' }" activity-for-display-only="model-information" presentation="error" />
     <ul v-if="visiblePending.length" tw-class="space-y-4">
       <li v-for="job in visiblePending" :key="destinationKey({ destination: job.destination }) + job.selection.repository" data-testid="llama-hf-pending" tw-class="space-y-3 py-2">

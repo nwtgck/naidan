@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { privacyFetchStream } from '@/features/privacy-fetch';
 import { createFileDownloadWorker } from '@/logic/hugging-face-download/worker/impl';
+import { TEST_ONLY as fileDownloadClient } from '@/logic/hugging-face-download/client';
 import { MemoryDirectory, MemoryFile } from '@/features/stable-diffusion-cpp-browser/test-utils/storage.test-support';
 import { downloadImageRecipeInWorker } from '@/features/stable-diffusion-cpp-browser/download-worker/client';
 import { scanDeletionTree } from '@/features/llama-cpp-browser/runtime/deletion-plan';
@@ -60,6 +61,7 @@ function response({ bytes, status, headers }: { bytes: Uint8Array<ArrayBuffer>, 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  fileDownloadClient.clearKnownFiles();
   root = new MemoryDirectory('root');
   vi.stubGlobal('navigator', { storage: { getDirectory: async () => root }, locks: { request: async (_name: string, optionsOrOperation: object | (() => Promise<unknown>), operation?: (lock: object) => Promise<unknown>) => typeof optionsOrOperation === 'function' ? optionsOrOperation() : operation!({}) } });
   vi.stubGlobal('Worker', class extends EventTarget {
@@ -120,7 +122,8 @@ describe('shared HF transfer used by llama.cpp and images', () => {
   });
 
   it.each([64, 160])('does not publish a payload with %s bytes instead of its declared size', async length => {
-    payload.mockResolvedValue(response({ bytes: new Uint8Array(length), status: 200 }));
+    payload.mockResolvedValueOnce(response({ bytes: new Uint8Array(length), status: 200 }));
+    payload.mockResolvedValueOnce(response({ bytes: new Uint8Array(0), status: 416 }));
     await expect(run({})).rejects.toThrow();
     expect(await listHuggingFaceModels()).toEqual([]);
     expect((await folder()).children.has('.model.gguf.pending')).toBe(true);
@@ -148,21 +151,27 @@ describe('shared HF transfer used by llama.cpp and images', () => {
     expect(payload).toHaveBeenCalledOnce();
   });
 
-  it('continues from a durable generic checkpoint with validated Range and hashes the prefix', async () => {
-    payload.mockResolvedValueOnce(response({ bytes: ggufBytes().slice(0, 64), status: 200 }));
-    await expect(run({})).rejects.toThrow();
+  it('uses Range in the same job after the response ends before the full file', async () => {
+    payload.mockResolvedValueOnce(response({ bytes: ggufBytes().slice(0, 1), status: 200 }));
     payload.mockImplementationOnce(async ({ request }) => {
-      expect(new Headers(request.headers).get('Range')).toBe('bytes=64-');
-      return response({ bytes: ggufBytes().slice(64), status: 206, headers: new Headers({ 'Content-Range': 'bytes 64-127/128' }) });
+      expect(new Headers(request.headers).get('Range')).toBe('bytes=1-');
+      return response({ bytes: ggufBytes().slice(1), status: 206, headers: new Headers({ 'Content-Range': 'bytes 1-127/128' }) });
     });
     await run({});
+    expect(payload).toHaveBeenCalledTimes(2);
     expect(await listHuggingFaceModels()).toHaveLength(1);
   });
 
-  it('restarts safely when the server ignores Range and returns the entire file', async () => {
+  it('reuses pinned metadata on explicit retry and safely accepts a full response to Range', async () => {
     payload.mockResolvedValueOnce(response({ bytes: ggufBytes().slice(0, 64), status: 200 }));
-    await expect(run({})).rejects.toThrow();
-    await run({});
+    payload.mockResolvedValueOnce(response({ bytes: new Uint8Array(0), status: 416 }));
+    await expect(run({})).rejects.toThrow('Download HTTP 416');
+    expect(payload).toHaveBeenCalledTimes(2);
+    const progress: DownloadProgress[] = [];
+    await run({ progress: ({ progress: current }) => progress.push(current) });
+    expect(new Headers(payload.mock.calls[2]?.[0].request.headers).get('Range')).toBe('bytes=64-');
+    expect(vi.mocked(privacyFetchStream).mock.calls.filter(([{ request }]) => request.url.includes('/api/models/'))).toHaveLength(1);
+    expect(progress[0]?.fileProgress?.[0]?.state).toBe('transferring');
     expect(await listHuggingFaceModels()).toHaveLength(1);
     expect((await (await folder()).getFileHandle('model.gguf')).data).toEqual(ggufBytes());
   });

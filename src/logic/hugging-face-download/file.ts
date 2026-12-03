@@ -7,10 +7,18 @@ import { withDownloadRepository } from './storage';
 import { modelFileMarker, optionalModelFile, publishModelFile, readModelMarkerJson, writeModelMarkerJson } from '@/logic/model-file-publication';
 import { inspectWeightFile, type ModelMetadataFile } from '@/logic/model-file-inspection/metadata';
 import { huggingFaceFileSchema, type HuggingFaceFile } from './source';
-import { openModelDownloadAccess, type ModelDownloadAccess } from './access';
+import { HostDownloadWriteError, openModelDownloadAccess, type ModelDownloadAccess } from './access';
 import type { DownloadDestination } from '@/01-models/download';
+import { isPrivacyFetchError } from '@/features/privacy-fetch/errors';
 
 const chunkBytes = 256 * 1024;
+const checkpointInterval = 16 * 1024 * 1024;
+const maximumTransferRetryWindow = 30 * 60 * 1000;
+const initialRetryDelay = 250;
+const maximumRetryDelay = 30_000;
+const retryableHttpStatuses = new Set([408, 429, 500, 502, 503, 504]);
+const hostWriteRetryDelays = [250, 500, 1000];
+const permanentWriteErrors = new Set(['QuotaExceededError', 'NotAllowedError', 'SecurityError', 'NotFoundError']);
 export type FileTransferProgress = { phase: 'transferring' | 'verifying', bytes: number, processed: number };
 
 /** Permit cancellation messages without adding a timer delay per 256 KiB. */
@@ -56,6 +64,166 @@ function sameSource({ a, b }: { a: HuggingFaceFile, b: HuggingFaceFile }): boole
   return a.repository === b.repository && a.revision === b.revision && a.path === b.path && a.size === b.size && a.sha256 === b.sha256;
 }
 
+type TransferState = { received: number, processed: number, hash: Sha256Hasher };
+
+async function hashStoredPrefix({ access, state, signal, report, yieldIfDue }: {
+  access: ModelDownloadAccess, state: TransferState, signal: AbortSignal, report: ({ progress }: { progress: FileTransferProgress }) => void, yieldIfDue: () => Promise<void>,
+}): Promise<void> {
+  const buffer = new Uint8Array(chunkBytes);
+  for (let offset = 0; offset < state.received; offset += chunkBytes) {
+    signal.throwIfAborted();
+    const bytes = buffer.subarray(0, Math.min(chunkBytes, state.received - offset));
+    if (await access.read({ bytes, at: offset }) !== bytes.length) {
+      throw new Error('Short read in saved model prefix');
+    }
+    state.hash.update({ bytes });
+    report({ progress: { phase: 'verifying', bytes: offset + bytes.length, processed: state.processed } });
+    await yieldIfDue();
+  }
+}
+
+async function waitForTransferRetry({ delay, signal }: { delay: number, signal: AbortSignal }): Promise<void> {
+  signal.throwIfAborted();
+  const ready = Promise.withResolvers<void>();
+  const timer = setTimeout(ready.resolve, delay);
+  const abort = (): void => ready.resolve();
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    await ready.promise;
+    signal.throwIfAborted();
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener('abort', abort);
+  }
+}
+
+async function transferHuggingFaceFile({ file, state, access, fetch, signal, report, checkpoint, yieldIfDue }: {
+  file: HuggingFaceFile, state: TransferState, access: ModelDownloadAccess, fetch: DownloadFetch, signal: AbortSignal,
+  report: ({ progress }: { progress: FileTransferProgress }) => void, checkpoint: () => Promise<void>, yieldIfDue: () => Promise<void>,
+}): Promise<void> {
+  const url = `https://huggingface.co/${file.repository}/resolve/${file.revision}/${file.path.split('/').map(encodeURIComponent).join('/')}`;
+  const periodicCheckpoint = (() => {
+    switch (access.checkpointMode) {
+    case 'periodic': return true;
+    case 'on-close': return false;
+    default: throw new Error(String(access.checkpointMode satisfies never));
+    }
+  })();
+  let checkpointBytes = state.received;
+  let needsPrefixHash = state.received > 0;
+  // Storage, verification and invalid response errors propagate directly.
+  async function attempt(): Promise<{ error: unknown, retryAfter?: number } | undefined> {
+    signal.throwIfAborted();
+    let response: Awaited<ReturnType<DownloadFetch>>;
+    try {
+      response = await fetch({ request: { url, signal, ...(state.received ? { headers: [['Range', `bytes=${state.received}-`]] } : {}) } });
+    } catch (error) {
+      return { error };
+    }
+    let reader: ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>> | undefined;
+    const abortRead = (): void => {
+      void reader?.cancel().catch(() => undefined);
+    };
+    signal.addEventListener('abort', abortRead, { once: true });
+    try {
+      signal.throwIfAborted();
+      if (retryableHttpStatuses.has(response.status)) {
+        const header = response.headers.get('retry-after');
+        const retryAfter = header && /^\d+$/.test(header) ? Number(header) * 1000 : header ? Date.parse(header) - Date.now() : 0;
+        return { error: new Error(`Download HTTP ${response.status}`), retryAfter: Number.isFinite(retryAfter) ? retryAfter : 0 };
+      }
+      const start = responseOffset({ status: response.status, headers: response.headers, offset: state.received, size: file.size });
+      if (start !== state.received) {
+        // A valid HTTP 200 can replace the temporary bytes from byte zero.
+        await access.truncate({ size: start });
+        state.received = start;
+        state.hash = createSha256Hasher();
+        checkpointBytes = start;
+        if (periodicCheckpoint) {
+          await checkpoint();
+        }
+      } else if (needsPrefixHash) {
+        await hashStoredPrefix({ access, state, signal, report, yieldIfDue });
+      }
+      needsPrefixHash = false;
+      report({ progress: { phase: 'transferring', bytes: state.received, processed: state.processed } });
+      reader = response.body.getReader();
+      while (true) {
+        signal.throwIfAborted();
+        let chunk: ReadableStreamReadResult<Uint8Array<ArrayBuffer>>;
+        try {
+          chunk = await reader.read();
+        } catch (error) {
+          return { error };
+        }
+        signal.throwIfAborted();
+        if (chunk.done) {
+          return state.received === file.size ? undefined : { error: new Error(`Download ended early at ${state.received} of ${file.size} bytes`) };
+        }
+        const { value } = chunk;
+        if (value.length > file.size - state.received) {
+          throw new Error('Download exceeds expected size');
+        }
+        for (let offset = 0; offset < value.length; offset += chunkBytes) {
+          signal.throwIfAborted();
+          const bytes = value.subarray(offset, offset + chunkBytes);
+          const count = await access.write({ bytes, at: state.received });
+          if (count !== bytes.length) {
+            throw new Error('Incomplete model storage write');
+          }
+          state.hash.update({ bytes });
+          state.received += count;
+          state.processed += count;
+          if (periodicCheckpoint && state.received - checkpointBytes >= checkpointInterval) {
+            await checkpoint();
+            checkpointBytes = state.received;
+          }
+          report({ progress: { phase: 'transferring', bytes: state.received, processed: state.processed } });
+          await yieldIfDue();
+        }
+      }
+    } finally {
+      signal.removeEventListener('abort', abortRead);
+      if (reader) {
+        await reader.cancel().catch(() => undefined);
+        reader.releaseLock();
+      } else {
+        await response.body.cancel().catch(() => undefined);
+      }
+    }
+  }
+
+  let retryStartedAt: number | undefined;
+  let delay = initialRetryDelay;
+  let furthestOffset = state.received;
+  while (true) {
+    const failure = await attempt();
+    if (failure === undefined) {
+      return;
+    }
+    signal.throwIfAborted();
+    const { error } = failure;
+    if (state.received === 0 || state.received === file.size || (isPrivacyFetchError(error) && error.code !== 'fetch_failed') || (error instanceof Error && error.name === 'AbortError')) {
+      throw error;
+    }
+    if (state.received > furthestOffset) {
+      furthestOffset = state.received;
+      retryStartedAt = undefined;
+      delay = initialRetryDelay;
+    }
+    const now = Date.now();
+    retryStartedAt ??= now;
+    const remaining = maximumTransferRetryWindow - (now - retryStartedAt);
+    const wait = Math.max(delay, failure.retryAfter ?? 0);
+    await waitForTransferRetry({ delay: Math.max(0, Math.min(wait, remaining)), signal });
+    if (wait >= remaining) {
+      const message = error instanceof Error ? error.message : String(error);
+      throw new Error(`Download interrupted at ${state.received} of ${file.size} bytes after retrying for 30 minutes: ${message}`, { cause: error });
+    }
+    delay = Math.min(delay * 2, maximumRetryDelay);
+  }
+}
+
 /** A new download uses its filename for the entire publication protocol:
  * `name.tmp` while writing and `name` after a successful move. There are no
  * new journal/receipt files. The pinned request supplies the expected hash;
@@ -96,79 +264,22 @@ async function saveStagedHuggingFaceFile({ directory, name, staged, file, kind, 
     restartCorruptTmp = true;
   }
   let access: ModelDownloadAccess | undefined;
-  let received = restartCorruptTmp ? 0 : existing.size, processed = 0, checkpointBytes = received;
-  let hash = createSha256Hasher();
+  const state: TransferState = { received: restartCorruptTmp ? 0 : existing.size, processed: 0, hash: createSha256Hasher() };
   const yieldIfDue = createYieldPoint();
-  let body: ReadableStream<Uint8Array<ArrayBuffer>> | undefined;
-  let reader: ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>> | undefined;
-  const abortRead = (): void => {
-    void reader?.cancel().catch(() => undefined);
-  };
-  signal.addEventListener('abort', abortRead, { once: true });
   try {
-    access = await openModelDownloadAccess({ handle, kind, offset: received });
-    if (access.getSize() !== existing.size) {
+    const writer = await openModelDownloadAccess({ handle, kind, offset: state.received });
+    access = writer;
+    if (writer.getSize() !== existing.size) {
       throw new Error('Temporary download changed before resuming');
     }
     if (restartCorruptTmp) {
-      await access.truncate({ size: 0 });
+      await writer.truncate({ size: 0 });
     }
-    const buffer = new Uint8Array(chunkBytes);
-    for (let offset = 0; offset < received; offset += chunkBytes) {
-      signal.throwIfAborted();
-      const bytes = buffer.subarray(0, Math.min(chunkBytes, received - offset));
-      if (await access.read({ bytes, at: offset }) !== bytes.length) {
-        throw new Error('Short read in temporary model prefix');
-      }
-      hash.update({ bytes });
-      report({ progress: { phase: 'verifying', bytes: offset + bytes.length, processed } });
-      await yieldIfDue();
-    }
-    signal.throwIfAborted();
-    const url = `https://huggingface.co/${file.repository}/resolve/${file.revision}/${file.path.split('/').map(encodeURIComponent).join('/')}`;
-    const response = await fetch({ request: { url, signal, ...(received ? { headers: [['Range', `bytes=${received}-`]] } : {}) } });
-    body = response.body;
-    const start = responseOffset({ status: response.status, headers: response.headers, offset: received, size: file.size });
-    if (start !== received) {
-      // An HTTP 200 to a Range request means restart from byte 0. The
-      // caller explicitly requested this download; do not touch the final.
-      received = start;
-      hash = createSha256Hasher();
-      await access.truncate({ size: start });
-    }
-    report({ progress: { phase: 'transferring', bytes: received, processed } });
-    reader = body.getReader();
-    while (true) {
-      signal.throwIfAborted();
-      const { value, done } = await reader.read();
-      signal.throwIfAborted();
-      if (done) {
-        break;
-      }
-      if (value.length > file.size - received) {
-        throw new Error('Download exceeds expected size');
-      }
-      for (let offset = 0; offset < value.length; offset += chunkBytes) {
-        const bytes = value.subarray(offset, offset + chunkBytes);
-        const count = await access.write({ bytes, at: received });
-        if (count !== bytes.length) {
-          throw new Error('Incomplete model storage write');
-        }
-        hash.update({ bytes });
-        received += count;
-        processed += count;
-        if (access.checkpointMode === 'periodic' && received - checkpointBytes >= 16 * 1024 * 1024) {
-          await access.flush();
-          checkpointBytes = received;
-        }
-        report({ progress: { phase: 'transferring', bytes: received, processed } });
-        await yieldIfDue();
-      }
-    }
-    if (received !== file.size || hash.digestHex() !== file.sha256) {
+    await transferHuggingFaceFile({ file, state, access: writer, fetch, signal, report, checkpoint: writer.flush, yieldIfDue });
+    if (state.received !== file.size || state.hash.digestHex() !== file.sha256) {
       throw new Error('Downloaded model size or SHA-256 does not match the pinned source');
     }
-    report({ progress: { phase: 'verifying', bytes: received, processed } });
+    report({ progress: { phase: 'verifying', bytes: state.received, processed: state.processed } });
     signal.throwIfAborted();
     await access.flush();
     await access.close();
@@ -188,17 +299,11 @@ async function saveStagedHuggingFaceFile({ directory, name, staged, file, kind, 
     }
     signal.throwIfAborted();
     await moveStagedFile({ directory, name, handle, snapshot, moveSupport });
-  } finally {
-    signal.removeEventListener('abort', abortRead);
-    if (reader) {
-      await reader.cancel().catch(() => undefined);
-      reader.releaseLock();
-    } else {
-      await body?.cancel().catch(() => undefined);
-    }
+  } catch (error) {
     // A graceful interruption commits the partial .tmp, especially on Host
     // FS where a writable stream publishes its bytes on close.
-    await access?.close();
+    await access?.close().catch(() => undefined);
+    throw error;
   }
 }
 
@@ -217,7 +322,7 @@ export async function saveHuggingFaceFile({ file, signal, report, fetch, destina
   file = huggingFaceFileSchema.parse(file);
   const target = destination ?? { kind: 'opfs' };
   const support = moveSupport ?? createFileMoveSupportCache();
-  await withDownloadRepository({
+  const saveOnce = () => withDownloadRepository({
     repository: file.repository,
     destination: target,
     expectedRoot,
@@ -340,29 +445,20 @@ export async function saveHuggingFaceFile({ file, signal, report, fetch, destina
         await directory.removeEntry(completeName);
       }
       let access: ModelDownloadAccess | undefined;
-      let received = pending.bytes, processed = 0, checkpointBytes = pending.bytes;
-      let hash: Sha256Hasher = createSha256Hasher();
+      const state: TransferState = { received: pending.bytes, processed: 0, hash: createSha256Hasher() };
       const yieldIfDue = createYieldPoint();
-      let body: ReadableStream<Uint8Array<ArrayBuffer>> | undefined;
-      let reader: ReadableStreamDefaultReader<Uint8Array<ArrayBuffer>> | undefined;
-      let succeeded = false;
       const checkpoint = async (): Promise<void> => {
         if (!access) {
           return;
         }
         await assertPending();
         await access.flush();
-        pending!.bytes = received;
+        pending!.bytes = state.received;
         await writePending();
-        checkpointBytes = received;
       };
-      const abortRead = (): void => {
-        void reader?.cancel().catch(() => undefined);
-      };
-      signal.addEventListener('abort', abortRead, { once: true });
       try {
         await assertPending();
-        access = await openModelDownloadAccess({ handle, kind: target.kind, offset: received });
+        access = await openModelDownloadAccess({ handle, kind: target.kind, offset: state.received });
         const actual = access.getSize();
         if (actual < pending.bytes || actual > file.size) {
           throw new Error('Pending model differs from its journal; preserved without overwrite');
@@ -370,11 +466,10 @@ export async function saveHuggingFaceFile({ file, signal, report, fetch, destina
         switch (pending.state) {
         case 'partial': break;
         case 'invalid': {
-          received = 0;
+          state.received = 0;
           pending.bytes = 0;
           pending.state = 'partial';
-          // This is an explicit retry of our failed download, not an existing
-          // user file. Persist the restart intent before removing its bad bytes.
+          // Persist the restart intent before removing the invalid bytes.
           await writePending();
           break;
         }
@@ -383,75 +478,19 @@ export async function saveHuggingFaceFile({ file, signal, report, fetch, destina
           throw new Error(String(exhaustive));
         }
         }
-        await access.truncate({ size: received });
-        const buffer = new Uint8Array(chunkBytes);
-        for (let offset = 0; offset < received; offset += chunkBytes) {
-          signal.throwIfAborted();
-          const bytes = buffer.subarray(0, Math.min(chunkBytes, received - offset));
-          if (await access.read({ bytes, at: offset }) !== bytes.length) {
-            throw new Error('Short read in pending model prefix');
-          }
-          hash.update({ bytes });
-          report({ progress: { phase: 'verifying', bytes: offset + bytes.length, processed } });
-          await yieldIfDue();
+        if (actual !== state.received) {
+          await access.truncate({ size: state.received });
         }
-        if (received < file.size) {
-          signal.throwIfAborted();
-          const url = `https://huggingface.co/${file.repository}/resolve/${file.revision}/${file.path.split('/').map(encodeURIComponent).join('/')}`;
-          const response = await fetch({ request: { url, signal, ...(received ? { headers: [['Range', `bytes=${received}-`]] } : {}) } });
-          body = response.body;
-          const start = responseOffset({ status: response.status, headers: response.headers, offset: received, size: file.size });
-          signal.throwIfAborted();
-          if (start !== received) {
-            received = start;
-            hash = createSha256Hasher();
-            await access.truncate({ size: start });
-            switch (access.checkpointMode) {
-            case 'periodic': await checkpoint();
-              break;
-            case 'on-close': break;
-            default: {
-              const exhaustive: never = access.checkpointMode;
-              throw new Error(String(exhaustive));
-            }
-            }
-          }
-          report({ progress: { phase: 'transferring', bytes: received, processed } });
-          reader = body.getReader();
-          while (true) {
-            signal.throwIfAborted();
-            const { value, done } = await reader.read();
-            signal.throwIfAborted();
-            if (done) {
-              break;
-            }
-            if (value.length > file.size - received) {
-              throw new Error('Download exceeds expected size');
-            }
-            for (let offset = 0; offset < value.length; offset += chunkBytes) {
-              signal.throwIfAborted();
-              const bytes = value.subarray(offset, offset + chunkBytes);
-              const count = await access.write({ bytes, at: received });
-              if (count !== bytes.length) {
-                throw new Error('Incomplete model storage write');
-              }
-              hash.update({ bytes });
-              received += count;
-              processed += count;
-              if (access.checkpointMode === 'periodic' && received - checkpointBytes >= 16 * 1024 * 1024) {
-                await checkpoint();
-              }
-              report({ progress: { phase: 'transferring', bytes: received, processed } });
-              // Let abort messages reach this Worker during cached/local streams.
-              await yieldIfDue();
-            }
-          }
+        if (state.received < file.size) {
+          await transferHuggingFaceFile({ file, state, access, fetch, signal, report, checkpoint, yieldIfDue });
+        } else {
+          await hashStoredPrefix({ access, state, signal, report, yieldIfDue });
         }
-        if (received !== file.size) {
+        if (state.received !== file.size) {
           throw new Error('Downloaded model size or SHA-256 does not match the pinned source');
         }
-        report({ progress: { phase: 'verifying', bytes: received, processed } });
-        if (hash.digestHex() !== file.sha256) {
+        report({ progress: { phase: 'verifying', bytes: state.received, processed: state.processed } });
+        if (state.hash.digestHex() !== file.sha256) {
           pending.state = 'invalid';
           throw new Error('Downloaded model size or SHA-256 does not match the pinned source');
         }
@@ -479,29 +518,30 @@ export async function saveHuggingFaceFile({ file, signal, report, fetch, destina
         // writing the complete receipt itself was interrupted.
         await assertPending();
         await directory.removeEntry(pendingName);
-        succeeded = true;
-      } finally {
-        signal.removeEventListener('abort', abortRead);
-        if (reader) {
-          await reader.cancel().catch(() => undefined);
-          reader.releaseLock();
-        } else {
-          await body?.cancel().catch(() => undefined);
+      } catch (error) {
+        if (!lostOwnership) {
+          await checkpoint().catch(() => undefined);
         }
-        try {
-          if (!succeeded && !lostOwnership) {
-            await checkpoint();
-          }
-        } finally {
-          if (lostOwnership) {
-            await access?.abort();
-          } else {
-            await access?.close();
-          }
-        }
+        await (lostOwnership ? access?.abort() : access?.close())?.catch(() => undefined);
+        throw error;
       }
     },
   });
+  for (let retries = 0; ; retries++) {
+    signal.throwIfAborted();
+    try {
+      await saveOnce();
+      return;
+    } catch (error) {
+      const delay = hostWriteRetryDelays[retries];
+      if (!(error instanceof HostDownloadWriteError) || delay === undefined || (error.cause instanceof Error && permanentWriteErrors.has(error.cause.name))) {
+        throw error;
+      }
+      // A failed linked-folder stream discards its uncommitted bytes. A new
+      // writer can only resume from the temporary file or journal on disk.
+      await waitForTransferRetry({ delay, signal });
+    }
+  }
 }
 
 export const TEST_ONLY = {

@@ -29,6 +29,13 @@ export type ModelDownloadAccess = {
   abort(): Promise<void>,
 };
 
+export class HostDownloadWriteError extends Error {
+  constructor({ cause }: { cause: unknown }) {
+    super(cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause), { cause });
+    this.name = 'HostDownloadWriteError';
+  }
+}
+
 export async function openModelDownloadAccess({ handle, kind, offset }: {
   handle: FileSystemFileHandle, kind: 'opfs' | 'host', offset: number,
 }): Promise<ModelDownloadAccess> {
@@ -67,27 +74,38 @@ export async function openModelDownloadAccess({ handle, kind, offset }: {
     const snapshot = await handle.getFile();
     let writer: FileSystemWritableFileStream | undefined;
     let closed = false;
-    let closeFailure: { error: unknown } | undefined;
-    async function writable(): Promise<FileSystemWritableFileStream> {
+    let failure: HostDownloadWriteError | undefined;
+    async function discard({ cause }: { cause: unknown }): Promise<never> {
+      const active = writer;
+      writer = undefined;
+      failure = new HostDownloadWriteError({ cause });
+      await active?.abort().catch(() => undefined);
+      throw failure;
+    }
+    async function writeToFile({ operation }: { operation: ({ active }: { active: FileSystemWritableFileStream }) => Promise<void> }): Promise<void> {
+      if (failure) {
+        throw failure;
+      }
       if (closed) {
         throw new Error('Model writer is closed');
       }
-      writer ??= await handle.createWritable({ keepExistingData: offset > 0 });
-      return writer;
+      try {
+        writer ??= await handle.createWritable({ keepExistingData: offset > 0 });
+        await operation({ active: writer });
+      } catch (cause) {
+        await discard({ cause });
+      }
     }
     async function close(): Promise<void> {
-      if (closeFailure) {
-        throw closeFailure.error;
+      if (failure) {
+        throw failure;
       }
       if (writer) {
-        const active = writer;
-        writer = undefined;
         try {
-          await active.close();
-        } catch (error) {
-          closeFailure = { error };
-          await active.abort().catch(() => undefined);
-          throw error;
+          await writer.close();
+          writer = undefined;
+        } catch (cause) {
+          await discard({ cause });
         }
       }
       closed = true;
@@ -101,11 +119,11 @@ export async function openModelDownloadAccess({ handle, kind, offset }: {
         return source.length;
       },
       async write({ bytes, at }) {
-        await (await writable()).write({ type: 'write', position: at, data: bytes });
+        await writeToFile({ operation: ({ active }) => active.write({ type: 'write', position: at, data: bytes }) });
         return bytes.length;
       },
       async truncate({ size }) {
-        await (await writable()).truncate(size);
+        await writeToFile({ operation: ({ active }) => active.truncate(size) });
       },
       // Host filesystem writes become visible only on close. Reopening keepExistingData
       // can copy the full prefix, so do not create periodic host checkpoints.

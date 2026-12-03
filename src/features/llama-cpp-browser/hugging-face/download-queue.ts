@@ -3,6 +3,7 @@ import { shallowReadonly, shallowRef } from 'vue';
 import { createDownloadManager, getDownloadManager, type DownloadManager } from '@/logic/download-manager';
 import { downloadFilesForDisplay } from '@/logic/hugging-face-download/presentation';
 import { awaitInspection } from '@/logic/model-file-inspection/abort';
+import { downloadFailureDetails } from '@/features/llama-cpp-browser/error-details';
 import type { ManagedDownloadStatus } from '@/01-models/download';
 import { downloadRepository } from './download';
 import { DownloadConflictError, selectionSchema, type DownloadConflict, type DownloadProgress, type DownloadSelection } from './types';
@@ -14,6 +15,7 @@ export type DownloadJobError = DownloadConflict | 'failed' | 'selection-unavaila
 export type DownloadJob = {
   id: number, key: string, repository: string, source: 'suggestion' | 'repository', destination: ModelDestination,
   status: DownloadJobStatus, selection: DownloadSelection | undefined, progress: DownloadProgress | undefined, error: DownloadJobError | undefined,
+  errorDetails?: string | undefined,
 };
 
 export function jobIsBusy({ job }: { job: DownloadJob | undefined }): boolean {
@@ -89,7 +91,7 @@ export function createDownloadQueue({ download, manager: suppliedManager }: { do
       if (jobIsBusy({ job: binding.job }) && !jobIsBusy({ job: { ...binding.job, status } })) {
         changed.value++;
       }
-      binding.job = { ...binding.job, status };
+      binding.job = { ...binding.job, status, errorDetails: downloadFailureDetails({ error: current.error }) };
     }
     jobs.value = [...bindings.values()].map(binding => binding.job);
   }
@@ -206,7 +208,7 @@ export function createDownloadQueue({ download, manager: suppliedManager }: { do
     bindings.delete(id);
     synchronize();
   }
-  return { jobs: shallowReadonly(jobs), changed: shallowReadonly(changed), enqueue, cancel, position: manager.position, forget, stopDirectory: manager.stopDirectory };
+  return { jobs: shallowReadonly(jobs), changed: shallowReadonly(changed), enqueue, cancel, resume: manager.resume, position: manager.position, forget, stopDirectory: manager.stopDirectory };
 }
 
 export function downloadJobKey({ key, destination }: { key: string, destination?: ModelDestination }): string {
