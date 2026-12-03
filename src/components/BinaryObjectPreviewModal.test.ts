@@ -9,10 +9,12 @@ import { toBinaryObjectId } from '@/01-models/ids';
 
 // --- Mocks ---
 
-vi.mock('../storage/service', () => ({
-  storageService: {
-    getFile: vi.fn(),
-  },
+vi.mock('../storage/service', async () => ({
+  storageService: (await import('@/storage/service/binary-object-reads.test-support')).withBinaryObjectReads({
+    storage: {
+      getFile: vi.fn(),
+    },
+  }),
 }));
 
 // --- Test Data ---

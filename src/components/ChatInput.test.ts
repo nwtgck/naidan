@@ -275,9 +275,9 @@ vi.mock('../composables/useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemoved
   useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction: () => ({
     currentChat: mockCurrentChat,
     currentChatGroup: mockCurrentChatGroup,
-    availableModels: ref([]),
+    availableModelIds: ref([]),
     inheritedSettings: ref(null),
-    fetchingModels: ref(false),
+    fetchingModelIds: ref(false),
     isImageMode: vi.fn(() => false),
     toggleImageMode: vi.fn(),
     getResolution: vi.fn(() => ({ width: 512, height: 512 })),
@@ -291,7 +291,7 @@ vi.mock('../composables/useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemoved
     getPersistAs: vi.fn(() => 'original'),
     updatePersistAs: vi.fn(),
     setImageModel: vi.fn(),
-    getSelectedImageModel: vi.fn(),
+    getSelectedImageModelId: vi.fn(),
     fetchAvailableModels: vi.fn(),
     sendMessage: mockSendMessage,
     sendMessageForChat: mockSendMessageForChat,
@@ -327,9 +327,9 @@ const mockSetPreferredEditorMode = vi.fn();
 const mockChatStore = {
   currentChat: mockCurrentChat,
   currentChatGroup: mockCurrentChatGroup,
-  availableModels: ref([]),
+  availableModelIds: ref([]),
   inheritedSettings: ref(null),
-  fetchingModels: ref(false),
+  fetchingModelIds: ref(false),
   isImageMode: vi.fn(() => mockIsImageMode.value),
   toggleImageMode: vi.fn(),
   getResolution: vi.fn(() => ({ width: 512, height: 512 })),
@@ -343,7 +343,7 @@ const mockChatStore = {
   getPersistAs: vi.fn(() => 'original'),
   updatePersistAs: vi.fn(),
   setImageModel: vi.fn(),
-  getSelectedImageModel: vi.fn(),
+  getSelectedImageModelId: vi.fn(),
   fetchAvailableModels: vi.fn(),
   sendMessage: mockSendMessage,
   sendMessageForChat: mockSendMessageForChat,
@@ -408,14 +408,14 @@ vi.mock('../composables/chat/useChatConversation', () => ({
 
 vi.mock('../composables/chat/useChatImageGeneration', () => ({
   useChatImageGeneration: () => ({
-    availableModels: computed(() => mockChatStore.availableModels.value),
+    availableModelIds: computed(() => mockChatStore.availableModelIds.value),
     isImageMode: computed(() => mockIsImageMode.value),
     resolution: computed(() => mockChatStore.getResolution()),
     count: computed(() => mockChatStore.getCount()),
     persistAs: computed(() => mockChatStore.getPersistAs()),
     steps: computed(() => mockChatStore.getSteps()),
     seed: computed(() => mockChatStore.getSeed()),
-    selectedImageModel: computed(() => mockChatStore.getSelectedImageModel()),
+    selectedImageModelId: computed(() => mockChatStore.getSelectedImageModelId()),
     toggleImageMode: () => mockChatStore.toggleImageMode(),
     updateResolution: ({ width, height }: { width: number, height: number }) => mockChatStore.updateResolution({ width, height }),
     updateCount: ({ count }: { count: number }) => mockChatStore.updateCount({ count }),
@@ -452,11 +452,11 @@ vi.mock('../composables/chat/useChatMetadata', () => ({
 
 vi.mock('../composables/chat/useChatModels', () => ({
   useChatModels: () => ({
-    availableModels: mockChatStore.availableModels,
-    fetchingModels: mockChatStore.fetchingModels,
-    fetchForChat: ({ chatId }: { chatId: string }) => mockChatStore.fetchAvailableModels({ chatId }),
-    fetchForGlobalEndpoint: vi.fn(),
-    fetchForEndpoint: vi.fn(),
+    availableModelIds: mockChatStore.availableModelIds,
+    fetchingModelIds: mockChatStore.fetchingModelIds,
+    fetchModelIdsForChat: ({ chatId }: { chatId: string }) => mockChatStore.fetchAvailableModels({ chatId }),
+    fetchModelIdsForGlobalEndpoint: vi.fn(),
+    fetchModelIdsForEndpoint: vi.fn(),
   }),
 }));
 
@@ -542,7 +542,7 @@ describe('ChatInput Integration', () => {
       prepareModelForSubmission,
       canGenerateImage: true,
       hasImageModel: true,
-      availableImageModels: [],
+      availableImageModelIds: [],
       isAnimatingHeight: false,
       autoSendPrompt,
     },
@@ -817,7 +817,7 @@ describe('ChatInput Integration', () => {
         isStreaming: false,
         canGenerateImage: true,
         hasImageModel: true,
-        availableImageModels: [],
+        availableImageModelIds: [],
         isAnimatingHeight: false,
       },
       slots: { 'above-input': '<p data-testid="existing-notice">An existing notice</p>' },

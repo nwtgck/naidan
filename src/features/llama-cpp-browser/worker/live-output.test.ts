@@ -21,7 +21,7 @@ beforeEach(() => {
 function fixture({ pointerBytes }: { pointerBytes: 4 | 8 }) {
   const f = liveNativeFixture({ pointerBytes });
   f.state.position = 3;
-  const native: LiveNative = { core: f.core, model: 10n, context: 20n, projector: 30n, memory: 70n, vocab: 90n, position: 3, capacity: 4096 };
+  const native: LiveNative = { core: f.core, model: 10n as LiveNative['model'], context: 20n as LiveNative['context'], projector: 30n as LiveNative['projector'], memory: 70n as LiveNative['memory'], vocab: 90n as LiveNative['vocab'], position: 3, capacity: 4096 };
   const prepared = f.prepare({ request: { messages: [{ role: 'user', content: 'hello' }] }, generationPrompt: 'include' });
   const events: LiveEvent[] = [];
   const cancelled = { value: false };

@@ -6,13 +6,17 @@ import { storageService } from '@/storage/service';
 import { useImagePreview } from '@/composables/useImagePreview';
 import { ImageDownloadHydrator } from '@/components/ImageDownloadHydrator';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
+import { toBinaryObjectId } from '@/01-models/ids';
+import { notifyBinaryObjectDeletion } from '@/storage/service/binary-object-reads.test-support';
 
 // Mock storage service
-vi.mock('../../storage/service', () => ({
-  storageService: {
-    getFile: vi.fn(),
-    getBinaryObject: vi.fn(),
-  },
+vi.mock('../../storage/service', async () => ({
+  storageService: (await import('@/storage/service/binary-object-reads.test-support')).withBinaryObjectReads({
+    storage: {
+      getFile: vi.fn(),
+      getBinaryObject: vi.fn(),
+    },
+  }),
 }));
 
 // Mock global events
@@ -76,6 +80,27 @@ describe('GeneratedImageBlock', () => {
     expect(img.attributes('src')).toBe('blob:mock-url');
     expect(img.attributes('width')).toBe('400');
     expect(img.attributes('height')).toBe('300');
+  });
+
+  it('does not publish a read that finishes after the stored image is deleted', async () => {
+    await ensureAllStringsForTest({ locale: 'en' });
+    const read = Promise.withResolvers<Blob>();
+    vi.mocked(storageService.getFile).mockReturnValueOnce(read.promise);
+    const wrapper = mount(GeneratedImageBlock, { props: { json } });
+    using _unmount = {
+      [Symbol.dispose]() {
+        wrapper.unmount();
+      },
+    };
+    expect(wrapper.find('.naidan-image-skeleton').exists()).toBe(true);
+    notifyBinaryObjectDeletion({ storage: storageService, binaryObjectId: toBinaryObjectId({ raw: binaryObjectId }) });
+    read.resolve(new Blob(['previous image']));
+    await flushPromises();
+    expect(wrapper.find('img').exists()).toBe(false);
+    expect(wrapper.find('.naidan-image-skeleton').exists()).toBe(false);
+    expect(wrapper.text()).toContain('Image not found');
+    expect(URL.createObjectURL).not.toHaveBeenCalled();
+    expect(storageService.getFile).toHaveBeenCalledTimes(1);
   });
 
   it('renders error state when image fails to load', async () => {

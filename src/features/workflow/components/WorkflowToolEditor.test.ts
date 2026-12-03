@@ -11,7 +11,7 @@ import { workflowValueScopeKey } from '@/features/workflow/composables/value-con
 import WorkflowToolEditor from './WorkflowToolEditor.vue';
 import WorkflowValueEditor from './WorkflowValueEditor.vue';
 
-vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: ref({}), availableModels: ref([]), isFetchingModels: ref(false), fetchModels: vi.fn() }) }));
+vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: ref({}), availableModelIds: ref([]), isFetchingModelIds: ref(false), fetchModelIds: vi.fn() }) }));
 
 beforeEach(async () => {
   await ensureAllStringsForTest({ locale: 'en' });

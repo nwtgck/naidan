@@ -46,6 +46,6 @@ describe('standalone Transformers.js provider contract', () => {
   });
 
   it('still lists no locally available models', async () => {
-    expect(await new TransformersJsProvider().listModels({ signal: undefined })).toEqual([]);
+    expect(await new TransformersJsProvider().listModelIds({ signal: undefined })).toEqual([]);
   });
 });

@@ -37,7 +37,7 @@ export async function translateImagePrompt({ prompt, language, endpoint, modelId
   if (!modelId?.trim()) {
     throw new Error('Choose a translation model first.');
   }
-  const acceptedModel = modelId;
+  const acceptedModelId = modelId;
   const messages = imagePromptTranslationMessages({ prompt, language });
   const acceptedParameters = cloneLmParameters({ lmParameters: parameters });
   const provider = await loadLmProvider({ endpoint, fakeLmDebugModeStatus });
@@ -61,7 +61,7 @@ export async function translateImagePrompt({ prompt, language, endpoint, modelId
         onText,
         items: chat({
           messages,
-          model: acceptedModel,
+          model: acceptedModelId,
           parameters: acceptedParameters,
           tools: undefined,
           readBinaryObject: undefined,
@@ -90,6 +90,7 @@ export async function translateImagePrompt({ prompt, language, endpoint, modelId
   let output: Collected | undefined, entered = false;
   if (provider.runChatOperation) {
     await provider.runChatOperation({
+      modelId: acceptedModelId,
       signal,
       onProgress,
       operation: async ({ chat, signal: operationSignal }) => {

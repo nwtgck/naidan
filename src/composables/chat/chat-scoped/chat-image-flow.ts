@@ -16,7 +16,7 @@ export async function sendImageRequestForChat({
   seed,
   persistAs,
   attachments,
-  availableModels,
+  availableModelIds,
   sendMessage,
 }: {
   chatId: ChatId,
@@ -28,7 +28,7 @@ export async function sendImageRequestForChat({
   seed: number | 'browser_random' | undefined,
   persistAs: ImageRequestParams['persistAs'],
   attachments: Attachment[],
-  availableModels: string[],
+  availableModelIds: string[],
   sendMessage: ({
     content,
     parentId,
@@ -50,7 +50,7 @@ export async function sendImageRequestForChat({
     persistAs,
     chatId,
     attachments,
-    availableModels,
+    availableModelIds,
     sendMessage,
   });
 }
@@ -67,7 +67,7 @@ export async function handleImageGenerationForChat({
   persistAs,
   images,
   model,
-  availableModels,
+  availableModelIds,
   endpointUrl,
   endpointHttpHeaders,
   storageType,
@@ -89,7 +89,7 @@ export async function handleImageGenerationForChat({
   persistAs: ImageRequestParams['persistAs'] | undefined,
   images: { blob: Blob }[],
   model: string | undefined,
-  availableModels: string[],
+  availableModelIds: string[],
   endpointUrl: string,
   endpointHttpHeaders: [name: string, value: Secret<string>][] | undefined,
   storageType: 'opfs' | 'local' | 'memory',
@@ -119,7 +119,7 @@ export async function handleImageGenerationForChat({
     persistAs,
     images,
     model,
-    availableModels,
+    availableModelIds,
     endpointUrl,
     endpointHttpHeaders,
     storageType,

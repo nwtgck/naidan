@@ -1,17 +1,21 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaContext, LlamaMemory, LlamaRecordAllocation } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { probeNewContextSequenceRemoval } from './cache-capabilities';
+
+const context = 20n as LlamaContext;
 
 function fixture() {
   let pointer = 100n;
   const allocations = new Set<bigint>();
   const temporaryTokens = new Uint8Array(8).fill(255);
   const api = {
-    llama_get_memory: vi.fn(async () => 10n),
+    llama_get_memory: vi.fn(async () => 10n as LlamaMemory),
     llama_memory_clear: vi.fn(async () => {}),
     llama_batch_get_one: vi.fn(async () => {}),
     llama_decode: vi.fn(async () => 0),
     llama_n_rs_seq: vi.fn(async () => 0),
-    llama_memory_seq_rm: vi.fn(async () => 1),
+    llama_memory_seq_rm: vi.fn(async (): Promise<0 | 1> => 1),
     llama_synchronize: vi.fn(async () => {}),
   };
   const allocate = () => {
@@ -21,8 +25,8 @@ function fixture() {
   };
   const core = {
     api,
-    alloc: allocate,
-    allocRecord: allocate,
+    alloc: () => allocate() as ReturnType<Core['alloc']>,
+    allocRecord: () => allocate() as LlamaRecordAllocation<'llama_batch'>,
     bytes: () => temporaryTokens,
     free: ({ pointer }: { pointer: bigint }) => {
       allocations.delete(pointer);
@@ -40,7 +44,7 @@ describe('new-context native sequence removal probe', () => {
     const { core, api, allocations, temporaryTokens } = fixture();
     api.llama_n_rs_seq.mockResolvedValue(rollback);
     api.llama_memory_seq_rm.mockResolvedValue(removal);
-    await expect(probeNewContextSequenceRemoval({ core, context: 20n })).resolves.toBe(expected);
+    await expect(probeNewContextSequenceRemoval({ core, context })).resolves.toBe(expected);
     expect(Array.from(temporaryTokens)).toEqual([0, 0, 0, 0, 0, 0, 0, 0]);
     expect(api.llama_batch_get_one).toHaveBeenCalledExactlyOnceWith(102n, 101n, 2);
     expect(api.llama_decode).toHaveBeenCalledExactlyOnceWith(20n, 102n);
@@ -58,7 +62,7 @@ describe('new-context native sequence removal probe', () => {
   it('does not probe a context without native memory', async () => {
     const { core, api, allocations } = fixture();
     api.llama_get_memory.mockResolvedValue(0n);
-    await expect(probeNewContextSequenceRemoval({ core, context: 20n })).resolves.toBe('none');
+    await expect(probeNewContextSequenceRemoval({ core, context })).resolves.toBe('none');
     expect(api.llama_decode).not.toHaveBeenCalled();
     expect(api.llama_memory_clear).not.toHaveBeenCalled();
     expect(allocations.size).toBe(0);
@@ -67,7 +71,7 @@ describe('new-context native sequence removal probe', () => {
   it('disables advanced reuse after a declined probe without rejecting ordinary generation', async () => {
     const { core, api, allocations } = fixture();
     api.llama_decode.mockResolvedValue(2);
-    await expect(probeNewContextSequenceRemoval({ core, context: 20n })).resolves.toBe('none');
+    await expect(probeNewContextSequenceRemoval({ core, context })).resolves.toBe('none');
     expect(api.llama_memory_seq_rm).not.toHaveBeenCalled();
     expect(api.llama_memory_clear).toHaveBeenCalledTimes(2);
     expect(api.llama_synchronize).toHaveBeenCalledOnce();
@@ -86,7 +90,7 @@ describe('new-context native sequence removal probe', () => {
       throw new Error(`Unknown probe failure: ${exhaustive}`);
     }
     }
-    await expect(probeNewContextSequenceRemoval({ core, context: 20n })).rejects.toThrow();
+    await expect(probeNewContextSequenceRemoval({ core, context })).rejects.toThrow();
     expect(api.llama_memory_clear).toHaveBeenCalledTimes(2);
     expect(api.llama_synchronize).toHaveBeenCalledOnce();
     expect(allocations.size).toBe(0);

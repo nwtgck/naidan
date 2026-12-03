@@ -36,9 +36,9 @@ vi.mock('@/composables/useSettings', async importOriginal => {
     useSettings: () => ({
       // The real catalog also consumes shared settings for its download target.
       ...actual.useSettings(),
-      availableModels: ref<string[]>([]),
-      isFetchingModels: ref(false),
-      fetchModels: vi.fn<ReturnType<typeof actual.useSettings>['fetchModels']>(),
+      availableModelIds: ref<string[]>([]),
+      isFetchingModelIds: ref(false),
+      fetchModelIds: vi.fn<ReturnType<typeof actual.useSettings>['fetchModelIds']>(),
     }),
   };
 });
@@ -63,7 +63,10 @@ const inventory = vi.hoisted(() => ({
   subscribe: vi.fn<({ listener }: { listener: () => void }) => () => void>(),
   openSettings: vi.fn<typeof import('@/composables/useAppEntry').requestAppSettings>(),
 }));
-vi.mock('@/features/llama-cpp-browser/composables/model-inventory', () => ({ listModelInventory: inventory.list }));
+vi.mock('@/features/llama-cpp-browser/composables/model-inventory', async importOriginal => ({
+  ...await importOriginal<typeof import('@/features/llama-cpp-browser/composables/model-inventory')>(),
+  listModelInventory: inventory.list,
+}));
 vi.mock('@/features/llama-cpp-browser/model-files', async importOriginal => {
   const actual = await importOriginal<typeof import('@/features/llama-cpp-browser/model-files')>();
   return { ...actual, llamaCppBrowserModelFiles: { ...actual.llamaCppBrowserModelFiles, subscribeModelList: inventory.subscribe, inspectModelFiles: download.files } };

@@ -2,15 +2,18 @@
 import { useTransformersJsDocumentTitle } from '@/features/transformers-js/composables/useTransformersJsDocumentTitle';
 import { downloadStream } from "@/utils/stream-download";
 import { createTextExportStream } from "@/utils/text-export-stream";
-import { ensureStrings, lazyStrings } from '@/strings';
+import { currentLocale, ensureStrings, lazyStrings } from '@/strings';
 import { cloneDownloadDestination } from '@/01-models/download';
 import { ref, watch, nextTick, computed, defineAsyncComponent, shallowRef } from 'vue';
 import { useRouter } from 'vue-router';
 import { useChatPaneAutoScroll, type ChatPaneInitialOpenTarget, type ChatPaneScrollTarget } from '@/composables/useChatPaneAutoScroll';
 import { useChatPaneSession } from '@/composables/chat/ui/useChatPaneSession';
 import { useChatConversation } from '@/composables/chat/useChatConversation';
+import { beginMessageEditForChat, commitMessageEditForChat, type MessageEditSubmission } from '@/composables/chat/chat-scoped/chat-history-flow';
+import { toolNamesByResultMessage } from '@/logic/chat-tool-history';
 import { useChatBranches } from '@/composables/chat/useChatBranches';
 import { useChatCompaction } from '@/composables/chat/useChatCompaction';
+import { contextUsageState } from '@/composables/chat/global/context-usage-state';
 import { useChatGroups } from '@/composables/chat/useChatGroups';
 import { useChatModels } from '@/composables/chat/useChatModels';
 import { useChatTitle } from '@/composables/chat/useChatTitle';
@@ -27,11 +30,13 @@ import {
 } from '@/composables/chat/chat-activity-queries';
 import { getDisplayedMessageText } from '@/logic/message-display';
 import { useToolCallDrafts } from '@/composables/chat/ui/useToolCallDrafts';
-import { useChatDisplayFlow, type ChatFlowItem } from '@/composables/useChatDisplayFlow';
+import { calculateProcessSequenceStats, useChatDisplayFlow, type ChatFlowItem } from '@/composables/useChatDisplayFlow';
 import { prefetchImageGenerationRuntime, useImageGeneration } from '@/composables/useImageGeneration';
 import { useSettings } from '@/composables/useSettings';
 import { useAppEntry } from '@/composables/useAppEntry';
 import { useLayout } from '@/composables/useLayout';
+import { useBrowserInferenceMemory } from '@/composables/useBrowserInferenceMemory';
+import { llamaCppBrowserResources } from '@/features/llama-cpp-browser';
 import { defineAsyncComponentAndLoadOnMounted } from '@/utils/vue';
 import { createModuleLoader } from '@/utils/module-loader';
 import { scheduleIdleTask } from '@/utils/idle-task';
@@ -76,6 +81,7 @@ import ChatChoicesPanel from '@/features/tools/components/chat-choices/ChatChoic
 import ChatPaneHeader from './ChatPaneHeader.vue';
 import ContextCompactProgressStrip from './ContextCompactProgressStrip.vue';
 import ContextCompactSettingsDialog from './ContextCompactSettingsDialog.vue';
+const ContextUsageDialog = defineAsyncComponent(() => import('./ContextUsageDialog.vue'));
 import TransformersJsLoadingIndicator from '@/features/transformers-js/components/TransformersJsLoadingIndicator.vue';
 import PromptApiStatus from '@/features/prompt-api/components/PromptApiStatus.vue';
 import { promptApiRuntimeState } from '@/features/prompt-api/runtime';
@@ -120,7 +126,7 @@ import { resolveChatTextSubmissionAction, type ChatTextSubmissionAction } from '
 import { scrollIntoViewSafe } from '@/utils/dom';
 import { tw } from 'virtual:naidan-tailwind';
 import { useToast } from '@/composables/useToast';
-import { storageService } from '@/storage/service';
+import { ChatContentBindingChangedError, storageService } from '@/storage/service';
 import { createCompactInstruction, type ContextCompactProgress, type ContextCompactPromptMode } from '@/logic/context-compact';
 import { useApproval } from '@/features/tools/composables/useApproval';
 import { useChoices } from '@/features/tools/composables/useChoices';
@@ -156,7 +162,7 @@ const chatGroups = useChatGroups();
 const chatTitle = useChatTitle();
 const chatMetadata = useChatMetadata();
 const chatLifecycle = useChatLifecycle();
-const { getSortedImageModels, isImageMode: isChatImageMode } = useImageGeneration();
+const { getSortedImageModelIds, isImageMode: isChatImageMode } = useImageGeneration();
 const props = defineProps<{
   chatId: ChatId,
   autoSendPrompt?: string,
@@ -180,7 +186,6 @@ const temporaryModelSaveInProgress = computed(() => {
   }
   }
 });
-const chatModels = useChatModels({ scope: chatId });
 provideChatViewScope({ chatId });
 const chatPaneState = useChatPaneState({
   chatId,
@@ -188,6 +193,7 @@ const chatPaneState = useChatPaneState({
 const chat = chatPaneState.chat;
 const chatGroup = chatPaneState.chatGroup;
 const activeMessages = chatPaneState.activeMessages;
+const toolNames = computed(() => toolNamesByResultMessage({ messages: activeMessages.value }));
 const { print } = usePrint();
 const documentRoutePath = computed(() => `/chat/${idToRaw({ id: props.chatId })}`);
 useTransformersJsDocumentTitle({
@@ -196,6 +202,7 @@ useTransformersJsDocumentTitle({
 });
 const allMessages = chatPaneState.allMessages;
 const resolvedSettings = chatPaneState.resolvedSettings;
+const chatModels = useChatModels({ scope: chatId, endpoint: computed(() => resolvedSettings.value?.endpoint) });
 const modelLaunch = useModelLaunchChat({ chat, resolved: computed(() => resolvedSettings.value ?? undefined) });
 const localModelLaunch = useLocalModelLaunchChat({ chat, resolved: computed(() => resolvedSettings.value ?? undefined) });
 const chatLocalModel = useChatLocalModel({ chatId: computed(() => props.chatId), binding: 'empty-chat' });
@@ -273,7 +280,7 @@ const localModelPreparation: LocalModelLaunchChatUi = {
     case 'not-empty': return 'aborted';
     case undefined: case 'unavailable': case 'invalid-gguf': case 'duplicate-model': case 'missing-model': case 'storage-error':
     case 'runtime-error': case 'template-unsupported': case 'reasoning-unsupported': case 'context-full': case 'unsupported-input':
-    case 'busy': case 'aborted': case 'worker-failed': case 'audio-model-unsupported': case 'audio-reference-required': case 'audio-reference-invalid': case 'audio-output-empty': return error;
+    case 'resident-model-limit': case 'busy': case 'aborted': case 'worker-failed': case 'audio-model-unsupported': case 'audio-reference-required': case 'audio-reference-invalid': case 'audio-output-empty': return error;
     default: {
       const exhaustive: never = error;
       return exhaustive;
@@ -329,10 +336,10 @@ const firefoxWebGpuWarning = useFirefoxWebGpuWarning({
 });
 const inheritedSettings = chatPaneState.inheritedSettings;
 const availableChatGroups = chatPaneState.chatGroups;
-const availableModels = chatModels.availableModels;
-const fetchingModels = chatModels.fetchingModels;
-const titleDialogModels = ref<string[]>([]);
-const titleDialogFetchingModels = ref(false);
+const availableModelIds = chatModels.availableModelIds;
+const fetchingModelIds = chatModels.fetchingModelIds;
+const titleDialogModelIds = ref<string[]>([]);
+const isFetchingTitleDialogModelIds = ref(false);
 const isProcessing = computed(() => isChatProcessing({ chatId: props.chatId }));
 const {
   chatFlow,
@@ -343,13 +350,104 @@ const {
   getToolCallDrafts: useToolCallDrafts().getToolCallDrafts,
   isProcessing: ({ chatId }) => isChatProcessing({ chatId }),
 });
+const editingMessageIds = ref(new Set<MessageId>());
+watch(() => props.chatId, () => editingMessageIds.value.clear());
+
+function updateEditingMessage({ chatId, messageId, active }: { chatId: ChatId, messageId: MessageId, active: boolean }) {
+  if (chatId === props.chatId) {
+    if (active) {
+      editingMessageIds.value.add(messageId);
+    } else {
+      editingMessageIds.value.delete(messageId);
+    }
+  }
+}
+
+function isEditingFlowMessage({ item }: { item: ChatFlowItem }): boolean {
+  return item.type === 'message' && editingMessageIds.value.has(item.node.id);
+}
+
+function isVisibleFlowPart({ item }: { item: ChatFlowItem }): boolean {
+  return item.type !== 'message' || item.isLastInNode || !isEditingFlowMessage({ item });
+}
+
+const visibleProcessSequences = computed(() => {
+  const sequences = new Map<string, { items: ChatFlowItem[], stats: Extract<ChatFlowItem, { type: 'process_sequence' }>['stats'], onlyEditor: boolean }>();
+  for (const item of chatFlow.value) {
+    switch (item.type) {
+    case 'process_sequence': {
+      const readOnly = item.items.filter(part => !isEditingFlowMessage({ item: part }));
+      const items = item.items.filter(part => isVisibleFlowPart({ item: part }));
+      sequences.set(item.id, {
+        items,
+        stats: readOnly.length === item.items.length ? item.stats : calculateProcessSequenceStats({ items: readOnly }),
+        onlyEditor: items.length > 0 && readOnly.length === 0,
+      });
+      break;
+    }
+    case 'message':
+    case 'tool_group': break;
+    default: throw new Error(String(item satisfies never));
+    }
+  }
+  return sequences;
+});
 const contextCompactProgress = computed<ContextCompactProgress>(() => getChatContextCompactProgress({ chatId: props.chatId }));
 const activeApprovalRequest = computed(() => approval.getActiveApprovalRequest({ chatId: props.chatId }).value);
 const activeChoiceRequest = computed(() => choices.getActiveChoiceRequest({ chatId: props.chatId }).value);
 const isGeneratingTitle = computed(() => isChatGeneratingTitle({ chatId: props.chatId }));
 const showChatInspector = ref(false);
+const showContextUsage = ref(false);
+const contextUsageOpener = shallowRef<HTMLElement>();
+const contextUsagePresentation = computed(() => chat.value ? contextUsageState.presentation({ chat: chat.value }) : undefined);
+const displayedContextUsage = computed(() => {
+  const presentation = contextUsagePresentation.value;
+  switch (presentation?.status) {
+  case 'recorded': return presentation.contextUsage;
+  case 'pending': return presentation.previousMeasurement?.contextUsage;
+  case 'interrupted': case 'unavailable': case undefined: return undefined;
+  default: {
+    const exhaustive: never = presentation;
+    throw new Error(`Unhandled context usage presentation: ${exhaustive}`);
+  }
+  }
+});
+const contextUsagePercentFormat = computed(() => new Intl.NumberFormat(currentLocale.value, { style: 'percent', maximumFractionDigits: 1 }));
+const contextUsageMenuPercent = computed(() => {
+  const usage = displayedContextUsage.value;
+  return usage === undefined ? undefined : contextUsagePercentFormat.value.format(usage.inputContextSlots / usage.contextCapacityTokens);
+});
+const contextUsageAllocation = computed(() => showContextUsage.value ? displayedContextUsage.value?.modelAllocation : undefined);
+const { snapshots: contextUsageMemory } = useBrowserInferenceMemory({
+  controls: { llamaCppBrowser: llamaCppBrowserResources },
+  enabled: computed(() => contextUsageAllocation.value !== undefined),
+});
+const contextUsageKvCache = computed(() => {
+  const id = contextUsageAllocation.value;
+  if (id === undefined) {
+    return undefined;
+  }
+  const capacity = contextUsageMemory.llamaCppBrowser?.allocations?.find(({ runtimeId, allocationId }) =>
+    runtimeId === id.runtimeId && allocationId === id.allocationId)?.webGpu;
+  switch (capacity?.status) {
+  case 'measured': case 'partial':
+    return capacity.kvCacheBytes === undefined ? undefined : { bytes: BigInt(capacity.kvCacheBytes), status: capacity.status };
+  case 'not_used': case 'unsupported': case 'unavailable': case undefined: return undefined;
+  default: {
+    const exhaustive: never = capacity;
+    throw new Error(`Unhandled WebGPU capacity: ${exhaustive}`);
+  }
+  }
+});
+
+function openContextUsage({ opener }: { opener: HTMLElement | undefined }): void {
+  contextUsageOpener.value = opener;
+  showContextUsage.value = true;
+}
+
 watch(() => props.chatId, () => {
   showChatInspector.value = false;
+  showContextUsage.value = false;
 });
 const { generationMetrics } = useGenerationMetrics({ chat, chatFlow });
 
@@ -373,8 +471,8 @@ const {
   playNeuralSyncEffect,
 } = chatAreaSession;
 
-const availableImageModels = computed(() => {
-  return getSortedImageModels({ availableModels: availableModels.value });
+const availableImageModelIds = computed(() => {
+  return getSortedImageModelIds({ availableModelIds: availableModelIds.value });
 });
 
 const chatAreaNaidanSysfsAccessScope = computed(() => {
@@ -1105,9 +1203,9 @@ const canGenerateImage = computed(() => {
   if (!isOllama) {
     return false;
   }
-  return availableImageModels.value.length > 0;
+  return availableImageModelIds.value.length > 0;
 });
-const hasImageModel = computed(() => availableImageModels.value.length > 0);
+const hasImageModel = computed(() => availableImageModelIds.value.length > 0);
 
 const resolvedEndpointType = computed(() => {
   const endpoint = resolvedSettings.value?.endpoint;
@@ -1347,26 +1445,26 @@ const activeTitleEndpoint = computed<Endpoint | undefined>(() => {
     : titleGeneration.endpoint;
 });
 
-const titleDialogAvailableModels = computed(() => {
+const titleDialogAvailableModelIds = computed(() => {
   const titleEndpoint = activeTitleEndpoint.value;
   const generationEndpoint = resolvedSettings.value?.endpoint;
   if (titleEndpoint === undefined || generationEndpoint === undefined) {
-    return availableModels.value;
+    return availableModelIds.value;
   }
   return areEndpointsEqual({ left: titleEndpoint, right: generationEndpoint })
-    ? availableModels.value
-    : titleDialogModels.value;
+    ? availableModelIds.value
+    : titleDialogModelIds.value;
 });
 
 const titleDialogFetching = computed(() => {
   const titleEndpoint = activeTitleEndpoint.value;
   const generationEndpoint = resolvedSettings.value?.endpoint;
   if (titleEndpoint === undefined || generationEndpoint === undefined) {
-    return fetchingModels.value;
+    return fetchingModelIds.value;
   }
   return areEndpointsEqual({ left: titleEndpoint, right: generationEndpoint })
-    ? fetchingModels.value
-    : titleDialogFetchingModels.value;
+    ? fetchingModelIds.value
+    : isFetchingTitleDialogModelIds.value;
 });
 
 function emptyTitleLmParameters(): LmParameters {
@@ -1551,6 +1649,29 @@ async function handleEdit({ messageId, newContent, lmParameters }: { messageId: 
   });
 }
 
+function beginEdit({ messageId }: { messageId: MessageId }) {
+  return beginMessageEditForChat({ chatId: props.chatId, messageId });
+}
+
+async function handleEditDraft({ request }: { request: MessageEditSubmission }) {
+  const { chatId, message, action, write, complete } = request;
+  if (chatId === undefined || write === undefined || chatId !== props.chatId) {
+    complete({ outcome: 'chat_changed' });
+    return;
+  }
+  try {
+    const succeeded = await commitMessageEditForChat({ chatId, message, action, write });
+    complete({ outcome: succeeded ? 'saved' : 'failed' });
+  } catch (error) {
+    if (error instanceof ChatContentBindingChangedError) {
+      complete({ outcome: 'chat_changed' });
+    } else {
+      console.error('Unable to save edited message:', error);
+      complete({ outcome: 'failed' });
+    }
+  }
+}
+
 async function handleRegenerate({ messageId }: { messageId: MessageId }) {
   const chatValue = chat.value;
   if (!chatValue) {
@@ -1666,7 +1787,7 @@ function getChatSiblings({ messageId }: { messageId: MessageId }) {
   })];
 }
 
-async function fetchTitleDialogModels(): Promise<void> {
+async function fetchTitleDialogModelIds(): Promise<void> {
   const chatValue = chat.value;
   if (!chatValue) {
     return;
@@ -1674,25 +1795,27 @@ async function fetchTitleDialogModels(): Promise<void> {
   const titleEndpoint = activeTitleEndpoint.value;
   const generationEndpoint = resolvedSettings.value?.endpoint;
   if (titleEndpoint === undefined || generationEndpoint === undefined || areEndpointsEqual({ left: titleEndpoint, right: generationEndpoint })) {
-    await chatModels.fetchForChat({ chatId: chatValue.id });
+    await chatModels.fetchModelIdsForChat({ chatId: chatValue.id });
     return;
   }
 
   if (!isConfiguredEndpoint({ endpoint: titleEndpoint })) {
-    titleDialogModels.value = [];
+    titleDialogModelIds.value = [];
     return;
   }
 
   const endpoint = cloneEndpoint({ endpoint: titleEndpoint });
-  titleDialogFetchingModels.value = true;
+  isFetchingTitleDialogModelIds.value = true;
   try {
-    const models = await chatModels.fetchForEndpoint({ endpoint });
+    const modelIds = await chatModels.fetchModelIdsForEndpoint({ endpoint });
     if (activeTitleEndpoint.value === undefined || !areEndpointsEqual({ left: endpoint, right: activeTitleEndpoint.value })) {
       return;
     }
-    titleDialogModels.value = models;
+    if (modelIds !== undefined) {
+      titleDialogModelIds.value = modelIds;
+    }
   } finally {
-    titleDialogFetchingModels.value = false;
+    isFetchingTitleDialogModelIds.value = false;
   }
 }
 
@@ -1702,7 +1825,7 @@ watch(
     if (!isOpen) {
       return;
     }
-    void fetchTitleDialogModels();
+    void fetchTitleDialogModelIds();
   },
 );
 
@@ -1918,6 +2041,7 @@ watch(
       @print="handlePrint"
       @search-chat="handleSearchChatFromHeader"
       @open-history="showHistoryModal = true"
+      @open-context-usage="openContextUsage({ opener: $event })"
       @compact-context="handleCompactContext()"
       @export-chat="exportChat"
       @toggle-media-shelf="toggleMediaShelf"
@@ -1927,7 +2051,11 @@ watch(
       @toggle-debug="handleToggleDebug()"
       @open-chat-inspector="showChatInspector = true"
       @delete-chat="handleDeleteChat()"
-    />
+    >
+      <template #context-usage-summary>
+        <span v-if="contextUsageMenuPercent" tw-class="ms-auto shrink-0 text-xs tabular-nums text-gray-500 dark:text-gray-400" data-testid="context-usage-menu-percent">{{ contextUsageMenuPercent }}</span>
+      </template>
+    </ChatPaneHeader>
 
     <!-- Empty chats use the full preparation presentation; history keeps its
          preparation controls beside the existing composer. -->
@@ -1945,15 +2073,15 @@ watch(
     <ChatTitleDialog
       :is-open="showTitleDialog"
       :title="chat?.title ?? null"
-      :available-models="titleDialogAvailableModels"
+      :available-model-ids="titleDialogAvailableModelIds"
       :selected-title-model="activeTitleModelId"
       :endpoint="activeTitleEndpoint"
       :model-endpoint-type="(activeTitleEndpoint ?? resolvedSettings?.endpoint)?.type"
-      :refresh-models="fetchTitleDialogModels"
+      :refresh-models="fetchTitleDialogModelIds"
       :title-model-source="activeTitleModelSource"
       :generated-titles="generatedTitleHistory"
       :generating-title="isGeneratingTitle"
-      :fetching-models="titleDialogFetching"
+      :fetching-model-ids="titleDialogFetching"
       @close="showTitleDialog = false"
       @save-title="title => handleSaveTitle({ title })"
       @generate-title="modelId => handleGenerateTitle({ modelId })"
@@ -1963,6 +2091,7 @@ watch(
     <!-- History Manipulation Modal -->
     <HistoryManipulationModal
       :is-open="showHistoryModal"
+      :model-ids="availableModelIds"
       @close="showHistoryModal = false"
     />
 
@@ -1975,6 +2104,13 @@ watch(
       :initial-instruction="initialContextCompactInstruction"
       @close="closeCompactSettings()"
       @confirm="({ keepCount, instruction }) => handleConfirmCompact({ keepCount, instruction })"
+    />
+    <ContextUsageDialog
+      v-if="showContextUsage"
+      :presentation="contextUsagePresentation"
+      :kv-cache="contextUsageKvCache"
+      :restore-focus-to="contextUsageOpener"
+      @close="showContextUsage = false"
     />
 
     <!-- Chat Wesh Terminal Modal -->
@@ -2034,12 +2170,13 @@ watch(
             <template v-for="(flowItem, flowIdx) in chatFlow" :key="flowItem.type === 'process_sequence' ? flowItem.id : (flowItem.type === 'message' ? flowItem.key : flowItem.id)">
               <!-- AI Process Sequence (Collapsible Group) -->
               <AssistantProcessSequence
-                v-if="flowItem.type === 'process_sequence'"
+                v-if="flowItem.type === 'process_sequence' && (visibleProcessSequences.get(flowItem.id)?.items.length ?? 0) > 0"
                 :id="'process-sequence-' + flowItem.id"
-                :items="flowItem.items"
+                :items="visibleProcessSequences.get(flowItem.id)?.items ?? []"
                 :is-processing="isChatStreaming"
                 :flow="flowItem.flow"
-                :stats="flowItem.stats"
+                :stats="visibleProcessSequences.get(flowItem.id)?.stats ?? flowItem.stats"
+                :hide-summary="visibleProcessSequences.get(flowItem.id)?.onlyEditor"
                 :is-first-in-turn="flowItem.isFirstInTurn"
               >
                 <template #cursor>
@@ -2050,7 +2187,7 @@ watch(
                     <template v-for="lastItem in ([flowItem.items[flowItem.items.length - 1]] as ChatFlowItem[])" :key="lastItem.type === 'message' ? lastItem.key : lastItem.id">
                       <!-- Active Thinking Peek -->
                       <MessageThinking
-                        v-if="lastItem.type === 'message' && isThinkingActive({ item: lastItem })"
+                        v-if="lastItem.type === 'message' && !isEditingFlowMessage({ item: lastItem }) && isThinkingActive({ item: lastItem })"
                         :message="lastItem.node"
                         :part-content="lastItem.partContent"
                         no-margin
@@ -2067,7 +2204,7 @@ watch(
                   <GenerationSpeed v-if="generationMetrics.get(flowItem.id) !== undefined" :presentation="generationMetrics.get(flowItem.id)!" />
                 </template>
                 <template #default="{ isExpanded }">
-                  <template v-for="subItem in (flowItem.items as ChatFlowItem[])" :key="subItem.type === 'message' ? subItem.key : subItem.id">
+                  <template v-for="subItem in visibleProcessSequences.get(flowItem.id)?.items ?? []" :key="subItem.type === 'message' ? subItem.key : subItem.id">
                     <MessageItem
                       v-if="subItem.type === 'message' && isExpanded"
                       :id="'message-' + subItem.node.id"
@@ -2078,7 +2215,9 @@ watch(
                       :is-processing="isChatStreaming"
                       :is-generating="isChatStreaming && subItem.node.id === chat?.currentLeafId"
                       :is-thinking-active="isThinkingActive({ item: subItem })"
-                      :available-image-models="availableImageModels"
+                      :available-image-model-ids="availableImageModelIds"
+                      :available-model-ids="availableModelIds"
+                      @editing-change="updateEditingMessage"
                       :endpoint-type="resolvedEndpointType"
                       :endpoint="resolvedSettings?.endpoint"
                       :flow="subItem.flow"
@@ -2089,6 +2228,10 @@ watch(
                       :is-last-in-node="subItem.isLastInNode"
                       :is-first-in-turn="subItem.isFirstInTurn"
                       @fork="messageId => handleFork({ messageId })"
+                      :begin-edit="beginEdit"
+                      :inherited-lm-parameters="resolvedSettings?.lmParameters"
+                      :preceding-tool-names="toolNames.get(subItem.node.id)"
+                      @edit-draft="request => handleEditDraft({ request })"
                       @edit="(id, content, params) => handleEdit({ messageId: id, newContent: content, lmParameters: params })"
                       @switch-version="messageId => handleSwitchVersion({ messageId })"
                       @regenerate="messageId => handleRegenerate({ messageId })"
@@ -2097,6 +2240,14 @@ watch(
                     <ToolCallGroupItem
                       v-else-if="subItem.type === 'tool_group' && isExpanded"
                       :tool-calls="subItem.toolCalls"
+                      :node="subItem.node"
+                      :chat-id="props.chatId"
+                      :siblings="getChatSiblings({ messageId: subItem.node.id })"
+                      :is-processing="isProcessing"
+                      :begin-edit="beginEdit"
+                      :preceding-tool-names="toolNames.get(subItem.node.id)"
+                      @edit-draft="request => handleEditDraft({ request })"
+                      @switch-version="handleSwitchVersion"
                       :flow="subItem.flow"
                       :is-first-in-turn="subItem.isFirstInTurn"
                     />
@@ -2106,7 +2257,7 @@ watch(
 
               <!-- Standard Message -->
               <MessageItem
-                v-else-if="flowItem.type === 'message'"
+                v-else-if="flowItem.type === 'message' && isVisibleFlowPart({ item: flowItem })"
                 :id="'message-' + flowItem.node.id"
                 :chat-id="props.chatId"
                 :message="flowItem.node"
@@ -2115,7 +2266,9 @@ watch(
                 :is-processing="isChatStreaming"
                 :is-generating="isChatStreaming && flowItem.node.id === chat?.currentLeafId"
                 :is-thinking-active="isThinkingActive({ item: flowItem })"
-                :available-image-models="availableImageModels"
+                :available-image-model-ids="availableImageModelIds"
+                :available-model-ids="availableModelIds"
+                @editing-change="updateEditingMessage"
                 :endpoint-type="resolvedEndpointType"
                 :endpoint="resolvedSettings?.endpoint"
                 :flow="flowItem.flow"
@@ -2128,6 +2281,10 @@ watch(
                 :show-generating-indicator="flowIdx === generatingIndicatorIndex"
                 :generation-metrics="generationMetrics.get(flowItem.key)"
                 @fork="messageId => handleFork({ messageId })"
+                :begin-edit="beginEdit"
+                :inherited-lm-parameters="resolvedSettings?.lmParameters"
+                :preceding-tool-names="toolNames.get(flowItem.node.id)"
+                @edit-draft="request => handleEditDraft({ request })"
                 @edit="(id, content, params) => handleEdit({ messageId: id, newContent: content, lmParameters: params })"
                 @switch-version="messageId => handleSwitchVersion({ messageId })"
                 @regenerate="messageId => handleRegenerate({ messageId })"
@@ -2139,6 +2296,14 @@ watch(
                 v-else-if="flowItem.type === 'tool_group'"
                 :id="'tool-group-' + flowItem.id"
                 :tool-calls="flowItem.toolCalls"
+                :node="flowItem.node"
+                :chat-id="props.chatId"
+                :siblings="getChatSiblings({ messageId: flowItem.node.id })"
+                :is-processing="isProcessing"
+                :begin-edit="beginEdit"
+                :preceding-tool-names="toolNames.get(flowItem.node.id)"
+                @edit-draft="request => handleEditDraft({ request })"
+                @switch-version="handleSwitchVersion"
                 :flow="flowItem.flow"
                 :is-first-in-turn="flowItem.isFirstInTurn"
               />
@@ -2247,7 +2412,7 @@ watch(
       :text-submission-action="chatTextSubmissionAction"
       :can-generate-image="canGenerateImage"
       :has-image-model="hasImageModel"
-      :available-image-models="availableImageModels"
+      :available-image-model-ids="availableImageModelIds"
       :auto-send-prompt="autoSendPrompt"
       @auto-sent="emit('auto-sent')"
       @sent="clearTargetMessageQuery"
@@ -2288,6 +2453,7 @@ watch(
       v-if="previewState"
       :objects="previewState.objects"
       :initial-id="previewState.initialId"
+      :initial-index="previewState.initialIndex"
       @close="closePreview"
       @delete="(obj: BinaryObjectPreviewItem) => deleteBinaryObject({ id: obj.id })"
       @download="(obj: BinaryObjectPreviewItem) => downloadBinaryObject({ obj, memoryBlob: obj.memoryBlob })"

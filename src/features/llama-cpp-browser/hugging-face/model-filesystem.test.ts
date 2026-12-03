@@ -87,7 +87,7 @@ describe.each(['opfs', 'host'] as const)('%s directory tree to public IDs and se
     await writeTree({ folder: root, tree });
 
     const directories = [{ id: toHostModelDirectoryId({ raw: 'root' }), name: 'Models' }];
-    const listModels = () => kind === 'opfs' ? listHuggingFaceModels() : listHostStoredModels({ directories, signal: undefined });
+    const listModelIds = () => kind === 'opfs' ? listHuggingFaceModels() : listHostStoredModels({ directories, signal: undefined }).then(({ models }) => models);
     const resolve = async ({ modelId }: { modelId: string }) => kind === 'opfs'
       ? resolveRepositoryModel({ modelId, signal: undefined }) : (await resolveHostModel({ modelId, directories, signal: undefined })).directory;
     const namespace = kind === 'opfs' ? 'hf.co' : 'host/Models';
@@ -116,7 +116,7 @@ describe.each(['opfs', 'host'] as const)('%s directory tree to public IDs and se
       },
     ];
 
-    expect((await listModels()).map(model => model.modelId).sort()).toEqual(expected.map(model => model.modelId).sort());
+    expect((await listModelIds()).map(model => model.modelId).sort()).toEqual(expected.map(model => model.modelId).sort());
     for (const model of expected) {
       const selected = await resolve({ modelId: model.modelId });
       expect(selected.primaryFile.relativePath).toBe(model.files[0]);
@@ -138,7 +138,7 @@ describe.each(['opfs', 'host'] as const)('%s directory tree to public IDs and se
     const aliceModelDirectory = await directoryAt({ root, path: `${physicalPrefix}alice/Model-GGUF${physicalSuffix}` });
     await writeTree({ folder: aliceModelDirectory, tree: { Q4_K_M: { 'Model-Q4_K_M.gguf': ggufBytes() } } });
     const unchanged = expected.slice(1);
-    expect((await listModels()).map(model => model.modelId).sort()).toEqual(unchanged.map(model => model.modelId).sort());
+    expect((await listModelIds()).map(model => model.modelId).sort()).toEqual(unchanged.map(model => model.modelId).sort());
     await expect(resolve({ modelId: `${namespace}/alice/Model-GGUF:Q4_K_M` })).rejects.toThrow('unsupported-input');
     for (const model of unchanged) {
       expect((await resolve({ modelId: model.modelId })).files.map(file => file.relativePath)).toEqual(model.files);
@@ -154,7 +154,7 @@ it('reuses bundled model files after the linked folder becomes readable', async 
   const directories = [{ id: toHostModelDirectoryId({ raw: 'root' }), name: 'Models' }];
   vi.spyOn(storageService, 'loadHostModelDirectories').mockResolvedValue(directories);
   const permission = vi.spyOn(host, 'queryPermission').mockResolvedValue('prompt');
-  const models = await listHostStoredModels({ directories, signal: undefined });
+  const { models } = await listHostStoredModels({ directories, signal: undefined });
   expect(models).toEqual([]);
   const destination = { kind: 'host' as const, directoryId: 'root' };
   const capturedRoot = host as unknown as FileSystemDirectoryHandle;
@@ -192,7 +192,7 @@ it.each([
   await writeTree({ folder: replacement, tree });
   const directories = [{ id: toHostModelDirectoryId({ raw: 'root' }), name: 'Models' }];
   vi.spyOn(storageService, 'loadHostModelDirectories').mockResolvedValue(directories);
-  const models = await listHostStoredModels({ directories, signal: undefined });
+  const { models } = await listHostStoredModels({ directories, signal: undefined });
   expect(models).toHaveLength(1);
   const expiredRead = Promise.withResolvers<void>();
   vi.spyOn(host, 'queryPermission').mockImplementation(async () => {

@@ -8,7 +8,7 @@ import type { BinaryObjectPreviewItem } from '@/composables/useImagePreview';
 import { storageService } from '@/storage/service';
 import { useRouter } from 'vue-router';
 import { useGlobalEvents } from '@/composables/useGlobalEvents';
-import type { Chat, MessageBranch, MessageNode } from '@/01-models/types';
+import type { Attachment, Chat, MessageBranch, MessageNode } from '@/01-models/types';
 import AllowedHtmlView from '@/components/common/AllowedHtmlView.vue';
 import { allowedHtml, jsonToHighlightedHtml } from '@/logic/security/allowedHtml';
 import { FAKE_LM_ENDPOINT_URL, useFakeLmDebugMode } from '@/features/fake-lm';
@@ -88,7 +88,27 @@ onUnmounted(() => {
   previewRequest += 1;
 });
 
-async function handlePreviewAttachment({ binaryObjectId }: { binaryObjectId: BinaryObjectId }) {
+function previewItemForAttachment({ attachment }: { attachment: Exclude<Attachment, { status: 'missing' }> }): BinaryObjectPreviewItem {
+  const memoryBlob = (() => {
+    switch (attachment.status) {
+    case 'memory': return attachment.blob;
+    case 'persisted': return undefined;
+    default: throw new Error(String(attachment satisfies never));
+    }
+  })();
+  return {
+    id: attachment.binaryObjectId,
+    name: attachment.originalName,
+    mimeType: attachment.mimeType,
+    size: attachment.size,
+    createdAt: attachment.uploadedAt,
+    memoryBlob,
+  };
+}
+
+async function handlePreviewAttachment({ binaryObjectId, source }: {
+  binaryObjectId: BinaryObjectId, source: Exclude<Attachment, { status: 'missing' }> | 'stored' | undefined,
+}) {
   const request = ++previewRequest;
   const allImageIds = new Set<BinaryObjectId>();
   const attachmentImages = new Map<BinaryObjectId, BinaryObjectPreviewItem>();
@@ -113,23 +133,11 @@ async function handlePreviewAttachment({ binaryObjectId }: { binaryObjectId: Bin
       if (part.type === 'attachment' && part.attachment.status !== 'missing' && part.attachment.mimeType.startsWith('image/')) {
         const attachment = part.attachment;
         allImageIds.add(attachment.binaryObjectId);
-        attachmentImages.set(attachment.binaryObjectId, {
-          id: attachment.binaryObjectId,
-          name: attachment.originalName,
-          mimeType: attachment.mimeType,
-          size: attachment.size,
-          createdAt: attachment.uploadedAt,
-          memoryBlob: (() => {
-            switch (attachment.status) {
-            case 'memory': return attachment.blob;
-            case 'persisted': return undefined;
-            default: {
-              const unhandled: never = attachment;
-              throw new Error(`Unhandled attachment: ${unhandled}`);
-            }
-            }
-          })(),
-        });
+        const preview = previewItemForAttachment({ attachment });
+        if (typeof source === 'string' && attachment.binaryObjectId === binaryObjectId && preview.memoryBlob !== undefined) {
+          continue;
+        }
+        attachmentImages.set(attachment.binaryObjectId, preview);
       }
     }
     const inspection = inspectDebugImages({ message: node });
@@ -148,6 +156,9 @@ async function handlePreviewAttachment({ binaryObjectId }: { binaryObjectId: Bin
 
   // Ensure the clicked one is in the set
   allImageIds.add(binaryObjectId);
+  if (typeof source === 'object') {
+    attachmentImages.set(binaryObjectId, previewItemForAttachment({ attachment: source }));
+  }
 
   // Fetch metadata for all found images
   const objects: BinaryObjectPreviewItem[] = [];
@@ -422,7 +433,7 @@ defineExpose({
               :is-content-collapsed="isContentCollapsed"
               :is-last="true"
               mode="active"
-              @preview-attachment="handlePreviewAttachment({ binaryObjectId: $event })"
+              @preview-attachment="(binaryObjectId, source) => handlePreviewAttachment({ binaryObjectId, source })"
             />
           </div>
 
@@ -453,7 +464,7 @@ defineExpose({
                   :is-last="index === chat.root.items.length - 1"
                   :is-root="chat.root.items.length <= 1"
                   mode="compact"
-                  @preview-attachment="handlePreviewAttachment({ binaryObjectId: $event })"
+                  @preview-attachment="(binaryObjectId, source) => handlePreviewAttachment({ binaryObjectId, source })"
                   @select-node="handleSelectNode({ node: $event })"
                 />
               </div>
@@ -484,7 +495,7 @@ defineExpose({
                   :is-content-collapsed="isContentCollapsed"
                   :is-root="true"
                   mode="active"
-                  @preview-attachment="handlePreviewAttachment({ binaryObjectId: $event })"
+                  @preview-attachment="(binaryObjectId, source) => handlePreviewAttachment({ binaryObjectId, source })"
                 />
               </div>
               <div v-else tw-class="h-full flex flex-col items-center justify-center text-gray-400 opacity-30">

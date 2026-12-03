@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaAllocation, LlamaCharBuffer, LlamaConstant, LlamaRecordAllocation } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { associateGpuRequests } from '@/features/llama-cpp-browser/runtime/webgpu-request-diagnostics';
 import { inspectQ2Placement, resolveQ2BaselineBuffer, resolveQ2PlacementDevice, setQ2PlacementOverrides, TEST_ONLY } from './q2-placement';
 
@@ -18,6 +18,9 @@ const limits = {
 };
 
 type Tensor = { name: string, kind: number, shape: bigint[], size: bigint };
+type Q2Core = Parameters<typeof inspectQ2Placement>[0]['core'];
+type NativeResult<Name extends keyof Q2Core['api']> = Awaited<ReturnType<Q2Core['api'][Name]>>;
+const deviceBufferType = 72n as Awaited<ReturnType<typeof resolveQ2BaselineBuffer>>;
 const shape = [640n, 2560n, 512n, 1n];
 const size = 235929600n;
 const inklingShape = [1152n, 2304n, 128n, 1n];
@@ -33,17 +36,17 @@ function fixture({ entries, pointerBytes }: { entries: Tensor[][], pointerBytes:
   const encoder = new TextEncoder();
   const strings = new Map<bigint, string>();
   const allocations: bigint[] = [];
-  const alloc = ({ bytes }: { bytes: number }): bigint => {
+  function reserve({ bytes }: Parameters<Q2Core['alloc']>[0]): bigint {
     const pointer = BigInt(offset);
-    offset += (bytes + 7) & ~7;
+    offset += (Number(bytes) + 7) & ~7;
     return pointer;
-  };
-  function utf8({ text }: { text: string }): bigint {
+  }
+  function utf8({ text }: { text: string }): LlamaCharBuffer {
     const data = encoder.encode(text);
-    const pointer = alloc({ bytes: Math.max(64, data.length + 1) });
+    const pointer = reserve({ bytes: Math.max(64, data.length + 1) });
     new Uint8Array(buffer, Number(pointer), data.length).set(data);
     strings.set(pointer, text);
-    return pointer;
+    return pointer as LlamaCharBuffer;
   }
   function pointerAt({ offset }: { offset: bigint }): bigint {
     return pointerBytes === 8 ? view.getBigUint64(Number(offset), true) : BigInt(view.getUint32(Number(offset), true));
@@ -57,31 +60,35 @@ function fixture({ entries, pointerBytes }: { entries: Tensor[][], pointerBytes:
   }
   const readEntry = ({ gguf, index }: { gguf: bigint, index: bigint }) => entries[Number(gguf - 1n)]![Number(index)]!;
   const api = {
-    ggml_backend_dev_by_type: vi.fn(async () => 70n),
-    ggml_backend_dev_backend_reg: vi.fn(async () => 71n),
-    ggml_backend_reg_get_proc_address: vi.fn<Core['api']['ggml_backend_reg_get_proc_address']>().mockResolvedValue(81n),
-    ggml_backend_dev_buffer_type: vi.fn(async () => 72n),
-    ggml_backend_buft_get_device: vi.fn(async () => 70n),
+    ggml_backend_dev_by_type: vi.fn<Q2Core['api']['ggml_backend_dev_by_type']>().mockResolvedValue(70n as NativeResult<'ggml_backend_dev_by_type'>),
+    ggml_backend_dev_backend_reg: vi.fn<Q2Core['api']['ggml_backend_dev_backend_reg']>().mockResolvedValue(71n as NativeResult<'ggml_backend_dev_backend_reg'>),
+    ggml_backend_reg_get_proc_address: vi.fn<Q2Core['api']['ggml_backend_reg_get_proc_address']>().mockResolvedValue(81n as NativeResult<'ggml_backend_reg_get_proc_address'>),
+    ggml_backend_dev_buffer_type: vi.fn<Q2Core['api']['ggml_backend_dev_buffer_type']>().mockResolvedValue(deviceBufferType),
+    ggml_backend_buft_get_device: vi.fn<Q2Core['api']['ggml_backend_buft_get_device']>().mockResolvedValue(70n as NativeResult<'ggml_backend_buft_get_device'>),
     ggml_backend_buft_get_max_size: vi.fn(async () => 268435456n),
     ggml_backend_buft_get_alloc_size: vi.fn(async () => size),
-    gguf_init_from_file: vi.fn(async (file: bigint, params: bigint) => {
+    gguf_init_from_file: vi.fn<Q2Core['api']['gguf_init_from_file']>(async (file, params) => {
       const index = Number(strings.get(file)!.match(/\d+/u)?.[0]);
       expect(view.getUint8(Number(params))).toBe(1);
       writePointer({ offset: pointerAt({ offset: params + BigInt(pointerBytes) }), value: BigInt(index + 100) });
-      return BigInt(index + 1);
+      return BigInt(index + 1) as NativeResult<'gguf_init_from_file'>;
     }),
     gguf_get_n_tensors: vi.fn(async (gguf: bigint) => BigInt(entries[Number(gguf - 1n)]!.length)),
-    gguf_get_tensor_name: vi.fn(async (gguf: bigint, index: bigint) => utf8({ text: readEntry({ gguf, index }).name })),
-    gguf_get_tensor_type: vi.fn(async (gguf: bigint, index: bigint) => readEntry({ gguf, index }).kind),
+    gguf_get_tensor_name: vi.fn<Q2Core['api']['gguf_get_tensor_name']>(async (gguf, index) => (
+      utf8({ text: readEntry({ gguf, index }).name }) as NativeResult<'gguf_get_tensor_name'>
+    )),
+    gguf_get_tensor_type: vi.fn<Q2Core['api']['gguf_get_tensor_type']>(async (gguf, index) => (
+      readEntry({ gguf, index }).kind as NativeResult<'gguf_get_tensor_type'>
+    )),
     gguf_get_tensor_size: vi.fn(async (gguf: bigint, index: bigint) => readEntry({ gguf, index }).size),
-    gguf_get_tensor_ne: vi.fn(async (gguf: bigint, index: bigint) => {
-      const pointer = alloc({ bytes: 32 });
+    gguf_get_tensor_ne: vi.fn<Q2Core['api']['gguf_get_tensor_ne']>(async (gguf, index) => {
+      const pointer = reserve({ bytes: 32 });
       for (const [axis, extent] of readEntry({ gguf, index }).shape.entries()) {
         view.setBigInt64(Number(pointer) + axis * 8, extent, true);
       }
-      return pointer;
+      return pointer as NativeResult<'gguf_get_tensor_ne'>;
     }),
-    ggml_get_tensor: vi.fn(async () => 95n),
+    ggml_get_tensor: vi.fn<Q2Core['api']['ggml_get_tensor']>().mockResolvedValue(95n as NativeResult<'ggml_get_tensor'>),
     ggml_free: vi.fn(async () => {}),
     gguf_free: vi.fn(async () => {}),
     llama_max_tensor_buft_overrides: vi.fn(async () => 4096n),
@@ -100,17 +107,22 @@ function fixture({ entries, pointerBytes }: { entries: Tensor[][], pointerBytes:
   const core = {
     pointerBytes,
     api,
-    alloc,
+    alloc: ({ bytes }) => reserve({ bytes }) as LlamaAllocation,
     utf8,
     free,
     setField,
     module: { HEAPU8: new Uint8Array(buffer) },
     hasFunction: vi.fn(() => true),
-    allocRecord: () => alloc({ bytes: 2 * pointerBytes }),
+    allocRecord<Name extends string>(_args: { name: Name }): LlamaRecordAllocation<Name> {
+      return reserve({ bytes: 2 * pointerBytes }) as LlamaRecordAllocation<Name>;
+    },
     recordSize: () => 2 * pointerBytes,
-    bytes: ({ pointer, length }: { pointer: bigint, length: number }) => new Uint8Array(buffer, Number(pointer), length),
-    constant: ({ name }: { name: string }) => name === 'GGML_MAX_NAME' ? 64 : name === 'GGML_TYPE_Q2_0' ? 34 : name === 'GGML_BACKEND_DEVICE_TYPE_CPU' ? 0 : 1,
-  } as unknown as Core;
+    bytes: ({ pointer, length }) => new Uint8Array(buffer, Number(pointer), Number(length)),
+    constant<Name extends string>({ name }: { name: Name }): LlamaConstant<Name> {
+      const value = name === 'GGML_MAX_NAME' ? 64 : name === 'GGML_TYPE_Q2_0' ? 34 : name === 'GGML_BACKEND_DEVICE_TYPE_CPU' ? 0 : 1;
+      return value as LlamaConstant<Name>;
+    },
+  } satisfies Q2Core;
   associateGpuRequests({
     core,
     snapshot: () => ({
@@ -137,7 +149,7 @@ describe('Q2 placement device admission', () => {
     expect(api.ggml_backend_dev_buffer_type).toHaveBeenCalledTimes(1);
     api.ggml_backend_dev_buffer_type.mockResolvedValueOnce(0n);
     await expect(resolveQ2BaselineBuffer({ core })).rejects.toThrow('no CPU buffer type for the baseline');
-    api.ggml_backend_buft_get_device.mockResolvedValueOnce(73n);
+    api.ggml_backend_buft_get_device.mockResolvedValueOnce(73n as NativeResult<'ggml_backend_buft_get_device'>);
     await expect(resolveQ2BaselineBuffer({ core })).rejects.toThrow('no CPU buffer type for the baseline');
   });
 
@@ -178,8 +190,8 @@ describe('Q2 placement metadata and overrides', () => {
     const name = new TextEncoder().encode(target.name);
     const pointer = BigInt(core.module.HEAPU8.byteLength - name.length - 1);
     core.bytes({ pointer, length: name.length }).set(name);
-    api.gguf_get_tensor_name.mockResolvedValueOnce(pointer);
-    await expect(inspectQ2Placement({ core, paths: ['/models/shard0.gguf'], device: { buft: 72n, maxAllocation: size, limits }, allocations, signal: undefined })).resolves.toEqual([target.name]);
+    api.gguf_get_tensor_name.mockResolvedValueOnce(pointer as NativeResult<'gguf_get_tensor_name'>);
+    await expect(inspectQ2Placement({ core, paths: ['/models/shard0.gguf'], device: { buft: deviceBufferType, maxAllocation: size, limits }, allocations, signal: undefined })).resolves.toEqual([target.name]);
   });
 
   it('admits the Inkling expert-down shape with a single 128 MiB binding and five storage buffers', async () => {
@@ -187,7 +199,7 @@ describe('Q2 placement metadata and overrides', () => {
     const { api, core, allocations } = fixture({ entries: [[target]], pointerBytes: 8 });
     api.ggml_backend_buft_get_alloc_size.mockResolvedValue(inklingSize);
     const device = {
-      buft: 72n,
+      buft: deviceBufferType,
       maxAllocation: 134217728n,
       limits: { ...limits, maxBufferSize: 134217728, maxStorageBuffersPerShaderStage: 5, maxBindingsPerBindGroup: 6 },
     };
@@ -198,7 +210,7 @@ describe('Q2 placement metadata and overrides', () => {
     const entries = Array.from({ length: 10 }, (_, index) => valid({ name: `blk.${index}.ffn_down_exps.weight` }));
     entries[9] = { ...valid({ name: 'blk.9.ffn_down_exps.weight' }), shape: inklingShape, size: inklingSize };
     const { api, core, allocations } = fixture({ entries: [entries], pointerBytes: 8 });
-    await expect(inspectQ2Placement({ core, paths: ['/models/shard0.gguf'], device: { buft: 72n, maxAllocation: size, limits }, allocations, signal: undefined })).rejects.toThrow('exceed 2123366400 bytes');
+    await expect(inspectQ2Placement({ core, paths: ['/models/shard0.gguf'], device: { buft: deviceBufferType, maxAllocation: size, limits }, allocations, signal: undefined })).rejects.toThrow('exceed 2123366400 bytes');
     expect(api.ggml_backend_buft_get_alloc_size).toHaveBeenCalledTimes(9);
     expect(api.ggml_free).toHaveBeenCalledExactlyOnceWith(100n);
     expect(api.gguf_free).toHaveBeenCalledExactlyOnceWith(1n);
@@ -215,7 +227,7 @@ describe('Q2 placement metadata and overrides', () => {
         [{ ...second, name: 'blk.3.ffn_down_exps.weight', kind: 2 }, { ...second, name: 'blk.4.ffn_up_exps.weight' }, second],
       ],
     });
-    const names = await inspectQ2Placement({ core, paths, device: { buft: 72n, maxAllocation: size, limits }, allocations, signal: undefined });
+    const names = await inspectQ2Placement({ core, paths, device: { buft: deviceBufferType, maxAllocation: size, limits }, allocations, signal: undefined });
     expect(names).toEqual([first.name, second.name]);
     expect(api.gguf_init_from_file.mock.calls.map(([pointer]) => strings.get(pointer))).toEqual(paths);
     expect(api.ggml_free.mock.calls).toEqual([[100n], [101n]]);
@@ -223,7 +235,7 @@ describe('Q2 placement metadata and overrides', () => {
     expect(api.ggml_backend_buft_get_alloc_size).toHaveBeenCalledTimes(2);
 
     const params = core.allocRecord({ name: 'llama_model_params' });
-    setQ2PlacementOverrides({ core, params, names, buft: 72n, allocations });
+    setQ2PlacementOverrides({ core, params, names, buft: deviceBufferType, allocations });
     const width = BigInt(pointerBytes);
     const table = pointerAt({ offset: params + width });
     expect(allocations).toContain(table);
@@ -244,7 +256,7 @@ describe('Q2 placement metadata and overrides', () => {
     ]) {
       const { api, core, allocations } = fixture({ entries, pointerBytes: 8 });
       const paths = entries.map((_, index) => `/models/shard${index}.gguf`);
-      await expect(inspectQ2Placement({ core, paths, device: { buft: 72n, maxAllocation: capacity, limits }, allocations, signal: undefined })).rejects.toThrow(message);
+      await expect(inspectQ2Placement({ core, paths, device: { buft: deviceBufferType, maxAllocation: capacity, limits }, allocations, signal: undefined })).rejects.toThrow(message);
       expect(api.ggml_free).toHaveBeenCalledTimes(entries.length);
       expect(api.gguf_free).toHaveBeenCalledTimes(entries.length);
     }

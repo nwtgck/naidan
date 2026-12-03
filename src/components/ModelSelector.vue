@@ -22,6 +22,7 @@ const props = defineProps<{
   modelValue: string | undefined,
   placeholder?: string,
   loading?: boolean,
+  modelListStatus?: 'failed',
   allowClear?: boolean,
   models: readonly ModelSelectorItem[],
   modelsLabel?: string,
@@ -63,20 +64,20 @@ const modelSelectionUnavailable = computed(() => props.disabled || props.modelSe
 // Providers own the inventory and external requests. Typing in this component
 // only filters these supplied values; it never authorizes a network request.
 const modelIndex = computed(() => new Map(props.models.map(model => [model.id, model])));
-const availableModels = computed(() => props.models.map(model => model.id));
+const modelIds = computed(() => props.models.map(model => model.id));
 const isFetchingModels = computed(() => !!props.loading);
 const selectedModel = computed(() => props.modelValue === undefined ? undefined : modelIndex.value.get(props.modelValue));
 const showFirstUseHint = computed(() => !props.hideFirstUseDownloadHint && (props.selectionAvailability ?? selectedModel.value?.availability) === 'download_required');
 
-function modelLabel({ model }: { model: string }): string {
-  return modelIndex.value.get(model)?.label ?? model;
+function modelLabel({ modelId }: { modelId: string }): string {
+  return modelIndex.value.get(modelId)?.label ?? modelId;
 }
 
-function displayedModelParts({ model }: { model: string | undefined }): ReturnType<typeof splitModelName> {
-  if (model === undefined) {
+function displayedModelParts({ modelId }: { modelId: string | undefined }): ReturnType<typeof splitModelName> {
+  if (modelId === undefined) {
     return { prefix: '', suffix: undefined };
   }
-  const label = modelLabel({ model });
+  const label = modelLabel({ modelId });
   if (/^(?:hf\.co|host)\//.test(label)) {
     const { source, name, variant } = splitModelIdDisplay({ modelId: label });
     return { prefix: source, suffix: variant === undefined ? name : `${name}:${variant}` };
@@ -85,30 +86,30 @@ function displayedModelParts({ model }: { model: string | undefined }): ReturnTy
 }
 
 const displayModelName = computed(() => {
-  const model = props.modelValue || props.inheritedModel?.id;
-  return model ? modelLabel({ model }) : props.placeholder || lazyStrings.ModelSelector__select_a_model();
+  const modelId = props.modelValue || props.inheritedModel?.id;
+  return modelId ? modelLabel({ modelId }) : props.placeholder || lazyStrings.ModelSelector__select_a_model();
 });
-const inheritedModelParts = computed(() => props.inheritedModel?.id ? displayedModelParts({ model: props.inheritedModel.id }) : splitModelName({ name: props.clearLabel }));
+const inheritedModelParts = computed(() => props.inheritedModel?.id ? displayedModelParts({ modelId: props.inheritedModel.id }) : splitModelName({ name: props.clearLabel }));
 
 
 const displayReference = computed(() => props.modelValue || props.inheritedModel?.id || displayModelName.value);
-const modelNameParts = computed(() => props.modelValue || props.inheritedModel?.id ? displayedModelParts({ model: props.modelValue || props.inheritedModel?.id }) : splitModelName({ name: displayModelName.value }));
+const modelNameParts = computed(() => props.modelValue || props.inheritedModel?.id ? displayedModelParts({ modelId: props.modelValue || props.inheritedModel?.id }) : splitModelName({ name: displayModelName.value }));
 const modelHasMetadata = computed(() => Boolean(modelNameParts.value.prefix || (!props.modelValue && props.inheritedModel?.source)));
 const inheritedModelHasMetadata = computed(() => Boolean(inheritedModelParts.value.prefix || props.inheritedModel?.source));
 
-const filteredModels = computed(() => {
+const filteredModelIds = computed(() => {
   if (!searchQuery.value.trim()) {
-    return availableModels.value;
+    return modelIds.value;
   }
   const matches = modelSearchFilter({ query: searchQuery.value });
-  return availableModels.value.filter(model => matches({ fields: [model, modelLabel({ model }), modelIndex.value.get(model)?.description] }));
+  return modelIds.value.filter(modelId => matches({ fields: [modelId, modelLabel({ modelId }), modelIndex.value.get(modelId)?.description] }));
 });
 
-const modelOptions = computed(() => filteredModels.value.map(model => ({
-  model,
-  title: modelLabel({ model }),
-  details: modelIndex.value.get(model),
-  parts: displayedModelParts({ model }),
+const modelOptions = computed(() => filteredModelIds.value.map(modelId => ({
+  modelId,
+  title: modelLabel({ modelId }),
+  details: modelIndex.value.get(modelId),
+  parts: displayedModelParts({ modelId }),
 })));
 
 const groupedModels = computed(() => groupStoredModelVariants({
@@ -116,9 +117,9 @@ const groupedModels = computed(() => groupStoredModelVariants({
   identity: ({ item }) => {
     const availability = item.details?.availability;
     switch (availability) {
-    case 'local': return { id: item.model, modelId: item.model, fallback: { name: item.parts.suffix ?? item.title, source: item.details?.description ?? item.parts.prefix.slice(0, -1) } };
+    case 'local': return { id: item.modelId, modelId: item.modelId, fallback: { name: item.parts.suffix ?? item.title, source: item.details?.description ?? item.parts.prefix.slice(0, -1) } };
     case 'download_required': case 'remote': case 'checking': case undefined:
-      return { id: item.model, modelId: undefined };
+      return { id: item.modelId, modelId: undefined };
     default: throw new Error(String(availability satisfies never));
     }
   },
@@ -263,15 +264,15 @@ useEventTargetListener(document, 'pointerdown', event => {
   }
 }, { capture: true });
 
-function activeStoredVariantId({ variants }: { variants: readonly { item: { model: string } }[] }): string {
-  return (variants.find(({ item }) => item.model === (props.modelValue || props.inheritedModel?.id)) ?? variants[0]!).item.model;
+function activeStoredVariantId({ variants }: { variants: readonly { item: { modelId: string } }[] }): string {
+  return (variants.find(({ item }) => item.modelId === (props.modelValue || props.inheritedModel?.id)) ?? variants[0]!).item.modelId;
 }
 
 const combinedOptions = computed(() => {
   const options: (string | undefined)[] = props.allowClear ? [undefined] : [];
   for (const row of groupedModels.value) {
     switch (row.kind) {
-    case 'single': options.push(row.item.model);
+    case 'single': options.push(row.item.modelId);
       break;
     case 'variants': options.push(activeStoredVariantId({ variants: row.variants }));
       break;
@@ -281,6 +282,12 @@ const combinedOptions = computed(() => {
   return options;
 });
 const optionIndices = computed(() => new Map(combinedOptions.value.map((id, index) => [id, index])));
+watch(combinedOptions, (current, previous) => {
+  const index = highlightedIndex.value;
+  if (index >= 0 && index < previous.length) {
+    highlightedIndex.value = current.indexOf(previous[index]);
+  }
+}, { flush: 'sync' });
 
 function toggleDropdown() {
   if (isOpen.value) {
@@ -329,21 +336,21 @@ function isPanelOpen({ id }: { id: string }): boolean {
   return isOpen.value && panelView.value === 'panel' && activePanelId.value === id;
 }
 
-function selectModel({ model, keepOpen }: { model: string | undefined, keepOpen?: boolean }) {
-  if (!isOpen.value || modelSelectionUnavailable.value || (model !== undefined && !availableModels.value.includes(model))) {
+function selectModel({ modelId, keepOpen }: { modelId: string | undefined, keepOpen?: boolean }) {
+  if (!isOpen.value || modelSelectionUnavailable.value || (modelId !== undefined && !modelIds.value.includes(modelId))) {
     return;
   }
   const confirm = props.confirmSelection;
   if (confirm !== undefined) {
     const revision = openRevision;
-    void confirm({ modelId: model }).then(accepted => {
+    void confirm({ modelId }).then(accepted => {
       if (accepted && !keepOpen && isOpen.value && revision === openRevision) {
         closeDropdown({ restoreFocus: true });
       }
     });
     return;
   }
-  emit('update:modelValue', model);
+  emit('update:modelValue', modelId);
   if (!keepOpen) {
     closeDropdown({ restoreFocus: true });
   }
@@ -462,7 +469,7 @@ function handleKeydown({ event }: { event: KeyboardEvent }) {
   case 'Enter': {
     event.preventDefault();
     if (highlightedIndex.value >= 0 && highlightedIndex.value < combinedOptions.value.length) {
-      selectModel({ model: combinedOptions.value[highlightedIndex.value] });
+      selectModel({ modelId: combinedOptions.value[highlightedIndex.value] });
     }
     break;
   }
@@ -775,7 +782,7 @@ defineExpose({
               <!-- Inherited / Default option -->
               <button type="button"
                       v-if="allowClear"
-                      @click="selectModel({ model: undefined })"
+                      @click="selectModel({ modelId: undefined })"
                       :tw-class="['flex min-h-10 w-full items-center justify-between rounded-lg px-2 py-2 text-left text-xs transition-colors',
                                   !modelValue
                                     ? 'bg-gray-100 ring-1 ring-inset ring-gray-300 font-bold text-blue-600 dark:bg-gray-700/50 dark:ring-gray-600 dark:text-blue-400'
@@ -800,17 +807,18 @@ defineExpose({
                 </div>
               </button>
 
-              <div v-if="filteredModels.length === 0 && !(surface === 'sidebar' && modelSelectionUnavailable && $slots.unavailable)" tw-class="px-4 py-8 text-center">
-                <p data-testid="model-selector-empty" tw-class="text-xs text-gray-500 dark:text-gray-400">{{ surface === 'sidebar' && isFetchingModels ? lazyStrings.ModelSelector__loading_models() : surface === 'sidebar' && !availableModels.length && !searchQuery.trim() ? lazyStrings.ModelSelector__no_models_available() : lazyStrings.ModelSelector__no_models_found() }}</p>
+              <p v-if="modelListStatus === 'failed'" role="status" data-testid="model-selector-list-error" tw-class="px-4 py-2 text-xs text-amber-700 dark:text-amber-300">{{ lazyStrings.ModelSelector__could_not_refresh_model_list() }}</p>
+              <div v-if="modelListStatus !== 'failed' && filteredModelIds.length === 0 && !(surface === 'sidebar' && modelSelectionUnavailable && $slots.unavailable)" tw-class="px-4 py-8 text-center">
+                <p data-testid="model-selector-empty" tw-class="text-xs text-gray-500 dark:text-gray-400">{{ surface === 'sidebar' && isFetchingModels ? lazyStrings.ModelSelector__loading_models() : surface === 'sidebar' && !modelIds.length && !searchQuery.trim() ? lazyStrings.ModelSelector__no_models_available() : lazyStrings.ModelSelector__no_models_found() }}</p>
               </div>
               <div v-for="row in groupedModels" :key="row.key">
                 <ModelSelectorStoredVariantsRow
                   v-if="row.kind === 'variants'" :name="row.name" :source="row.source"
-                  :choices="row.variants.map(({ item, label }) => ({ id: item.model, modelId: item.model, label, title: item.title }))"
+                  :choices="row.variants.map(({ item, label }) => ({ id: item.modelId, modelId: item.modelId, label, title: item.title }))"
                   :selected-id="modelValue || inheritedModel?.id" :disabled="modelSelectionUnavailable"
                   :popup-target="dropdownRef ?? undefined"
                   :index="optionIndices.get(activeStoredVariantId({ variants: row.variants }))" :highlighted="highlightedIndex === optionIndices.get(activeStoredVariantId({ variants: row.variants }))"
-                  @choose="selectModel({ model: $event })" @change-variant="selectModel({ model: $event, keepOpen: true })"
+                  @choose="selectModel({ modelId: $event })" @change-variant="selectModel({ modelId: $event, keepOpen: true })"
                   :refresh-after-file-explorer="refreshAfterFileExplorer"
                   @open-file-explorer="closeDropdown({ restoreFocus: true })"
                   @mouseenter="highlightedIndex = optionIndices.get(activeStoredVariantId({ variants: row.variants })) ?? -1"
@@ -818,7 +826,7 @@ defineExpose({
                   <template v-if="$slots['model-action']" #actions="{ id }"><slot name="model-action" :id="id" :model="modelIndex.get(id)" /></template>
                 </ModelSelectorStoredVariantsRow>
                 <div v-else tw-class="flex items-center">
-                  <button type="button" data-testid="model-selector-option" :disabled="modelSelectionUnavailable" @click="selectModel({ model: row.item.model })" :title="row.item.title" :aria-pressed="row.item.model === modelValue" :data-index="optionIndices.get(row.item.model)" @mouseenter="highlightedIndex = optionIndices.get(row.item.model) ?? -1" :tw-class="['flex min-h-10 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-xs transition-colors focus-visible:outline-2 focus-visible:outline-blue-500', row.item.model === modelValue ? 'bg-gray-100 ring-1 ring-inset ring-gray-300 font-medium text-blue-600 dark:bg-gray-700/50 dark:ring-gray-600 dark:text-blue-400' : 'text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700/50', highlightedIndex === optionIndices.get(row.item.model) && 'ring-1 ring-inset ring-gray-300 dark:ring-gray-600']">
+                  <button type="button" data-testid="model-selector-option" :disabled="modelSelectionUnavailable" @click="selectModel({ modelId: row.item.modelId })" :title="row.item.title" :aria-pressed="row.item.modelId === modelValue" :data-index="optionIndices.get(row.item.modelId)" @mouseenter="highlightedIndex = optionIndices.get(row.item.modelId) ?? -1" :tw-class="['flex min-h-10 min-w-0 flex-1 items-center justify-between gap-2 rounded-lg px-2 py-2 text-left text-xs transition-colors focus-visible:outline-2 focus-visible:outline-blue-500', row.item.modelId === modelValue ? 'bg-gray-100 ring-1 ring-inset ring-gray-300 font-medium text-blue-600 dark:bg-gray-700/50 dark:ring-gray-600 dark:text-blue-400' : 'text-gray-700 hover:bg-gray-50 dark:text-gray-200 dark:hover:bg-gray-700/50', highlightedIndex === optionIndices.get(row.item.modelId) && 'ring-1 ring-inset ring-gray-300 dark:ring-gray-600']">
                     <span tw-class="flex min-w-0 flex-1 flex-col">
                       <span data-testid="model-selector-option-name" tw-class="truncate font-medium">{{ row.item.parts.suffix }}</span>
                       <span v-if="row.item.details?.description || row.item.parts.prefix || row.item.details?.availability === 'download_required'" tw-class="mt-0.5 flex min-w-0 items-center gap-2 text-[11px] font-normal text-gray-500 dark:text-gray-400">
@@ -827,7 +835,7 @@ defineExpose({
                       </span>
                     </span>
                   </button>
-                  <div v-if="$slots['model-action']" tw-class="shrink-0 pr-2"><slot name="model-action" :id="row.item.model" :model="row.item.details" /></div>
+                  <div v-if="$slots['model-action']" tw-class="shrink-0 pr-2"><slot name="model-action" :id="row.item.modelId" :model="row.item.details" /></div>
                 </div>
               </div>
             </div>

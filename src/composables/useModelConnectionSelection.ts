@@ -3,6 +3,7 @@ import { computed, onScopeDispose, ref, watch, type Ref } from 'vue';
 import type { HttpEndpoint } from '@/01-models/types';
 import type { FakeLmDebugModeStatus } from '@/features/fake-lm/runtime/fakeLmDebugMode';
 import { isLoopbackModelConnectionUrl, modelConnectionHttpEndpoint } from '@/logic/model-connection';
+import type { ModelIdRequestMode } from '@/features/lm/endpoint-model-ids';
 import { naturalSort } from '@/utils/string';
 
 type ModelListState =
@@ -19,7 +20,7 @@ export function useModelConnectionSelection({ active, type, url, headers, getFak
   headers: Readonly<Ref<[name: string, value: Secret<string>][]>>,
   getFakeLmDebugModeStatus(): FakeLmDebugModeStatus,
 }) {
-  const models = ref<string[]>([]);
+  const modelIds = ref<string[]>([]);
   const modelId = ref<string>();
   const state = ref<ModelListState>({ status: 'idle' });
   const endpoint = computed(() => {
@@ -63,7 +64,7 @@ export function useModelConnectionSelection({ active, type, url, headers, getFak
     return !disposed && active.value && request === controller && !controller.signal.aborted;
   }
 
-  async function refresh(): Promise<void> {
+  async function requestModelIds({ mode }: { mode: ModelIdRequestMode }): Promise<void> {
     if (!active.value || disposed || type.value === 'browser_provided_lm') {
       return;
     }
@@ -77,21 +78,22 @@ export function useModelConnectionSelection({ active, type, url, headers, getFak
     request = controller;
     state.value = { status: 'loading' };
     try {
-      const { loadLmProvider } = await import('@/features/lm/providerFactory');
+      const { fetchEndpointModelIds, readCachedEndpointModelIds } = await import('@/features/lm/endpoint-model-ids');
       if (!isCurrent({ controller })) {
         return;
       }
-      const provider = await loadLmProvider({ endpoint: target, fakeLmDebugModeStatus: getFakeLmDebugModeStatus() });
-      if (!isCurrent({ controller })) {
+      const fakeLmDebugModeStatus = getFakeLmDebugModeStatus();
+      const known = readCachedEndpointModelIds({ endpoint: target, fakeLmDebugModeStatus });
+      if (known !== undefined) {
+        modelIds.value = naturalSort({ values: [...new Set(known.filter(id => id.trim().length > 0))] });
+      }
+      const foundModelIds = await fetchEndpointModelIds({ endpoint: target, fakeLmDebugModeStatus, mode, signal: controller.signal });
+      if (!isCurrent({ controller }) || fakeLmDebugModeStatus !== getFakeLmDebugModeStatus()) {
         return;
       }
-      const found = await provider.listModels({ signal: controller.signal });
-      if (!isCurrent({ controller })) {
-        return;
-      }
-      models.value = naturalSort({ values: [...new Set(found.filter(id => id.trim().length > 0))] });
-      if (modelId.value === undefined || !models.value.includes(modelId.value)) {
-        modelId.value = models.value[0];
+      modelIds.value = naturalSort({ values: [...new Set(foundModelIds.filter(id => id.trim().length > 0))] });
+      if (modelId.value === undefined || !modelIds.value.includes(modelId.value)) {
+        modelId.value = modelIds.value[0];
       }
       state.value = { status: 'ready' };
     } catch {
@@ -106,9 +108,13 @@ export function useModelConnectionSelection({ active, type, url, headers, getFak
     }
   }
 
-  watch([endpoint, active], () => {
+  async function refresh(): Promise<void> {
+    await requestModelIds({ mode: 'reload' });
+  }
+
+  watch([endpoint, active, getFakeLmDebugModeStatus], () => {
     cancel();
-    models.value = [];
+    modelIds.value = [];
     modelId.value = undefined;
     state.value = { status: 'idle' };
     const target = endpoint.value;
@@ -116,7 +122,7 @@ export function useModelConnectionSelection({ active, type, url, headers, getFak
       // Only loopback discovery is automatic. Remote lists require refresh().
       timer = setTimeout(() => {
         timer = undefined;
-        void refresh();
+        void requestModelIds({ mode: 'ensure' });
       }, 250);
     }
   }, { immediate: true, flush: 'sync' });
@@ -128,7 +134,7 @@ export function useModelConnectionSelection({ active, type, url, headers, getFak
 
   return {
     endpoint,
-    models,
+    modelIds,
     modelId,
     state,
     refresh,

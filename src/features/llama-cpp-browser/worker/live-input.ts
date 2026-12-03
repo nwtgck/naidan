@@ -1,5 +1,7 @@
 import { decodeImage } from '@/features/llama-cpp-browser/runtime/image-input';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
+import type { CFloat, CInt, CQualified, CUChar, Ptr } from 'llama-cpp-browser-core/llama-cpp/api/functions';
+import type { LlamaRecordAllocation, MtmdBitmap, MtmdInputChunks, MtmdInputParts } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { createLiveAllocations, type LiveNative } from './live-memory';
 import { readAudioField, readAudioScalar } from './audio-memory';
 
@@ -13,10 +15,10 @@ export async function evaluateLiveParts({ native, parts }: { native: LiveNative,
   }
   const { core, context, projector, capacity } = native;
   const allocations = createLiveAllocations({ core });
-  const bitmaps: bigint[] = [];
-  let chunks = 0n;
+  const bitmaps: MtmdBitmap[] = [];
+  let chunks: MtmdInputChunks | 0n = 0n;
   try {
-    const pointers: bigint[] = [];
+    const pointers: LlamaRecordAllocation<'mtmd_input_part'>[] = [];
     for (const part of parts) {
       const input = allocations.record({ name: 'mtmd_input_part' });
       pointers.push(input);
@@ -31,11 +33,11 @@ export async function evaluateLiveParts({ native, parts }: { native: LiveNative,
       }
       case 'image': {
         const { width, height, rgb } = await decodeImage({ blob: part.blob });
-        const data = core.alloc({ bytes: rgb.byteLength });
-        let bitmap = 0n;
+        const data: bigint = core.alloc({ bytes: rgb.byteLength });
+        let bitmap: MtmdBitmap | 0n = 0n;
         try {
           core.bytes({ pointer: data, length: rgb.byteLength }).set(rgb);
-          bitmap = await core.api.mtmd_bitmap_init(width, height, data);
+          bitmap = await core.api.mtmd_bitmap_init(width, height, data as Ptr<CUChar>);
         } finally {
           core.free({ pointer: data });
         }
@@ -52,7 +54,7 @@ export async function evaluateLiveParts({ native, parts }: { native: LiveNative,
       }
       }
     }
-    const array = allocations.alloc({ bytes: pointers.length * core.pointerBytes });
+    const array: bigint = allocations.alloc({ bytes: pointers.length * core.pointerBytes });
     const bytes = core.bytes({ pointer: array, length: pointers.length * core.pointerBytes });
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     pointers.forEach((pointer, index) => {
@@ -63,7 +65,7 @@ export async function evaluateLiveParts({ native, parts }: { native: LiveNative,
       }
     });
     chunks = await core.api.mtmd_input_chunks_init();
-    if (!chunks || await core.api.mtmd_tokenize_from_parts(projector, chunks, array, BigInt(pointers.length), 0) !== 0) {
+    if (!chunks || await core.api.mtmd_tokenize_from_parts(projector, chunks, array as MtmdInputParts, BigInt(pointers.length), 0) !== 0) {
       throw new LlamaCppBrowserError({ code: 'unsupported-input' });
     }
     const count = await core.api.mtmd_helper_get_n_pos(chunks);
@@ -73,8 +75,8 @@ export async function evaluateLiveParts({ native, parts }: { native: LiveNative,
     if (!count) {
       return;
     }
-    const position = allocations.alloc({ bytes: 4 });
-    if (await core.api.mtmd_helper_eval_chunks(projector, context, chunks, native.position, 0, 128, 1, position) !== 0) {
+    const position: bigint = allocations.alloc({ bytes: Int32Array.BYTES_PER_ELEMENT });
+    if (await core.api.mtmd_helper_eval_chunks(projector, context, chunks, native.position, 0, 128, 1, position as Ptr<CInt>) !== 0) {
       throw new LlamaCppBrowserError({ code: 'runtime-error' });
     }
     const next = Number(readAudioScalar({ core, pointer: position, kind: 'i32' }));
@@ -97,7 +99,7 @@ export async function evaluateLiveParts({ native, parts }: { native: LiveNative,
   }
 }
 
-async function freeBitmaps({ native, bitmaps }: { native: LiveNative, bitmaps: bigint[] }): Promise<void> {
+async function freeBitmaps({ native, bitmaps }: { native: LiveNative, bitmaps: MtmdBitmap[] }): Promise<void> {
   let failure: { error: unknown } | undefined;
   for (const bitmap of bitmaps.reverse()) {
     try {
@@ -111,7 +113,7 @@ async function freeBitmaps({ native, bitmaps }: { native: LiveNative, bitmaps: b
   }
 }
 
-export async function decodeLiveRows({ native, rows, count }: { native: LiveNative, rows: bigint, count: number }): Promise<void> {
+export async function decodeLiveRows({ native, rows, count }: { native: LiveNative, rows: Ptr<CQualified<CFloat, 'const'>>, count: number }): Promise<void> {
   const { core, context, model, capacity } = native;
   if (!Number.isSafeInteger(count) || count < 1 || native.position + count + 2 >= capacity) {
     throw new LlamaCppBrowserError({ code: 'context-full' });

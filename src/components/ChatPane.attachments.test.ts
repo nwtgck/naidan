@@ -49,8 +49,8 @@ vi.mock('../composables/useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemoved
     streaming: mockStreaming,
     activeGenerations: reactive(new Map()),
     activeMessages: mockActiveMessages,
-    availableModels: ref([]),
-    fetchingModels: ref(false),
+    availableModelIds: ref([]),
+    fetchingModelIds: ref(false),
     sendMessage: mockSendMessage,
     isTyping: ref(false),
     error: ref(null),
@@ -79,8 +79,8 @@ vi.mock('../composables/useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemoved
     getPersistAs: vi.fn(() => 'original'),
     updatePersistAs: vi.fn(),
     setImageModel: vi.fn(),
-    getSelectedImageModel: vi.fn(),
-    getSortedImageModels: vi.fn(() => []),
+    getSelectedImageModelId: vi.fn(),
+    getSortedImageModelIds: vi.fn(() => []),
     imageModeMap: ref({}),
     imageResolutionMap: ref({}),
     imageCountMap: ref({}),
@@ -169,11 +169,11 @@ vi.mock('../composables/chat/useChatConversation', () => ({
 
 vi.mock('../composables/chat/useChatModels', () => ({
   useChatModels: () => ({
-    availableModels: ref([]),
-    fetchingModels: computed(() => false),
-    fetchForChat: vi.fn(),
-    fetchForGlobalEndpoint: vi.fn(),
-    fetchForEndpoint: vi.fn(),
+    availableModelIds: ref([]),
+    fetchingModelIds: computed(() => false),
+    fetchModelIdsForChat: vi.fn(),
+    fetchModelIdsForGlobalEndpoint: vi.fn(),
+    fetchModelIdsForEndpoint: vi.fn(),
   }),
 }));
 
@@ -220,23 +220,23 @@ vi.mock('../composables/chat/chat-scoped/useChatGeneration', () => ({
 
 vi.mock('../composables/chat/chat-scoped/useChatModelSelection', () => ({
   useChatModelSelection: () => ({
-    availableModels: ref([]),
-    fetchingModels: computed(() => false),
-    fetchModels: vi.fn(),
+    availableModelIds: ref([]),
+    fetchingModelIds: computed(() => false),
+    fetchModelIds: vi.fn(),
     updateModel: vi.fn(),
   }),
 }));
 
 vi.mock('../composables/chat/useChatImageGeneration', () => ({
   useChatImageGeneration: () => ({
-    availableModels: ref([]),
+    availableModelIds: ref([]),
     isImageMode: computed(() => false),
     resolution: computed(() => ({ width: 512, height: 512 })),
     count: computed(() => 1),
     persistAs: computed(() => 'original'),
     steps: computed(() => undefined),
     seed: computed(() => 'browser_random'),
-    selectedImageModel: computed(() => undefined),
+    selectedImageModelId: computed(() => undefined),
     toggleImageMode: vi.fn(),
     updateResolution: vi.fn(),
     updateCount: vi.fn(),

@@ -4,6 +4,7 @@ import { MemoryDirectory } from '@/features/stable-diffusion-cpp-browser/test-ut
 import { temporaryModelFiles } from '@/logic/temporary-model-files';
 import { temporaryModels } from './runtime/temporary-model-store';
 import { captureTemporaryModelSource, copyTemporaryModel, llamaCppBrowserModelFiles, publishModelImport, TEST_ONLY, withSavedTemporaryModelFiles, type ModelImportReceipt } from './model-files';
+
 import { createModelFileExplorerOptions } from './model-file-explorer';
 import { mapFileExplorerModalOptionsToRootDescriptor } from '@/features/file-explorer/composables/useFileExplorerModal';
 import { createFileExplorerWorker } from '@/features/file-explorer/worker/impl';
@@ -283,4 +284,20 @@ describe('local model publication and saving', () => {
     expect(source.isCurrent()).toBe(false);
     expect(await withSavedTemporaryModelFiles({ source, saved: second, signal: undefined, operation: async () => 'bound' })).toEqual({ status: 'completed', value: 'bound' });
   });
+});
+
+it('signals a completed persistent write even if its selection receipt is no longer current', () => {
+  const changed = vi.fn(), offered = vi.fn();
+  using changes = { [Symbol.dispose]: llamaCppBrowserModelFiles.subscribeModelList({ listener: changed }) };
+  using imports = { [Symbol.dispose]: llamaCppBrowserModelFiles.subscribeModelImports({ listener: offered }) };
+  void changes;
+  void imports;
+  offered.mockClear();
+
+  const modelId = 'user/completed-copy';
+  const receipt = publishModelImport({ storage: 'opfs', models: [{ modelId, size: 16, importedAt: 1 }], isCurrent: () => false });
+
+  expect(receipt.publication.isCurrent({ modelId })).toBe(false);
+  expect(changed).toHaveBeenCalledOnce();
+  expect(offered).not.toHaveBeenCalled();
 });

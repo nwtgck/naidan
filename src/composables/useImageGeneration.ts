@@ -8,7 +8,7 @@ import { useSettings } from '@/composables/useSettings';
 import { useGlobalEvents } from '@/composables/useGlobalEvents';
 import { storageService } from '@/storage/service';
 import {
-  getImageGenerationModels,
+  filterImageGenerationModelIds,
   SENTINEL_IMAGE_PENDING,
   SENTINEL_IMAGE_PROCESSED,
   createImageRequestMarker,
@@ -127,22 +127,22 @@ export function useImageGeneration() {
     }
   };
 
-  const getSelectedImageModel = ({ chatId, availableModels }: {
+  const getSelectedImageModelId = ({ chatId, availableModelIds }: {
     chatId: ChatId,
-    availableModels: string[],
+    availableModelIds: string[],
   }) => {
-    const allImageModels = getImageGenerationModels({ models: availableModels });
+    const imageModelIds = filterImageGenerationModelIds({ modelIds: availableModelIds });
     const overridden = imageModelOverrideMap.value.get(chatId);
-    if (overridden && allImageModels.includes(overridden)) {
+    if (overridden && imageModelIds.includes(overridden)) {
       return overridden;
     }
-    return allImageModels[0] || undefined;
+    return imageModelIds[0] || undefined;
   };
 
-  const getSortedImageModels = ({ availableModels }: {
-    availableModels: string[],
+  const getSortedImageModelIds = ({ availableModelIds }: {
+    availableModelIds: string[],
   }) => {
-    return naturalSort({ values: getImageGenerationModels({ models: availableModels }) });
+    return naturalSort({ values: filterImageGenerationModelIds({ modelIds: availableModelIds }) });
   };
 
   const performBase64Generation = async ({ prompt, model, width, height, steps, seed, images, endpointUrl, endpointHttpHeaders, onProgress, signal }: {
@@ -195,7 +195,7 @@ export function useImageGeneration() {
     persistAs: requestedPersistAs,
     images,
     model: requestedModel,
-    availableModels,
+    availableModelIds,
     endpointUrl,
     endpointHttpHeaders,
     storageType,
@@ -217,7 +217,7 @@ export function useImageGeneration() {
     persistAs: ImageRequestParams['persistAs'] | undefined,
     images: { blob: Blob }[],
     model: string | undefined,
-    availableModels: string[],
+    availableModelIds: string[],
     endpointUrl: string,
     endpointHttpHeaders: [name: string, value: Secret<string>][] | undefined,
     storageType: 'opfs' | 'local' | 'memory',
@@ -263,9 +263,9 @@ export function useImageGeneration() {
 
     // Prioritize the model requested in the sentinel (for regeneration/history)
     // Fallback to the currently selected model or the first available one
-    const imageModel = (requestedModel && availableModels.includes(requestedModel))
+    const imageModel = (requestedModel && availableModelIds.includes(requestedModel))
       ? requestedModel
-      : getSelectedImageModel({ chatId, availableModels });
+      : getSelectedImageModelId({ chatId, availableModelIds });
 
     if (!imageModel) {
       assistantNode.interruption = { type: 'error', message: await ensureStrings.useImageGeneration__no_suitable_image_generation_model_found() };
@@ -442,7 +442,7 @@ export function useImageGeneration() {
     persistAs,
     chatId,
     attachments,
-    availableModels,
+    availableModelIds,
     sendMessage,
   }: {
     prompt: string,
@@ -454,7 +454,7 @@ export function useImageGeneration() {
     persistAs: ImageRequestParams['persistAs'],
     chatId: ChatId,
     attachments: Attachment[],
-    availableModels: string[],
+    availableModelIds: string[],
     sendMessage: ({ content, parentId, attachments }: { content: string, parentId: MessageId | undefined, attachments: Attachment[] }) => Promise<boolean>,
   }): Promise<boolean> => {
     const prevMode = !!imageModeMap.value.get(chatId);
@@ -463,7 +463,7 @@ export function useImageGeneration() {
     const prevSteps = imageStepsMap.value.get(chatId);
     const prevSeed = imageSeedMap.value.get(chatId);
     const prevPersistAs = imagePersistAsMap.value.get(chatId);
-    const model = getSelectedImageModel({ chatId, availableModels });
+    const model = getSelectedImageModelId({ chatId, availableModelIds });
 
     imageModeMap.value.set(chatId, true);
     imageResolutionMap.value.set(chatId, { width, height });
@@ -518,8 +518,8 @@ export function useImageGeneration() {
     getPersistAs,
     updatePersistAs,
     setImageModel,
-    getSelectedImageModel,
-    getSortedImageModels,
+    getSelectedImageModelId,
+    getSortedImageModelIds,
     performBase64Generation,
     handleImageGeneration,
     sendImageRequest,

@@ -4,17 +4,18 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createCore, type Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaContext, LlamaMemory, LlamaModel, LlamaStateBuffer, LlamaTokenBuffer } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { captureLiveCheckpoint, restoreLiveCheckpoint, freeLiveCheckpoint } from './live-memory';
 import { createTinyLfm2Gguf } from './test-utils/tiny-lfm2-gguf.test-support';
 
-type Snapshot = { pointer: bigint, size: bigint, flags: number };
+type Snapshot = { pointer: LlamaStateBuffer, size: bigint, flags: number };
 // These llama.h ABI flags are macros, not entries in the supplied enum schema.
 const partialOnly = 1;
 const onDevice = 2;
 let core: Core;
-let model = 0n;
-let context = 0n;
-let memory = 0n;
+let model: LlamaModel | 0n = 0n;
+let context: LlamaContext | 0n = 0n;
+let memory: LlamaMemory = 0n;
 const allocations = new Set<bigint>();
 
 function allocate({ bytes }: { bytes: number | bigint }): bigint {
@@ -44,7 +45,7 @@ async function decode({ tokens }: { tokens: readonly number[] }): Promise<number
   const bytes = core.bytes({ pointer, length: tokens.length * 4 });
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   tokens.forEach((token, index) => view.setInt32(index * 4, token, true));
-  await core.api.llama_batch_get_one(batch, pointer, tokens.length);
+  await core.api.llama_batch_get_one(batch, pointer as LlamaTokenBuffer, tokens.length);
   expect(await core.api.llama_decode(context, batch)).toBe(0);
   const logits = await core.api.llama_get_logits_ith(context, -1);
   expect(logits).not.toBe(0n);
@@ -58,7 +59,7 @@ async function decode({ tokens }: { tokens: readonly number[] }): Promise<number
 async function snapshot({ flags }: { flags: number }): Promise<Snapshot> {
   const size = await core.api.llama_state_seq_get_size_ext(context, 0, flags);
   expect(size).toBeGreaterThan(0n);
-  const pointer = allocate({ bytes: size });
+  const pointer = allocate({ bytes: size }) as LlamaStateBuffer;
   expect(await core.api.llama_state_seq_get_data_ext(context, pointer, size, 0, flags)).toBe(size);
   return { pointer, size, flags };
 }

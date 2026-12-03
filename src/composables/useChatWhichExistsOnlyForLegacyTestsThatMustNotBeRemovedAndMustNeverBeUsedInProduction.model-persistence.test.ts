@@ -69,7 +69,7 @@ vi.mock('../features/lm/openai', () => {
     constructor() {}
 
     chat = mockChat;
-    listModels = vi.fn().mockResolvedValue(['gpt-3.5-turbo', 'gpt-4']);
+    listModelIds = vi.fn().mockResolvedValue(['gpt-3.5-turbo', 'gpt-4']);
   }
   return {
     OpenAIProvider: MockOpenAI,

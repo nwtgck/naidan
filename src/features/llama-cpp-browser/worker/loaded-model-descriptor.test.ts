@@ -1,14 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaAllocation, LlamaCharBuffer, LlamaModel } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { loadedModelDescriptorSchema } from '@/features/llama-cpp-browser/loaded-model-descriptor';
 import { readLoadedModelDescriptor } from './loaded-model-descriptor';
+
+type ModelFileType = Awaited<ReturnType<Core['api']['llama_model_ftype']>>;
 
 function fixture() {
   let key = '';
   const heap = new Uint8Array(65);
   const core = {
     api: {
-      llama_model_ftype: vi.fn(async () => 15),
+      llama_model_ftype: vi.fn(async () => 15 as ModelFileType),
       llama_model_n_ctx_train: vi.fn(async () => 131072),
       llama_model_n_embd: vi.fn(async () => 4096),
       llama_model_n_layer: vi.fn(async () => 64),
@@ -25,13 +28,13 @@ function fixture() {
     },
     utf8: vi.fn(({ text }: { text: string }) => {
       key = text;
-      return 1n;
+      return 1n as LlamaCharBuffer;
     }),
-    alloc: vi.fn(() => 2n),
-    bytes: vi.fn(({ length }: { length: number }) => heap.subarray(0, length)),
+    alloc: vi.fn(() => 2n as LlamaAllocation),
+    bytes: vi.fn<Core['bytes']>(({ length }) => heap.subarray(0, Number(length))),
     free: vi.fn(),
   };
-  return { core, read: () => readLoadedModelDescriptor({ core: core as unknown as Core, model: 10n }) };
+  return { core, read: () => readLoadedModelDescriptor({ core, model: 10n as LlamaModel }) };
 }
 
 describe('loaded model descriptor', () => {
@@ -46,7 +49,7 @@ describe('loaded model descriptor', () => {
 
   it('keeps good fields when getters throw or return invalid or missing data', async () => {
     const { core, read } = fixture();
-    core.api.llama_model_ftype.mockResolvedValue(-1);
+    core.api.llama_model_ftype.mockResolvedValue(-1 as ModelFileType);
     core.api.llama_model_n_layer.mockRejectedValue(new Error('unavailable'));
     core.api.llama_model_n_embd.mockResolvedValue(NaN);
     core.api.llama_model_n_head.mockResolvedValue(-1);

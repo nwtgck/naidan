@@ -58,7 +58,7 @@ vi.mock('../features/lm/openai', () => ({
   OpenAIProvider: vi.fn().mockImplementation(function() {
     return {
       chat: mockOpenAIChat,
-      listModels: mockOpenAIModels,
+      listModelIds: mockOpenAIModels,
     };
   }),
 }));
@@ -67,7 +67,7 @@ vi.mock('../features/lm/ollama', () => ({
   OllamaProvider: vi.fn().mockImplementation(function() {
     return {
       chat: mockOllamaChat,
-      listModels: mockOllamaModels,
+      listModelIds: mockOllamaModels,
     };
   }),
 }));

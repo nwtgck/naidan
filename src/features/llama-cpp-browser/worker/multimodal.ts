@@ -1,6 +1,8 @@
 import type { ChatPromptPart } from '@/features/llama-cpp-browser/runtime/chat-bindings';
 import { logOperation, logFailure, type DiagnosticStage } from '@/features/llama-cpp-browser/debug-log';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaContext, LlamaRecordAllocation, MtmdBitmap, MtmdContext, MtmdInputChunks, MtmdInputParts } from '@/features/llama-cpp-browser/runtime/native-handles';
+import type { CInt, CUChar, CULong, Ptr } from 'llama-cpp-browser-core/llama-cpp/api/functions';
 import { decodeImage } from '@/features/llama-cpp-browser/runtime/image-input';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
 
@@ -52,16 +54,16 @@ export function splitImagePrompt({ prompt, images }: { prompt: readonly ChatProm
 
 /** Native mtmd owns image preprocessing, embedding and model-specific positions. */
 export async function prepareMultimodal({ core, projector, prompt, images }: {
-  core: Core, projector: bigint, prompt: readonly ChatPromptPart[], images: { marker: string, blob: Blob }[],
-}): Promise<{ positions: number, tokenCount: number, textTokens: number[], evaluate: ({ context, capacity }: { context: bigint, capacity: number }) => Promise<number>, dispose: () => Promise<void> }> {
+  core: Core, projector: MtmdContext | 0n, prompt: readonly ChatPromptPart[], images: { marker: string, blob: Blob }[],
+}): Promise<{ positions: number, tokenCount: number, textTokens: number[], evaluate: ({ context, capacity }: { context: LlamaContext | 0n, capacity: number }) => Promise<number>, dispose: () => Promise<void> }> {
   if (projector === 0n) {
     throw new LlamaCppBrowserError({ code: 'unsupported-input' });
   }
   let stage: DiagnosticStage = 'image-decode';
   const allocations: bigint[] = [];
-  const bitmaps: bigint[] = [];
-  let chunks = 0n;
-  const record = ({ name }: { name: string }): bigint => {
+  const bitmaps: MtmdBitmap[] = [];
+  let chunks: MtmdInputChunks | 0n = 0n;
+  const record = <Name extends string>({ name }: { name: Name }): LlamaRecordAllocation<Name> => {
     const pointer = core.allocRecord({ name });
     allocations.push(pointer);
     return pointer;
@@ -79,7 +81,7 @@ export async function prepareMultimodal({ core, projector, prompt, images }: {
     }
   };
   try {
-    const parts: bigint[] = [];
+    const parts: LlamaRecordAllocation<'mtmd_input_part'>[] = [];
     for (const part of splitImagePrompt({ prompt, images })) {
       const input = record({ name: 'mtmd_input_part' });
       parts.push(input);
@@ -97,11 +99,11 @@ export async function prepareMultimodal({ core, projector, prompt, images }: {
       case 'image': {
         await logOperation({ diagnostic: { event: 'operation-start', stage: 'image-decode', imageCount: images.length, imageIndex: bitmaps.length } });
         const { width, height, rgb } = await decodeImage({ blob: part.blob });
-        const data = core.alloc({ bytes: rgb.byteLength });
+        const data: bigint = core.alloc({ bytes: rgb.byteLength });
         core.bytes({ pointer: data, length: rgb.byteLength }).set(rgb);
-        let bitmap: bigint;
+        let bitmap: MtmdBitmap | 0n;
         try {
-          bitmap = await core.api.mtmd_bitmap_init(width, height, data);
+          bitmap = await core.api.mtmd_bitmap_init(width, height, data as Ptr<CUChar>);
         } finally {
           core.free({ pointer: data });
         }
@@ -135,7 +137,7 @@ export async function prepareMultimodal({ core, projector, prompt, images }: {
     if (chunks === 0n) {
       throw new LlamaCppBrowserError({ code: 'unsupported-input' });
     }
-    const statusCode = await core.api.mtmd_tokenize_from_parts(projector, chunks, pointers, BigInt(parts.length), 1);
+    const statusCode = await core.api.mtmd_tokenize_from_parts(projector, chunks, pointers as MtmdInputParts, BigInt(parts.length), 1);
     if (statusCode !== 0) {
       await logOperation({ diagnostic: { event: 'operation-complete', stage, imageCount: images.length, statusCode } });
       throw new LlamaCppBrowserError({ code: 'unsupported-input' });
@@ -157,7 +159,7 @@ export async function prepareMultimodal({ core, projector, prompt, images }: {
       if (await core.api.mtmd_input_chunk_get_type(chunk) !== core.constant({ name: 'MTMD_INPUT_CHUNK_TYPE_TEXT' })) {
         continue;
       }
-      const pointer = await core.api.mtmd_input_chunk_get_tokens_text(chunk, tokenSize);
+      const pointer = await core.api.mtmd_input_chunk_get_tokens_text(chunk, tokenSize as Ptr<CULong>);
       const sizeBytes = core.bytes({ pointer: tokenSize, length: core.pointerBytes });
       const sizeView = new DataView(sizeBytes.buffer, sizeBytes.byteOffset, sizeBytes.byteLength);
       const length = core.pointerBytes === 8 ? Number(sizeView.getBigUint64(0, true)) : sizeView.getUint32(0, true);
@@ -177,11 +179,11 @@ export async function prepareMultimodal({ core, projector, prompt, images }: {
       textTokens,
       dispose,
       async evaluate({ context, capacity }) {
-        const nextPosition = core.alloc({ bytes: 4 });
+        const nextPosition: bigint = core.alloc({ bytes: Int32Array.BYTES_PER_ELEMENT });
         try {
           core.bytes({ pointer: nextPosition, length: 4 }).fill(0);
           await logOperation({ diagnostic: { event: 'operation-start', stage: 'image-evaluate', imageCount: images.length, chunkCount: Number(count), positions, tokens: tokenCount } });
-          const status = await core.api.mtmd_helper_eval_chunks(projector, context, chunks, 0, 0, 128, 1, nextPosition);
+          const status = await core.api.mtmd_helper_eval_chunks(projector, context, chunks, 0, 0, 128, 1, nextPosition as Ptr<CInt>);
           if (status !== 0) {
             await logOperation({ diagnostic: { event: 'operation-complete', stage: 'image-evaluate', statusCode: status } });
             throw new LlamaCppBrowserError({ code: 'runtime-error' });

@@ -82,13 +82,13 @@ describe('ChatSettingsPanel Error Handling', () => {
     mockAvailableModelsRef.value = [];
     mockFetchingModelsRef.value = false;
     vi.mocked(useChatModels).mockReturnValue({
-      availableModels: computed(() => mockAvailableModelsRef.value) as unknown as ReturnType<typeof useChatModels>['availableModels'],
-      fetchingModels: computed(() => mockFetchingModelsRef.value),
-      fetchForChat: async ({ chatId }) => {
+      availableModelIds: computed(() => mockAvailableModelsRef.value) as unknown as ReturnType<typeof useChatModels>['availableModelIds'],
+      fetchingModelIds: computed(() => mockFetchingModelsRef.value),
+      fetchModelIdsForChat: async ({ chatId }) => {
         return await mockFetchAvailableModels({ chatId });
       },
-      fetchForGlobalEndpoint: vi.fn(),
-      fetchForEndpoint: vi.fn(),
+      fetchModelIdsForGlobalEndpoint: vi.fn(),
+      fetchModelIdsForEndpoint: vi.fn(),
       TEST_ONLY: {},
     });
   });
@@ -142,7 +142,7 @@ describe('ChatSettingsPanel Error Handling', () => {
     const input = wrapper.find('input[data-testid="chat-setting-url-input"]');
     await input.setValue('http://localhost:11434');
 
-    // Wait for debounce/watch/fetchModels
+    // Wait for debounce/watch/fetchModelIds
     await nextTick();
     await new Promise(resolve => setTimeout(resolve, 0));
 

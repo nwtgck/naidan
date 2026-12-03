@@ -1,8 +1,9 @@
+import type { CGgmlBackend, CGgmlBackendBuffer, CGgmlBackendSched, CGgmlCgraph, CGgmlContext, CGgmlTensor, CPointer, NullablePtr, Ptr } from 'llama-cpp-browser-core/llama-cpp/api/functions';
 import { allocateModelGraph } from './graph-allocation';
 import { checkModelGraphAddressWidth, checkModelGraphMemoryBudget } from './memory-budget';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
 import { compileModelGraph, type ModelGraphInventory, type ModelGraphPlan } from './compile';
-import { graphStorageFormats } from './tensor-layout';
+import { graphStorageFormats, type GraphTensorType } from './tensor-layout';
 import type { ModelGraphDefinition } from './definition';
 import { readModelGraphBytes, type ModelGraphByteSource } from './gguf';
 
@@ -49,18 +50,18 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
     }
     }
   }
-  const type = ({ name }: { name: string }): number => core.constant({ name: `GGML_TYPE_${name}` });
-  const checked = ({ pointer, operation }: { pointer: bigint, operation: string }): bigint => {
+  const type = ({ name }: { name: GraphTensorType }) => core.constant({ name: `GGML_TYPE_${name}` });
+  const checked = <Pointer extends bigint>({ pointer, operation }: { pointer: Pointer | 0n, operation: string }): Pointer => {
     if (!pointer) {
       throw new Error(`Native graph allocation failed: ${operation}`);
     }
     return pointer;
   };
-  const newTensor = async ({ context, typeName, shape }: { context: bigint, typeName: string, shape: readonly number[] }): Promise<bigint> => checked({
+  const newTensor = async ({ context, typeName, shape }: { context: Ptr<CGgmlContext>, typeName: GraphTensorType, shape: readonly number[] }): Promise<Ptr<CGgmlTensor>> => checked({
     pointer: await api.ggml_new_tensor_4d(context, type({ name: typeName }), BigInt(shape[0] ?? 1), BigInt(shape[1] ?? 1), BigInt(shape[2] ?? 1), BigInt(shape[3] ?? 1)),
     operation: 'tensor',
   });
-  const newContext = async ({ nodeCount, graphSize }: { nodeCount: number, graphSize: number }): Promise<bigint> => {
+  const newContext = async ({ nodeCount, graphSize }: { nodeCount: number, graphSize: number }): Promise<Ptr<CGgmlContext>> => {
     const overhead = await api.ggml_tensor_overhead();
     const graphOverhead = graphSize ? await api.ggml_graph_overhead_custom(BigInt(graphSize), 0) : 0n;
     const params = core.allocRecord({ name: 'ggml_init_params' });
@@ -73,13 +74,30 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
       core.free({ pointer: params });
     }
   };
-  let cpu = 0n, gpu = 0n, scheduler = 0n, weightContext = 0n, weightBuffer = 0n, stateContext = 0n, stateBuffer = 0n;
-  let staging = 0n, stagingSize = 0, logitsMemory = 0n;
+  let cpu: NullablePtr<CGgmlBackend> = 0n, gpu: NullablePtr<CGgmlBackend> = 0n;
+  let scheduler: NullablePtr<CGgmlBackendSched> = 0n;
+  let weightContext: NullablePtr<CGgmlContext> = 0n, stateContext: NullablePtr<CGgmlContext> = 0n;
+  let weightBuffer: NullablePtr<CGgmlBackendBuffer> = 0n, stateBuffer: NullablePtr<CGgmlBackendBuffer> = 0n;
+  let staging: ReturnType<Core['alloc']> | 0n = 0n, stagingSize = 0, logitsMemory: ReturnType<Core['alloc']> | 0n = 0n;
   let allocatedStateBytes = BigInt(initialPlan.stateBytes);
+  let gpuWeightBytes: bigint | undefined = 0n;
+  let gpuStateBytes = 0n, gpuComputeBytes = 0n;
   let past = 0, closed = false, failed = false, running = false;
-  const persistent = new Map<string, bigint>();
-  const weights = new Map<string, bigint>(), states = new Map<string, { key: bigint, value: bigint }>();
-  type Graph = { constants: { tensor: bigint; shape: readonly number[]; type: 'F32' | 'I32'; values: readonly number[] }[]; updates: { source: bigint; target: bigint }[]; context: bigint, graph: bigint, tokens: bigint, positions: bigint, floatPositions: bigint, indices: bigint, masks: Map<number, bigint>, logits: bigint, plan: ModelGraphPlan };
+  const persistent = new Map<string, Ptr<CGgmlTensor>>();
+  const weights = new Map<string, Ptr<CGgmlTensor>>(), states = new Map<string, { key: Ptr<CGgmlTensor>, value: Ptr<CGgmlTensor> }>();
+  type Graph = {
+    constants: { tensor: Ptr<CGgmlTensor>; shape: readonly number[]; type: 'F32' | 'I32'; values: readonly number[] }[];
+    updates: { source: NullablePtr<CGgmlTensor>; target: Ptr<CGgmlTensor> }[];
+    context: Ptr<CGgmlContext>;
+    graph: NullablePtr<CGgmlCgraph>;
+    tokens: NullablePtr<CGgmlTensor>;
+    positions: NullablePtr<CGgmlTensor>;
+    floatPositions: NullablePtr<CGgmlTensor>;
+    indices: NullablePtr<CGgmlTensor>;
+    masks: Map<number, Ptr<CGgmlTensor>>;
+    logits: NullablePtr<CGgmlTensor>;
+    plan: ModelGraphPlan;
+  };
   let graph: Graph | undefined;
   const clearGraph = async (): Promise<void> => {
     // Reset the scheduler before freeing tensor metadata it still references.
@@ -159,7 +177,7 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
       throw failure;
     }
   };
-  const reserveStaging = ({ size }: { size: number }): bigint => {
+  const reserveStaging = ({ size }: { size: number }) => {
     if (size > stagingSize) {
       const next = core.alloc({ bytes: size });
       if (staging) {
@@ -170,12 +188,12 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
     }
     return staging;
   };
-  const upload = async ({ tensor, bytes }: { tensor: bigint, bytes: Uint8Array }): Promise<void> => {
+  const upload = async ({ tensor, bytes }: { tensor: Ptr<CGgmlTensor>, bytes: Uint8Array }): Promise<void> => {
     const pointer = reserveStaging({ size: bytes.length });
     core.bytes({ pointer, length: bytes.length }).set(bytes);
     await api.ggml_backend_tensor_set(tensor, pointer, 0n, BigInt(bytes.length));
   };
-  const label = async ({ tensor, text }: { tensor: bigint, text: string }): Promise<void> => {
+  const label = async ({ tensor, text }: { tensor: Ptr<CGgmlTensor>, text: string }): Promise<void> => {
     const name = core.utf8({ text });
     try {
       await api.ggml_set_name(tensor, name);
@@ -216,13 +234,15 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
           view.setUint32(index * 4, Number(pointer), true);
         }
       });
-      scheduler = checked({ pointer: await api.ggml_backend_sched_new(pointers, 0n, backends.length, BigInt(graphSize), 0, 1), operation: 'scheduler' });
+      // This buffer now contains one ggml_backend_t per entry in the target's pointer layout.
+      const allBackends = pointers as bigint as Ptr<CPointer<CGgmlBackend>>;
+      scheduler = checked({ pointer: await api.ggml_backend_sched_new(allBackends, 0n, backends.length, BigInt(graphSize), 0, 1), operation: 'scheduler' });
     } finally {
       core.free({ pointer: pointers });
     }
     weightContext = await newContext({ nodeCount: initialPlan.weights.length, graphSize: 0 });
     // Share aliases of exactly the same on-disk tensor without copying it twice.
-    const uniqueWeights = new Map<string, bigint>();
+    const uniqueWeights = new Map<string, Ptr<CGgmlTensor>>();
     for (const weight of initialPlan.weights) {
       let pointer = uniqueWeights.get(weight.tensor.name);
       if (!pointer) {
@@ -244,6 +264,9 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
     if (uniqueWeights.size) {
       weightBuffer = checked({ pointer: await api.ggml_backend_alloc_ctx_tensors(weightContext, gpu || cpu), operation: 'weight buffer' });
       await api.ggml_backend_buffer_set_usage(weightBuffer, core.constant({ name: 'GGML_BACKEND_BUFFER_USAGE_WEIGHTS' }));
+      if (gpu && core.pointerBytes === 8) {
+        gpuWeightBytes = await api.ggml_backend_buffer_get_size(weightBuffer).catch(() => undefined);
+      }
     }
     const totalBytes = [...uniqueWeights.keys()].reduce((sum, name) => sum + inventory.tensors.get(name)!.bytes, 0);
     let loadedBytes = 0;
@@ -285,6 +308,7 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
       }
       stateBuffer = checked({ pointer: await api.ggml_backend_alloc_ctx_tensors(stateContext, gpu || cpu), operation: 'state buffer' });
       allocatedStateBytes = await api.ggml_backend_buffer_get_size(stateBuffer);
+      gpuStateBytes = allocatedStateBytes;
       // The native buffer may include alignment; never undercount the checked
       // tensor payload if a backend reports less than the logical state size.
       if (allocatedStateBytes < BigInt(initialPlan.stateBytes)) {
@@ -324,9 +348,9 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
         await api.ggml_set_input(input);
       }
     }
-    const writes: { tensor: bigint; backend: bigint }[] = [];
+    const writes: { tensor: NullablePtr<CGgmlTensor>; backend: NullablePtr<CGgmlBackend> }[] = [];
     const values = new Map(weights);
-    const lookup = ({ id }: { id: string }): bigint => {
+    const lookup = ({ id }: { id: string }): Ptr<CGgmlTensor> => {
       const tensor = values.get(id);
       if (!tensor) {
         throw new Error(`Unknown compiled tensor: ${id}`);
@@ -335,7 +359,7 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
     };
     for (const { node, shape } of plan.nodes) {
       buildSignal?.throwIfAborted();
-      let tensor: bigint;
+      let tensor: NullablePtr<CGgmlTensor>;
       switch (node.op) {
       case 'tensor':
         tensor = await node.operation.lower({
@@ -469,11 +493,12 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
       }
     }
     const allocationStart = performance.now();
-    await allocateModelGraph({
+    gpuComputeBytes = await allocateModelGraph({
       core,
       scheduler,
       graph: next.graph,
       backends: gpu ? [gpu, cpu] : [cpu],
+      webGpuBackend: gpu,
       writes,
       stateBytes: allocatedStateBytes,
       maximumBytes: maximumScratchBytes,
@@ -511,11 +536,30 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
 
   return {
     close,
+    readWebGpuMemory(): import('@/01-models/browser-inference-resources').BrowserInferenceWebGpuBufferCapacity {
+      if (closed || failed || running) {
+        return { status: 'unavailable' };
+      }
+      if (!gpu) {
+        return { status: 'not_used' };
+      }
+      if (core.pointerBytes !== 8) {
+        return { status: 'unsupported' };
+      }
+      return {
+        status: gpuWeightBytes === undefined ? 'partial' : 'measured',
+        trackedBytes: ((gpuWeightBytes ?? 0n) + gpuStateBytes + gpuComputeBytes).toString(),
+        weightsBytes: gpuWeightBytes?.toString(),
+        stateBytes: gpuStateBytes.toString(),
+        kvCacheBytes: initialPlan.tensors.length === 0 ? gpuStateBytes.toString() : undefined,
+        computeBytes: gpuComputeBytes.toString(),
+      };
+    },
     get processedTokens(): number {
       return past;
     },
-    get logitsPointer(): bigint {
-      if (closed || failed || running || !past) {
+    get logitsPointer(): ReturnType<Core['alloc']> {
+      if (closed || failed || running || !past || !logitsMemory) {
         throw new Error('Registered graph logits are unavailable');
       }
       return logitsMemory;

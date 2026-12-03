@@ -28,7 +28,12 @@ export const measurementSchema = z.object({
   invalidDiagnostics: nonnegative,
   omittedDiagnostics: nonnegative,
   runWall: fieldsSchema.optional(),
-  reuse: z.object({ reusedWorker: z.boolean(), reason: z.string() }).optional(),
+  reuse: z.object({
+    reusedWorker: z.boolean(),
+    reason: z.string(),
+    workerType: z.enum(['dedicated', 'shared']).optional(),
+    fallbackReason: z.string().max(512).optional(),
+  }).optional(),
   steps: z.array(z.object({ step: nonnegative, milliseconds: nonnegative })).max(100),
   fileRead: z.object({ reads: nonnegative, bytes: nonnegative, blobReads: nonnegative, blobBytes: nonnegative }).optional(),
 }).strict();

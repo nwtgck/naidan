@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, computed, watch } from 'vue';
+import { ref, onMounted, onUnmounted, computed, watch, nextTick } from 'vue';
 import { storageService } from '@/storage/service';
 import type { BinaryObject } from '@/01-models/types';
 import {
@@ -36,6 +36,7 @@ const isAddingItems = ref(false);
 const thumbnailSemaphore = new Semaphore({ maxConcurrency: 2 }); // Reduced slightly for better scroll priority
 
 const fetchObjects = async () => {
+  unavailableThumbnails.value.clear();
   isLoading.value = true;
   const newObjects: BinaryObject[] = [];
   try {
@@ -180,11 +181,15 @@ const formatDate = ({ timestamp }: { timestamp: number }) => {
 };
 
 const handleDownload = async ({ obj }: { obj: BinaryObject }) => {
-  await downloadBinaryObject({ obj, memoryBlob: undefined });
+  if (!unavailableThumbnails.value.has(obj.id)) {
+    await downloadBinaryObject({ obj, memoryBlob: undefined });
+  }
 };
 
 const handlePreview = ({ obj }: { obj: BinaryObject }) => {
-  openPreview({ objects: filteredObjects.value.map(object => ({ ...object, memoryBlob: undefined })), initialId: obj.id });
+  if (!unavailableThumbnails.value.has(obj.id)) {
+    openPreview({ objects: filteredObjects.value.map(object => ({ ...object, memoryBlob: undefined })), initialId: obj.id });
+  }
 };
 
 const handleDelete = async ({ obj }: { obj: BinaryObject }) => {
@@ -196,11 +201,29 @@ const handleDelete = async ({ obj }: { obj: BinaryObject }) => {
 
 // Thumbnail Management
 const thumbnails = ref(new Map<BinaryObjectId, string>()); // Values are Object URLs
-const thumbnailLoading = ref(new Set<BinaryObjectId>());
+const thumbnailReads = new Map<BinaryObjectId, ReturnType<typeof storageService.beginBinaryObjectRead>>();
+const unavailableThumbnails = ref(new Set<BinaryObjectId>());
 const visibleIds = new Set<string>(); // Not reactive for performance
 const thumbnailCount = ref(0);
+let disposed = false;
 
-const createThumbnailUrl = ({ blob, size = 120 }: { blob: Blob, size?: number }): Promise<string> => {
+function clearThumbnail({ id }: { id: BinaryObjectId }): void {
+  const url = thumbnails.value.get(id);
+  if (url !== undefined) {
+    URL.revokeObjectURL(url);
+    thumbnails.value.delete(id);
+    thumbnailCount.value--;
+  }
+}
+
+function releaseThumbnail({ id }: { id: BinaryObjectId }): void {
+  thumbnailReads.get(id)?.release();
+  thumbnailReads.delete(id);
+  unavailableThumbnails.value.delete(id);
+  clearThumbnail({ id });
+}
+
+const createThumbnail = ({ blob, size = 120 }: { blob: Blob, size?: number }): Promise<Blob> => {
   return new Promise((resolve, reject) => {
     const img = new Image();
     const url = URL.createObjectURL(blob);
@@ -229,18 +252,20 @@ const createThumbnailUrl = ({ blob, size = 120 }: { blob: Blob, size?: number })
 
       canvas.width = width;
       canvas.height = height;
-      ctx.drawImage(img, 0, 0, width, height);
-
-      URL.revokeObjectURL(url);
-
-      // Use toBlob + createObjectURL: significantly faster and more memory efficient than toDataURL
-      canvas.toBlob((thumbnailBlob) => {
-        if (thumbnailBlob) {
-          resolve(URL.createObjectURL(thumbnailBlob));
-        } else {
-          reject(new Error('Canvas toBlob failed'));
-        }
-      }, 'image/jpeg', 0.7);
+      try {
+        ctx.drawImage(img, 0, 0, width, height);
+        canvas.toBlob((thumbnailBlob) => {
+          if (thumbnailBlob) {
+            resolve(thumbnailBlob);
+          } else {
+            reject(new Error('Canvas toBlob failed'));
+          }
+        }, 'image/jpeg', 0.7);
+      } catch (error) {
+        reject(error);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
     };
     img.onerror = (e) => {
       URL.revokeObjectURL(url);
@@ -251,43 +276,80 @@ const createThumbnailUrl = ({ blob, size = 120 }: { blob: Blob, size?: number })
 };
 
 const loadThumbnail = async ({ obj }: { obj: BinaryObject }) => {
-  if (thumbnails.value.has(obj.id) || thumbnailLoading.value.has(obj.id)) {
+  const { id } = obj;
+  if (disposed || thumbnailReads.get(id)?.isCurrent() || unavailableThumbnails.value.has(id)) {
     return;
   }
   if (!obj.mimeType.startsWith('image/')) {
     return;
   }
+  releaseThumbnail({ id });
 
-  thumbnailLoading.value.add(obj.id);
+  let read: ReturnType<typeof storageService.beginBinaryObjectRead> | undefined;
   try {
+    const currentRead = storageService.beginBinaryObjectRead({
+      binaryObjectId: id,
+      onInvalidate({ reason }) {
+        if (thumbnailReads.get(id) !== currentRead) {
+          return;
+        }
+        switch (reason) {
+        case 'deleted':
+          clearThumbnail({ id });
+          if (visibleIds.has(idToRaw({ id }))) {
+            unavailableThumbnails.value.add(id);
+          } else {
+            releaseThumbnail({ id });
+          }
+          break;
+        case 'provider-replaced':
+          releaseThumbnail({ id });
+          void nextTick(() => {
+            const current = objectMap.value.get(id);
+            if (current !== undefined && visibleIds.has(idToRaw({ id }))) {
+              void loadThumbnail({ obj: current });
+            }
+          });
+          break;
+        default: throw new Error(String(reason satisfies never));
+        }
+      },
+    });
+    read = currentRead;
+    thumbnailReads.set(id, currentRead);
     await thumbnailSemaphore.run({
       task: async () => {
-        const blob = await storageService.getFile({ binaryObjectId: obj.id });
-        if (blob) {
-        // requestIdleCallback (with fallback) to avoid blocking the main thread during scroll
-          const scheduleWork: typeof window.requestIdleCallback = window.requestIdleCallback || ((cb) => setTimeout(cb, 1));
-
-          const thumbUrl = await new Promise<string>((resolve, reject) => {
-            scheduleWork(async () => {
-              try {
-                resolve(await createThumbnailUrl({ blob }));
-              } catch (e) {
-                reject(e);
-              }
-            });
+        const blob = await currentRead.readFile();
+        if (!blob || !currentRead.isCurrent()) {
+          return;
+        }
+        const scheduleWork: typeof window.requestIdleCallback = window.requestIdleCallback || ((cb) => setTimeout(cb, 1));
+        const thumbnail = await new Promise<Blob | undefined>((resolve, reject) => {
+          scheduleWork(() => {
+            if (currentRead.isCurrent()) {
+              void createThumbnail({ blob }).then(resolve, reject);
+            } else {
+              resolve(undefined);
+            }
           });
-
-          if (!thumbnails.value.has(obj.id)) {
-            thumbnails.value.set(obj.id, thumbUrl);
-            thumbnailCount.value++;
-          }
+        });
+        if (thumbnail && currentRead.isCurrent()) {
+          thumbnails.value.set(id, URL.createObjectURL(thumbnail));
+          thumbnailCount.value++;
         }
       },
     });
   } catch (e) {
-    console.error('Failed to load thumbnail:', e);
+    if (read?.isCurrent() ?? true) {
+      console.error('Failed to load thumbnail:', e);
+    }
   } finally {
-    thumbnailLoading.value.delete(obj.id);
+    if (read !== undefined && thumbnailReads.get(id) === read && !thumbnails.value.has(id)) {
+      read.stopWatchingFile();
+      if (!visibleIds.has(idToRaw({ id }))) {
+        releaseThumbnail({ id });
+      }
+    }
   }
 };
 
@@ -310,12 +372,7 @@ const performThumbnailCleanup = () => {
   }
 
   for (const id of idsToDelete) {
-    const url = thumbnails.value.get(id);
-    if (url) {
-      URL.revokeObjectURL(url);
-    } // Clean up browser memory
-    thumbnails.value.delete(id);
-    thumbnailCount.value--;
+    releaseThumbnail({ id });
   }
 };
 
@@ -358,6 +415,10 @@ onMounted(() => {
         }
       } else {
         visibleIds.delete(id);
+        const binaryObjectId = toBinaryObjectId({ raw: id });
+        if (thumbnailReads.get(binaryObjectId)?.isCurrent() === false) {
+          releaseThumbnail({ id: binaryObjectId });
+        }
         if (thumbnailCount.value > 300) {
           if (cleanupTimeout) {
             clearTimeout(cleanupTimeout);
@@ -370,8 +431,18 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
-  // Revoke all Object URLs to prevent memory leaks
-  thumbnails.value.forEach(url => URL.revokeObjectURL(url));
+  disposed = true;
+  itemObserver?.disconnect();
+  sentinelObserver?.disconnect();
+  if (cleanupTimeout !== null) {
+    clearTimeout(cleanupTimeout);
+  }
+  for (const id of thumbnailReads.keys()) {
+    releaseThumbnail({ id });
+  }
+  for (const id of thumbnails.value.keys()) {
+    releaseThumbnail({ id });
+  }
 });
 
 const registerObserver = ({ el, id }: { el: HTMLElement | null, id: string }) => {
@@ -388,12 +459,7 @@ watch(objects, (newObjs, oldObjs) => {
   if (oldObjs) {
     for (const oldObj of oldObjs) {
       if (!newIds.has(oldObj.id)) {
-        const url = thumbnails.value.get(oldObj.id);
-        if (url) {
-          URL.revokeObjectURL(url);
-        }
-        thumbnails.value.delete(oldObj.id);
-        thumbnailCount.value--;
+        releaseThumbnail({ id: oldObj.id });
       }
     }
   }
@@ -558,6 +624,7 @@ defineExpose({
                 <div tw-class="flex items-center justify-end gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                   <button
                     @click.stop="handleDownload({ obj })"
+                    :disabled="unavailableThumbnails.has(obj.id)"
                     tw-class="p-2 text-gray-400 hover:text-green-500 hover:bg-green-50 dark:hover:bg-green-900/30 rounded-lg transition-colors"
                     :title="lazyStrings.binaryObjects__download()"
                     :data-testid="`download-button-${idToRaw({ id: obj.id })}`"
@@ -635,6 +702,7 @@ defineExpose({
       v-if="previewState"
       :objects="previewState.objects"
       :initial-id="previewState.initialId"
+      :initial-index="previewState.initialIndex"
       @close="closePreview"
       @delete="(obj: BinaryObject) => handleDelete({ obj })"
       @download="(obj: BinaryObject) => handleDownload({ obj })"

@@ -1,0 +1,18 @@
+export const llamaCppPerformance__profile_checkpoint = ({ stage }: { stage: 'runtime-ready' | 'before-model-load' | 'model-loaded' | 'model-load-failed' | 'context-ready' | 'prefill-start' | 'prefill-complete' | 'decode' | 'generation-complete' | 'generation-interrupted' | 'generation-cleaned' | 'model-released' | 'runtime-released' | 'prefill' | 'checkpoint' | 'other' }): string => ({
+  'runtime-ready': "ランタイム準備完了",
+  'before-model-load': "モデル読み込み前",
+  'model-loaded': "モデル読み込み完了",
+  'model-load-failed': "モデル読み込み失敗",
+  'context-ready': "コンテキスト準備完了",
+  'prefill-start': "入力処理開始",
+  'prefill-complete': "入力処理完了",
+  decode: "生成処理",
+  'generation-complete': "生成完了",
+  'generation-interrupted': "生成中断",
+  'generation-cleaned': "生成後の後処理完了",
+  'model-released': "モデル解放",
+  'runtime-released': "ランタイム解放",
+  prefill: "入力処理",
+  checkpoint: "キャッシュのチェックポイント",
+  other: "その他",
+}[stage]);

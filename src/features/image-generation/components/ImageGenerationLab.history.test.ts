@@ -9,13 +9,15 @@ import ImageGenerationLab from './ImageGenerationLab.vue';
 import ImageGenerationHistory from './ImageGenerationHistory.vue';
 
 const mocks = vi.hoisted(() => ({ query: vi.fn(), dispose: vi.fn(), subscribe: vi.fn(), getType: vi.fn() }));
-vi.mock('@/storage/service', () => ({
-  storageService: {
-    subscribeLocalModelPromotions: vi.fn(() => () => {}),
-    subscribeToChanges: mocks.subscribe,
-    getCurrentType: mocks.getType,
-    getFile: async () => undefined,
-  },
+vi.mock('@/storage/service', async () => ({
+  storageService: (await import('@/storage/service/binary-object-reads.test-support')).withBinaryObjectReads({
+    storage: {
+      subscribeLocalModelPromotions: vi.fn(() => () => {}),
+      subscribeToChanges: mocks.subscribe,
+      getCurrentType: mocks.getType,
+      getFile: async () => null,
+    },
+  }),
 }));
 vi.mock('@/features/image-generation/history/worker/client-hosted', () => ({ createImageHistoryClient: () => ({ query: mocks.query, dispose: mocks.dispose }) }));
 vi.mock('@/features/stable-diffusion-cpp-browser/use-image-benchmark', () => import('@/features/stable-diffusion-cpp-browser/use-image-benchmark-standalone'));

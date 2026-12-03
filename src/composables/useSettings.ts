@@ -2,7 +2,7 @@ import { clonePlainData } from '@/utils/clone-plain-data';
 import { sameLocalModelBinding } from '@/storage/service/local-model-references';
 import { configureRpcFeature } from '@/features/naidan-rpc-integration/runtime/feature';
 import { canInitializeModelLaunchDefaults, type ModelLaunchDefaultSnapshot } from '@/features/llama-cpp-browser/model-launch/defaults';
-import { llamaCppBrowserService } from '@/features/llama-cpp-browser';
+import { invalidateLocalModelInventoryStorage, localModelInventoryIds, useLocalModelInventoryUpdates } from '@/features/llama-cpp-browser/composables/model-inventory';
 import { ref, readonly, computed, watch, type ComputedRef, type Ref } from 'vue';
 import {
   ensureStrings,
@@ -26,7 +26,8 @@ import {
 import { storageService } from '@/storage/service';
 import { applyLocalModelPromotion, normalizeSavedLocalModelFields, type LocalModelPromotionFields } from '@/features/llama-cpp-browser/model-reference-promotion';
 import { checkOPFSSupport } from '@/utils/opfs-detection';
-import { loadLmProvider, prefetchLmProvider } from '@/features/lm/providerFactory';
+import { prefetchLmProvider } from '@/features/lm/providerFactory';
+import { fetchEndpointModelIds, readCachedEndpointModelIds, type ModelIdRequestMode } from '@/features/lm/endpoint-model-ids';
 import type { FakeLmDebugModeStatus } from '@/features/fake-lm';
 import { prefetchFakeLmRuntime } from '@/features/lm/fetchFactory';
 import { transformersJsService } from '@/features/transformers-js';
@@ -38,6 +39,7 @@ import {
 import { useGlobalEvents } from './useGlobalEvents';
 import { useConfirm } from './useConfirm';
 import { areEndpointsEqual, cloneEndpoint, isConfiguredEndpoint, isHttpEndpoint, isSupportedEndpoint } from '@/01-models/endpoint';
+import { setBrowserInferenceWorkerPreferences } from '@/logic/browser-inference-worker-config';
 
 async function initializeSettingsLocale({ savedLocale }: { savedLocale: UiLocale | undefined }): Promise<void> {
   const preferred = savedLocale ?? resolveBrowserLocale();
@@ -108,12 +110,17 @@ watch(() => ({ endpoint: cloneEndpoint({ endpoint: _settings.value.endpoint }), 
 }, { flush: 'sync' });
 
 const _initialized = ref(false);
+watch(() => ({
+  modes: _initialized.value ? _settings.value.experimental?.browserInferenceWorkers : undefined,
+  modelPlacement: _initialized.value ? _settings.value.experimental?.llamaCppBrowser?.modelPlacement : undefined,
+  maxResidentModels: _initialized.value ? _settings.value.experimental?.llamaCppBrowser?.maxResidentModels : undefined,
+}), setBrowserInferenceWorkerPreferences, { immediate: true, flush: 'sync' });
 const _isOnboardingDismissed = ref(false);
-const _onboardingDraft = ref<{ url: string, type: EndpointType, headers?: [string, string][], models: string[], selectedModel: string } | null>(null);
-const availableModels = ref<string[]>([]);
-const isFetchingModels = ref(false);
+const _onboardingDraft = ref<{ url: string, type: EndpointType, headers?: [string, string][], modelIds: string[], selectedModelId: string } | null>(null);
+const availableModelIds = ref<string[]>([]);
+const isFetchingModelIds = ref(false);
 // Entry views can read settings without authorizing their saved connection.
-// Explicit fetchModels requests remain scoped to the requested endpoint.
+// Explicit fetchModelIds requests remain scoped to the requested endpoint.
 const automaticModelRefresh = ref<'background' | 'deferred'>('background');
 let initialModelRefreshStarted = false;
 let pendingModelRefresh = false;
@@ -162,9 +169,9 @@ interface UseSettingsApi {
   synchronizeModelBindingSettings({ isCurrent }: { isCurrent: () => boolean }): Promise<'synchronized' | 'changed'>,
   initialized: Readonly<Ref<boolean>>,
   isOnboardingDismissed: ComputedRef<boolean>,
-  onboardingDraft: Readonly<Ref<{ url: string, type: EndpointType, headers?: [string, string][], models: string[], selectedModel: string } | null>>,
-  availableModels: Readonly<Ref<string[]>>,
-  isFetchingModels: Readonly<Ref<boolean>>,
+  onboardingDraft: Readonly<Ref<{ url: string, type: EndpointType, headers?: [string, string][], modelIds: string[], selectedModelId: string } | null>>,
+  availableModelIds: Readonly<Ref<string[]>>,
+  isFetchingModelIds: Readonly<Ref<boolean>>,
   globalSearchScope: ComputedRef<GlobalSearchScopeSetting>,
   globalSearchRoleFilter: ComputedRef<GlobalSearchRoleFilterSetting>,
   searchPreviewMode: ComputedRef<SearchPreviewMode>,
@@ -184,7 +191,7 @@ interface UseSettingsApi {
   updateExperimental: ({ updater }: {
     updater: ({ experimental }: { experimental: Settings['experimental'] }) => Settings['experimental'],
   }) => Promise<void>,
-  fetchModels: ({ overrides }: { overrides?: Endpoint }) => Promise<string[]>,
+  fetchModelIds: ({ overrides, mode }: { overrides?: Endpoint, mode?: ModelIdRequestMode }) => Promise<string[]>,
   updateProviderProfiles: ({ profiles }: { profiles: ProviderProfile[] }) => Promise<void>,
   updateGlobalModel: ({ modelId }: { modelId: string }) => Promise<void>,
   updateGlobalReasoningEffort: ({ effort }: { effort: Reasoning['effort'] }) => Promise<void>,
@@ -196,7 +203,7 @@ interface UseSettingsApi {
   updateSystemPrompt: ({ prompt }: { prompt: string }) => Promise<void>,
   updateStorageType: ({ type }: { type: StorageType }) => Promise<void>,
   setIsOnboardingDismissed: ({ dismissed }: { dismissed: boolean }) => void,
-  setOnboardingDraft: ({ draft }: { draft: { url: string, type: EndpointType, headers?: [string, string][], models: string[], selectedModel: string } | null }) => void,
+  setOnboardingDraft: ({ draft }: { draft: { url: string, type: EndpointType, headers?: [string, string][], modelIds: string[], selectedModelId: string } | null }) => void,
   setHeavyContentAlertDismissed: ({ dismissed }: { dismissed: boolean }) => void,
   setFakeLmDebugModeStatus: ({ status }: { status: FakeLmDebugModeStatus }) => Promise<void>,
   setLocale: ({ locale }: { locale: UiLocale }) => Promise<void>,
@@ -238,12 +245,23 @@ storageService.subscribeToChanges({
           case 'settings': break;
           case 'migration': {
             // Republish the provider boundary for mounted editors and clear the
-            // Volume and Wesh tool preferences from the removed Settings record.
+            // Volume and Wesh tool preferences, browser inference preferences,
+            // and the last debug panel tab from the removed Settings record.
             const previous = _settings.value;
             const experimental = previous.experimental;
             _settings.value = experimental === undefined
               ? { ...previous }
-              : { ...previous, experimental: { ...experimental, volume: undefined, weshTool: undefined } };
+              : {
+                ...previous,
+                experimental: {
+                  ...experimental,
+                  volume: undefined,
+                  weshTool: undefined,
+                  debugPanelTab: undefined,
+                  browserInferenceWorkers: undefined,
+                  llamaCppBrowser: experimental.llamaCppBrowser === undefined ? undefined : { ...experimental.llamaCppBrowser, modelPlacement: undefined, maxResidentModels: undefined },
+                },
+              };
             break;
           }
           default: {
@@ -296,54 +314,56 @@ watch(
   { immediate: true },
 );
 
+useLocalModelInventoryUpdates({
+  enabled: computed(() => _initialized.value && canRefreshModelsAutomatically() && _settings.value.endpoint.type === 'llama_cpp_browser'),
+});
+watch(() => JSON.stringify(_settings.value.experimental?.hostModelDirectories ?? []), invalidateLocalModelInventoryStorage);
+watch(localModelInventoryIds, modelIds => {
+  if (_settings.value.endpoint.type === 'llama_cpp_browser' && canRefreshModelsAutomatically()) {
+    availableModelIds.value = modelIds ?? [];
+  }
+});
+watch(() => cloneEndpoint({ endpoint: _settings.value.endpoint }), (current, previous) => {
+  if (current.type !== previous.type || !areEndpointsEqual({ left: current, right: previous })) {
+    latestModelFetchRequestId = ++nextModelFetchRequestId;
+    switch (current.type) {
+    case 'llama_cpp_browser': availableModelIds.value = localModelInventoryIds.value ?? [];
+      break;
+    case 'openai': case 'ollama': case 'transformers_js': case 'browser_provided_lm': case 'naidan_rpc': case 'unsupported_experimental_endpoint':
+      availableModelIds.value = [];
+      break;
+    default: throw new Error(String(current satisfies never));
+    }
+  }
+}, { flush: 'sync' });
+watch(() => _settings.value.experimental?.fakeLm ?? 'disabled', () => {
+  if (isHttpEndpoint(_settings.value.endpoint)) {
+    latestModelFetchRequestId = ++nextModelFetchRequestId;
+    availableModelIds.value = [];
+  }
+}, { flush: 'sync' });
+
 watch(
   () => _settings.value.endpoint.type,
   (endpointType, _previousType, onCleanup) => {
     switch (endpointType) {
-    case 'naidan_rpc':
-    case 'openai':
-    case 'ollama':
-      return;
-    case 'llama_cpp_browser':
-    case 'transformers_js':
-      break;
-    case 'browser_provided_lm':
-    case 'unsupported_experimental_endpoint':
-      return;
-    default: {
-      const _ex: never = endpointType;
-      throw new Error(`Unhandled endpoint type: ${_ex}`);
+    case 'transformers_js': break;
+    case 'llama_cpp_browser': case 'naidan_rpc': case 'openai': case 'ollama': case 'browser_provided_lm': case 'unsupported_experimental_endpoint': return;
+    default: throw new Error(String(endpointType satisfies never));
     }
-    }
-
-    const modelService = (() => {
-      switch (endpointType) {
-      case 'llama_cpp_browser': return llamaCppBrowserService;
-      case 'transformers_js': return transformersJsService;
-      default: {
-        const exhaustive: never = endpointType;
-        throw new Error(`Unhandled endpoint: ${exhaustive}`);
-      }
-      }
-    })();
-    const unsubscribe = modelService.subscribeModelList({
+    const unsubscribe = transformersJsService.subscribeModelList({
       listener: async () => {
         if (!canRefreshModelsAutomatically()) {
           pendingModelRefresh = true;
           return;
         }
-        const { fetchModels } = useSettings();
+        const { fetchModelIds } = useSettings();
         try {
-          await fetchModels({});
-        } catch {
-        // fetchModels records the relevant error. Subscription callbacks must not
-        // create unhandled promise rejections when a background refresh fails.
-        }
+          await fetchModelIds({ mode: 'ensure' });
+        } catch { /* The request already records its error. */ }
       },
     });
-    onCleanup(() => {
-      unsubscribe();
-    });
+    onCleanup(unsubscribe);
   },
   { immediate: true },
 );
@@ -559,7 +579,7 @@ export function useSettings(): UseSettingsApi {
     initialModelRefreshStarted = true;
     pendingModelRefresh = false;
     if (isConfiguredEndpoint({ endpoint: _settings.value.endpoint })) {
-      void fetchModels({}).catch(() => {});
+      void fetchModelIds({ mode: 'ensure' }).catch(() => {});
     }
   }
 
@@ -574,46 +594,48 @@ export function useSettings(): UseSettingsApi {
     }
   }
 
-  async function fetchModels({ overrides }: { overrides?: Endpoint }): Promise<string[]> {
-    const requestId = ++nextModelFetchRequestId;
-    latestModelFetchRequestId = requestId;
+  async function fetchModelIds({ overrides, mode }: { overrides?: Endpoint, mode?: ModelIdRequestMode }): Promise<string[]> {
+    const endpoint = cloneEndpoint({ endpoint: overrides ?? _settings.value.endpoint });
+    const fakeLmDebugModeStatus = _settings.value.experimental?.fakeLm ?? 'disabled';
+    const matchesSavedConnection = () => endpoint.type === _settings.value.endpoint.type
+      && areEndpointsEqual({ left: endpoint, right: _settings.value.endpoint })
+      && fakeLmDebugModeStatus === (_settings.value.experimental?.fakeLm ?? 'disabled');
+    const requestId = matchesSavedConnection() ? ++nextModelFetchRequestId : undefined;
+    if (requestId !== undefined) {
+      latestModelFetchRequestId = requestId;
+    }
+    const canPublish = () => requestId !== undefined && requestId === latestModelFetchRequestId && matchesSavedConnection();
     activeModelFetchCount += 1;
-    isFetchingModels.value = true;
-
-    const endpoint = overrides ?? _settings.value.endpoint;
-
+    isFetchingModelIds.value = true;
     try {
-      if (isHttpEndpoint(endpoint) && endpoint.url === '') {
-        if (requestId === latestModelFetchRequestId) {
-          availableModels.value = [];
-        }
-        return [];
+      const known = readCachedEndpointModelIds({ endpoint, fakeLmDebugModeStatus });
+      if (known !== undefined && canPublish()) {
+        availableModelIds.value = known;
       }
-
-      const provider = await loadLmProvider({
+      const modelIds = isHttpEndpoint(endpoint) && endpoint.url === '' ? [] : await fetchEndpointModelIds({
         endpoint,
-        fakeLmDebugModeStatus: _settings.value.experimental?.fakeLm ?? 'disabled',
+        fakeLmDebugModeStatus,
+        mode: mode ?? 'reload',
+        signal: undefined,
       });
-
-      const models = await provider.listModels({ signal: undefined });
-      if (requestId === latestModelFetchRequestId) {
-        availableModels.value = models;
+      if (canPublish()) {
+        availableModelIds.value = modelIds;
       }
-      return models;
+      return modelIds;
     } catch (err) {
-      if (requestId === latestModelFetchRequestId) {
+      if (requestId === undefined || canPublish()) {
         const { addErrorEvent } = useGlobalEvents();
         addErrorEvent({
           source: 'useSettings:fetchModels',
           message: await ensureStrings.useSettings__failed_to_fetch_models_for_settings(),
-          details: err instanceof Error ? err : String(err),
+          details: err instanceof Error ? err.message : String(err),
         });
         console.error('Failed to fetch models:', err);
       }
       throw err;
     } finally {
       activeModelFetchCount -= 1;
-      isFetchingModels.value = activeModelFetchCount > 0;
+      isFetchingModelIds.value = activeModelFetchCount > 0;
     }
   }
 
@@ -668,7 +690,7 @@ export function useSettings(): UseSettingsApi {
     if (endpointChanged && canRefreshModelsAutomatically()) {
       switch (modelRefresh) {
       case 'await':
-        await fetchModels({});
+        await fetchModelIds({ mode: 'ensure' });
         break;
       case 'background':
         // URL-provided connection settings must become usable before a network
@@ -676,9 +698,9 @@ export function useSettings(): UseSettingsApi {
         // back on the onboarding critical path that this startup refactor removes.
         (async () => {
           try {
-            await fetchModels({});
+            await fetchModelIds({ mode: 'ensure' });
           } catch {
-            // fetchModels already records the user-visible/global error details.
+            // fetchModelIds already records the user-visible/global error details.
           }
         })();
         break;
@@ -1008,7 +1030,7 @@ export function useSettings(): UseSettingsApi {
     // Selection is already committed. A model-list failure must not report it
     // as a failed settings write. The local-model caller only lists local files.
     if (canRefreshModelsAutomatically()) {
-      void fetchModels({}).catch(() => {});
+      void fetchModelIds({ mode: 'ensure' }).catch(() => {});
     } else {
       pendingModelRefresh = true;
     }
@@ -1034,7 +1056,7 @@ export function useSettings(): UseSettingsApi {
     }
 
     if (!areEndpointsEqual({ left: previousEndpoint, right: nextEndpoint })) {
-      await fetchModels({});
+      await fetchModelIds({ mode: 'ensure' });
     }
   }
 
@@ -1057,7 +1079,7 @@ export function useSettings(): UseSettingsApi {
     _isOnboardingDismissed.value = dismissed;
   }
 
-  function setOnboardingDraft({ draft }: { draft: { url: string, type: EndpointType, headers?: [string, string][], models: string[], selectedModel: string } | null }) {
+  function setOnboardingDraft({ draft }: { draft: { url: string, type: EndpointType, headers?: [string, string][], modelIds: string[], selectedModelId: string } | null }) {
     _onboardingDraft.value = draft;
   }
 
@@ -1190,8 +1212,8 @@ export function useSettings(): UseSettingsApi {
       storageType: 'local',
       endpoint: { ...DEFAULT_SETTINGS_ENDPOINT },
     } as Settings;
-    availableModels.value = [];
-    isFetchingModels.value = false;
+    availableModelIds.value = [];
+    isFetchingModelIds.value = false;
     nextModelFetchRequestId = 0;
     latestModelFetchRequestId = 0;
     activeModelFetchCount = 0;
@@ -1209,9 +1231,9 @@ export function useSettings(): UseSettingsApi {
     synchronizeModelBindingSettings,
     initialized: readonly(_initialized),
     isOnboardingDismissed,
-    onboardingDraft: readonly(_onboardingDraft) as Readonly<Ref<{ url: string, type: EndpointType, headers?: [string, string][], models: string[], selectedModel: string } | null>>,
-    availableModels: readonly(availableModels) as Readonly<Ref<string[]>>,
-    isFetchingModels: readonly(isFetchingModels),
+    onboardingDraft: readonly(_onboardingDraft) as Readonly<Ref<{ url: string, type: EndpointType, headers?: [string, string][], modelIds: string[], selectedModelId: string } | null>>,
+    availableModelIds: readonly(availableModelIds) as Readonly<Ref<string[]>>,
+    isFetchingModelIds: readonly(isFetchingModelIds),
     globalSearchScope,
     globalSearchRoleFilter,
     searchPreviewMode,
@@ -1223,7 +1245,7 @@ export function useSettings(): UseSettingsApi {
     updateExperimental,
     captureExperimentalStorage,
     updateExperimentalForStorage,
-    fetchModels,
+    fetchModelIds,
     updateProviderProfiles,
     updateGlobalModel,
     updateGlobalReasoningEffort,

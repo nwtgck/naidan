@@ -10,6 +10,17 @@ Keep lcore's handwritten JavaScript helpers as a tested example runtime and incl
 
 Aim to make all upstream chat capabilities, including tools and multimodal inputs, accessible from Naidan without further lcore changes. When a capability is missing, consider extending the thin bindings to the existing upstream implementation before recreating it in Naidan.
 
+## Runtime ABI compatibility
+
+Use the `llama-cpp-browser-core` artifact pinned in `package-lock.json` as
+Naidan's ABI baseline. Breaking ABI changes are acceptable when they simplify
+implementation or verification. Update the dependency pin and the Naidan
+integration together.
+
+Keep support for older artifacts only when a migration needs it. Document
+when to remove each temporary compatibility path. Preserve capability checks
+for differences among supported runtime profiles in the pinned artifact.
+
 ## Do not turn feature requests into upstream patch approval
 
 A request to expose a model feature or improve speed does not authorize new

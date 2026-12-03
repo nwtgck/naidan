@@ -1,39 +1,16 @@
 /* eslint-disable local-rules-named-args/require-named-args -- This file describes external generated ABI/host-helper signatures of an optional artifact, not Naidan-owned command signatures. */
-/** The consumer boundary for the generated, fingerprinted ABI 3 host bindings.
- * Public pointers are bigint on both Wasm widths; direct exports use native width.
- * Record offsets are never duplicated here.
- * Positional calls below follow the upstream and optional host-helper contracts.
- */
-export interface NativeApi {
-  sd_ctx_params_init(pointer: bigint): Promise<void>;
-  sd_img_gen_params_init(pointer: bigint): Promise<void>;
-  new_sd_ctx(parameters: bigint): Promise<bigint>;
-  free_sd_ctx(context: bigint): Promise<void>;
-  sd_cancel_generation(context: bigint, mode: number): Promise<void>;
-  sd_ctx_supports_image_generation(context: bigint): Promise<number>;
-  /** Optional until the verified artifact advertises BF16 weight retention. */
-  sd_browser_bf16_retention_version?(): Promise<number>;
-  /** Optional observational API: absence must not prevent image generation. */
-  sd_ctx_get_runtime_info?(context: bigint, output: bigint, bytes: bigint): Promise<number>;
-  sd_ctx_get_memory_info?(context: bigint, output: bigint, bytes: bigint): Promise<number>;
-  sd_ctx_get_params?(context: bigint, output: bigint, bytes: bigint): Promise<number>;
-  sd_get_model_version_name(context: bigint): Promise<bigint>;
-  sd_get_default_sample_method(context: bigint): Promise<number>;
-  sd_get_default_scheduler(context: bigint, sampler: number): Promise<number>;
-  /** Optional borrowed names; missing observers must not block generation. */
-  sd_sample_method_name?(sampler: number): Promise<bigint>;
-  sd_scheduler_name?(scheduler: number): Promise<bigint>;
-  str_to_sample_method(name: bigint): Promise<number>;
-  str_to_scheduler(name: bigint): Promise<number>;
-  sd_set_log_callback(callback: bigint, data: bigint): Promise<void>;
-  sd_set_graph_diagnostics(enabled: number): Promise<void>;
-  sd_set_progress_callback(callback: bigint, data: bigint): Promise<void>;
-  sd_set_generation_progress_callback(context: bigint, callback: bigint, data: bigint): Promise<void>;
-  sd_set_preview_callback(callback: bigint, mode: number, interval: number, denoised: number, noisy: number, data: bigint): Promise<void>;
-  sd_list_devices(buffer: bigint, bytes: bigint): Promise<bigint>;
-  generate_image(context: bigint, parameters: bigint, resultOut: bigint): Promise<number>;
-  free_sd_image_generation_result(result: bigint): Promise<void>;
-}
+import type { LowLevelFunctions, NativeMemory } from 'stable-diffusion-cpp-browser-core/stable-diffusion-cpp/api/functions';
+import { declaresOptionalImageFunction, type ImageFunctionSchema, type OptionalImageFunction } from '@/features/stable-diffusion-cpp-browser/runtime-contract';
+
+type RequiredFunction = 'sd_ctx_params_init' | 'sd_img_gen_params_init' | 'new_sd_ctx' | 'free_sd_ctx'
+  | 'sd_cancel_generation' | 'sd_ctx_supports_image_generation' | 'sd_get_model_version_name'
+  | 'sd_get_default_sample_method' | 'sd_get_default_scheduler' | 'str_to_sample_method' | 'str_to_scheduler'
+  | 'sd_set_log_callback' | 'sd_set_graph_diagnostics' | 'sd_set_progress_callback' | 'sd_set_generation_progress_callback'
+  | 'sd_set_preview_callback' | 'generate_image' | 'free_sd_image_generation_result';
+
+/** Generated signatures for the functions used by the verified ABI 3 worker. */
+export type NativeApi = Pick<LowLevelFunctions, RequiredFunction> & Partial<Pick<LowLevelFunctions, OptionalImageFunction>>;
+export type ImageContext = Awaited<ReturnType<NativeApi['new_sd_ctx']>>;
 export interface CoreModule {
   HEAPU8: Uint8Array<ArrayBuffer>;
   FS: { mkdir(path: string): unknown };
@@ -46,23 +23,27 @@ export interface CoreModule {
   _sd_cancel_generation?(context: number | bigint, mode: number): void;
   _bicore_model_io_capabilities?(): number;
 }
-export interface Core {
+export interface Core extends Pick<NativeMemory, 'constant' | 'alloc' | 'free' | 'allocRecord' | 'utf8'> {
   module: CoreModule;
   api: NativeApi;
+  schema: ImageFunctionSchema;
   readonly busy: boolean;
   pointerBytes: number;
-  constant(name: string): number;
-  alloc(bytes: number | bigint): bigint;
-  free(pointer: bigint): void;
   recordSize(name: string): number;
-  allocRecord(name: string): bigint;
   fieldAddress(name: string, pointer: bigint, field: string): bigint;
   getField(name: string, pointer: bigint, field: string): number | bigint;
   setField(name: string, pointer: bigint, field: string, value: number | bigint): void;
   bytes(pointer: bigint, length: number | bigint): Uint8Array<ArrayBuffer>;
-  utf8(text: string): bigint;
   readUtf8(pointer: bigint, maximum?: number): string | null;
 }
+
+export function optionalImageFunction<Name extends OptionalImageFunction>({ core, name }: {
+  core: Pick<Core, 'schema'> & { api: Pick<NativeApi, Name> }, name: Name,
+}): NativeApi[Name] | undefined {
+  const candidate = core.api[name];
+  return typeof candidate === 'function' && declaresOptionalImageFunction({ schema: core.schema, name }) ? candidate : undefined;
+}
+
 export type CoreFactory = (options: {
   wasmBinary: Uint8Array<ArrayBuffer>;
   locateFile(path: string): string;

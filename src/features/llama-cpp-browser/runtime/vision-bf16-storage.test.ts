@@ -2,9 +2,16 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { visionBf16Metadata } from './vision-bf16-storage.test-support';
 import type { VisionBf16Diagnostics } from './vision-bf16-diagnostics';
+import type { LowLevelFunctions } from 'llama-cpp-browser-core/llama-cpp/api/functions';
+import type { LlamaCharBuffer, LlamaModel, LlamaRecordAllocation, MtmdContext } from './native-handles';
 import type { VisionBf16LoadReport } from './vision-bf16-storage-schema';
 
 const onProjector = () => {};
+
+const loadInput = { path: 1n as LlamaCharBuffer, model: 2n as LlamaModel, params: 3n as LlamaRecordAllocation<'mtmd_context_params'>, onProjector };
+const projector = 700n as MtmdContext;
+const legacyProjector = 900n as MtmdContext;
+type StorageMode = Awaited<ReturnType<LowLevelFunctions['mtmd_context_vision_bf16_storage']>>;
 
 const host = vi.hoisted(() => ({ schema: undefined as unknown }));
 vi.mock('llama-cpp-browser-core/llama-cpp/api/schema.mjs', () => ({
@@ -19,7 +26,10 @@ beforeEach(() => {
 });
 
 function fixture({ requested }: { requested: number }) {
-  const version = vi.fn(async () => 1), initialize = vi.fn(async () => 700n), query = vi.fn(async () => requested), legacy = vi.fn(async () => 900n);
+  const version = vi.fn(async () => 1);
+  const initialize = vi.fn(async () => projector);
+  const query = vi.fn(async () => requested as StorageMode);
+  const legacy = vi.fn(async () => legacyProjector);
   const constants: Record<string, number> = { MTMD_VISION_BF16_STORAGE_INVALID: -1, MTMD_VISION_BF16_STORAGE_LEGACY_EXPAND: 0, MTMD_VISION_BF16_STORAGE_RETAIN_CHECKED: 1 };
   const constant = vi.fn(({ name }: { name: string }) => {
     const value = constants[name];
@@ -52,9 +62,9 @@ describe('optional public BF16 vision storage ABI', () => {
     const loader = await module.prepareVisionBf16Loader({ core: f.core, preference: 'retain-checked', readMetadata: undefined, signal: undefined });
     expect(loader.observed).toMatchObject({ preference: 'retain-checked', selectedMode: 'retain-checked', apiVersion: 1, status: 'selected', evidence: 'requested-policy-only' });
     expect(Object.isFrozen(loader.observed)).toBe(true);
-    expect(await loader.initialize({ path: 1n, model: 2n, params: 3n, onProjector })).toBe(700n);
+    expect(await loader.initialize(loadInput)).toBe(700n);
     expect(f.initialize).toHaveBeenCalledWith(1n, 2n, 3n, 1);
-    await loader.confirm({ pointer: 700n });
+    await loader.confirm({ pointer: projector });
     expect(f.query).toHaveBeenCalledWith(700n);
     expect(loader.observed).toMatchObject({ status: 'initialized', contextRequestedMode: 'retain-checked' });
     expect(f.legacy).not.toHaveBeenCalled();
@@ -73,8 +83,8 @@ describe('optional public BF16 vision storage ABI', () => {
     for (const preference of [undefined, 'legacy-expand'] as const) {
       const loader = await module.prepareVisionBf16Loader({ core: f.core, preference, readMetadata: undefined, signal: undefined });
       expect(loader.observed).toMatchObject({ selectedMode: 'legacy-expand', capability: 'absent' });
-      await loader.initialize({ path: 1n, model: 2n, params: 3n, onProjector });
-      await loader.confirm({ pointer: 900n });
+      await loader.initialize(loadInput);
+      await loader.confirm({ pointer: legacyProjector });
     }
     expect(f.legacy).toHaveBeenCalledTimes(2);
     expect(f.version).not.toHaveBeenCalled();
@@ -83,7 +93,7 @@ describe('optional public BF16 vision storage ABI', () => {
     expect(f.constant).not.toHaveBeenCalled();
     const unavailable = await module.prepareVisionBf16Loader({ core: f.core, preference: 'retain-checked', readMetadata: undefined, signal: undefined });
     expect(unavailable.observed).toMatchObject({ status: 'unavailable', reason: 'api-absent-explicit-retain' });
-    await expect(unavailable.initialize({ path: 1n, model: 2n, params: 3n, onProjector })).rejects.toThrow();
+    await expect(unavailable.initialize(loadInput)).rejects.toThrow();
     expect(f.legacy).toHaveBeenCalledTimes(2);
   });
 
@@ -123,7 +133,7 @@ describe('optional public BF16 vision storage ABI', () => {
     const module = await import('./vision-bf16-storage'), f = fixture({ requested: 1 });
     const loader = await module.prepareVisionBf16Loader({ core: f.core, preference: undefined, readMetadata: undefined, signal: undefined });
     expect(loader.observed).toMatchObject({ capability: 'incompatible', status: 'unavailable', reason: 'api-incompatible' });
-    await expect(loader.initialize({ path: 1n, model: 2n, params: 3n, onProjector })).rejects.toThrow();
+    await expect(loader.initialize(loadInput)).rejects.toThrow();
     expect(f.legacy).not.toHaveBeenCalled();
     expect(f.version).not.toHaveBeenCalled();
   });
@@ -138,7 +148,7 @@ describe('optional public BF16 vision storage ABI', () => {
     const loader = await module.prepareVisionBf16Loader({ core: valid.core, preference: undefined, readMetadata: undefined, signal: undefined });
     const failure = new Error('retained load failed');
     valid.initialize.mockRejectedValueOnce(failure);
-    await expect(loader.initialize({ path: 1n, model: 2n, params: 3n, onProjector })).rejects.toBe(failure);
+    await expect(loader.initialize(loadInput)).rejects.toBe(failure);
     expect(valid.legacy).not.toHaveBeenCalled();
     expect(valid.query).not.toHaveBeenCalled();
   });
@@ -149,7 +159,7 @@ describe('optional public BF16 vision storage ABI', () => {
     const loader = await module.prepareVisionBf16Loader({ core: f.core, preference: undefined, readMetadata: undefined, signal: undefined });
     expect(loader.observed).toMatchObject({ status: 'unavailable', reason: 'api-version' });
     expect(loader.observed.apiVersion).toBeUndefined();
-    await expect(loader.initialize({ path: 1n, model: 2n, params: 3n, onProjector })).rejects.toThrow();
+    await expect(loader.initialize(loadInput)).rejects.toThrow();
     expect(f.legacy).not.toHaveBeenCalled();
   });
 
@@ -158,7 +168,7 @@ describe('optional public BF16 vision storage ABI', () => {
     f.version.mockResolvedValueOnce(2);
     const version = await module.prepareVisionBf16Loader({ core: f.core, preference: undefined, readMetadata: undefined, signal: undefined });
     expect(version.observed).toMatchObject({ status: 'unavailable', reason: 'api-version', apiVersion: 2 });
-    await expect(version.initialize({ path: 1n, model: 2n, params: 3n, onProjector })).rejects.toThrow();
+    await expect(version.initialize(loadInput)).rejects.toThrow();
     f.constants.MTMD_VISION_BF16_STORAGE_RETAIN_CHECKED = 9;
     const values = await module.prepareVisionBf16Loader({ core: f.core, preference: 'retain-checked', readMetadata: undefined, signal: undefined });
     expect(values.observed).toMatchObject({ status: 'unavailable', reason: 'api-constant' });
@@ -169,26 +179,26 @@ describe('optional public BF16 vision storage ABI', () => {
   it('rejects a requested-mode mismatch after init without pretending it retained successfully', async () => {
     const module = await import('./vision-bf16-storage'), f = fixture({ requested: 0 });
     const loader = await module.prepareVisionBf16Loader({ core: f.core, preference: 'retain-checked', readMetadata: undefined, signal: undefined });
-    await loader.initialize({ path: 1n, model: 2n, params: 3n, onProjector });
-    await expect(loader.confirm({ pointer: 700n })).rejects.toThrow('mismatch');
+    await loader.initialize(loadInput);
+    await expect(loader.confirm({ pointer: projector })).rejects.toThrow('mismatch');
     expect(loader.observed).toMatchObject({ status: 'unavailable', reason: 'context-request-mismatch', contextRequestedMode: 'legacy-expand' });
     expect(f.legacy).not.toHaveBeenCalled();
   });
 
   it('captures each load mode independently across interleaved native awaits', async () => {
     const module = await import('./vision-bf16-storage'), a = fixture({ requested: 0 }), b = fixture({ requested: 1 });
-    const pending = Promise.withResolvers<bigint>();
+    const pending = Promise.withResolvers<MtmdContext>();
     a.initialize.mockReturnValueOnce(pending.promise);
     const legacy = await module.prepareVisionBf16Loader({ core: a.core, preference: 'legacy-expand', readMetadata: undefined, signal: undefined });
     const retained = await module.prepareVisionBf16Loader({ core: b.core, preference: 'retain-checked', readMetadata: undefined, signal: undefined });
-    const first = legacy.initialize({ path: 1n, model: 2n, params: 3n, onProjector });
-    await retained.initialize({ path: 4n, model: 5n, params: 6n, onProjector });
-    pending.resolve(700n);
+    const first = legacy.initialize(loadInput);
+    await retained.initialize({ path: 4n as LlamaCharBuffer, model: 5n as LlamaModel, params: 6n as LlamaRecordAllocation<'mtmd_context_params'>, onProjector });
+    pending.resolve(projector);
     await first;
     expect(a.initialize).toHaveBeenCalledWith(1n, 2n, 3n, 0);
     expect(b.initialize).toHaveBeenCalledWith(4n, 5n, 6n, 1);
-    await legacy.confirm({ pointer: 700n });
-    await retained.confirm({ pointer: 700n });
+    await legacy.confirm({ pointer: projector });
+    await retained.confirm({ pointer: projector });
     expect(legacy.observed.contextRequestedMode).toBe('legacy-expand');
     expect(retained.observed.contextRequestedMode).toBe('retain-checked');
   });
@@ -197,7 +207,9 @@ describe('optional public BF16 vision storage ABI', () => {
 describe('automatic BF16 storage', () => {
   const refused = { status: 'retention-refused', reason: 'weight-unreviewed', phase: 'preupload', cleanup: 'complete' } satisfies VisionBf16LoadReport;
   const success = { status: 'succeeded', reason: 'none', phase: 'complete', cleanup: 'not-required' } satisfies VisionBf16LoadReport;
-  const path = 10n, model = 20n, params = 30n;
+  const path = 10n as LlamaCharBuffer;
+  const model = 20n as LlamaModel;
+  const params = 30n as LlamaRecordAllocation<'mtmd_context_params'>;
   const readMetadata = () => Promise.resolve({ hasVision: true, commonProjector: 'muse-glimmer', visionProjector: undefined });
 
   function diagnosticFixture() {
@@ -205,7 +217,7 @@ describe('automatic BF16 storage', () => {
     const diagnostics = {
       version: vi.fn<VisionBf16Diagnostics['version']>().mockResolvedValue(1),
       classify: vi.fn<VisionBf16Diagnostics['classify']>().mockResolvedValue('reviewed'),
-      initialize: vi.fn<VisionBf16Diagnostics['initialize']>().mockResolvedValue({ pointer: 700n, report: success }),
+      initialize: vi.fn<VisionBf16Diagnostics['initialize']>().mockResolvedValue({ pointer: projector, report: success }),
     };
     return { ...base, diagnostics, core: { ...base.core, visionBf16Diagnostics: diagnostics } };
   }
@@ -216,7 +228,7 @@ describe('automatic BF16 storage', () => {
     const metadata = vi.fn(readMetadata);
     const loader = await prepareVisionBf16Loader({ core: f.core, preference: undefined, readMetadata: metadata, signal: undefined });
     await expect(loader.initialize({ path, model, params, onProjector })).resolves.toBe(700n);
-    await loader.confirm({ pointer: 700n });
+    await loader.confirm({ pointer: projector });
     expect(metadata).not.toHaveBeenCalled();
     expect(f.initialize).toHaveBeenCalledExactlyOnceWith(path, model, params, 0);
     expect(loader.observed).toMatchObject({ reason: 'auto-diagnostics-unavailable', selectedMode: 'legacy-expand', contextRequestedMode: 'legacy-expand' });
@@ -240,7 +252,7 @@ describe('automatic BF16 storage', () => {
     const loader = await prepareVisionBf16Loader({ core: f.core, preference: undefined, readMetadata, signal: undefined });
     expect(loader.observed).toMatchObject({ candidate: 'reviewed', selectedMode: 'retain-checked' });
     await expect(loader.initialize({ path, model, params, onProjector })).resolves.toBe(700n);
-    await loader.confirm({ pointer: 700n });
+    await loader.confirm({ pointer: projector });
     expect(f.diagnostics.initialize.mock.calls).toEqual([[{ path, model, params, mode: 1, onProjector }], [{ path, model, params, mode: 0, onProjector }]]);
     expect(loader.observed).toMatchObject({ selectedMode: 'legacy-expand', initialMode: 'retain-checked', retentionRefusal: refused, loadReport: success, status: 'initialized' });
   });

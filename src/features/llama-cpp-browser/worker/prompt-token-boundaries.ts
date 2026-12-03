@@ -1,7 +1,9 @@
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaCharBuffer, LlamaVocabulary } from '@/features/llama-cpp-browser/runtime/native-handles';
+import { offsetNativeCharBuffer, tryAllocNativeCharBuffer } from '@/features/llama-cpp-browser/runtime/native-utf8';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
 import type { EncodedPromptPart, TokenizedPromptPart } from './tokenize-chat-prompt';
-import { tryTokenizePrompt } from './tokenize-prompt';
+import { speculativeTokens, tryTokenizePrompt } from './tokenize-prompt';
 
 const maximumPieceBytes = 1024 * 1024;
 const maximumCachedBytes = 256 * 1024;
@@ -27,7 +29,7 @@ function matchesBytes({ piece, source, offset, end }: { piece: Uint8Array, sourc
 /** Candidates may reduce the final token count; byte fidelity and special-token
  * checks still decide whether coalescing is safe after native tokenization. */
 export async function findPromptTokenBoundaryCandidates({ core, vocab, prompt, parts }: {
-  core: PromptBoundaryCore, vocab: bigint, prompt: bigint,
+  core: PromptBoundaryCore, vocab: LlamaVocabulary, prompt: LlamaCharBuffer,
   parts: readonly EncodedPromptPart[],
 }): Promise<ReadonlySet<number>> {
   const joinedBoundaries = new Set<number>();
@@ -53,7 +55,7 @@ export async function findPromptTokenBoundaryCandidates({ core, vocab, prompt, p
  * Join only byte-exact ordinary runs; retain the original result whenever the
  * vocabulary strips/normalizes bytes or joining would recognize another special. */
 export async function coalescePromptTokenBoundaries({ core, vocab, prompt, tokens, parts, joinedBoundaries, contextTokens, onTokenize }: {
-  core: PromptBoundaryCore, vocab: bigint, prompt: bigint, tokens: number[], parts: readonly TokenizedPromptPart[],
+  core: PromptBoundaryCore, vocab: LlamaVocabulary, prompt: LlamaCharBuffer, tokens: number[], parts: readonly TokenizedPromptPart[],
   joinedBoundaries: ReadonlySet<number>, contextTokens: number, onTokenize: () => void,
 }): Promise<{ tokens: number[], parts: TokenizedPromptPart[] } | undefined> {
   if (!joinedBoundaries.size) {
@@ -68,7 +70,7 @@ export async function coalescePromptTokenBoundaries({ core, vocab, prompt, token
     | core.constant({ name: 'LLAMA_TOKEN_ATTR_LSTRIP' }) | core.constant({ name: 'LLAMA_TOKEN_ATTR_RSTRIP' });
   const cache = new Map<number, Piece>();
   let cachedBytes = 0;
-  let scratch: bigint | undefined;
+  let scratch: LlamaCharBuffer | undefined;
   let capacity = 256;
   const readPiece = async ({ token }: { token: number }): Promise<Piece | undefined> => {
     const previous = cache.get(token);
@@ -83,7 +85,7 @@ export async function coalescePromptTokenBoundaries({ core, vocab, prompt, token
       return undefined;
     }
     if (scratch === undefined) {
-      scratch = core.tryAlloc({ bytes: capacity });
+      scratch = tryAllocNativeCharBuffer({ core, bytes: capacity });
       if (scratch === undefined) {
         return undefined;
       }
@@ -101,7 +103,7 @@ export async function coalescePromptTokenBoundaries({ core, vocab, prompt, token
       scratch = undefined;
       core.free({ pointer: previousScratch });
       capacity = required;
-      scratch = core.tryAlloc({ bytes: capacity });
+      scratch = tryAllocNativeCharBuffer({ core, bytes: capacity });
       if (scratch === undefined) {
         return undefined;
       }
@@ -171,20 +173,49 @@ export async function coalescePromptTokenBoundaries({ core, vocab, prompt, token
     }
     const canonicalTokens = tokens.slice(0, first.tokenOffset);
     const canonicalParts: TokenizedPromptPart[] = [];
+    let partIndex = 0;
     for (const run of runs) {
+      while (partIndex < parts.length && parts[partIndex]!.byteOffset + parts[partIndex]!.byteLength <= run.byteOffset) {
+        partIndex++;
+      }
       const tokenOffset = canonicalTokens.length;
       switch (run.kind) {
       case 'special': canonicalTokens.push(run.token);
         break;
       case 'ordinary': {
+        // Reuse only a whole input segment tokenized with these exact flags.
+        // Its pieces were already checked against the source and confirmed
+        // ordinary above; a run crossing any joined boundary cannot match it.
+        const part = parts[partIndex];
+        const unchanged = part?.byteOffset === run.byteOffset && part.byteLength === run.byteLength
+          && !part.addSpecial && !part.parseSpecial ? part : undefined;
+        const runContextTokens = Math.max(contextTokens, run.byteLength + 9);
+        const allocationCapacity = Math.max(1, Math.min(runContextTokens - 1, speculativeTokens, run.byteLength + 8));
+        if (unchanged && unchanged.tokenCount <= allocationCapacity) {
+          // Preserve the optional allocation failure fallback used by the
+          // normal canonical pass, including native range validation.
+          const pointer = core.tryAlloc({ bytes: allocationCapacity * 4 });
+          if (pointer === undefined) {
+            return undefined;
+          }
+          try {
+            core.bytes({ pointer, length: allocationCapacity * 4 });
+          } finally {
+            core.free({ pointer });
+          }
+          for (let index = unchanged.tokenOffset; index < unchanged.tokenOffset + unchanged.tokenCount; index++) {
+            canonicalTokens.push(tokens[index]!);
+          }
+          break;
+        }
         // Byte-level BPE has at most one ordinary token per source byte. Allow
         // the optional pass to finish before checking the actual context budget.
         const result = await tryTokenizePrompt({
           core,
           vocab,
-          prompt: prompt + BigInt(run.byteOffset),
+          prompt: offsetNativeCharBuffer({ pointer: prompt, byteOffset: run.byteOffset }),
           promptBytes: run.byteLength,
-          contextTokens: Math.max(contextTokens, run.byteLength + 9),
+          contextTokens: runContextTokens,
           addSpecial: false,
           parseSpecial: false,
           onTokenize,

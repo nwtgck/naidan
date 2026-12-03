@@ -61,7 +61,7 @@ vi.mock('../composables/useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemoved
     activeMessages: mockActiveMessages,
     generatingTitle: ref(false),
     allMessages: ref([]),
-    availableModels: ref([]),
+    availableModelIds: ref([]),
     resolvedSettings: ref({
       endpoint: { type: 'openai', url: '' },
       modelId: 'm1',
@@ -89,8 +89,8 @@ vi.mock('../composables/useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemoved
     updatePersistAs: vi.fn(),
     updateResolution: vi.fn(),
     setImageModel: vi.fn(),
-    getSelectedImageModel: vi.fn(),
-    getSortedImageModels: vi.fn(() => []),
+    getSelectedImageModelId: vi.fn(),
+    getSortedImageModelIds: vi.fn(() => []),
     imageModeMap: ref({}),
     imageResolutionMap: ref({}),
     imageCountMap: ref({}),
@@ -132,8 +132,8 @@ vi.mock('../composables/chat/ui/useCurrentChatState', () => ({
 vi.mock('../composables/useSettings', () => ({
   useSettings: () => ({
     settings: ref({ endpoint: { type: 'openai', url: '' } }),
-    availableModels: ref([]),
-    isFetchingModels: ref(false),
+    availableModelIds: ref([]),
+    isFetchingModelIds: ref(false),
     updateGlobalModel: vi.fn(),
   }),
 }));

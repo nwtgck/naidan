@@ -31,6 +31,7 @@ vi.mock('@/utils/worker-transport', async importOriginal => ({
 class RetirementWorker extends EventTarget {
   id = harness.workers.length;
   lateDiagnostic: ((value: { diagnostic: unknown }) => void) | undefined;
+  wasmCapacityBytes = 0;
   postMessage = vi.fn();
   terminate = vi.fn(() => {
     harness.events.push(`terminate:${this.id}`);
@@ -42,6 +43,15 @@ class RetirementWorker extends EventTarget {
     },
     release: async () => {
       harness.events.push(`release:${this.id}`);
+    },
+    inspectRuntimeMemory: async () => {
+      harness.events.push(`inspect-memory:${this.id}`);
+      return {
+        wasmCapacityBytes: this.wasmCapacityBytes,
+        runtimeProfiles: this.wasmCapacityBytes > 0 ? ['webgpu-wasm64-jspi'] : [],
+        loadedModelCount: this.wasmCapacityBytes > 0 ? 1 : 0,
+        modelIds: this.wasmCapacityBytes > 0 ? ['user/local'] : [],
+      };
     },
     cancelGeneration: async () => {},
     generate: async (request: { measurement?: { sequence: string } }, _event: unknown, _progress: unknown, diagnostic: (value: { diagnostic: unknown }) => void) => {
@@ -236,6 +246,40 @@ it('does not lose unfinished retirement when ordinary release clears the shared 
   await measured;
   expect(createdBeforeOldTermination).toBe(1);
   expect(harness.events.indexOf('terminate:0')).toBeLessThan(harness.events.indexOf('create:1'));
+});
+
+it('reads the WASM capacity only on explicit inspection of the existing idle Worker', async () => {
+  const { llamaCppBrowserResources: resources } = await import('./index-hosted');
+  await expect(resources.inspectMemory()).resolves.toBeUndefined();
+  expect(harness.workers).toHaveLength(0);
+  await service.generate({ input: input(), onEvent: () => {}, signal: undefined });
+  harness.workers[0]!.wasmCapacityBytes = 2 ** 31;
+  harness.workers[0]!.dispatchEvent(new MessageEvent('message', { data: { kind: 'naidan-llama-cpp-loaded-models', models: { loadedModelCount: 1, modelIds: ['user/local'] } } }));
+  expect(resources.getLoadedModels()).toEqual({ loadedModelCount: 1, modelIds: ['user/local'] });
+  harness.workers[0]!.dispatchEvent(new MessageEvent('message', { data: { kind: 'naidan-llama-cpp-model-activity', activity: { loadingModelIds: ['user/new'], runningModelIds: [] } } }));
+  expect(resources.getModelActivity()).toEqual({ loadingModels: [{ resourceId: 'user/new', modelId: 'user/new' }], runningResourceIds: [] });
+  harness.workers[0]!.dispatchEvent(new MessageEvent('message', { data: { kind: 'naidan-llama-cpp-model-activity', activity: { loadingModelIds: [], runningModelIds: ['user/local'] } } }));
+  expect(resources.getModelActivity()).toEqual({ loadingModels: [], runningResourceIds: ['user/local'] });
+  expect(harness.events).not.toContain('inspect-memory:0');
+  const recorded = [...harness.events];
+  await expect(resources.inspectMemory()).resolves.toEqual({ wasmCapacityBytes: 2 ** 31, runtimeProfiles: ['webgpu-wasm64-jspi'], loadedModelCount: 1, modelIds: ['user/local'] });
+  expect(harness.events).toEqual([...recorded, 'inspect-memory:0']);
+  await expect(resources.release()).resolves.toBe('released');
+  expect(resources.getLoadedModels()).toEqual({ loadedModelCount: 0, modelIds: [] });
+  expect(resources.getModelActivity()).toEqual({ loadingModels: [], runningResourceIds: [] });
+  await expect(resources.inspectMemory()).resolves.toBeUndefined();
+});
+
+it('can retire a dedicated Worker during a measurement without waiting for native generation', async () => {
+  const { llamaCppBrowserResources: resources } = await import('./index-hosted');
+  harness.generationGate = new Promise(() => {});
+  const measured = measure();
+  const stopped = expect(measured).rejects.toThrow('aborted');
+  await vi.waitFor(() => expect(harness.events).toContain('generate:0:fresh'));
+  await expect(resources.release()).resolves.toBe('released');
+  await stopped;
+  expect(harness.workers).toHaveLength(1);
+  expect(harness.workers[0]?.terminate).toHaveBeenCalledOnce();
 });
 
 it('direct standalone disposal awaits a late factory without ever initializing its remote', async () => {

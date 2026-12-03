@@ -2,6 +2,7 @@ import type { ChatGenerationItem, LmOperationProgress, LmProvider } from '@/01-m
 import { llamaCppBrowserService } from '@/features/llama-cpp-browser';
 import { createLlamaCppGeneration, createScopedGeneration } from './provider-generation';
 import type { LlamaCppBrowserService } from './service-contract';
+import { readModelInventory } from './composables/model-inventory';
 
 class HostedLlamaCppBrowserProvider implements LmProvider {
   private readonly service: Pick<LlamaCppBrowserService, 'listModelEntries' | 'generate' | 'runGenerationOperation'>;
@@ -10,7 +11,7 @@ class HostedLlamaCppBrowserProvider implements LmProvider {
     this.service = service;
   }
 
-  async listModels({ signal }: { signal: AbortSignal | undefined }): Promise<string[]> {
+  async listModelIds({ signal }: { signal: AbortSignal | undefined }): Promise<string[]> {
     return (await this.service.listModelEntries({ signal })).map(model => model.modelId);
   }
 
@@ -18,7 +19,7 @@ class HostedLlamaCppBrowserProvider implements LmProvider {
     return createLlamaCppGeneration({ request: { messages, model, parameters, tools, readBinaryObject, debug, signal, onGenerationMetrics }, generate: this.service.generate.bind(this.service) });
   }
 
-  async runChatOperation({ signal, operation, onProgress }: { signal: Parameters<NonNullable<LmProvider['runChatOperation']>>[0]['signal'], operation: Parameters<NonNullable<LmProvider['runChatOperation']>>[0]['operation'], onProgress?: Parameters<NonNullable<LmProvider['runChatOperation']>>[0]['onProgress'] }): Promise<void> {
+  async runChatOperation({ modelId, signal, operation, onProgress }: { modelId?: string, signal: Parameters<NonNullable<LmProvider['runChatOperation']>>[0]['signal'], operation: Parameters<NonNullable<LmProvider['runChatOperation']>>[0]['operation'], onProgress?: Parameters<NonNullable<LmProvider['runChatOperation']>>[0]['onProgress'] }): Promise<void> {
     const notify = ({ progress }: { progress: LmOperationProgress }): void => {
       try {
         if (onProgress) {
@@ -30,6 +31,7 @@ class HostedLlamaCppBrowserProvider implements LmProvider {
       notify({ progress: { phase: 'queued', completed: 0, total: 0 } });
     }
     await this.service.runGenerationOperation({
+      modelId,
       signal,
       onProgress({ progress }) {
         if (signal?.aborted) {
@@ -77,6 +79,11 @@ export function createLlamaCppProvider({ service }: { service: Pick<LlamaCppBrow
 export class LlamaCppBrowserProvider extends HostedLlamaCppBrowserProvider {
   constructor() {
     super({ service: llamaCppBrowserService });
+  }
+
+  override async listModelIds({ signal, refresh }: { signal: AbortSignal | undefined, refresh?: 'reload' }): Promise<string[]> {
+    const { models } = await readModelInventory({ signal, mode: refresh ?? 'ensure' });
+    return models.map(({ modelId }) => modelId);
   }
 }
 export const TEST_ONLY = {

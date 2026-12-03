@@ -35,7 +35,6 @@ export function useImageGeneration(): ImageGenerationView {
       selected: shallowRef(),
       detailLoading: ref(false),
       detailError: ref(''),
-      imageInvalidation: shallowRef(),
       setQuery() {},
       async reload() {},
       async goToPage() {},

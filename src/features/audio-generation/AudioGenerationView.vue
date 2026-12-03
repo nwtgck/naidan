@@ -280,7 +280,7 @@ async function restartRuntime(): Promise<void> {
   const controller = new AbortController();
   recovery.value = controller;
   try {
-    await llamaCppBrowserService.restartRuntime({ signal: controller.signal });
+    await llamaCppBrowserService.restartRuntime({ modelId: modelId.value, signal: controller.signal });
     if (!disposed && !controller.signal.aborted) {
       failure.value = undefined;
       stopped.value = false;
@@ -348,6 +348,7 @@ const errorMessage = computed(() => {
   case 'audio-reference-invalid': return lazyStrings.audioGeneration__invalid_reference();
   case 'audio-output-empty': return lazyStrings.audioGeneration__empty_audio();
   case 'context-full': return lazyStrings.audioGeneration__context_full();
+  case 'resident-model-limit': return lazyStrings.llamaCppBrowser__resident_model_limit_reached();
   case undefined: return undefined;
   case 'unavailable': case 'invalid-gguf': case 'duplicate-model': case 'missing-model': case 'storage-error':
   case 'runtime-error': case 'template-unsupported': case 'reasoning-unsupported': case 'unsupported-input': case 'busy': case 'aborted': case 'worker-failed':

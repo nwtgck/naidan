@@ -191,7 +191,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
     <div v-if="available" :tw-class="['items-start gap-6', selected ? 'grid lg:grid-cols-[minmax(0,1fr)_minmax(20rem,0.85fr)]' : 'block']">
       <div :aria-busy="loading" data-testid="image-history-results" :tw-class="['grid gap-3 grid-cols-2', selected ? 'md:grid-cols-3 lg:grid-cols-2 xl:grid-cols-3' : 'md:grid-cols-3 xl:grid-cols-5']">
         <button v-for="item in items" :key="idToRaw({ id: item.id })" type="button" @click="view.select({ id: item.id })" :aria-pressed="selected?.id === item.id" data-testid="image-history-item" :tw-class="['w-full overflow-hidden rounded-xl border text-left space-y-2 pb-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500', selected?.id === item.id ? 'border-blue-300 dark:border-blue-700 bg-blue-50/50 dark:bg-blue-950/20' : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800/40 hover:border-gray-300 dark:hover:border-gray-600']">
-          <ImageHistoryImage :binary-object-id="item.binaryObjectId" :width="item.width" :height="item.height" :alt="item.prompt" :get-image="view.getImage" :invalidation="view.imageInvalidation.value" thumbnail />
+          <ImageHistoryImage source="stored" :binary-object-id="item.binaryObjectId" :width="item.width" :height="item.height" :alt="item.prompt" :get-image="view.getImage" thumbnail />
           <p tw-class="px-3 text-sm line-clamp-2 break-words">{{ item.prompt }}</p>
           <p tw-class="px-3 text-xs text-gray-500 dark:text-gray-400">{{ dateLabel({ timestamp: item.createdAt }) }} · {{ item.width }} × {{ item.height }}</p>
           <p tw-class="px-3 text-xs truncate text-gray-500 dark:text-gray-400" :title="item.modelName">{{ item.modelName }}</p>
@@ -206,7 +206,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
             <button type="button" @click="view.clearSelection()" tw-class="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded-lg px-2 py-1 text-xs font-medium text-gray-500 dark:text-gray-400 transition-colors hover:bg-gray-100 dark:hover:bg-gray-700 hover:text-gray-700 dark:hover:text-gray-200">{{ lazyStrings.ImageGenerationHistory__close_details() }}</button>
           </div>
           <button type="button" @click="viewerIndex = 0" :disabled="detailLoading" :aria-label="lazyStrings.ImageGenerationViewer__image_preview()" data-testid="image-history-open-viewer" tw-class="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 block w-full rounded-xl disabled:cursor-not-allowed">
-            <ImageHistoryImage :binary-object-id="selected.result.binaryObjectId" :width="selected.result.width" :height="selected.result.height" :alt="selected.request.parameters.prompt" :get-image="view.getImage" :invalidation="view.imageInvalidation.value" />
+            <ImageHistoryImage source="stored" :binary-object-id="selected.result.binaryObjectId" :width="selected.result.width" :height="selected.result.height" :alt="selected.request.parameters.prompt" :get-image="view.getImage" />
           </button>
           <div tw-class="flex flex-wrap gap-2 text-sm">
             <button type="button" @click="emit('reuse', { record: selected })" :disabled="disabled || editorDisabled || detailLoading" data-testid="image-history-reuse" tw-class="min-h-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 rounded-xl border border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800 px-3 py-2 text-xs font-medium text-blue-600 dark:text-blue-400 transition-colors hover:border-blue-200 dark:hover:border-blue-900/50 hover:bg-blue-50 dark:hover:bg-blue-900/20 disabled:opacity-40 disabled:cursor-not-allowed">{{ lazyStrings.ImageGenerationHistory__reuse_settings() }}</button>
@@ -263,7 +263,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
             <div v-if="previewsOpen" tw-class="grid sm:grid-cols-2 gap-3">
               <figure v-for="(frame, index) in selected.previews" :key="idToRaw({ id: frame.binaryObjectId })" tw-class="space-y-2">
                 <button type="button" @click="viewerIndex = index + 1" :disabled="detailLoading" :aria-label="lazyStrings.ImageGenerationViewer__image_preview()" tw-class="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 block w-full rounded-xl disabled:cursor-not-allowed">
-                  <ImageHistoryImage :binary-object-id="frame.binaryObjectId" :width="frame.width" :height="frame.height" :alt="selected.request.parameters.prompt" :get-image="view.getImage" :invalidation="view.imageInvalidation.value" />
+                  <ImageHistoryImage source="stored" :binary-object-id="frame.binaryObjectId" :width="frame.width" :height="frame.height" :alt="selected.request.parameters.prompt" :get-image="view.getImage" />
                 </button>
                 <figcaption tw-class="text-xs">{{ frame.step }} / {{ frame.steps }} · {{ frame.mode }} · {{ frame.width }} × {{ frame.height }}</figcaption>
                 <ImageDownloadMenu :preferences="props.downloadPreferences" :on-preferences-change="onDownloadPreferencesChange" :active="active" :disabled="!available || detailLoading" :on-download="options => onDownload({ binaryObjectId: frame.binaryObjectId, record: selected!, ...options })" />
@@ -305,7 +305,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
     </ImageSettingsSection>
     <ImageGenerationViewer :download-enabled="true" v-if="viewerIndex !== undefined && selected" v-model:index="viewerIndex" :count="viewerFrames.length" @close="viewerIndex = undefined">
       <template #download><ImageDownloadMenu :preferences="props.downloadPreferences" :on-preferences-change="onDownloadPreferencesChange" v-if="viewerFrames[viewerIndex]" :key="idToRaw({ id: viewerFrames[viewerIndex]!.binaryObjectId })" :active="active" :disabled="!available || detailLoading" :on-download="options => onDownload({ binaryObjectId: viewerFrames[viewerIndex!]!.binaryObjectId, record: selected!, ...options })" /></template>
-      <ImageHistoryImage v-if="viewerFrames[viewerIndex]" :binary-object-id="viewerFrames[viewerIndex]!.binaryObjectId" :width="viewerFrames[viewerIndex]!.width" :height="viewerFrames[viewerIndex]!.height" :alt="selected.request.parameters.prompt" :get-image="view.getImage" :invalidation="view.imageInvalidation.value" eager />
+      <ImageHistoryImage source="stored" v-if="viewerFrames[viewerIndex]" :binary-object-id="viewerFrames[viewerIndex]!.binaryObjectId" :width="viewerFrames[viewerIndex]!.width" :height="viewerFrames[viewerIndex]!.height" :alt="selected.request.parameters.prompt" :get-image="view.getImage" eager />
     </ImageGenerationViewer>
   </section>
 </template>

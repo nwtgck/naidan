@@ -52,8 +52,8 @@ vi.mock('../composables/useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemoved
 vi.mock('../composables/useSettings', () => ({
   useSettings: () => ({
     settings: ref(mockSettings),
-    availableModels: mockAvailableModels,
-    isFetchingModels: mockIsFetchingModels,
+    availableModelIds: mockAvailableModels,
+    isFetchingModelIds: mockIsFetchingModels,
     updateGlobalModel: mockUpdateGlobalModel,
   }),
 }));

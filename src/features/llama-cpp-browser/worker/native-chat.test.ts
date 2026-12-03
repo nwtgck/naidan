@@ -4,9 +4,12 @@ import { readFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { createCore, type Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaContext, LlamaModel, LlamaVocabulary } from '@/features/llama-cpp-browser/runtime/native-handles';
+import { allocNativeCharBuffer } from '@/features/llama-cpp-browser/runtime/native-utf8';
 import { prepareChat, createGrammarSampler, preservedTokenIds, tokenizeChatText } from './native-chat';
-import { createChatSampler, copyReasoningEndMatch } from './chat-sampler';
+import { createChatSampler, copyReasoningEndMatch, type LlamaSampler } from './chat-sampler';
 import { encodeChatPrompt, tokenizeChatPrompt } from './tokenize-chat-prompt';
+import { allocNativeTokenBuffer } from './tokenize-prompt';
 import { createSyntheticGguf } from './test-utils/synthetic-gguf.test-support';
 import type { GenerateInput, LlamaCppProfile } from '@/features/llama-cpp-browser/types';
 
@@ -47,8 +50,8 @@ if ('promising' in WebAssembly && 'Suspending' in WebAssembly) {
 
 describe.each(profiles)('native chat on %s', profile => {
   let core: Core;
-  let model = 0n;
-  let fixtureVocab = 0n;
+  let model: LlamaModel;
+  let fixtureVocab: LlamaVocabulary;
 
   beforeAll(async () => {
     const baseURL = pathToFileURL(path.resolve('node_modules/llama-cpp-browser-core/runtimes/llama-cpp-browser-core/profiles') + '/');
@@ -65,9 +68,16 @@ describe.each(profiles)('native chat on %s', profile => {
     };
     await core.api.llama_model_default_params(params);
     core.setField({ name: 'llama_model_params', pointer: params, field: 'n_gpu_layers', value: 0 });
-    model = await core.api.llama_model_load_from_file(filename, params);
-    expect(model).not.toBe(0n);
-    fixtureVocab = await core.api.llama_model_get_vocab(model);
+    const loaded = await core.api.llama_model_load_from_file(filename, params);
+    if (loaded === 0n) {
+      throw new Error('Could not load the synthetic model');
+    }
+    model = loaded;
+    const vocab = await core.api.llama_model_get_vocab(model);
+    if (vocab === 0n) {
+      throw new Error('Synthetic model did not expose a vocabulary');
+    }
+    fixtureVocab = vocab;
   }, 30000);
 
   afterAll(async () => {
@@ -97,7 +107,7 @@ describe.each(profiles)('native chat on %s', profile => {
       expect(chat.promptParts.filter(part => part.isInput).map(part => part.text).join('')).toContain(text);
       expect(chat.promptParts.some(part => !part.isInput)).toBe(true);
       const encoded = encodeChatPrompt({ parts: chat.promptParts });
-      const vocab = await core.api.llama_model_get_vocab(model);
+      const vocab = fixtureVocab;
       const result = await tokenizeChatPrompt({ core, vocab, prompt, parts: encoded.parts, contextTokens: 4096, onTokenize: () => {} });
       using _tokens = {
         [Symbol.dispose]() {
@@ -132,9 +142,9 @@ describe.each(profiles)('native chat on %s', profile => {
         },
       };
       const api = core.api;
-      const vocab = await api.llama_model_get_vocab(model);
+      const vocab = fixtureVocab;
       const cp = core.allocRecord({ name: 'llama_context_params' });
-      let context = 0n;
+      let context: LlamaContext | 0n = 0n;
       await using _cleanupResource = {
         async [Symbol.asyncDispose]() {
           if (context) {
@@ -148,8 +158,10 @@ describe.each(profiles)('native chat on %s', profile => {
         core.setField({ name: 'llama_context_params', pointer: cp, field, value });
       }
       context = await api.llama_init_from_model(model, cp);
-      expect(context).not.toBe(0n);
-      const first = core.alloc({ bytes: 4 });
+      if (context === 0n) {
+        throw new Error('Could not create the synthetic context');
+      }
+      const first = allocNativeTokenBuffer({ core, capacity: 1 });
       const batch = core.allocRecord({ name: 'llama_batch' });
       try {
         const span = core.bytes({ pointer: first, length: 4 });
@@ -169,6 +181,9 @@ describe.each(profiles)('native chat on %s', profile => {
         try {
           await api.llama_sampler_chain_default_params(sp);
           const chain = await api.llama_sampler_chain_init(sp);
+          if (chain === 0n) {
+            throw new Error('Could not create the synthetic sampler chain');
+          }
           await api.llama_sampler_chain_add(chain, await api.llama_sampler_init_greedy());
           sampler = await createChatSampler({ core, vocab, chain, params: chat.params });
           const count = await api.llama_vocab_n_tokens(vocab);
@@ -249,7 +264,7 @@ Sunny`);
       } finally {
         next.dispose();
       }
-      const vocab = await core.api.llama_model_get_vocab(model);
+      const vocab = fixtureVocab;
       const preservedTokens = await preservedTokenIds({ core, vocab, params: chat.params });
       const grammar = await createGrammarSampler({ core, vocab, params: chat.params, preservedTokens });
       if (chat.params.grammar) {
@@ -303,7 +318,7 @@ Sunny`);
     const start = new native.llama_tokens();
     const end = new native.llama_tokens();
     const forced = new native.llama_tokens();
-    let budget = 0n;
+    let budget: LlamaSampler | 0n = 0n;
     await using _cleanupResource2 = {
       async [Symbol.asyncDispose]() {
         if (budget) {
@@ -320,7 +335,11 @@ Sunny`);
     end.push_back(5);
     starts.push_back(start);
     ends.push_back(end);
-    budget = native.common_reasoning_budget_init(await api.llama_model_get_vocab(model), starts, ends, forced, 2147483647, native.common_reasoning_budget_state.REASONING_BUDGET_IDLE);
+    // The Embind constructor returns the address of its native sampler.
+    budget = native.common_reasoning_budget_init(fixtureVocab, starts, ends, forced, 2147483647, native.common_reasoning_budget_state.REASONING_BUDGET_IDLE) as LlamaSampler | 0n;
+    if (budget === 0n) {
+      throw new Error('Could not create the synthetic reasoning sampler');
+    }
     await api.llama_sampler_accept(budget, 4);
     expect(native.common_reasoning_budget_get_state(budget).value).toBe(1);
     await api.llama_sampler_accept(budget, 5);
@@ -358,29 +377,20 @@ Sunny`);
     const { createChatSampler } = await import('./chat-sampler');
     const native = core.module;
     const api = core.api;
-    const vocab = await api.llama_model_get_vocab(model);
+    const vocab = fixtureVocab;
     const stateSpy = vi.spyOn(native, 'common_reasoning_budget_get_state');
     const allocations: bigint[] = [];
-    let context = 0n;
-    let base = 0n;
+    let context: LlamaContext | 0n = 0n;
+    let base: Awaited<ReturnType<typeof api.llama_sampler_chain_init>> = 0n;
     // eslint-disable-next-line prefer-const -- Cleanup is registered before initialization and must also handle a throwing initializer.
     let sampler: Awaited<ReturnType<typeof createChatSampler>> | undefined;
     const params = new native.common_chat_params();
-    const alloc = ({ size }: { size: number }): bigint => {
-      const pointer = core.alloc({ bytes: size });
-      allocations.push(pointer);
-      return pointer;
-    };
-    const record = ({ name }: { name: string }): bigint => {
-      const pointer = core.allocRecord({ name });
-      allocations.push(pointer);
-      return pointer;
-    };
     const tokensFor = async ({ text }: { text: string }): Promise<number[]> => {
       const pointer = core.utf8({ text });
       allocations.push(pointer);
       const count = Math.abs(await api.llama_tokenize(vocab, pointer, new TextEncoder().encode(text).length, 0n, 0, 0, 1));
-      const target = alloc({ size: count * 4 });
+      const target = allocNativeTokenBuffer({ core, capacity: count });
+      allocations.push(target);
       expect(await api.llama_tokenize(vocab, pointer, new TextEncoder().encode(text).length, target, count, 0, 1)).toBe(count);
       const bytes = core.bytes({ pointer: target, length: count * 4 });
       const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -423,21 +433,30 @@ Sunny`);
       triggers.delete();
       ends.delete();
     }
-    const cp = record({ name: 'llama_context_params' });
+    const cp = core.allocRecord({ name: 'llama_context_params' });
+    allocations.push(cp);
     await api.llama_context_default_params(cp);
     for (const [field, value] of Object.entries({ n_ctx: 256, n_batch: 128, n_ubatch: 128, n_threads: 1, n_threads_batch: 1 })) {
       core.setField({ name: 'llama_context_params', pointer: cp, field, value });
     }
     context = await api.llama_init_from_model(model, cp);
-    expect(context).not.toBe(0n);
-    const first = alloc({ size: 4 });
+    if (context === 0n) {
+      throw new Error('Could not create the synthetic context');
+    }
+    const first = allocNativeTokenBuffer({ core, capacity: 1 });
+    allocations.push(first);
     new DataView(core.bytes({ pointer: first, length: 4 }).buffer, Number(first), 4).setInt32(0, 1, true);
-    const batch = record({ name: 'llama_batch' });
+    const batch = core.allocRecord({ name: 'llama_batch' });
+    allocations.push(batch);
     await api.llama_batch_get_one(batch, first, 1);
     expect(await api.llama_decode(context, batch)).toBe(0);
-    const sp = record({ name: 'llama_sampler_chain_params' });
+    const sp = core.allocRecord({ name: 'llama_sampler_chain_params' });
+    allocations.push(sp);
     await api.llama_sampler_chain_default_params(sp);
     base = await api.llama_sampler_chain_init(sp);
+    if (base === 0n) {
+      throw new Error('Could not create the synthetic sampler chain');
+    }
     await api.llama_sampler_chain_add(base, await api.llama_sampler_init_greedy());
     const owned = base;
     base = 0n;
@@ -473,7 +492,7 @@ Sunny`);
   it('preserves only native single-token markers for special-token rendering', async () => {
     const params = new core.module.common_chat_params();
     const markers = new core.module.string_vector();
-    const piece = core.alloc({ bytes: 32 });
+    const piece = allocNativeCharBuffer({ core, bytes: 32 });
     using _cleanupResource = {
       [Symbol.dispose]() {
         core.free({ pointer: piece });
@@ -484,7 +503,7 @@ Sunny`);
     markers.push_back('<s>');
     markers.push_back('multiple ordinary tokens');
     params.preserved_tokens = markers;
-    const vocab = await core.api.llama_model_get_vocab(model);
+    const vocab = fixtureVocab;
     const preserved = await preservedTokenIds({ core, vocab, params });
     expect(preserved).toEqual(new Set([1]));
     expect(await core.api.llama_token_to_piece(vocab, 1, piece, 32, 0, 0)).toBe(0);

@@ -135,7 +135,9 @@ describe('OPFSStorageProvider - Binary Object Operations', () => {
         throw new DOMException('Missing', 'NotFoundError');
       }
     });
-    await expect(provider.deleteBinaryObject({ binaryObjectId })).rejects.toThrow('Permission denied');
+    const onBodyAbsent = vi.fn();
+    await expect(provider.deleteBinaryObject({ binaryObjectId, onBodyAbsent })).rejects.toThrow('Permission denied');
+    expect(onBodyAbsent).toHaveBeenCalledTimes(failure === 'marker' ? 1 : 0);
     expect(await (await index.getFile()).text()).toBe(before);
     expect(shard.entries.has(`.${raw}.bin.complete`)).toBe(true);
     if (failure === 'file') {

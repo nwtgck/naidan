@@ -24,14 +24,14 @@ describe('useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBe
           params.onChunk({ chunk: 'Done' });
           return Promise.resolve();
         });
-        listModels = vi.fn().mockResolvedValue(['gpt-4']);
+        listModelIds = vi.fn().mockResolvedValue(['gpt-4']);
       },
     }));
 
     vi.doMock('../features/lm/ollama', () => ({
       OllamaProvider: class {
         chat = vi.fn();
-        listModels = vi.fn().mockResolvedValue(['gpt-4']);
+        listModelIds = vi.fn().mockResolvedValue(['gpt-4']);
       },
     }));
 

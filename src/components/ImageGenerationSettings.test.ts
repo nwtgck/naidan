@@ -19,8 +19,8 @@ describe('ImageGenerationSettings', () => {
     selectedSteps: undefined,
     selectedSeed: undefined,
     selectedPersistAs: 'original' as const,
-    availableImageModels: ['model-1'],
-    selectedImageModel: 'model-1',
+    availableImageModelIds: ['model-1'],
+    selectedImageModelId: 'model-1',
   };
 
   it('renders all resolution presets with labels', () => {

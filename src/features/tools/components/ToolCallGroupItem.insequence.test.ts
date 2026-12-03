@@ -1,11 +1,13 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { mount } from '@vue/test-utils';
-import { computed, h } from 'vue';
+import { computed, h, nextTick } from 'vue';
 import ToolCallGroupItem from './ToolCallGroupItem.vue';
-import type { CombinedToolCall } from '@/01-models/types';
+import type { CombinedToolCall, ToolMessageNode } from '@/01-models/types';
 import { useToolCallOutput } from '@/composables/chat/ui/useToolCallOutput';
-import { toMessageId, toToolCallId } from '@/01-models/ids';
+import { toChatId, toMessageId, toToolCallId } from '@/01-models/ids';
+
+import { beginPendingMessageEdit } from '@/composables/chat/ui/message-edit-drafts';
 
 vi.mock('lucide-vue-next', async (importOriginal) => {
   const actual = await importOriginal() as Record<string, unknown>;
@@ -90,6 +92,24 @@ describe('ToolCallGroupItem in-sequence auto-expand', () => {
 
     // Group should still be expanded — click.stop on content area prevents collapse
     expect(wrapper.vm.TEST_ONLY.isExpanded.value).toBe(true);
+  });
+
+  it('disables editing the same grouped result while its draft is saving', async () => {
+    const call = makeToolCall();
+    const chatId = toChatId({ raw: 'tool-chat' });
+    const node: ToolMessageNode = { id: call.nodeId, role: 'tool', createdAt: 0, replies: { items: [] }, lmParameters: undefined, modelId: undefined, parts: [{ type: 'tool_result', result: call.result }] };
+    const finish = beginPendingMessageEdit({ chatId, messageId: node.id });
+    const wrapper = mount(ToolCallGroupItem, { props: { node, chatId, toolCalls: [call], beginEdit: () => undefined } });
+    using _cleanup = {
+      [Symbol.dispose]() {
+        finish();
+        wrapper.unmount();
+      },
+    };
+    expect(wrapper.get('[data-testid="edit-tool-results"]').attributes('disabled')).toBeDefined();
+    finish();
+    await nextTick();
+    expect(wrapper.get('[data-testid="edit-tool-results"]').attributes('disabled')).toBeUndefined();
   });
 
   it('clicking the group header collapses the group', async () => {

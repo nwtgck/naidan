@@ -4,7 +4,7 @@ import { generateId } from '@/01-models/id';
 import type { ChatGroupId, ChatId } from '@/01-models/ids';
 import { cloneToolConfigs } from '@/features/tools/tool-config';
 import type { ChatGroup, HierarchyChatGroupNode, HierarchyNode } from '@/01-models/types';
-import { storageService } from '@/storage/service';
+import { storageService, type ChatContentWrite } from '@/storage/service';
 import { useSettings } from '@/composables/useSettings';
 import {
   currentChatGroupRef,
@@ -61,8 +61,10 @@ export type ChatOrganizationAdapter = {
 
   reorderSidebarChatAfterSend({
     chatId,
+    write,
   }: {
     chatId: ChatId,
+    write?: ChatContentWrite,
   }): Promise<void>,
 
   TEST_ONLY: Record<never, never>,
@@ -299,8 +301,10 @@ export function useChatOrganization(): ChatOrganizationAdapter {
 
   async function reorderSidebarChatAfterSend({
     chatId,
+    write,
   }: {
     chatId: ChatId,
+    write?: ChatContentWrite,
   }): Promise<void> {
     const reorderSetting = settings.value.experimental?.sidebarSendMessageReorder ?? 'disabled';
     switch (reorderSetting) {
@@ -315,6 +319,7 @@ export function useChatOrganization(): ChatOrganizationAdapter {
     }
 
     await storageService.updateHierarchy({
+      ...(write && { contentWrite: { id: chatId, write } }),
       updater: ({ current }) => {
         let chatNode: HierarchyNode | undefined;
         let sourceGroup: HierarchyChatGroupNode | undefined;

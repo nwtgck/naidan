@@ -7,20 +7,11 @@ import { resolveHostModelLocation } from './host-model-aliases';
 import type { ResolvedModel } from './model-directory';
 
 export type HostModelInventoryIssue = { directoryId: string, directoryName: string, message: string };
-let issues: HostModelInventoryIssue[] = [];
-
-export function recordOpfsInventoryIssue({ error }: { error: unknown }): void {
-  issues = [{ directoryId: 'opfs', directoryName: 'OPFS', message: error instanceof Error ? error.message : String(error) }, ...issues];
-}
-
-export function getHostModelInventoryIssues(): readonly HostModelInventoryIssue[] {
-  return issues;
-}
 
 /** Each root is independent. Losing permission never hides another root's models. */
 export async function listHostStoredModels({ directories, signal }: {
   directories: readonly { id: HostModelDirectoryId, name: string }[], signal: AbortSignal | undefined,
-}): Promise<LocalModel[]> {
+}): Promise<{ models: LocalModel[], issues: HostModelInventoryIssue[] }> {
   const result: LocalModel[] = [];
   const unavailable: HostModelInventoryIssue[] = [];
   for (const directory of directories) {
@@ -42,8 +33,7 @@ export async function listHostStoredModels({ directories, signal }: {
     }
   }
   signal?.throwIfAborted();
-  issues = unavailable;
-  return result;
+  return { models: result, issues: unavailable };
 }
 
 /** Capture the current readable candidate and its source files together. */

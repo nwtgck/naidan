@@ -5,7 +5,7 @@ import { prepareWorkflowProvider } from './provider-preparation';
 function fixture() {
   const controller = new AbortController();
   const provider: LmProvider = {
-    listModels: vi.fn(async () => []),
+    listModelIds: vi.fn(async () => []),
     chat: vi.fn(async function* () {
       yield { type: 'result' as const, result: { type: 'finished' as const, next: 'user' as const } };
     }),

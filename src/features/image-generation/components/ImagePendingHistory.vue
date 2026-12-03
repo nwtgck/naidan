@@ -56,7 +56,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
     <div v-for="entry in entries" :key="idToRaw({ id: entry.record.id })" tw-class="border-t border-gray-200 dark:border-gray-700 pt-2 space-y-2">
       <p tw-class="text-xs break-words">{{ entry.record.request.parameters.prompt }}</p>
       <p v-if="entry.failure" role="status" tw-class="text-xs break-words text-amber-800 dark:text-amber-300">{{ entry.failure }}</p>
-      <ImageHistoryImage :binary-object-id="entry.record.result.binaryObjectId" :width="entry.record.result.width" :height="entry.record.result.height" :alt="entry.record.request.parameters.prompt" :get-image="getImage" />
+      <ImageHistoryImage source="independent" :binary-object-id="entry.record.result.binaryObjectId" :width="entry.record.result.width" :height="entry.record.result.height" :alt="entry.record.request.parameters.prompt" :get-image="getImage" />
       <div tw-class="flex flex-wrap gap-3">
         <button type="button" @click="download({ binaryObjectId: entry.record.result.binaryObjectId })" data-testid="pending-history-download" tw-class="text-xs text-blue-600 dark:text-blue-400">{{ lazyStrings.ImagePendingHistory__download_image() }}</button>
         <button type="button" :disabled="entry.phase === 'saving'" @click="retry({ id: entry.record.id })" data-testid="pending-history-retry" tw-class="text-xs text-blue-600 dark:text-blue-400 disabled:opacity-40">{{ lazyStrings.imageGeneration__save_retry() }}</button>

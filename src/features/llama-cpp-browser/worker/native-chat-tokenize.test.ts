@@ -1,14 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaAllocation, LlamaVocabulary } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { tokenizeChatText } from './native-chat';
+
+const vocab = 1n as LlamaVocabulary;
 
 function fixture() {
   let next = 100n;
   const allocations = new Map<bigint, Uint8Array>();
-  const alloc = ({ bytes }: { bytes: number | bigint }): bigint => {
+  const alloc = ({ bytes }: { bytes: number | bigint }): LlamaAllocation => {
     const pointer = next++;
     allocations.set(pointer, new Uint8Array(Number(bytes)));
-    return pointer;
+    return pointer as LlamaAllocation;
   };
   const tryAlloc = vi.fn(({ bytes }: { bytes: number | bigint }): bigint | undefined => alloc({ bytes }));
   const free = vi.fn(({ pointer }: { pointer: bigint }) => {
@@ -23,12 +25,6 @@ function fixture() {
     }
     return allocation.subarray(0, Number(length));
   });
-  const utf8 = vi.fn(({ text }: { text: string }) => {
-    const encoded = new TextEncoder().encode(text);
-    const pointer = alloc({ bytes: encoded.length + 1 });
-    allocations.get(pointer)!.set(encoded);
-    return pointer;
-  });
   const llama_tokenize = vi.fn(async (_vocab: bigint, _text: bigint, _length: number, pointer: bigint, capacity: number): Promise<number> => {
     if (capacity < 3) {
       return -3;
@@ -37,14 +33,14 @@ function fixture() {
     [11, 22, 33].forEach((token, index) => view.setInt32(index * 4, token, true));
     return 3;
   });
-  const core = { utf8, alloc, tryAlloc, free, bytes, api: { llama_tokenize } } as unknown as Core;
+  const core = { alloc, tryAlloc, free, bytes, api: { llama_tokenize } };
   return { core, allocations, tryAlloc, free, bytes, llama_tokenize };
 }
 
 describe('chat text tokenization', () => {
   it('uses one native call when the byte-sized speculative buffer is sufficient', async () => {
     const { core, allocations, llama_tokenize } = fixture();
-    await expect(tokenizeChatText({ core, vocab: 1n, text: 'abcdefgh' })).resolves.toEqual([11, 22, 33]);
+    await expect(tokenizeChatText({ core, vocab, text: 'abcdefgh' })).resolves.toEqual([11, 22, 33]);
     expect(llama_tokenize).toHaveBeenCalledTimes(1);
     expect(llama_tokenize.mock.calls[0]?.slice(3, 5)).toEqual([101n, 8]);
     expect(allocations.size).toBe(0);
@@ -60,7 +56,7 @@ describe('chat text tokenization', () => {
       }
       return 12;
     });
-    await expect(tokenizeChatText({ core, vocab: 1n, text: 'x' })).resolves.toEqual(Array.from({ length: 12 }, (_, index) => index));
+    await expect(tokenizeChatText({ core, vocab, text: 'x' })).resolves.toEqual(Array.from({ length: 12 }, (_, index) => index));
     expect(llama_tokenize).toHaveBeenCalledTimes(2);
     expect(free).toHaveBeenCalledTimes(3); // text, first token buffer, resized token buffer
     expect(allocations.size).toBe(0);
@@ -70,7 +66,7 @@ describe('chat text tokenization', () => {
     const { core, allocations, tryAlloc, llama_tokenize } = fixture();
     tryAlloc.mockReturnValueOnce(undefined);
     llama_tokenize.mockResolvedValueOnce(-3);
-    await expect(tokenizeChatText({ core, vocab: 1n, text: 'abc' })).resolves.toEqual([11, 22, 33]);
+    await expect(tokenizeChatText({ core, vocab, text: 'abc' })).resolves.toEqual([11, 22, 33]);
     expect(llama_tokenize.mock.calls.map(call => call.slice(3, 5))).toEqual([[0n, 0], [101n, 3]]);
     expect(allocations.size).toBe(0);
   });
@@ -79,7 +75,7 @@ describe('chat text tokenization', () => {
     const { core, allocations, llama_tokenize, free } = fixture();
     const pending = Promise.withResolvers<number>();
     llama_tokenize.mockReturnValueOnce(pending.promise);
-    const result = tokenizeChatText({ core, vocab: 1n, text: 'abcd' });
+    const result = tokenizeChatText({ core, vocab, text: 'abcd' });
     expect(free).not.toHaveBeenCalled();
     pending.reject(new WebAssembly.RuntimeError('trap'));
     await expect(result).rejects.toThrow('trap');
@@ -92,7 +88,7 @@ describe('chat text tokenization', () => {
     tryAlloc.mockImplementationOnce(() => {
       throw error;
     });
-    await expect(tokenizeChatText({ core, vocab: 1n, text: 'owned text' })).rejects.toThrow(error);
+    await expect(tokenizeChatText({ core, vocab, text: 'owned text' })).rejects.toThrow(error);
     expect(allocations.size).toBe(0);
     expect(free).toHaveBeenCalledExactlyOnceWith({ pointer: 100n });
     expect(llama_tokenize).not.toHaveBeenCalled();
@@ -105,7 +101,7 @@ describe('chat text tokenization', () => {
       throw new WebAssembly.RuntimeError('resized trap');
     });
     llama_tokenize.mockResolvedValueOnce(-12);
-    await expect(tokenizeChatText({ core, vocab: 1n, text: 'x' })).rejects.toThrow('resized trap');
+    await expect(tokenizeChatText({ core, vocab, text: 'x' })).rejects.toThrow('resized trap');
     expect(allocations.size).toBe(0);
     expect(llama_tokenize).toHaveBeenCalledOnce();
   });
@@ -117,7 +113,7 @@ describe('chat text tokenization', () => {
       original(args);
       throw new Error('token free failure');
     });
-    await expect(tokenizeChatText({ core, vocab: 1n, text: 'text' })).rejects.toThrow('token free failure');
+    await expect(tokenizeChatText({ core, vocab, text: 'text' })).rejects.toThrow('token free failure');
     expect(allocations.size).toBe(0);
     expect(free).toHaveBeenLastCalledWith({ pointer: 100n });
   });
@@ -132,7 +128,7 @@ describe('chat text tokenization', () => {
       return original(...args);
     });
     using encode = vi.spyOn(TextEncoder.prototype, 'encode');
-    await tokenizeChatText({ core, vocab: 1n, text });
+    await tokenizeChatText({ core, vocab, text });
     expect(encode.mock.calls.filter(([value]) => value === text)).toHaveLength(1);
     expect(allocations.size).toBe(0);
   });
@@ -145,7 +141,7 @@ describe('chat text tokenization', () => {
       original(args);
       throw new Error('resize free failure');
     });
-    await expect(tokenizeChatText({ core, vocab: 1n, text: 'x' })).rejects.toThrow('resize free failure');
+    await expect(tokenizeChatText({ core, vocab, text: 'x' })).rejects.toThrow('resize free failure');
     expect(free.mock.calls).toEqual([[{ pointer: 101n }], [{ pointer: 100n }]]);
     expect(tryAlloc).toHaveBeenCalledOnce();
     expect(llama_tokenize).toHaveBeenCalledOnce();
@@ -160,7 +156,7 @@ describe('chat tokenization allocation failures', () => {
     tryAlloc.mockImplementationOnce(() => {
       throw failure;
     });
-    await expect(tokenizeChatText({ core, vocab: 1n, text: 'prefix' })).rejects.toBe(failure);
+    await expect(tokenizeChatText({ core, vocab, text: 'prefix' })).rejects.toBe(failure);
     expect(llama_tokenize).not.toHaveBeenCalled();
     expect(allocations.size).toBe(0);
   });
@@ -173,7 +169,7 @@ describe('chat tokenization allocation failures', () => {
       allocations.delete(pointer);
       throw failure;
     });
-    await expect(tokenizeChatText({ core, vocab: 1n, text: 'x' })).rejects.toBe(failure);
+    await expect(tokenizeChatText({ core, vocab, text: 'x' })).rejects.toBe(failure);
     expect(free.mock.calls.map(([{ pointer }]) => pointer)).toEqual([101n, 100n]);
     expect(allocations.size).toBe(0);
   });
@@ -185,7 +181,7 @@ describe('chat tokenization allocation failures', () => {
       allocations.delete(pointer);
       throw failure;
     });
-    await expect(tokenizeChatText({ core, vocab: 1n, text: 'prefix' })).rejects.toBe(failure);
+    await expect(tokenizeChatText({ core, vocab, text: 'prefix' })).rejects.toBe(failure);
     expect(free.mock.calls.map(([{ pointer }]) => pointer)).toEqual([101n, 100n]);
     expect(allocations.size).toBe(0);
   });

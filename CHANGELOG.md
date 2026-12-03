@@ -27,6 +27,26 @@ See changelog-unreleased/AGENTS.md for instructions.
 Do not add entries directly here during ordinary development.
 -->
 
+## [0.78.0] - 2026-12-03
+
+### Added
+
+- Edit attachments, thinking, tool calls, and tool results in chat history while preserving the original branch.
+- Choose whether an edited user message creates a branch with or without generating a reply.
+- Share supported browser inference models across tabs in the hosted app. Choose a preset or configure each engine in Developer settings.
+- llama.cpp browser keeps up to two models loaded in one worker by default and runs one inference at a time. When a new model needs room, it releases the least recently used model. Change the limit or select Unlimited in Developer settings. Choose parallel model use to run different models at the same time.
+- Use the Engine resources tab in Debug Events to see and release loaded browser inference models. Newly opened tabs can see models already loaded in shared Workers. Supported llama.cpp runtimes show how much WebGPU buffer capacity releasing each model could free. Available readings update when inference is idle. Open the engine view to check memory or release an entire engine. Release All frees loaded models across the engines. The debug panel remembers the last selected tab.
+- See the last measured context usage percentage for llama.cpp Browser in the chat menu. Open Context usage for a circular gauge, exact counts, available reply capacity, and reused input tokens. The last measurement stays visible while a new request runs on the same branch.
+- See WebGPU buffers, Wasm linear memory, and context usage for each llama.cpp Browser measurement. Expand a result for buffer breakdowns, remaining context, and cache reuse. GPU profiling also shows memory checkpoints, and ZIP exports include the per-trial observations.
+
+### Fixed
+
+- Refresh llama.cpp browser model choices after models are added, downloaded, or removed, including changes from other tabs on the same origin.
+- Keep the selected model and previous choices when a model list cannot be refreshed. Keep keyboard selection on the same item when choices move.
+- Reuse recent OpenAI-compatible and Ollama model lists for the same connection. Keep the saved connection's choices separate when checking a different connection.
+- Update open images and thumbnails when their stored file is deleted, including chat attachments and saved image generation results.
+- Keep local image generation previews working when a preview buffer is above 2 GiB in Wasm32 memory.
+
 ## [0.77.0] - 2026-11-30
 
 ### Added
@@ -1414,7 +1434,8 @@ Do not add entries directly here during ordinary development.
 - Concurrent responses in different chats and synchronization between browser tabs.
 - Browser-local conversation storage, data import/export, standalone browser downloads, and a local HTTP-server executable.
 
-[Unreleased]: https://github.com/nwtgck/naidan/compare/v0.77.0...develop
+[Unreleased]: https://github.com/nwtgck/naidan/compare/v0.78.0...develop
+[0.78.0]: https://github.com/nwtgck/naidan/compare/v0.77.0...v0.78.0
 [0.77.0]: https://github.com/nwtgck/naidan/compare/v0.76.0...v0.77.0
 [0.76.0]: https://github.com/nwtgck/naidan/compare/v0.75.0...v0.76.0
 [0.75.0]: https://github.com/nwtgck/naidan/compare/v0.74.0...v0.75.0

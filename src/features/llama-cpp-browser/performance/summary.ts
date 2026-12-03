@@ -32,7 +32,7 @@ function median({ values }: { values: number[] }): number | undefined {
 export function summarizePerformance({ snapshot }: { snapshot: PerformanceSnapshot }) {
   const stepsById = new Map(snapshot.plan.steps.map(step => [step.id, step]));
   const trialsByStep = new Map(snapshot.trials.toReversed().map(trial => [trial.stepId, trial]));
-  const groups = new Map<string, { modelExecution: ModelExecution | undefined, modelIndex: number, q2Placement?: 'baseline' | 'gpu', swaCacheMode?: 'full' | 'compact', runtimeSegment: number, runtimeRestarted: boolean, scenario: string, position: string, profile: string, contextTokens: number | undefined,
+  const groups = new Map<string, { modelExecution: ModelExecution | undefined, modelIndex: number, q2Placement?: 'baseline' | 'gpu', swaCacheMode?: 'full' | 'compact', runtimeSegment: number, runtimeRestarted: boolean, scenario: string, position: string, profile: string, workerMode: PerformanceTrial['workerMode'], contextTokens: number | undefined,
     batchTokens: number | undefined, finishReason: string | undefined, parentFinishReason: string | undefined, promptTokens: number | undefined,
     reusedTokens: number | undefined, generatedTokens: number | undefined, vision: { fixtureSha256: string | undefined, residency: 'cold' | 'warm', storage: NonNullable<NonNullable<PerformanceTrial['summary']>['performance']>['visionStorage'], files: NonNullable<NonNullable<NonNullable<PerformanceTrial['summary']>['performance']>['vision']>['files'] | undefined } | undefined, trials: PerformanceTrial[] }>();
   for (const trial of snapshot.trials) {
@@ -53,6 +53,7 @@ export function summarizePerformance({ snapshot }: { snapshot: PerformanceSnapsh
       scenario: step.vision ? `image-${step.vision.residency}` : step.scenario,
       position: step.position,
       profile: trial.options.profile,
+      workerMode: trial.workerMode,
       contextTokens: metrics?.contextTokens,
       batchTokens: metrics?.prefillBatchTokens,
       finishReason: trial.output?.finishReason,
@@ -143,6 +144,9 @@ export function performanceFindings({ snapshot }: { snapshot: PerformanceSnapsho
       }
       if ((before.runtimeSegment ?? 0) !== (after.runtimeSegment ?? 0)) {
         reasons.push('different-runtime-segment');
+      }
+      if (before.workerMode !== after.workerMode) {
+        reasons.push('different-or-unconfirmed-worker-mode');
       }
       const a = before.summary?.performance, b = after.summary?.performance;
       if (!a || !b) {

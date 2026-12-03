@@ -64,8 +64,8 @@ describe('Sidebar Design Specifications', () => {
     (useRoute as Mock).mockReturnValue({ path: '/', query: {}, params: {} });
     (useSettings as unknown as Mock).mockReturnValue({
       settings: ref({ endpoint: { type: 'openai', url: 'http://localhost' } }),
-      availableModels: ref([]),
-      isFetchingModels: ref(false),
+      availableModelIds: ref([]),
+      isFetchingModelIds: ref(false),
       updateGlobalModel: vi.fn(),
     });
     (useLayout as unknown as Mock).mockReturnValue({

@@ -9,11 +9,12 @@ export type BinaryObjectPreviewItem = BinaryObject & { memoryBlob: Blob | undefi
 interface PreviewState {
   objects: BinaryObjectPreviewItem[],
   initialId: BinaryObjectId,
+  initialIndex?: number,
 }
 
 interface ImagePreviewApi {
   state: Ref<PreviewState | null>,
-  openPreview: ({ objects, initialId }: { objects: PreviewState['objects'], initialId: PreviewState['initialId'] }) => void,
+  openPreview: ({ objects, initialId, initialIndex }: { objects: PreviewState['objects'], initialId: PreviewState['initialId'], initialIndex?: number }) => void,
   closePreview: () => void,
   TEST_ONLY: Record<never, never>,
 }
@@ -24,7 +25,7 @@ export const MESSAGE_CONTEXTUAL_PREVIEW_KEY: InjectionKey<ContextualPreviewHandl
 
 const PREVIEW_KEY: InjectionKey<{
   state: Ref<PreviewState | null>,
-  openPreview: ({ objects, initialId }: { objects: PreviewState['objects'], initialId: PreviewState['initialId'] }) => void,
+  openPreview: ImagePreviewApi['openPreview'],
   closePreview: () => void,
 }> = Symbol('ImagePreview');
 
@@ -38,8 +39,8 @@ export function useImagePreview({ scoped = false }: { scoped?: boolean } = {}): 
     const state = ref<PreviewState | null>(null);
     const api = {
       state,
-      openPreview: ({ objects, initialId }: { objects: PreviewState['objects'], initialId: PreviewState['initialId'] }) => {
-        state.value = { objects: objects.map(object => ({ ...object })), initialId };
+      openPreview: ({ objects, initialId, initialIndex }: { objects: PreviewState['objects'], initialId: PreviewState['initialId'], initialIndex?: number }) => {
+        state.value = { objects: objects.map(object => ({ ...object })), initialId, ...(initialIndex === undefined ? {} : { initialIndex }) };
       },
       closePreview: () => {
         state.value = null;
@@ -66,8 +67,8 @@ export function useImagePreview({ scoped = false }: { scoped?: boolean } = {}): 
   const state = ref<PreviewState | null>(null);
   return {
     state,
-    openPreview: ({ objects, initialId }: { objects: PreviewState['objects'], initialId: PreviewState['initialId'] }) => {
-      state.value = { objects: objects.map(object => ({ ...object })), initialId };
+    openPreview: ({ objects, initialId, initialIndex }) => {
+      state.value = { objects: objects.map(object => ({ ...object })), initialId, ...(initialIndex === undefined ? {} : { initialIndex }) };
     },
     closePreview: () => {
       state.value = null;

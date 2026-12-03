@@ -3,6 +3,8 @@ import { expect, it, vi } from 'vitest';
 import { createOwnedImageEngine, ImageEngineBusyError } from './owned-engine';
 import type { ImageClient } from '@/features/stable-diffusion-cpp-browser/worker/types';
 import type { Request, WorkerResult, PreviewSettings } from '@/features/stable-diffusion-cpp-browser/types';
+import { engineSnapshotFixture } from '@/features/stable-diffusion-cpp-browser/test-utils/engine-state.test-support';
+import { sharedWorkerStartupTimeoutMs } from '@/utils/shared-worker-connection';
 
 function fixture() {
   const gate = Promise.withResolvers<WorkerResult>();
@@ -11,15 +13,16 @@ function fixture() {
     cancel: vi.fn(),
     updatePreview: vi.fn(),
     release: vi.fn(),
+    releaseResources: vi.fn<NonNullable<ImageClient['releaseResources']>>(async () => 'released'),
     dispose: vi.fn(),
     inspectEngine: vi.fn<ImageClient['inspectEngine']>(async () => ({ status: 'unavailable', reason: 'not-loaded' })),
   };
-  const factory = vi.fn(() => raw);
+  const factory = vi.fn<Parameters<typeof createOwnedImageEngine>[0]['createClient']>(() => raw);
   const engine = createOwnedImageEngine({ createClient: factory });
   const a = engine.createOwner({ onReleased: undefined }), b = engine.createOwner({ onReleased: undefined });
   const args = { request: {} as Request, signal: new AbortController().signal, onProgress() {} };
   const output: WorkerResult = { cancelled: true, modelResident: true };
-  return { gate, raw, factory, a, b, args, output };
+  return { engine, gate, raw, factory, a, b, args, output };
 }
 
 it('is lazy and prevents concurrent native work before it starts', async () => {
@@ -30,6 +33,26 @@ it('is lazy and prevents concurrent native work before it starts', async () => {
   expect(raw.generate).toHaveBeenCalledTimes(1);
   gate.resolve(output);
   await pending;
+  a.dispose();
+  b.dispose();
+});
+
+it('switches a cold benchmark to a Dedicated client without giving up the page reservation', async () => {
+  const { engine, a, b, factory, raw, args, gate, output } = fixture();
+  const first = a.generate(args);
+  gate.resolve(output);
+  await first;
+  const benchmark = engine.createOwner({ onReleased: undefined, workerMode: 'dedicated' });
+  const reservation = benchmark.reserve!({ signal: args.signal });
+  await expect(b.generate(args)).rejects.toBeInstanceOf(ImageEngineBusyError);
+  await benchmark.generate(args);
+  expect(raw.dispose).toHaveBeenCalledOnce();
+  expect(factory.mock.calls.map(([input]) => input.workerMode)).toEqual([undefined, 'dedicated']);
+  await expect(b.generate(args)).rejects.toBeInstanceOf(ImageEngineBusyError);
+  reservation.release();
+  await b.generate(args);
+  expect(factory.mock.calls.map(([input]) => input.workerMode)).toEqual([undefined, 'dedicated', undefined]);
+  benchmark.dispose();
   a.dispose();
   b.dispose();
 });
@@ -189,4 +212,162 @@ it('drops a disposed idle owner reservation without touching another owner', asy
   gate.resolve(output);
   await expect(next).resolves.toEqual(output);
   b.dispose();
+});
+
+it('stops a reserved batch from starting another image after manual resource release', async () => {
+  const { a, b, args, engine, raw, gate, factory } = fixture();
+  expect(engine.resources.getStatus()).toBe('idle');
+  await expect(engine.resources.release()).resolves.toBe('idle');
+  expect(factory).not.toHaveBeenCalled();
+  const lease = a.reserve!({ signal: args.signal });
+  const generating = a.generate(args);
+  expect(engine.resources.getStatus()).toBe('busy');
+  await expect(engine.resources.release()).resolves.toBe('released');
+  expect(raw.releaseResources).toHaveBeenCalledOnce();
+  gate.resolve({ cancelled: true, modelResident: false });
+  await generating;
+  await expect(a.generate(args)).rejects.toMatchObject({ name: 'AbortError' });
+  expect(raw.generate).toHaveBeenCalledOnce();
+  lease.release();
+  expect(engine.resources.getStatus()).toBe('idle');
+  a.dispose();
+  b.dispose();
+});
+
+it('waits for a scoped release before admitting an unrelated reserved generation', async () => {
+  const { a, b, args, engine, raw, gate, output } = fixture();
+  const resourceId = '00000000-0000-4000-8000-000000000001';
+  const acknowledgement = Promise.withResolvers<'released'>();
+  raw.getLoadedModelResourceId = () => resourceId;
+  raw.releaseModel = vi.fn(() => acknowledgement.promise);
+  const first = a.generate(args);
+  gate.resolve(output);
+  await first;
+
+  const reservation = b.reserve!({ signal: args.signal });
+  using cleanup = {
+    [Symbol.dispose]() {
+      acknowledgement.resolve('released');
+      reservation.release();
+      a.dispose();
+      b.dispose();
+    },
+  };
+  const releasing = engine.resources.releaseModel!({ resourceId });
+  const next = b.generate(args);
+  expect(raw.generate).toHaveBeenCalledOnce();
+  acknowledgement.resolve('released');
+  await expect(releasing).resolves.toBe('released');
+  await expect(next).resolves.toEqual(output);
+  expect(raw.generate).toHaveBeenCalledTimes(2);
+  void cleanup;
+});
+
+it('inspects only the retained idle runtime and omits saturated device buffer counts', async () => {
+  const { a, b, args, engine, raw, gate, output } = fixture();
+  await expect(engine.resources.inspectMemory!()).resolves.toBeUndefined();
+  const generating = a.generate(args);
+  await expect(engine.resources.inspectMemory!()).resolves.toBeUndefined();
+  expect(raw.inspectEngine).not.toHaveBeenCalled();
+  gate.resolve(output);
+  await generating;
+  const snapshot = engineSnapshotFixture();
+  vi.mocked(raw.inspectEngine).mockResolvedValue({ status: 'ready', snapshot });
+  await expect(engine.resources.inspectMemory!()).resolves.toEqual({
+    wasmCapacityBytes: snapshot.wasmCapacityBytes,
+    loadedModelCount: 1,
+    runtimeProfiles: [snapshot.profile],
+    trackedDeviceBufferBytes: snapshot.memory.managerDeviceBufferBytes,
+  });
+  vi.mocked(raw.inspectEngine).mockResolvedValue({ status: 'ready', snapshot: { ...snapshot, memory: { ...snapshot.memory, saturated: true } } });
+  await expect(engine.resources.inspectMemory!()).resolves.not.toHaveProperty('trackedDeviceBufferBytes');
+  a.dispose();
+  b.dispose();
+});
+
+it('reads only the matching passive image heap snapshot without inspecting or reserving the engine', async () => {
+  const { a, b, args, engine, raw, gate, output, factory } = fixture();
+  const resourceId = '00000000-0000-4000-8000-000000000001';
+  const replacement = '00000000-0000-4000-8000-000000000002';
+  let currentResourceId = resourceId;
+  raw.getLoadedModelResourceId = () => currentResourceId;
+  raw.getNativeModelActivity = () => ({ resourceId, wasmCapacityBytes: 65536 });
+  await expect(engine.resources.readMemorySnapshot?.()).resolves.toBeUndefined();
+  expect(factory).not.toHaveBeenCalled();
+  const generating = a.generate(args);
+  await expect(engine.resources.readMemorySnapshot?.()).resolves.toBeUndefined();
+  gate.resolve(output);
+  await generating;
+  const reading = engine.resources.readMemorySnapshot?.();
+  const next = b.generate(args);
+  await expect(reading).resolves.toEqual({ wasmCapacityBytes: 65536 });
+  await expect(next).resolves.toEqual(output);
+  currentResourceId = replacement;
+  await expect(engine.resources.readMemorySnapshot?.()).resolves.toBeUndefined();
+  expect(raw.inspectEngine).not.toHaveBeenCalled();
+  a.dispose();
+  b.dispose();
+});
+
+it('reuses the previous manual device-buffer sample only for the same image resource', async () => {
+  const { a, b, args, engine, raw, gate, output, factory } = fixture();
+  let resourceId = '00000000-0000-4000-8000-000000000001';
+  const wasmCapacityBytes = 65536;
+  raw.getLoadedModelResourceId = () => resourceId;
+  raw.getNativeModelActivity = () => ({ resourceId, wasmCapacityBytes });
+
+  const generating = a.generate(args);
+  gate.resolve(output);
+  await generating;
+
+  const snapshot = engineSnapshotFixture();
+  vi.mocked(raw.inspectEngine).mockResolvedValueOnce({ status: 'ready', snapshot });
+  await engine.resources.inspectMemory?.();
+  await b.generate(args);
+  const previous = {
+    wasmCapacityBytes,
+    runtimeProfiles: [snapshot.profile],
+    trackedDeviceBufferBytes: snapshot.memory.managerDeviceBufferBytes,
+  };
+  await expect(engine.resources.readMemorySnapshot?.()).resolves.toEqual(previous);
+  vi.mocked(raw.inspectEngine).mockRejectedValueOnce(new Error('Inspection transport failed'));
+  await expect(engine.resources.inspectMemory?.()).rejects.toThrow('Inspection transport failed');
+  await expect(engine.resources.readMemorySnapshot?.()).resolves.toEqual(previous);
+
+  vi.mocked(raw.inspectEngine).mockResolvedValueOnce({ status: 'unavailable', reason: 'unsupported' });
+  await expect(engine.resources.inspectMemory?.()).resolves.toBeUndefined();
+  await expect(engine.resources.readMemorySnapshot?.()).resolves.toEqual({ wasmCapacityBytes });
+
+  vi.mocked(raw.inspectEngine).mockResolvedValueOnce({ status: 'ready', snapshot });
+  await engine.resources.inspectMemory?.();
+  resourceId = '00000000-0000-4000-8000-000000000002';
+  factory.mock.calls[0]![0].onResourcesChanged();
+  await expect(engine.resources.readMemorySnapshot?.()).resolves.toEqual({ wasmCapacityBytes });
+  a.dispose();
+  b.dispose();
+});
+
+it('bounds a panel inspection without releasing the native client on timeout', async () => {
+  vi.useFakeTimers();
+  const { a, b, args, engine, raw, gate, output } = fixture();
+  using lifetime = {
+    [Symbol.dispose]() {
+      a.dispose();
+      b.dispose();
+      vi.useRealTimers();
+    },
+  };
+  const generating = a.generate(args);
+  gate.resolve(output);
+  await generating;
+  const response = Promise.withResolvers<Awaited<ReturnType<ImageClient['inspectEngine']>>>();
+  vi.mocked(raw.inspectEngine).mockReturnValueOnce(response.promise);
+  const failed = expect(engine.resources.inspectMemory!()).rejects.toThrow('timed out');
+  await vi.advanceTimersByTimeAsync(sharedWorkerStartupTimeoutMs);
+  await failed;
+  response.resolve({ status: 'ready', snapshot: engineSnapshotFixture() });
+  expect(engine.resources.getStatus()).toBe('resident');
+  expect(raw.release).not.toHaveBeenCalled();
+  expect(raw.dispose).not.toHaveBeenCalled();
+  void lifetime;
 });

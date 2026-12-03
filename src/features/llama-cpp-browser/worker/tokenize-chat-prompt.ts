@@ -1,7 +1,9 @@
 import type { ChatPromptPart } from '@/features/llama-cpp-browser/runtime/chat-bindings';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaCharBuffer, LlamaTokenBuffer, LlamaVocabulary } from '@/features/llama-cpp-browser/runtime/native-handles';
+import { offsetNativeCharBuffer } from '@/features/llama-cpp-browser/runtime/native-utf8';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
-import { tokenizePrompt } from './tokenize-prompt';
+import { allocNativeTokenBuffer, tokenizePrompt } from './tokenize-prompt';
 import { coalescePromptTokenBoundaries, findPromptTokenBoundaryCandidates, type PromptBoundaryCore } from './prompt-token-boundaries';
 
 export type EncodedPromptPart = {
@@ -64,9 +66,9 @@ type PromptCore = Pick<Core, 'alloc' | 'tryAlloc' | 'bytes' | 'free' | 'constant
 /** Input text is never parsed as template special tokens. Automatic beginning,
  * end and separator tokens belong to the whole prompt, not each segment. */
 export async function tokenizeChatPrompt({ core, vocab, prompt, parts, contextTokens, onTokenize }: {
-  core: PromptCore, vocab: bigint, prompt: bigint, parts: readonly EncodedPromptPart[], contextTokens: number,
+  core: PromptCore, vocab: LlamaVocabulary, prompt: LlamaCharBuffer, parts: readonly EncodedPromptPart[], contextTokens: number,
   onTokenize: () => void,
-}): Promise<{ pointer: bigint, tokens: number[], parts: TokenizedPromptPart[] }> {
+}): Promise<{ pointer: LlamaTokenBuffer, tokens: number[], parts: TokenizedPromptPart[] }> {
   if (!Number.isInteger(contextTokens) || contextTokens < 2 || contextTokens > 2147483647 || !parts.length) {
     throw new LlamaCppBrowserError({ code: 'runtime-error' });
   }
@@ -122,7 +124,7 @@ export async function tokenizeChatPrompt({ core, vocab, prompt, parts, contextTo
     const result = await tokenizePrompt({
       core,
       vocab,
-      prompt: prompt + BigInt(byteOffset),
+      prompt: offsetNativeCharBuffer({ pointer: prompt, byteOffset }),
       promptBytes: byteLength,
       // A candidate BPE merge can make the final prompt fit even when these
       // temporary span tokens do not. Bound the temporary pass by source bytes,
@@ -158,7 +160,7 @@ export async function tokenizeChatPrompt({ core, vocab, prompt, parts, contextTo
   if (!tokens.length || tokens.length >= contextTokens) {
     throw new LlamaCppBrowserError({ code: 'context-full' });
   }
-  const pointer = core.alloc({ bytes: tokens.length * 4 });
+  const pointer = allocNativeTokenBuffer({ core, capacity: tokens.length });
   let transferred = false;
   try {
     const bytes = core.bytes({ pointer, length: tokens.length * 4 });

@@ -137,7 +137,7 @@ describe('title-only thinking fallback', () => {
 
   it('omits only off for Prompt API and preserves the saved preference', async () => {
     const chat = vi.fn<LmProvider['chat']>().mockImplementation(({ signal }) => createChatGenerationStream({ signal, run: async () => ({ type: 'finished', next: 'user' }) }));
-    const provider: LmProvider = { chat, listModels: async () => ['model'] };
+    const provider: LmProvider = { chat, listModelIds: async () => ['model'] };
     const defaults = DEFAULT_SETTINGS.titleGeneration;
     if (defaults === 'disabled' || defaults.lmParameters === 'same_scope') {
       throw new Error('Expected fresh title parameters');
@@ -157,7 +157,7 @@ describe('title-only thinking fallback', () => {
         throw new UnsupportedReasoningError({ message: 'late error' });
       },
     }));
-    const result = await collect({ provider: { chat, listModels: async () => [] }, endpoint: { type: 'openai', url: 'https://example.test' }, parameters: off, signal: new AbortController().signal });
+    const result = await collect({ provider: { chat, listModelIds: async () => [] }, endpoint: { type: 'openai', url: 'https://example.test' }, parameters: off, signal: new AbortController().signal });
     expect(result.result.type).toBe('error');
     expect(chat).toHaveBeenCalledTimes(1);
   });

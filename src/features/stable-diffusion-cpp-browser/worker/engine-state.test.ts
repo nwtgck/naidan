@@ -1,7 +1,10 @@
 import { expect, it, vi } from 'vitest';
+import installedSchema from 'stable-diffusion-cpp-browser-core/stable-diffusion-cpp/api/schema.mjs';
 import { inspectImageEngine } from './engine-state';
 import { imageEngineInspectionSchema, imageEngineSnapshotSchema } from '@/features/stable-diffusion-cpp-browser/engine-state';
 import { engineSnapshotFixture } from '@/features/stable-diffusion-cpp-browser/test-utils/engine-state.test-support';
+
+type InspectCore = Parameters<typeof inspectImageEngine>[0]['core'];
 
 function harness() {
   let next = 100n;
@@ -11,11 +14,12 @@ function harness() {
     ['sd_memory_info_t:struct_size', 128], ['sd_memory_info_t:version', 1], ['sd_memory_info_t:registered_tensor_bytes', 9007199254740993n],
     ['sd_ctx_params_t:n_threads', -1], ['sd_ctx_params_t:backend', 999n], ['sd_ctx_params_t:webgpu_bf16_type', 0],
   ]);
-  const core: Parameters<typeof inspectImageEngine>[0]['core'] = {
+  const core: InspectCore = {
     busy: false,
     module: { HEAPU8: new Uint8Array(65536) },
-    api: { sd_ctx_get_runtime_info: vi.fn(async () => 1), sd_ctx_get_memory_info: vi.fn(async () => 1), sd_ctx_get_params: vi.fn(async () => 1) },
-    allocRecord: vi.fn(() => ++next),
+    schema: { functions: installedSchema.functions },
+    api: { sd_ctx_get_runtime_info: vi.fn(async () => 1 as const), sd_ctx_get_memory_info: vi.fn(async () => 1 as const), sd_ctx_get_params: vi.fn(async () => 1 as const) },
+    allocRecord: vi.fn(() => ++next as ReturnType<InspectCore['allocRecord']>) as InspectCore['allocRecord'],
     recordSize: vi.fn(() => 128),
     free: vi.fn(),
     getField: vi.fn((record, _pointer, field) => fields.get(record + ':' + field) ?? 0),
@@ -29,7 +33,8 @@ function harness() {
     }),
     readUtf8: vi.fn(() => 'WebGPU'),
   };
-  const inspect = () => inspectImageEngine({ core, context: 1n, profile: 'webgpu-wasm64-jspi', source: 'a'.repeat(40), modelVersion: 'Loaded model', fileReadCacheBytes: 32 });
+  const context = 1n as Parameters<typeof inspectImageEngine>[0]['context'];
+  const inspect = () => inspectImageEngine({ core, context, profile: 'webgpu-wasm64-jspi', source: 'a'.repeat(40), modelVersion: 'Loaded model', fileReadCacheBytes: 32 });
   return { core, fields, inspect };
 }
 
@@ -61,6 +66,14 @@ it('does no allocation or native call while busy or without the optional getters
   expect(await h.inspect()).toEqual({ status: 'unavailable', reason: 'unsupported' });
   expect(h.core.allocRecord).not.toHaveBeenCalled();
   expect(h.core.api.sd_ctx_get_runtime_info).not.toHaveBeenCalled();
+});
+
+it('does not invoke observation wrappers absent from the selected Wasm schema', async () => {
+  const h = harness();
+  h.core.schema = { functions: h.core.schema.functions.filter(({ name }) => name !== 'sd_ctx_get_memory_info') };
+  expect(await h.inspect()).toEqual({ status: 'unavailable', reason: 'unsupported' });
+  expect(h.core.allocRecord).not.toHaveBeenCalled();
+  expect(h.core.api.sd_ctx_get_memory_info).not.toHaveBeenCalled();
 });
 
 it('reports explicit native BF16 retention separately from F32, F16, and unknown enum values', async () => {

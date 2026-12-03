@@ -6,7 +6,7 @@ import { toAttachmentId, toBinaryObjectId, toChatId, toMessageId } from '@/01-mo
 import type { UserMessageNode } from '@/01-models/types';
 
 const { getFile, openPreview, detectSupport } = vi.hoisted(() => ({ getFile: vi.fn(), openPreview: vi.fn(), detectSupport: vi.fn() }));
-vi.mock('@/storage/service', () => ({ storageService: { getFile } }));
+vi.mock('@/storage/service', async () => ({ storageService: (await import('@/storage/service/binary-object-reads.test-support')).withBinaryObjectReads({ storage: { getFile } }) }));
 vi.mock('@/composables/useBinaryActions', () => ({ useBinaryActions: () => ({ downloadBinaryObject: vi.fn() }) }));
 vi.mock('@/composables/useImagePreview', () => ({ useImagePreview: () => ({ openPreview }) }));
 vi.mock('@/composables/useGlobalEvents', () => ({ useGlobalEvents: () => ({ addErrorEvent: vi.fn() }) }));
@@ -97,6 +97,19 @@ describe('ChatMediaShelf with parts', () => {
     expect(getFile).not.toHaveBeenCalled();
     expect(detectSupport).toHaveBeenCalledWith({ blob });
     expect(wrapper.find('img').attributes('src')).toBe('blob:shelf-image');
+  });
+
+  it('retries a temporary read failure when the image is visible again', async () => {
+    getFile.mockResolvedValueOnce(null);
+    const wrapper = await createShelf({ messages: [message({ blob: undefined })] });
+    const element = observed[0]!;
+    intersect?.({ element });
+    await flushPromises();
+    expect(wrapper.find('img').exists()).toBe(false);
+    intersect?.({ element });
+    await flushPromises();
+    expect(getFile).toHaveBeenCalledTimes(2);
+    expect(wrapper.find('img').exists()).toBe(true);
   });
 
   it('revokes removed images and does not retain a late read after unmount', async () => {

@@ -18,7 +18,7 @@ import { naturalSort } from '@/utils/string';
 import { lazyStrings } from '@/strings';
 
 const props = defineProps<{
-  availableModels: readonly string[],
+  availableModelIds: readonly string[],
   modelAvailability: 'local' | 'remote',
 }>();
 
@@ -41,7 +41,7 @@ const analyzedRecipes = ref<AnalyzedRecipe[]>([]);
 const selectedRecipes = computed(() => analyzedRecipes.value.filter(recipe => recipe.selected));
 const recipeAnalysisError = ref<string | null>(null);
 
-const sortedModels = computed<ModelSelectorItem[]>(() => naturalSort({ values: props.availableModels }).map(id => ({
+const sortedModels = computed<ModelSelectorItem[]>(() => naturalSort({ values: props.availableModelIds }).map(id => ({
   id,
   label: id,
   description: undefined,
@@ -81,7 +81,7 @@ function handleAnalyzeRecipes() {
     }
 
     const recipe = validation.data;
-    const match = matchRecipeModels({ recipeModels: recipe.models, availableModelIds: props.availableModels });
+    const match = matchRecipeModels({ recipeModels: recipe.models, availableModelIds: props.availableModelIds });
 
     newAnalyzed.push({
       id: generateId<RecipeImportCandidateId>(),

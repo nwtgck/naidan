@@ -136,7 +136,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: { queue, index } }) |
 </script>
 <template>
   <ImageGenerationViewer v-if="active && current" v-model:index="index" :count="queue.length" :download-enabled="!!view.details.value" @close="view.closeDetails()">
-    <ImageHistoryImage :key="idToRaw({ id: current.id })" :binary-object-id="current.binaryObjectId" :width="current.width" :height="current.height" :alt="view.details.value?.run.request.parameters.prompt || current.seed" :get-image="view.getImage" eager viewer />
+    <ImageHistoryImage source="stored" :key="idToRaw({ id: current.id })" :binary-object-id="current.binaryObjectId" :width="current.width" :height="current.height" :alt="view.details.value?.run.request.parameters.prompt || current.seed" :get-image="view.getImage" eager viewer />
     <template #toolbar>
       <button type="button" @click="view.toggleTag({ tile: current, tag: { type: 'system', key: 'favorite' } })" :disabled="view.inspectLoading.value || view.mutation.value || !current.annotations" :aria-label="lazyStrings.imageGeneration__favorite()" :aria-pressed="view.hasTag({ tile: current, tag: { type: 'system', key: 'favorite' } })" data-testid="workspace-viewer-favorite" :tw-class="['min-h-10 min-w-10 p-2 rounded-lg hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 disabled:opacity-40', view.hasTag({ tile: current, tag: { type: 'system', key: 'favorite' } }) ? 'text-amber-400' : 'text-gray-300']"><StarIcon tw-class="w-5 h-5" :fill="view.hasTag({ tile: current, tag: { type: 'system', key: 'favorite' } }) ? 'currentColor' : 'none'" /></button>
     </template>

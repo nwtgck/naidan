@@ -108,7 +108,7 @@ describe('loadLmProvider for persisted experimental endpoints', () => {
     for (const settings of await loadPersistedSettings({ endpoint })) {
       expect(settings.endpoint).toEqual({ type: 'naidan_rpc', registrationId: undefined });
       const provider = await loadLmProvider({ endpoint: settings.endpoint, fakeLmDebugModeStatus: 'disabled' });
-      await expect(provider.listModels({ signal: undefined })).rejects.toThrow('Select a connection in Naidan RPC settings');
+      await expect(provider.listModelIds({ signal: undefined })).rejects.toThrow('Select a connection in Naidan RPC settings');
       if (!provider.runChatOperation) {
         throw new Error('Missing RPC operation scope');
       }
@@ -136,7 +136,7 @@ describe('loadLmProvider for persisted experimental endpoints', () => {
     for (const settings of await loadPersistedSettings({ endpoint })) {
       expect(settings.endpoint).toEqual({ type: 'naidan_rpc', registrationId });
       const provider = await loadLmProvider({ endpoint: settings.endpoint, fakeLmDebugModeStatus: 'disabled' });
-      await expect(provider.listModels({ signal: undefined })).rejects.toBe(unavailable);
+      await expect(provider.listModelIds({ signal: undefined })).rejects.toBe(unavailable);
     }
     expect(rpcManager.get).toHaveBeenCalledTimes(2);
     expect(rpcManager.client).toHaveBeenCalledTimes(2);

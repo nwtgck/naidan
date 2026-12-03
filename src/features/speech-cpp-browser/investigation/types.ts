@@ -13,6 +13,7 @@ export type SpeechInvestigationEnvironment = {
     sourceCommit: string, profile: 'webgpu-wasm32-jspi' | 'webgpu-wasm64-jspi', variant: 'browser' | 'test',
     wasmSha256: string, wasmBytes: number, schemaSha256: string,
     wasmVerification: 'verified' | 'manifest_only', assetOrigin: SpeechObservation<string>,
+    workerTransport?: { kind: 'dedicated' | 'shared', isolated: boolean, fallbackReason: 'startup-failed' | 'missing-api' | undefined },
   }>,
   browser: { userAgent: SpeechObservation<string>, hardwareConcurrency: SpeechObservation<number>, crossOriginIsolated: SpeechObservation<boolean>, visibility: SpeechObservation<'visible' | 'hidden'>, timeOrigin: SpeechObservation<number> },
   /** Only the adapter/device actually used by this runtime; never a new probe. */

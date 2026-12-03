@@ -1,10 +1,18 @@
 import { describe, expect, it, vi } from 'vitest';
 import { capturePromptCheckpoint, disposePromptCheckpoint, promptCheckpointBoundary as nativePromptCheckpointBoundary, restorePromptCheckpoint } from './prompt-checkpoint';
 import { createCheckpointPerformance } from './checkpoint-performance';
+import type { LlamaCharBuffer, LlamaContext, LlamaVocabulary } from '@/features/llama-cpp-browser/runtime/native-handles';
+
+const context = 20n as LlamaContext;
+const defaultVocabulary = 30n as LlamaVocabulary;
+const segmentedVocabulary = 1n as LlamaVocabulary;
+const defaultPrompt = 40n as LlamaCharBuffer;
+const segmentedPrompt = 1000n as LlamaCharBuffer;
+type CheckpointApi = Parameters<typeof capturePromptCheckpoint>[0]['core']['api'];
 
 function promptCheckpointBoundary({ core, vocab, prompt, promptPointer, generationPrompt, tokens, onTokenize }: {
-  core: Parameters<typeof nativePromptCheckpointBoundary>[0]['core'], vocab: bigint, prompt: string,
-  promptPointer: bigint, generationPrompt: string, tokens: number[], onTokenize: () => void,
+  core: Parameters<typeof nativePromptCheckpointBoundary>[0]['core'], vocab: LlamaVocabulary, prompt: string,
+  promptPointer: LlamaCharBuffer, generationPrompt: string, tokens: number[], onTokenize: () => void,
 }) {
   return nativePromptCheckpointBoundary({
     core,
@@ -21,13 +29,13 @@ function promptCheckpointBoundary({ core, vocab, prompt, promptPointer, generati
 function fixture() {
   const storage = new Uint8Array(128);
   const api = {
-    llama_get_memory: vi.fn(async () => 10n),
+    llama_get_memory: vi.fn(async () => 10n as Awaited<ReturnType<CheckpointApi['llama_get_memory']>>),
     llama_memory_seq_pos_min: vi.fn(async () => 2),
     llama_memory_seq_pos_max: vi.fn(async () => 3),
     llama_state_seq_get_size_ext: vi.fn(async () => 64n),
     llama_state_seq_get_data_ext: vi.fn(async () => 64n),
     llama_state_seq_set_data_ext: vi.fn(async () => 64n),
-    llama_memory_seq_rm: vi.fn(async () => 1),
+    llama_memory_seq_rm: vi.fn(async (): Promise<0 | 1> => 1),
     llama_tokenize: vi.fn(async () => 3),
     llama_synchronize: vi.fn(async () => {}),
   };
@@ -45,7 +53,7 @@ describe('owned host prompt checkpoints', () => {
   it('owns one host buffer until explicit disposal and preserves the captured native window', async () => {
     const { core, api } = fixture();
     const tokens = [1, 2, 3, 4];
-    const checkpoint = await capturePromptCheckpoint({ core, context: 20n, tokens });
+    const checkpoint = await capturePromptCheckpoint({ core, context, tokens });
     expect(checkpoint).toEqual({ pointer: 100n, bytes: 64, tokens, positionMin: 2, positionMax: 3 });
     expect(api.llama_state_seq_get_data_ext).toHaveBeenCalledExactlyOnceWith(20n, 100n, 64n, 0, 1);
     expect(api.llama_synchronize).not.toHaveBeenCalled();
@@ -55,7 +63,7 @@ describe('owned host prompt checkpoints', () => {
       throw new Error('Expected a checkpoint');
     }
     expect(checkpoint.tokens).toEqual([1, 2, 3, 4]);
-    await expect(restorePromptCheckpoint({ core, context: 20n, checkpoint })).resolves.toBe(true);
+    await expect(restorePromptCheckpoint({ core, context, checkpoint })).resolves.toBe(true);
     expect(api.llama_state_seq_set_data_ext).toHaveBeenCalledExactlyOnceWith(20n, 100n, 64n, 0, 1);
     expect(api.llama_memory_seq_rm).toHaveBeenCalledExactlyOnceWith(10n, 0, 4, -1);
     expect(api.llama_state_seq_set_data_ext.mock.invocationCallOrder[0]).toBeLessThan(api.llama_memory_seq_rm.mock.invocationCallOrder[0]!);
@@ -66,7 +74,7 @@ describe('owned host prompt checkpoints', () => {
   it.each([0n, -1n, 1n << 32n, BigInt(Number.MAX_SAFE_INTEGER) + 1n])('declines an unsafe snapshot size %s before allocating', async size => {
     const { core, api } = fixture();
     api.llama_state_seq_get_size_ext.mockResolvedValue(size);
-    await expect(capturePromptCheckpoint({ core, context: 20n, tokens: [1, 2, 3, 4] })).resolves.toBeUndefined();
+    await expect(capturePromptCheckpoint({ core, context, tokens: [1, 2, 3, 4] })).resolves.toBeUndefined();
     expect(core.tryAlloc).not.toHaveBeenCalled();
     expect(api.llama_state_seq_get_data_ext).not.toHaveBeenCalled();
   });
@@ -74,7 +82,7 @@ describe('owned host prompt checkpoints', () => {
   it('declines a null allocation without calling the native writer', async () => {
     const { core, api } = fixture();
     core.tryAlloc.mockReturnValue(undefined);
-    await expect(capturePromptCheckpoint({ core, context: 20n, tokens: [1, 2, 3, 4] })).resolves.toBeUndefined();
+    await expect(capturePromptCheckpoint({ core, context, tokens: [1, 2, 3, 4] })).resolves.toBeUndefined();
     expect(api.llama_state_seq_get_data_ext).not.toHaveBeenCalled();
     expect(core.free).not.toHaveBeenCalled();
   });
@@ -95,7 +103,7 @@ describe('owned host prompt checkpoints', () => {
       throw new Error(`Unknown failure: ${exhaustive}`);
     }
     }
-    const pending = capturePromptCheckpoint({ core, context: 20n, tokens: [1, 2, 3, 4] });
+    const pending = capturePromptCheckpoint({ core, context, tokens: [1, 2, 3, 4] });
     if (failure === 'short-write') {
       await expect(pending).resolves.toBeUndefined();
     } else {
@@ -108,7 +116,7 @@ describe('owned host prompt checkpoints', () => {
     const { core, api } = fixture();
     const writer = Promise.withResolvers<bigint>();
     api.llama_state_seq_get_data_ext.mockReturnValue(writer.promise);
-    const pending = capturePromptCheckpoint({ core, context: 20n, tokens: [1, 2, 3, 4] });
+    const pending = capturePromptCheckpoint({ core, context, tokens: [1, 2, 3, 4] });
     await vi.waitFor(() => expect(api.llama_state_seq_get_data_ext).toHaveBeenCalledOnce());
     expect(core.free).not.toHaveBeenCalled();
     writer.resolve(64n);
@@ -126,7 +134,7 @@ describe('owned host prompt checkpoints', () => {
     const writer = Promise.withResolvers<bigint>();
     api.llama_synchronize.mockReturnValue(computation.promise);
     api.llama_state_seq_get_data_ext.mockReturnValue(writer.promise);
-    const pending = capturePromptCheckpoint({ core, context: 20n, tokens: [1, 2, 3, 4], observer: observation });
+    const pending = capturePromptCheckpoint({ core, context, tokens: [1, 2, 3, 4], observer: observation });
     await vi.waitFor(() => expect(api.llama_synchronize).toHaveBeenCalledExactlyOnceWith(20n));
     expect(api.llama_state_seq_get_data_ext).not.toHaveBeenCalled();
     expect(core.free).not.toHaveBeenCalled();
@@ -153,7 +161,7 @@ describe('owned host prompt checkpoints', () => {
     const observer = { enter: vi.fn(), end: vi.fn() };
     const failure = new WebAssembly.RuntimeError('synchronization trap');
     api.llama_synchronize.mockRejectedValue(failure);
-    await expect(capturePromptCheckpoint({ core, context: 20n, tokens: [1, 2, 3, 4], observer })).rejects.toBe(failure);
+    await expect(capturePromptCheckpoint({ core, context, tokens: [1, 2, 3, 4], observer })).rejects.toBe(failure);
     expect(core.free).toHaveBeenCalledExactlyOnceWith({ pointer: 100n });
     expect(api.llama_state_seq_get_data_ext).not.toHaveBeenCalled();
     expect(observer.enter).toHaveBeenLastCalledWith({ phase: 'capture-prior-compute-wait' });
@@ -162,7 +170,7 @@ describe('owned host prompt checkpoints', () => {
 
   it.each(['short-read', 'refused-trim', 'lost-window', 'wrong-frontier'] as const)('rejects an unverifiable restored state: %s', async failure => {
     const { core, api } = fixture();
-    const checkpoint = await capturePromptCheckpoint({ core, context: 20n, tokens: [1, 2, 3, 4] });
+    const checkpoint = await capturePromptCheckpoint({ core, context, tokens: [1, 2, 3, 4] });
     if (!checkpoint) {
       throw new Error('Expected checkpoint');
     }
@@ -180,7 +188,7 @@ describe('owned host prompt checkpoints', () => {
       throw new Error(`Unknown failure: ${exhaustive}`);
     }
     }
-    await expect(restorePromptCheckpoint({ core, context: 20n, checkpoint })).resolves.toBe(false);
+    await expect(restorePromptCheckpoint({ core, context, checkpoint })).resolves.toBe(false);
     disposePromptCheckpoint({ core, checkpoint });
   });
 
@@ -194,7 +202,7 @@ describe('owned host prompt checkpoints', () => {
     const { core, api, storage } = fixture();
     const view = new DataView(storage.buffer);
     tokenized.forEach((token, index) => view.setInt32(index * 4, token, true));
-    expect(await promptCheckpointBoundary({ core, vocab: 30n, prompt: 'abcGG', promptPointer: 40n, generationPrompt: suffix, tokens: [1, 2, 3, 4, 5], onTokenize: () => {} })).toBe(expected);
+    expect(await promptCheckpointBoundary({ core, vocab: defaultVocabulary, prompt: 'abcGG', promptPointer: defaultPrompt, generationPrompt: suffix, tokens: [1, 2, 3, 4, 5], onTokenize: () => {} })).toBe(expected);
     if (suffix === 'GG') {
       expect(api.llama_tokenize).toHaveBeenCalledWith(30n, 40n, 3, 100n, 4, 1, 1);
       expect(core.free).toHaveBeenCalledOnce();
@@ -205,7 +213,7 @@ describe('owned host prompt checkpoints', () => {
 
   it('does not invent a checkpoint boundary for a one-token prompt', async () => {
     const { core } = fixture();
-    expect(await promptCheckpointBoundary({ core, vocab: 30n, prompt: '', promptPointer: 40n, generationPrompt: '', tokens: [1], onTokenize: () => {} })).toBe(0);
+    expect(await promptCheckpointBoundary({ core, vocab: defaultVocabulary, prompt: '', promptPointer: defaultPrompt, generationPrompt: '', tokens: [1], onTokenize: () => {} })).toBe(0);
     expect(core.tryAlloc).not.toHaveBeenCalled();
   });
 
@@ -216,9 +224,9 @@ describe('owned host prompt checkpoints', () => {
     const onTokenize = vi.fn();
     expect(await promptCheckpointBoundary({
       core,
-      vocab: 30n,
+      vocab: defaultVocabulary,
       prompt: 'abcGG',
-      promptPointer: 40n,
+      promptPointer: defaultPrompt,
       generationPrompt: 'GG',
       tokens: [1, 2, 3],
       onTokenize,
@@ -233,9 +241,9 @@ describe('owned host prompt checkpoints', () => {
     api.llama_tokenize.mockResolvedValue(count);
     expect(await promptCheckpointBoundary({
       core,
-      vocab: 30n,
+      vocab: defaultVocabulary,
       prompt: 'abcGG',
-      promptPointer: 40n,
+      promptPointer: defaultPrompt,
       generationPrompt: 'GG',
       tokens: [1, 2, 3],
       onTokenize: () => {},
@@ -249,9 +257,9 @@ describe('owned host prompt checkpoints', () => {
     core.tryAlloc.mockReturnValue(undefined);
     expect(await promptCheckpointBoundary({
       core,
-      vocab: 30n,
+      vocab: defaultVocabulary,
       prompt: 'abcGG',
-      promptPointer: 40n,
+      promptPointer: defaultPrompt,
       generationPrompt: 'GG',
       tokens: [1, 2, 3],
       onTokenize: () => {},
@@ -266,9 +274,9 @@ describe('owned host prompt checkpoints', () => {
     api.llama_tokenize.mockReturnValue(native.promise);
     const pending = promptCheckpointBoundary({
       core,
-      vocab: 30n,
+      vocab: defaultVocabulary,
       prompt: 'abcGG',
-      promptPointer: 40n,
+      promptPointer: defaultPrompt,
       generationPrompt: 'GG',
       tokens: [1, 2, 3],
       onTokenize: () => {},
@@ -288,9 +296,9 @@ describe('owned host prompt checkpoints', () => {
     // The second token differs, so the existing common-prefix proof stops at 1.
     expect(await promptCheckpointBoundary({
       core,
-      vocab: 30n,
+      vocab: defaultVocabulary,
       prompt: 'abcGG',
-      promptPointer: 40n,
+      promptPointer: defaultPrompt,
       generationPrompt: 'GG',
       tokens,
       onTokenize: () => {},
@@ -310,9 +318,9 @@ describe('owned host prompt checkpoints', () => {
     });
     await expect(promptCheckpointBoundary({
       core,
-      vocab: 30n,
+      vocab: defaultVocabulary,
       prompt: 'abcGG',
-      promptPointer: 40n,
+      promptPointer: defaultPrompt,
       generationPrompt: 'GG',
       tokens: Array.from({ length: 70000 }, (_, index) => index),
       onTokenize: () => {},
@@ -333,9 +341,9 @@ describe('checkpoint boundary deallocation failure', () => {
     });
     await expect(promptCheckpointBoundary({
       core,
-      vocab: 1n,
+      vocab: segmentedVocabulary,
       prompt: 'prefix suffix',
-      promptPointer: 1n,
+      promptPointer: 1n as LlamaCharBuffer,
       generationPrompt: 'suffix',
       tokens: Array.from({ length: 70000 }, () => 1),
       onTokenize: () => {},
@@ -356,9 +364,9 @@ describe('checkpoint boundaries in segmented prompts', () => {
     const onTokenize = vi.fn();
     const boundary = await nativePromptCheckpointBoundary({
       core,
-      vocab: 1n,
+      vocab: segmentedVocabulary,
       prompt: '<s>日本語<s>tail',
-      promptPointer: 1000n,
+      promptPointer: segmentedPrompt,
       generationPrompt: 'tail',
       tokens: [1, 90, 91, 92, 93, 94],
       onTokenize,
@@ -377,9 +385,9 @@ describe('checkpoint boundaries in segmented prompts', () => {
     const { core, api } = fixture();
     const boundary = await nativePromptCheckpointBoundary({
       core,
-      vocab: 1n,
+      vocab: segmentedVocabulary,
       prompt: '<s>日本語<s>tail',
-      promptPointer: 1000n,
+      promptPointer: segmentedPrompt,
       generationPrompt: 'tail',
       tokens: [1, 90, 91, 92, 93],
       onTokenize: vi.fn(),
@@ -398,9 +406,9 @@ describe('checkpoint boundaries in segmented prompts', () => {
     const { core } = fixture();
     const boundary = await nativePromptCheckpointBoundary({
       core,
-      vocab: 1n,
+      vocab: segmentedVocabulary,
       prompt: 'user ',
-      promptPointer: 1000n,
+      promptPointer: segmentedPrompt,
       generationPrompt: ' ',
       tokens: [1, 90, 91],
       onTokenize: vi.fn(),

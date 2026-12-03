@@ -1,9 +1,31 @@
 // @vitest-environment node
-import { expect, it, vi } from 'vitest';
+import { expect, expectTypeOf, it, vi } from 'vitest';
+import type { registerSpeechCallback } from './native-callback';
 import { openNativeSpeechModel } from './native-model';
 import { observedNativeFixture } from './native-observation.test-support';
 import { speechModelFile } from './model-file.test-support';
 import type { SpeechInvestigationEvent } from '@/features/speech-cpp-browser/investigation/types';
+
+it('requires the native callback result for each C signature', () => {
+  expectTypeOf<Parameters<typeof registerSpeechCallback<'dialogue'>>[0]['callback']>().returns.toEqualTypeOf<number>();
+  expectTypeOf<Parameters<typeof registerSpeechCallback<'progress'>>[0]['callback']>().returns.toEqualTypeOf<number>();
+  expectTypeOf<Parameters<typeof registerSpeechCallback<'log'>>[0]['callback']>().returns.toEqualTypeOf<undefined>();
+});
+
+it('releases the mounted model and partial native setup when device allocation fails', async () => {
+  const native = observedNativeFixture({ pointerBytes: 4 });
+  const file = await speechModelFile({ architecture: 'haru', name: 'dialogue.gguf', frameSamples: 3200 });
+  const failure = new Error('Device allocation failed');
+  const alloc = vi.spyOn(native.core, 'alloc');
+  const nativeUtf8 = native.core.utf8;
+  const utf8 = vi.spyOn(native.core, 'utf8').mockImplementationOnce(nativeUtf8).mockImplementationOnce(() => {
+    throw failure;
+  });
+  await expect(openNativeSpeechModel({ ...native, file, signal: new AbortController().signal, readBlob: () => new ArrayBuffer(0), onProgress() {} })).rejects.toBe(failure);
+  expect(native.remove).toHaveBeenCalledOnce();
+  expect(native.freed).toEqual([utf8.mock.results[0]!.value, alloc.mock.results[0]!.value]);
+  expect(native.api.speech_load_params_new).not.toHaveBeenCalled();
+});
 
 it.each([4, 8] as const)('uses %s-byte owned handles and native callback scalars while keeping the public API bigint', async pointerBytes => {
   const native = observedNativeFixture({ pointerBytes });
@@ -19,7 +41,8 @@ it.each([4, 8] as const)('uses %s-byte owned handles and native callback scalars
     expect(frame(...(pointerBytes === 4 ? [16000, 3200, 600, 0] : [16000n, 3200n, 600n, 0n]))).toBe(0);
     return 0;
   });
-  native.api.speech_dialogue_push = vi.fn(async () => 0);
+  const push = vi.fn(async (_dialogue: bigint, _samples: bigint, _count: bigint) => 0);
+  native.api.speech_dialogue_push = push;
   native.api.speech_dialogue_free = vi.fn(async () => {});
   const file = await speechModelFile({ architecture: 'haru', name: 'dialogue.gguf', frameSamples: 3200 });
   const model = await openNativeSpeechModel({ ...native, file, signal: new AbortController().signal, readBlob: () => new ArrayBuffer(0), onProgress() {} });
@@ -33,8 +56,15 @@ it.each([4, 8] as const)('uses %s-byte owned handles and native callback scalars
   expect(native.addFunction.mock.calls[0]![1]).toBe(pointerBytes === 4 ? 'iiiii' : 'ijjjj');
   expect(onFrame).toHaveBeenCalledWith({ samples: new Float32Array(3200).fill(0.25), text: 'frame text' });
   await dialogue.push({ samples: new Float32Array(3200) });
-  expect(native.api.speech_dialogue_push).toHaveBeenCalledWith(60n, expect.any(BigInt), 3200n);
+  const retained = push.mock.calls[0]![1];
+  await dialogue.push({ samples: new Float32Array(1600) });
+  expect(push.mock.calls.slice(0, 2)).toEqual([[60n, retained, 3200n], [60n, retained, 1600n]]);
+  await dialogue.push({ samples: new Float32Array(6400) });
+  const replacement = push.mock.calls[2]![1];
+  expect(replacement).not.toBe(retained);
+  expect(native.freed).toContain(retained);
   await dialogue.release();
+  expect(native.freed).toContain(replacement);
   expect(native.api.speech_dialogue_free).toHaveBeenCalledWith(60n);
   void cleanup;
 });

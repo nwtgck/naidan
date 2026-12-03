@@ -724,12 +724,13 @@ export class OPFSStorageProvider extends IStorageProvider {
     }
   }
 
-  async deleteBinaryObject({ binaryObjectId }: { binaryObjectId: BinaryObjectId }): Promise<void> {
+  async deleteBinaryObject({ binaryObjectId, onBodyAbsent }: { binaryObjectId: BinaryObjectId, onBodyAbsent?(): void }): Promise<void> {
     await this.ensureRoot();
     const files = (await opfsFormat.storage.load()).binaryObjects.files({ id: binaryObjectId });
     const dir = await this.getStorageDirectory({ path: files.parentPath, create: true });
 
     await files.remove({
+      ...(onBodyAbsent === undefined ? {} : { onBodyAbsent }),
       async removeFile({ name }) {
         try {
           await dir.removeEntry(name);

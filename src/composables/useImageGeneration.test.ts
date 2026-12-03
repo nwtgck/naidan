@@ -120,32 +120,32 @@ describe('useImageGeneration', () => {
   });
 
   it('selects the correct image model', () => {
-    const { getSelectedImageModel, setImageModel } = useImageGeneration();
-    const availableModels = ['llama3', 'x/z-image-turbo:v1', 'x/z-image-turbo:v2'];
+    const { getSelectedImageModelId, setImageModel } = useImageGeneration();
+    const availableModelIds = ['llama3', 'x/z-image-turbo:v1', 'x/z-image-turbo:v2'];
 
     // Default to first image model
-    expect(getSelectedImageModel({ chatId, availableModels })).toBe('x/z-image-turbo:v1');
+    expect(getSelectedImageModelId({ chatId, availableModelIds })).toBe('x/z-image-turbo:v1');
 
     // Manual override
     setImageModel({ chatId, modelId: 'x/z-image-turbo:v2' });
-    expect(getSelectedImageModel({ chatId, availableModels })).toBe('x/z-image-turbo:v2');
+    expect(getSelectedImageModelId({ chatId, availableModelIds })).toBe('x/z-image-turbo:v2');
 
     // Invalid override falls back
     setImageModel({ chatId, modelId: 'invalid' });
-    expect(getSelectedImageModel({ chatId, availableModels })).toBe('x/z-image-turbo:v1');
+    expect(getSelectedImageModelId({ chatId, availableModelIds })).toBe('x/z-image-turbo:v1');
   });
 
   it('sorts image models naturally', () => {
-    const { getSortedImageModels } = useImageGeneration();
-    const availableModels = ['x/z-image-turbo:10', 'x/z-image-turbo:2'];
-    expect(getSortedImageModels({ availableModels })).toEqual(['x/z-image-turbo:2', 'x/z-image-turbo:10']);
+    const { getSortedImageModelIds } = useImageGeneration();
+    const availableModelIds = ['x/z-image-turbo:10', 'x/z-image-turbo:2'];
+    expect(getSortedImageModelIds({ availableModelIds })).toEqual(['x/z-image-turbo:2', 'x/z-image-turbo:10']);
   });
 
   describe('sendImageRequest', () => {
     it('prepends image marker and calls sendMessage', async () => {
       const { sendImageRequest } = useImageGeneration();
       const sendMessage = vi.fn().mockResolvedValue(true);
-      const availableModels = ['x/z-image-turbo:v1'];
+      const availableModelIds = ['x/z-image-turbo:v1'];
 
       const result = await sendImageRequest({
         prompt: 'a sunset',
@@ -157,7 +157,7 @@ describe('useImageGeneration', () => {
         persistAs: 'original',
         chatId,
         attachments: [],
-        availableModels,
+        availableModelIds,
         sendMessage,
       });
 
@@ -172,7 +172,7 @@ describe('useImageGeneration', () => {
     it('includes steps and seed in the request marker', async () => {
       const { sendImageRequest } = useImageGeneration();
       const sendMessage = vi.fn().mockResolvedValue(true);
-      const availableModels = ['x/z-image-turbo:v1'];
+      const availableModelIds = ['x/z-image-turbo:v1'];
 
       await sendImageRequest({
         prompt: 'a snowy mountain',
@@ -184,7 +184,7 @@ describe('useImageGeneration', () => {
         persistAs: 'original',
         chatId,
         attachments: [],
-        availableModels,
+        availableModelIds,
         sendMessage,
       });
 
@@ -196,7 +196,7 @@ describe('useImageGeneration', () => {
     it('handles browser_random seed in sendImageRequest', async () => {
       const { sendImageRequest } = useImageGeneration();
       const sendMessage = vi.fn().mockResolvedValue(true);
-      const availableModels = ['x/z-image-turbo:v1'];
+      const availableModelIds = ['x/z-image-turbo:v1'];
 
       await sendImageRequest({
         prompt: 'a rainy street',
@@ -208,7 +208,7 @@ describe('useImageGeneration', () => {
         persistAs: 'original',
         chatId,
         attachments: [],
-        availableModels,
+        availableModelIds,
         sendMessage,
       });
 
@@ -241,7 +241,7 @@ describe('useImageGeneration', () => {
       persistAs: 'original' as const,
       images: [],
       model: 'x/z-image-turbo:v1',
-      availableModels: ['x/z-image-turbo:v1'],
+      availableModelIds: ['x/z-image-turbo:v1'],
       endpointUrl: 'http://localhost:11434',
       endpointHttpHeaders: undefined,
       signal: undefined,

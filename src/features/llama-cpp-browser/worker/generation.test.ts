@@ -4,13 +4,14 @@ import * as graphCountersModule from './native-graph-counters';
 import * as chatPromptModule from './tokenize-chat-prompt';
 import { readDiagnostics } from '@/features/llama-cpp-browser/test-utils/diagnostics.test-support';
 import { File as NodeFile } from 'node:buffer';
-import { invalidateStoredModel, prepareSession, releaseSession, TEST_ONLY as sessionTesting } from './session';
+import { configureModelResidency, invalidateStoredModel, prepareSession, releaseSession, TEST_ONLY as sessionTesting } from './session';
 import * as sessionModule from './session';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { attachCore, createCore, type Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaCharBuffer, LlamaContext, LlamaTokenBuffer, MtmdBitmap } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { generate } from './generation';
 import * as checkpointPerformanceModule from './checkpoint-performance';
 import * as generationPerformanceModule from './generation-performance';
@@ -20,7 +21,7 @@ import * as deliveryDecodeModule from './delivery-decode';
 import * as yieldModule from './generation-yield-pacing';
 import * as renderingModule from './token-renderer';
 import * as prefillOutputsModule from './prefill-outputs';
-import { tokenizePrompt } from './tokenize-prompt';
+import { allocNativeTokenBuffer, tokenizePrompt } from './tokenize-prompt';
 import { createInputSensitiveByteBpeGguf, createInputSensitiveGguf, createPositionSensitiveGguf, createSyntheticGguf } from './test-utils/synthetic-gguf.test-support';
 import { createTinyByteBpeLfm2Gguf, createTinyLfm2Gguf } from './test-utils/tiny-lfm2-gguf.test-support';
 import type { WorkerGenerateInput } from './types';
@@ -94,10 +95,10 @@ function request({ messages }: { messages: WorkerGenerateInput['messages'] }): W
   return { modelId: 'user/private-local-name-GGUF', resolvedModel: capturedModel({ modelId: 'user/private-local-name-GGUF' }), messages, temperature: 0, topP: 0.95, maxTokens: 5, presencePenalty: 0, frequencyPenalty: 0, stop: [], options: { profile: integrationProfile }, assetBaseURL: 'https://example.invalid/runtime/' };
 }
 
-// Independent native runs have different timings. Keep output, token counts and
-// measurement metadata in equivalence checks while leaving the real clocks intact.
+// Equivalence checks compare output and speed counts across different clocks,
+// cache histories, model allocations and measurement modes.
 function generationResultWithoutTiming({ result }: { result: GenerationResult }) {
-  const { generationMetrics, ...output } = result;
+  const { generationMetrics, contextUsage: _contextUsage, ...output } = result;
   if (generationMetrics === undefined) {
     return output;
   }
@@ -302,11 +303,14 @@ describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
     const req = request({ messages: [{ role: 'user', content: 'fixture' }] });
     const { core, model, context } = await prepareSession({ request: req, signal: undefined, onProgress: () => {} });
     const vocab = await core.api.llama_model_get_vocab(model);
+    if (vocab === 0n) {
+      throw new Error('Expected native vocabulary');
+    }
     const contextTokens = await core.api.llama_n_ctx(context);
     const prompt = core.utf8({ text });
     const promptBytes = new TextEncoder().encode(text).length;
     // eslint-disable-next-line prefer-const -- Cleanup is registered before initialization and must also handle a throwing initializer.
-    let reference: bigint | undefined;
+    let reference: LlamaTokenBuffer | undefined;
     // eslint-disable-next-line prefer-const -- Cleanup is registered before initialization and must also handle a throwing initializer.
     let candidate: bigint | undefined;
     using _cleanupResource = {
@@ -323,7 +327,7 @@ describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
     const required = -(await core.api.llama_tokenize(vocab, prompt, promptBytes, 0n, 0, 1, 1));
     expect(required).toBeGreaterThan(0);
     expect(required).toBeLessThan(contextTokens);
-    reference = core.alloc({ bytes: required * 4 });
+    reference = allocNativeTokenBuffer({ core, capacity: required });
     expect(await core.api.llama_tokenize(vocab, prompt, promptBytes, reference, required, 1, 1)).toBe(required);
     const bytes = core.bytes({ pointer: reference, length: required * 4 });
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -365,6 +369,15 @@ describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
     expect(tokenize.mock.calls[0]![3]).not.toBe(0n);
     expect(decode).toHaveBeenCalledOnce(); // Prefill only, no terminal decode.
     expect(session.cache.tokens).toHaveLength('privatePerformancePrompt'.length + 1);
+    expect(result.contextUsage).toEqual({
+      contextCapacityTokens: session.contextTokens,
+      inputTokens: session.cache.tokens.length,
+      inputContextSlots: session.cache.tokens.length,
+      maximumOutputTokens: 1,
+      reusedInputTokens: 0,
+      outputTokens: 1,
+      modelAllocation: session.modelAllocation,
+    });
     expect(await sequencePosition()).toBe(session.cache.tokens.length - 1);
     expect(session.cache.validity).toBe('valid');
     const reports = readDiagnostics({ calls: debug.mock.calls }).filter(item => item.event === 'generation-performance').map(item => diagnosticSchema.parse(item));
@@ -962,7 +975,7 @@ describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
         remove.mockRestore();
       },
     };
-    await expect(generate({ request: first, signal: undefined, onEvent: () => {}, onProgress: () => {} })).resolves.toEqual({
+    await expect(generate({ request: first, signal: undefined, onEvent: () => {}, onProgress: () => {} })).resolves.toMatchObject({
       content: '',
       reasoningContent: '',
       toolCalls: [],
@@ -1509,9 +1522,9 @@ user:Q ;assistant: R
       const span = core.bytes({ pointer: paths, length: core.pointerBytes });
       const view = new DataView(span.buffer, span.byteOffset, span.byteLength);
       const path = core.pointerBytes === 8 ? view.getBigUint64(0, true) : BigInt(view.getUint32(0, true));
-      return core.api.llama_model_load_from_file(path, params);
+      return core.api.llama_model_load_from_file(path as LlamaCharBuffer, params);
     });
-    core.expertStorageRecovery = { initialize, reload };
+    core.expertStorageRecovery = { initialize, reload, loadWithOutputLimit: undefined };
     const freeModel = vi.spyOn(core.api, 'llama_model_free');
     const setField = vi.spyOn(core, 'setField');
     using _cleanupResource = {
@@ -1605,9 +1618,10 @@ describe('native image boundaries', () => {
     const core = host.core;
     const data = core.alloc({ bytes: 3 });
     core.bytes({ pointer: data, length: 3 }).set([10, 20, 30]);
-    let bitmap = 0n;
+    let bitmap: MtmdBitmap | 0n = 0n;
     try {
-      bitmap = await core.api.mtmd_bitmap_init(1, 1, data);
+      const pixels: bigint = data;
+      bitmap = await core.api.mtmd_bitmap_init(1, 1, pixels as Parameters<Core['api']['mtmd_bitmap_init']>[2]);
     } finally {
       core.free({ pointer: data });
     }
@@ -1647,8 +1661,8 @@ describe('native image boundaries', () => {
     const trace = createProjectorTrace({ core });
     const params = core.allocRecord({ name: 'llama_context_params' });
     const batch = core.allocRecord({ name: 'llama_batch' });
-    const token = core.alloc({ bytes: 4 });
-    let context = 0n;
+    const token = allocNativeTokenBuffer({ core, capacity: 1 });
+    let context: LlamaContext | 0n = 0n;
     await using _cleanupResource = {
       async [Symbol.asyncDispose]() {
         if (context !== 0n) {
@@ -1779,6 +1793,7 @@ describe('native tool history and BPE cache contracts', () => {
     const remove = vi.spyOn(core.api, 'llama_memory_seq_rm');
     const capture = vi.spyOn(core.api, 'llama_state_seq_get_data_ext');
     const restore = vi.spyOn(core.api, 'llama_state_seq_set_data_ext');
+    const tokenize = vi.spyOn(core.api, 'llama_tokenize');
     let sampled = 0;
     let prefillLogits: number[] | undefined;
     const sample = vi.spyOn(core.api, 'llama_sampler_sample').mockImplementation(async () => {
@@ -1794,6 +1809,7 @@ describe('native tool history and BPE cache contracts', () => {
         remove.mockRestore();
         capture.mockRestore();
         restore.mockRestore();
+        tokenize.mockRestore();
         sample.mockRestore();
       },
     };
@@ -1812,6 +1828,7 @@ describe('native tool history and BPE cache contracts', () => {
       prefillLogits: prefillLogits!,
       prompt,
       parts,
+      tokenizeCalls: tokenize.mock.calls.map(call => ({ length: call[2], addSpecial: call[5], parseSpecial: call[6] })),
       cached,
       decoded: batches.flat(),
       tokens: session.cache.tokens.slice(),
@@ -1827,6 +1844,48 @@ describe('native tool history and BPE cache contracts', () => {
   }
 
   const cases = (['attention', 'hybrid'] as const).flatMap(kind => (['canonical', 'separate-whitespace'] as const).map(sampleMode => ({ kind, sampleMode })));
+
+  it('reuses a large tool argument without changing the resident prefix or cold logits', async () => {
+    host.bytes = Uint8Array.from(createTinyByteBpeLfm2Gguf({ chatTemplate: template, preTokenizer: 'qwen35' }));
+    const key = 'lfm2.context_length';
+    const offset = Buffer.from(host.bytes).indexOf(key) + key.length;
+    expect(offset).toBeGreaterThan(key.length);
+    new DataView(host.bytes.buffer, host.bytes.byteOffset, host.bytes.byteLength).setUint32(offset + 4, 2048, true);
+    const input: WorkerGenerateInput = {
+      ...request({ messages: [{ role: 'user', content: 'Q' }] }),
+      tools,
+      maxTokens: 256,
+      measurement: { sequence: 'continue' },
+    };
+    const value = 'long'.repeat(30) + 'END';
+    const parentTokens = ordinaryTokens({ text: callOutput({ value }) });
+    const parent = await run({ input, sampledTokens: parentTokens });
+    expect(parent.result.finishReason).toBe('stop');
+    const [call] = parent.result.toolCalls;
+    expect(call).toBeDefined();
+    expect(JSON.parse(call!.function.arguments)).toEqual({ value });
+    const continuation: WorkerGenerateInput = {
+      ...input,
+      messages: [
+        ...input.messages,
+        { role: 'assistant', content: parent.result.content, reasoning_content: parent.result.reasoningContent, tool_calls: [{ ...call!, id: 'call' }] },
+        { role: 'tool', content: 'ok ', name: call!.function.name, tool_call_id: 'call' },
+      ],
+    };
+    const sampledTokens = ordinaryTokens({ text: 'done' });
+    const warm = await run({ input: continuation, sampledTokens });
+    expect(warm.parts.some(part => part.isInput && part.text === value)).toBe(true);
+    expect(warm.tokenizeCalls.filter(call => call.length === new TextEncoder().encode(value).length && call.addSpecial === 0 && call.parseSpecial === 0)).toHaveLength(1);
+    expect(warm.metrics.cacheReuse).toMatchObject({ reason: 'prefix-match', reusedTokens: warm.cached.length });
+    expect(warm.decoded).toEqual([...ordinaryTokens({ text: warm.prompt }).slice(warm.cached.length), ...sampledTokens]);
+    expect(warm.clearCalls + warm.removeCalls + warm.restoreCalls + warm.captureCalls).toBe(0);
+    await releaseSession({ releaseRuntime: false });
+    const cold = await run({ input: continuation, sampledTokens });
+    expect(cold.metrics.reusedTokens).toBe(0);
+    expectSameGenerationResult({ actual: cold.result, expected: warm.result });
+    expect(cold.tokens).toEqual(warm.tokens);
+    cold.prefillLogits.forEach((logit, token) => expect(logit).toBeCloseTo(warm.prefillLogits[token]!, 5));
+  }, 30000);
 
   it.each(cases)('preserves correct state and avoids historical prefill through two tool round trips: $kind / $sampleMode', async ({ kind, sampleMode }) => {
     host.bytes = Uint8Array.from(kind === 'attention'
@@ -2544,8 +2603,9 @@ ${prefix ? `{%- if add_generation_prompt -%}${header}{%- endif -%}` : ''}`;
         events.push(event);
       },
     });
-    const { generationMetrics, ...output } = result;
+    const { generationMetrics, contextUsage, ...output } = result;
     expect(output).toEqual({ content: 'Answer  ', reasoningContent: 'Reason', finishReason: 'stop', toolCalls: [] });
+    expect(contextUsage?.outputTokens).toBe(generated.length);
     // Count native reasoning and visible tokens, excluding the final EOG token.
     // Wall time varies, but the reported rate must match its measured interval.
     expect(generationMetrics).toEqual({
@@ -3348,7 +3408,12 @@ describe('final-only prefill outputs with real native decoding', () => {
     for (const [index, req] of requests.entries()) {
       const result = await generate({ request: req, signal: undefined, onProgress: () => {}, onEvent: () => {} });
       const session = await prepareSession({ request: req, signal: undefined, onProgress: () => {} });
-      expect({ result, snapshot: await snapshot({ session }) }).toEqual(expected[index]);
+      const reference = expected[index]!;
+      expectSameGenerationResult({ actual: result, expected: reference.result });
+      expect(await snapshot({ session })).toEqual(reference.snapshot);
+      const { modelAllocation: _modelAllocation, ...contextUsage } = result.contextUsage!;
+      const { modelAllocation: _referenceAllocation, ...referenceUsage } = reference.result.contextUsage!;
+      expect(contextUsage).toEqual(referenceUsage);
     }
   }, 30000);
 
@@ -4558,7 +4623,8 @@ describe('measurement contracts with supplied native Wasm', () => {
       const scores = new Float32Array(bytes.buffer, bytes.byteOffset, count);
       scores.fill(1);
       scores.set([NaN, Infinity, -Infinity, -Infinity, -3, 2, 4]);
-      using logits = vi.spyOn(core.api, 'llama_get_logits_ith').mockResolvedValue(pointer);
+      const logitsAddress = pointer as Awaited<ReturnType<typeof core.api.llama_get_logits_ith>>;
+      using logits = vi.spyOn(core.api, 'llama_get_logits_ith').mockResolvedValue(logitsAddress);
       const ordinary = await generate({ request: req, ...input });
       const reports: Diagnostic[] = [];
       const onSummary = ({ diagnostic }: { diagnostic: Diagnostic }) => {
@@ -4570,7 +4636,9 @@ describe('measurement contracts with supplied native Wasm', () => {
       expect(diagnosticSchema.parse(reports[0]).performance?.firstLogits).toBeUndefined();
       const detailed = await generate({ request: { ...req, measurement: { sequence: 'fresh', observation: 'placement' } }, ...input, onSummary });
       expectSameGenerationResult({ actual: detailed, expected: ordinary });
-      expect(logits).toHaveBeenCalledExactlyOnceWith(session.context, -1);
+      const detailedContext = sessionTesting.residentContext();
+      expect(detailedContext).toBeDefined();
+      expect(logits).toHaveBeenCalledExactlyOnceWith(detailedContext, -1);
       expect(diagnosticSchema.parse(reports[1]).performance?.firstLogits).toEqual({
         finite: count - 4,
         nan: 1,
@@ -4740,3 +4808,38 @@ describe('isolated operation diagnostics with real native evaluation', () => {
     expect(diagnosticSchema.parse(reports[1]).performance?.nativeGraphCounters?.before).toBeUndefined();
   }, 30000);
 });
+
+it('runs A, B and A with two resident native models in one Wasm runtime', async () => {
+  await releaseSession({ releaseRuntime: true });
+  configureModelResidency({ mode: 'multiple', fileAccess: 'default' });
+  await using _cleanup = {
+    async [Symbol.asyncDispose]() {
+      await releaseSession({ releaseRuntime: true });
+      configureModelResidency({ mode: 'single', fileAccess: 'default' });
+    },
+  };
+  host.companion = false;
+  host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
+  const a = request({ messages: [{ role: 'user', content: 'first' }] });
+  const b = { ...a, modelId: 'user/another', resolvedModel: capturedModel({ modelId: 'user/another' }) };
+  const generateFor = ({ input }: { input: WorkerGenerateInput }) => generate({ request: input, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+  const prepare = ({ input }: { input: WorkerGenerateInput }) => prepareSession({ request: input, signal: undefined, onProgress: () => {} });
+  const first = await generateFor({ input: a });
+  const initial = await prepare({ input: a });
+  using load = vi.spyOn(initial.core.api, 'llama_model_load_from_file');
+  await generateFor({ input: b });
+  const other = await prepare({ input: b });
+  expect(other.core).toBe(initial.core);
+  expect(other.model).not.toBe(initial.model);
+  expect(other.context).not.toBe(initial.context);
+  await invalidateStoredModel({ modelId: b.modelId });
+  const next = await generateFor({ input: a });
+  expectSameGenerationResult({ actual: next, expected: first });
+  expect(first.contextUsage).toMatchObject({ reusedInputTokens: 0, modelAllocation: initial.modelAllocation });
+  expect(next.contextUsage?.modelAllocation).toEqual(first.contextUsage?.modelAllocation);
+  expect(next.contextUsage?.reusedInputTokens).toBeGreaterThan(0);
+  const reused = await prepare({ input: a });
+  expect(reused.cache).toBe(initial.cache);
+  expect(reused.context).toBe(initial.context);
+  expect(load).toHaveBeenCalledOnce();
+}, 30000);

@@ -1,35 +1,36 @@
 import { computed, ref, watch, getCurrentScope, onScopeDispose, type ComputedRef, type Ref } from 'vue';
 import { useChatViewScope } from './ui/chat-view-scope';
-import { areEndpointsEqual } from '@/01-models/endpoint';
+import { areEndpointsEqual, isHttpEndpoint } from '@/01-models/endpoint';
 import type { Endpoint } from '@/01-models/types';
 import type { ChatId } from '@/01-models/ids';
 import {
-  availableModels,
-  fetchingModels,
+  availableModelIds,
+  fetchingModelIds,
 } from '@/composables/chat/global/chat-core-singletons';
-import {
-  fetchModelsForChat,
-  fetchModelsForEndpoint,
-  fetchModelsForGlobalEndpoint,
-} from '@/composables/chat/chat-model-fetch';
+import { localModelInventoryIds, localModelInventoryPhase } from '@/features/llama-cpp-browser/composables/model-inventory';
+import { readCachedEndpointModelIds, type ModelIdRequestMode } from '@/features/lm/endpoint-model-ids';
+import { useSettings } from '@/composables/useSettings';
+import * as chatModelFetch from '@/composables/chat/chat-model-fetch';
 
 export type ChatModelsAdapter = {
-  availableModels: Ref<string[]>,
-  fetchingModels: ComputedRef<boolean>,
+  availableModelIds: Readonly<Ref<string[]>>,
+  fetchingModelIds: ComputedRef<boolean>,
 
-  fetchForChat({
+  fetchModelIdsForChat({
     chatId,
+    mode,
   }: {
     chatId: ChatId,
-  }): Promise<string[]>,
+    mode?: ModelIdRequestMode,
+  }): Promise<string[] | undefined>,
 
-  fetchForGlobalEndpoint(): Promise<string[]>,
+  fetchModelIdsForGlobalEndpoint(): Promise<string[] | undefined>,
 
-  fetchForEndpoint({
+  fetchModelIdsForEndpoint({
     endpoint,
   }: {
     endpoint: Endpoint,
-  }): Promise<string[]>,
+  }): Promise<string[] | undefined>,
 
   TEST_ONLY: Record<never, never>,
 };
@@ -39,21 +40,32 @@ export function useChatModels({ scope: providedScope, endpoint }: {
   endpoint?: Readonly<Ref<Endpoint | undefined>>,
 } = {}): ChatModelsAdapter {
   const scope = providedScope ?? useChatViewScope();
-  const modelsForView = scope ? ref<string[]>([]) : availableModels;
+  const modelIdsForView = scope ? ref<string[]>([]) : availableModelIds;
   const requests = ref(0);
-  const fetchingModelsState = computed(() => scope ? requests.value > 0 : fetchingModels.value);
+  const settings = endpoint === undefined ? undefined : useSettings().settings;
+  const fakeLmDebugModeStatus = () => settings?.value?.experimental?.fakeLm ?? 'disabled';
+  const usesLocalInventory = computed(() => endpoint?.value?.type === 'llama_cpp_browser');
+  const displayedModelIds = endpoint === undefined ? modelIdsForView : computed(() =>
+    usesLocalInventory.value ? localModelInventoryIds.value ?? [] : modelIdsForView.value);
+  const fetchingModelIdsState = computed(() => (scope ? requests.value > 0 : fetchingModelIds.value)
+    || usesLocalInventory.value && localModelInventoryPhase.value === 'refreshing');
   let sequence = 0, disposed = false;
   // An embedded ChatPane must not borrow the globally selected chat's model
   // list. Each view also rejects late responses after switching its identity.
   function invalidate(): void {
     sequence++;
-    modelsForView.value = [];
+    modelIdsForView.value = [];
   }
   if (scope) {
     watch(scope, invalidate, { flush: 'sync' });
     if (endpoint) {
       watch(endpoint, (current, previous) => {
-        if (current !== previous && (current === undefined || previous === undefined || !areEndpointsEqual({ left: current, right: previous }))) {
+        if (current !== previous && (current === undefined || previous === undefined || current.type !== previous.type || !areEndpointsEqual({ left: current, right: previous }))) {
+          invalidate();
+        }
+      }, { flush: 'sync' });
+      watch(fakeLmDebugModeStatus, () => {
+        if (endpoint.value && isHttpEndpoint(endpoint.value)) {
           invalidate();
         }
       }, { flush: 'sync' });
@@ -66,49 +78,58 @@ export function useChatModels({ scope: providedScope, endpoint }: {
     });
   }
 
-  async function fetchForChat({
+  async function fetchModelIdsForChat({
     chatId,
+    mode,
   }: {
     chatId: ChatId,
-  }): Promise<string[]> {
+    mode?: ModelIdRequestMode,
+  }): Promise<string[] | undefined> {
     const token = ++sequence;
+    const connection = endpoint?.value;
+    if (scope?.value === chatId && connection !== undefined) {
+      const known = readCachedEndpointModelIds({ endpoint: connection, fakeLmDebugModeStatus: fakeLmDebugModeStatus() });
+      if (known !== undefined) {
+        modelIdsForView.value = known;
+      }
+    }
     requests.value++;
     try {
-      const result = await fetchModelsForChat({ chatId, errorSource: 'useChatModels:fetchForChat' });
-      if (scope && scope.value === chatId && token === sequence && !disposed) {
-        modelsForView.value = result;
+      const modelIds = await chatModelFetch.fetchModelIdsForChat({ chatId, errorSource: 'useChatModels:fetchForChat', mode: mode ?? 'ensure' });
+      if (modelIds !== undefined && scope && scope.value === chatId && token === sequence && !disposed) {
+        modelIdsForView.value = modelIds;
       }
-      return result;
+      return modelIds;
     } finally {
       requests.value--;
     }
   }
 
-  async function fetchForGlobalEndpoint(): Promise<string[]> {
-    return await fetchModelsForGlobalEndpoint({
+  async function fetchModelIdsForGlobalEndpoint(): Promise<string[] | undefined> {
+    return await chatModelFetch.fetchModelIdsForGlobalEndpoint({
       errorSource: 'useChatModels:fetchForGlobalEndpoint',
     });
   }
 
-  async function fetchForEndpoint({
+  async function fetchModelIdsForEndpoint({
     endpoint,
   }: {
     endpoint: Endpoint,
-  }): Promise<string[]> {
+  }): Promise<string[] | undefined> {
     requests.value++;
     try {
-      return await fetchModelsForEndpoint({ endpoint, errorSource: 'useChatModels:fetchForEndpoint' });
+      return await chatModelFetch.fetchModelIdsForEndpoint({ endpoint, errorSource: 'useChatModels:fetchForEndpoint' });
     } finally {
       requests.value--;
     }
   }
 
   return {
-    availableModels: modelsForView,
-    fetchingModels: fetchingModelsState,
-    fetchForChat,
-    fetchForGlobalEndpoint,
-    fetchForEndpoint,
+    availableModelIds: displayedModelIds,
+    fetchingModelIds: fetchingModelIdsState,
+    fetchModelIdsForChat,
+    fetchModelIdsForGlobalEndpoint,
+    fetchModelIdsForEndpoint,
     ...((__BUILD_MODE_IS_TEST__ && {
       TEST_ONLY: {
         // Export internal state and logic used only for testing here. Do not reference these in production logic.

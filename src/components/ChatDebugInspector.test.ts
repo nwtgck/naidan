@@ -54,11 +54,13 @@ vi.mock('vue-router', () => ({
   }),
 }));
 
-vi.mock('../storage/service', () => ({
-  storageService: {
-    getBinaryObject: vi.fn(),
-    getFile: vi.fn().mockResolvedValue(new Blob()),
-  },
+vi.mock('../storage/service', async () => ({
+  storageService: (await import('@/storage/service/binary-object-reads.test-support')).withBinaryObjectReads({
+    storage: {
+      getBinaryObject: vi.fn(),
+      getFile: vi.fn().mockResolvedValue(new Blob()),
+    },
+  }),
 }));
 
 const mockSettings = vi.hoisted(() => ({
@@ -786,7 +788,7 @@ not-json
     expect(ids).not.toContain('obj-2');
   });
 
-  it('keeps unsaved attachment bytes when opening its preview without persisted metadata', async () => {
+  it('opens the clicked unsaved attachment when a stored attachment shares its binary ID', async () => {
     const blob = new Blob(['local'], { type: 'image/png' });
     const attachment: Attachment = {
       id: toAttachmentId({ raw: 'memory-a' }),
@@ -798,14 +800,16 @@ not-json
       status: 'memory',
       blob,
     };
-    const node = createNode({ id: 'memory-u', role: 'user', content: 'local', replies: [], extra: { attachments: [attachment] } });
+    const { blob: _blob, ...storedAttachment } = attachment;
+    const stored: Attachment = { ...storedAttachment, id: toAttachmentId({ raw: 'stored-a' }), status: 'persisted' };
+    const node = createNode({ id: 'memory-u', role: 'user', content: 'local', replies: [], extra: { attachments: [attachment, stored] } });
     const { storageService } = await import('@/storage/service');
     vi.mocked(storageService.getBinaryObject).mockResolvedValue(null);
     const wrapper = mount(ChatDebugInspector, {
       props: { show: true, chat: createMockChat([node]), activeMessages: [node] },
       global: { stubs: { BinaryObjectPreviewModal: true } },
     });
-    wrapper.getComponent(ChatDebugTreeNode).vm.$emit('preview-attachment', attachment.binaryObjectId);
+    wrapper.getComponent(ChatDebugTreeNode).vm.$emit('preview-attachment', attachment.binaryObjectId, attachment);
     await flushPromises();
     const modal = wrapper.getComponent({ name: 'BinaryObjectPreviewModal' });
     expect(modal.props('objects')).toEqual([{
@@ -818,5 +822,29 @@ not-json
     }]);
     expect(storageService.getBinaryObject).not.toHaveBeenCalled();
     wrapper.unmount();
+  });
+
+  it('keeps available stored attachment metadata when previewing a stored image with a duplicate local ID', async () => {
+    const binaryObjectId = toBinaryObjectId({ raw: 'duplicate' });
+    const stored = { id: toAttachmentId({ raw: 'stored' }), binaryObjectId, originalName: 'stored.png', mimeType: 'image/png', size: 1, uploadedAt: 0, status: 'persisted' } satisfies Attachment;
+    const local = { ...stored, id: toAttachmentId({ raw: 'local' }), originalName: 'local.png', status: 'memory', blob: new Blob(['local']) } satisfies Attachment;
+    const node = createNode({ id: 'duplicate-images', role: 'user', content: 'images', replies: [], extra: { attachments: [stored, local] } });
+    const { storageService } = await import('@/storage/service');
+    vi.mocked(storageService.getBinaryObject).mockResolvedValue(null);
+    const wrapper = mount(ChatDebugInspector, {
+      props: { show: true, chat: createMockChat([node]), activeMessages: [node] },
+      global: { stubs: { BinaryObjectPreviewModal: true } },
+    });
+    using _unmount = {
+      [Symbol.dispose]() {
+        wrapper.unmount();
+      },
+    };
+    wrapper.getComponent(ChatDebugTreeNode).vm.$emit('preview-attachment', binaryObjectId, 'stored');
+    await flushPromises();
+    expect(wrapper.getComponent({ name: 'BinaryObjectPreviewModal' }).props('objects')).toEqual([
+      { id: binaryObjectId, name: 'stored.png', mimeType: 'image/png', size: 1, createdAt: 0, memoryBlob: undefined },
+    ]);
+    expect(storageService.getBinaryObject).not.toHaveBeenCalled();
   });
 });

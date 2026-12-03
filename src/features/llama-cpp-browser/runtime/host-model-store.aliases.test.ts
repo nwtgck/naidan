@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { toHostModelDirectoryId } from '@/01-models/ids';
 import { listHuggingFaceModels, repositoryDirectories } from '@/features/llama-cpp-browser/hugging-face/storage';
 import type { LocalModel } from '@/features/llama-cpp-browser/types';
-import { getHostModelInventoryIssues, listHostStoredModels, resolveHostModel } from './host-model-store';
+import { listHostStoredModels, resolveHostModel } from './host-model-store';
 import type { ModelDirectory } from './model-directory';
 
 vi.mock('@/features/llama-cpp-browser/hugging-face/storage', () => ({ listHuggingFaceModels: vi.fn(), repositoryDirectories: vi.fn() }));
@@ -37,7 +37,7 @@ describe('host model inventory public modelIds', () => {
     const stored = storedModel({ directoryId: 'opaque-root', directoryName: 'My Models', modelId: 'host/My%20Models/owner/repo:nested/model' });
     vi.mocked(listHuggingFaceModels).mockResolvedValue([stored]);
 
-    const models = await listHostStoredModels({ directories, signal: undefined });
+    const { models } = await listHostStoredModels({ directories, signal: undefined });
 
     expect(models).toEqual([stored]);
     expect(models[0]).toBe(stored);
@@ -60,13 +60,13 @@ describe('host model inventory public modelIds', () => {
       throw new Error('Linked model folder permission expired');
     });
 
-    const models = await listHostStoredModels({ directories, signal: undefined });
+    const { models, issues } = await listHostStoredModels({ directories, signal: undefined });
 
     expect(models).toEqual([stored]);
     expect(models[0]?.modelId).toBe(`host/${expected}/owner/repo:nested/model`);
     expect(models[0]?.source?.directoryId).toBe('root-1');
     expect(models[0]?.source?.directoryName).toBe('Models');
-    expect(getHostModelInventoryIssues()).toContainEqual({ directoryId: 'root-0', directoryName: 'Models', message: 'Linked model folder permission expired' });
+    expect(issues).toContainEqual({ directoryId: 'root-0', directoryName: 'Models', message: 'Linked model folder permission expired' });
     expect(listHuggingFaceModels).toHaveBeenCalledTimes(directories.length);
     for (const root of directories) {
       expect(listHuggingFaceModels).toHaveBeenCalledWith({ destination: { kind: 'host', directoryId: root.id }, directories, signal: undefined, onIssue: expect.any(Function) });

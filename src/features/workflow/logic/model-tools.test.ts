@@ -15,7 +15,7 @@ function provider({ rounds }: { rounds: ChatGenerationItem[][] }): LmProvider {
     chat: vi.fn(async function* () {
       yield* rounds[index++] ?? [];
     }),
-    listModels: vi.fn(async () => []),
+    listModelIds: vi.fn(async () => []),
     runChatOperation: vi.fn(async ({ operation, signal }) => operation({ chat: lm.chat, signal: signal ?? new AbortController().signal })),
   };
   return lm;
@@ -176,7 +176,7 @@ describe('model-selected Workflow tools', () => {
     let drained = false;
     const started = Promise.withResolvers<void>();
     const lm: LmProvider = {
-      listModels: async () => [],
+      listModelIds: async () => [],
       async *chat({ signal }) {
         const aborted = Promise.withResolvers<void>();
         signal?.addEventListener('abort', () => aborted.resolve(), { once: true });

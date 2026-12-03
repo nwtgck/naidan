@@ -22,7 +22,7 @@ const mockOllamaGenerateImage = vi.fn().mockResolvedValue({
 vi.mock('../features/lm/ollama', () => ({
   OllamaProvider: class {
     chat = mockOllamaChat;
-    listModels = vi.fn().mockResolvedValue(['llama3', 'x/z-image-turbo:v1']);
+    listModelIds = vi.fn().mockResolvedValue(['llama3', 'x/z-image-turbo:v1']);
     generateImage = mockOllamaGenerateImage;
   },
 }));
@@ -83,7 +83,7 @@ describe('useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBe
         return { type: 'finished', next: 'user' };
       },
     }));
-    chatStore.availableModels.value = ['llama3', 'x/z-image-turbo:v1'];
+    chatStore.availableModelIds.value = ['llama3', 'x/z-image-turbo:v1'];
     chatStore.TEST_ONLY.clearLiveChatRegistry();
   });
 

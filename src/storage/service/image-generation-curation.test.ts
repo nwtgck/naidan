@@ -4,6 +4,7 @@ import { idToRaw, toImageGenerationTagId } from '@/01-models/ids';
 import * as service from './image-generation';
 import { deleteImageGenerationAsset, listImageGenerationRunAssets, setImageGenerationAssetState } from './image-generation-curation';
 import { collectImageGenerationSessionMetadata } from './image-generation-export';
+import { StorageService } from './index';
 import { createImageGenerationStorageHarness, generationAssetFixture, generationDraftFixture, generationRunFixture, generationSessionFixture } from './image-generation/index.test-support';
 let fs: ReturnType<typeof createImageGenerationStorageHarness>;
 const root = '/naidan-storage/experimental/image-generation';
@@ -191,6 +192,37 @@ describe('permanent output deletion', () => {
     await deleteImageGenerationAsset({ ...h.key, expectedRevision: 0, removeBinary });
     expect((await service.loadImageGenerationAssetAnnotations(h.key))?.state).toBe('deleted');
     expect(removeBinary).toHaveBeenCalledTimes(4);
+  });
+
+  it('reflects the removed output immediately and keeps its preview until deletion can be retried', async () => {
+    const h = await ready({ count: 1, finish: true });
+    vi.stubGlobal('BroadcastChannel', undefined);
+    const storage = new StorageService();
+    await storage.init({ type: 'opfs' });
+    const resultId = h.asset.result.binaryObjectId;
+    const previewId = h.asset.previews[0]!.binaryObjectId;
+    for (const binaryObjectId of [resultId, previewId]) {
+      await storage.saveFile({ binaryObjectId, blob: new Blob(['PNG'], { type: 'image/png' }), name: 'image.png' });
+    }
+    const onResult = vi.fn(), onPreview = vi.fn();
+    const result = storage.beginBinaryObjectRead({ binaryObjectId: resultId, onInvalidate: onResult });
+    const preview = storage.beginBinaryObjectRead({ binaryObjectId: previewId, onInvalidate: onPreview });
+    using _release = {
+      [Symbol.dispose]() {
+        result.release();
+        preview.release();
+      },
+    };
+    fs.faults.add(`remove:/naidan-storage/binary-objects/00/${idToRaw({ id: previewId })}.bin`);
+    await expect(storage.deleteImageGenerationOutput({ ...h.key, expectedRevision: 0 })).rejects.toThrow();
+    expect(onResult).toHaveBeenCalledExactlyOnceWith({ reason: 'deleted' });
+    expect(onPreview).not.toHaveBeenCalled();
+    expect(preview.isCurrent()).toBe(true);
+    expect((await service.loadImageGenerationAssetAnnotations(h.key))?.state).toBe('deleting');
+    await storage.deleteImageGenerationOutput({ ...h.key, expectedRevision: 0 });
+    expect(onResult).toHaveBeenCalledTimes(1);
+    expect(onPreview).toHaveBeenCalledExactlyOnceWith({ reason: 'deleted' });
+    expect((await service.loadImageGenerationAssetAnnotations(h.key))?.state).toBe('deleted');
   });
 
   it('does not remove bytes if writing the deletion marker fails', async () => {

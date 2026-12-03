@@ -10,7 +10,7 @@ describe('chat generation model resolution', () => {
       endpointType: 'openai',
       assistantModelId: 'previous-provider-model',
       resolvedModelId: 'another-stale-model',
-      availableModels: ['browser-provided-language-model'],
+      availableModelIds: ['browser-provided-language-model'],
     })).toBe('browser-provided-language-model');
   });
 
@@ -19,7 +19,7 @@ describe('chat generation model resolution', () => {
       endpointType: 'openai',
       assistantModelId: undefined,
       resolvedModelId: '',
-      availableModels: ['browser-provided-language-model'],
+      availableModelIds: ['browser-provided-language-model'],
     })).toBe('');
   });
 
@@ -28,11 +28,11 @@ describe('chat generation model resolution', () => {
       endpointType: 'openai',
       assistantModelId: 'assistant-model',
       resolvedModelId: 'resolved-model',
-      availableModels: ['assistant-model', 'resolved-model'],
+      availableModelIds: ['assistant-model', 'resolved-model'],
     })).toBe('assistant-model');
   });
 });
 
 it('never replaces an explicit local file identity with a different listed model', () => {
-  expect(resolveGenerationModel({ endpointType: 'llama_cpp_browser', assistantModelId: undefined, resolvedModelId: 'hf.co/owner/Model:Model-Q4_K_M.gguf', availableModels: ['user/other-GGUF'] })).toBe('hf.co/owner/Model:Model-Q4_K_M.gguf');
+  expect(resolveGenerationModel({ endpointType: 'llama_cpp_browser', assistantModelId: undefined, resolvedModelId: 'hf.co/owner/Model:Model-Q4_K_M.gguf', availableModelIds: ['user/other-GGUF'] })).toBe('hf.co/owner/Model:Model-Q4_K_M.gguf');
 });

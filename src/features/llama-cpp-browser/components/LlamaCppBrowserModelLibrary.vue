@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useLlamaCppBrowserSettingsTypography } from '@/features/llama-cpp-browser/composables/useLlamaCppBrowserSettingsTypography';
-import { getHostModelInventoryIssues, type HostModelInventoryIssue } from '@/features/llama-cpp-browser/runtime/host-model-store';
+import { type HostModelInventoryIssue } from '@/features/llama-cpp-browser/runtime/host-model-store';
 import LlamaCppBrowserDefaultModelDialog from './LlamaCppBrowserDefaultModelDialog.vue';
 import { displayedLocalModelDefault, type ApplyDefaultModel, type DefaultModelContext } from '@/features/llama-cpp-browser/default-model';
 import LlamaCppBrowserDeletionDialog from './LlamaCppBrowserDeletionDialog.vue';
@@ -12,7 +12,7 @@ import { llamaCppBrowserModelFiles } from '@/features/llama-cpp-browser/model-fi
 import { errorCode, type LocalModel, type ErrorCode } from '@/features/llama-cpp-browser/types';
 import LlamaCppBrowserModelImport from './LlamaCppBrowserModelImport.vue';
 import LlamaCppBrowserImportedModelRow from './LlamaCppBrowserImportedModelRow.vue';
-import { listModelInventory, type ModelInventorySource } from '@/features/llama-cpp-browser/composables/model-inventory';
+import { readModelInventory, type ModelInventorySource } from '@/features/llama-cpp-browser/composables/model-inventory';
 import { useRecentModelImports } from '@/features/llama-cpp-browser/composables/useRecentModelImports';
 
 // Suspension is opt-in: an omitted Boolean prop is false in Vue. It must not
@@ -80,7 +80,7 @@ const displayedError = computed(() => localError.value ?? listError.value);
 let unsubscribeModels: (() => void) | undefined;
 let refreshController: AbortController | undefined;
 let refreshPromise: Promise<void> | undefined;
-let refreshRequested = false;
+let pendingRefresh: 'ensure' | 'reload' | undefined;
 let disposed = false;
 
 async function handleCreateChatGroup({ model }: { model: LocalModel }): Promise<void> {
@@ -102,13 +102,22 @@ async function handleCreateChatGroup({ model }: { model: LocalModel }): Promise<
 }
 
 function refresh(): Promise<void> {
+  return requestRefresh({ mode: 'reload' });
+}
+
+function requestRefresh({ mode }: { mode: 'ensure' | 'reload' }): Promise<void> {
   if (unavailable.value || disposed || props.suspended) {
     return Promise.resolve();
   }
   if (props.inventory !== undefined) {
     return props.inventory.refresh();
   }
-  refreshRequested = true;
+  switch (pendingRefresh) {
+  case 'reload': break;
+  case 'ensure': case undefined: pendingRefresh = mode;
+    break;
+  default: throw new Error(String(pendingRefresh satisfies never));
+  }
   if (refreshPromise) {
     return refreshPromise;
   }
@@ -117,14 +126,15 @@ function refresh(): Promise<void> {
   ownedRefreshing.value = true;
   // Defer execution until refreshPromise is assigned, including synchronous failures.
   refreshPromise = Promise.resolve().then(async () => {
-    while (refreshRequested && !disposed && !props.suspended && !controller.signal.aborted) {
-      refreshRequested = false;
+    while (pendingRefresh !== undefined && !disposed && !props.suspended && !controller.signal.aborted) {
+      const refreshMode = pendingRefresh;
+      pendingRefresh = undefined;
       ownedListError.value = undefined;
       try {
-        const found = await listModelInventory({ signal: controller.signal });
-        if (!disposed && !props.suspended && !controller.signal.aborted && !refreshRequested) {
+        const { models: found, issues } = await readModelInventory({ signal: controller.signal, mode: refreshMode });
+        if (!disposed && !props.suspended && !controller.signal.aborted && pendingRefresh === undefined) {
           ownedModels.value = found;
-          ownedHostIssues.value = [...getHostModelInventoryIssues()];
+          ownedHostIssues.value = issues;
           emit('modelsChanged', found);
         }
       } catch (error) {
@@ -139,7 +149,7 @@ function refresh(): Promise<void> {
     refreshPromise = undefined;
     // A list notification or resume can arrive before this cleanup. Resume must
     // drain its queued refresh even if the previous controller was aborted.
-    return refreshRequested && !disposed && !props.suspended ? refresh() : undefined;
+    return pendingRefresh !== undefined && !disposed && !props.suspended ? requestRefresh({ mode: pendingRefresh }) : undefined;
   });
   return refreshPromise;
 }
@@ -171,7 +181,7 @@ watch(() => props.suspended, suspended => {
     modelSelectionVersion++;
     defaultSelection.value = undefined;
     creatingChatGroup.value?.controller.abort();
-    refreshRequested = false;
+    pendingRefresh = undefined;
     refreshController?.abort();
   } else if (props.inventory === undefined) {
     void refresh();
@@ -191,7 +201,9 @@ onMounted(() => {
   window.addEventListener('focus', refreshOnFocus);
   unsubscribeModels = llamaCppBrowserModelFiles.subscribeModelList({
     listener: () => {
-      void refresh();
+      // The shared inventory rechecks files when a change arrives during its
+      // scan. Reuse that result if it already includes the notification.
+      void requestRefresh({ mode: 'ensure' });
     },
   });
   // The authoritative list combines browser storage and linked folders on every mount, not module-local state.

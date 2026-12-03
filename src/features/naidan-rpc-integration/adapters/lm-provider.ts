@@ -22,7 +22,7 @@ export class NaidanRpcLmProvider implements LmProvider {
     return (await getRpcManager()).client({ id: this.registrationId });
   }
 
-  async listModels({ signal }: { signal: AbortSignal | undefined }): Promise<string[]> {
+  async listModelIds({ signal }: { signal: AbortSignal | undefined }): Promise<string[]> {
     const call = (await this.client()).listChatModels({ input: {}, on: {}, signal, timeoutMs: undefined });
     try {
       const reader = (await call.result).getReader(), result: string[] = [];

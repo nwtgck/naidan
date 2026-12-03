@@ -1,11 +1,19 @@
 import { describe, expect, it, vi } from 'vitest';
 import { encodeChatPrompt, tokenizeChatPrompt } from './tokenize-chat-prompt';
+import { coalescePromptTokenBoundaries } from './prompt-token-boundaries';
 import type { ChatPromptPart } from '@/features/llama-cpp-browser/runtime/chat-bindings';
+import type { LlamaAllocation, LlamaCharBuffer, LlamaConstant, LlamaVocabulary } from '@/features/llama-cpp-browser/runtime/native-handles';
+
+const vocab = 1n as LlamaVocabulary;
+
+type PromptApi = Parameters<typeof tokenizeChatPrompt>[0]['core']['api'];
+type VocabularyType = Awaited<ReturnType<PromptApi['llama_vocab_type']>>;
+type TokenAttribute = Awaited<ReturnType<PromptApi['llama_vocab_get_attr']>>;
 
 function fixture({ parts }: { parts: ChatPromptPart[] }) {
   const encoded = encodeChatPrompt({ parts });
   const memory = new Uint8Array(8 * 1024 * 1024);
-  const prompt = 16n;
+  const prompt = 16n as LlamaCharBuffer;
   memory.set(encoded.data, Number(prompt));
   let next = Math.ceil((encoded.data.length + 64) / 16) * 16;
   const allocations = new Map<bigint, number>();
@@ -29,12 +37,12 @@ function fixture({ parts }: { parts: ChatPromptPart[] }) {
     return pointer;
   });
   const core = {
-    constant: ({ name }: { name: string }): number => {
+    constant: <Name extends string>({ name }: { name: Name }): LlamaConstant<Name> => {
       const value = constants[name];
       if (value === undefined) {
         throw new Error(`Unknown native constant: ${name}`);
       }
-      return value;
+      return value as LlamaConstant<Name>;
     },
     tryAlloc,
     alloc: ({ bytes }: { bytes: number | bigint }) => {
@@ -42,7 +50,7 @@ function fixture({ parts }: { parts: ChatPromptPart[] }) {
       if (pointer === undefined) {
         throw new Error('allocation failed');
       }
-      return pointer;
+      return pointer as LlamaAllocation;
     },
     free: vi.fn(({ pointer }: { pointer: bigint }) => {
       if (!allocations.delete(pointer)) {
@@ -58,8 +66,8 @@ function fixture({ parts }: { parts: ChatPromptPart[] }) {
       return memory.subarray(Number(pointer), Number(pointer) + Number(length));
     }),
     api: {
-      llama_vocab_type: vi.fn(async (_vocab: bigint) => policy.vocabType),
-      llama_vocab_get_attr: vi.fn(async (_vocab: bigint, token: number) => token <= 3 ? 8 | policy.specialAttrs : token === 696 ? 16 | policy.specialAttrs : 4 | policy.ordinaryAttrs),
+      llama_vocab_type: vi.fn(async (_vocab: bigint) => policy.vocabType as VocabularyType),
+      llama_vocab_get_attr: vi.fn(async (_vocab: bigint, token: number) => (token <= 3 ? 8 | policy.specialAttrs : token === 696 ? 16 | policy.specialAttrs : 4 | policy.ordinaryAttrs) as TokenAttribute),
       llama_token_to_piece: vi.fn(async (_vocab: bigint, token: number, destination: bigint, capacity: number, lstrip: number, special: number) => {
         let bytes: Uint8Array;
         switch (token) {
@@ -87,9 +95,9 @@ function fixture({ parts }: { parts: ChatPromptPart[] }) {
         memory.set(bytes, Number(destination));
         return bytes.length;
       }),
-      llama_vocab_get_add_bos: vi.fn(async () => Number(policy.bos)),
-      llama_vocab_get_add_eos: vi.fn(async () => Number(policy.eos)),
-      llama_vocab_get_add_sep: vi.fn(async () => Number(policy.sep)),
+      llama_vocab_get_add_bos: vi.fn(async (): Promise<0 | 1> => policy.bos ? 1 : 0),
+      llama_vocab_get_add_eos: vi.fn(async (): Promise<0 | 1> => policy.eos ? 1 : 0),
+      llama_vocab_get_add_sep: vi.fn(async (): Promise<0 | 1> => policy.sep ? 1 : 0),
       llama_vocab_bos: vi.fn(async () => 1),
       llama_vocab_eos: vi.fn(async () => 2),
       llama_vocab_sep: vi.fn(async () => 3),
@@ -144,7 +152,7 @@ function fixture({ parts }: { parts: ChatPromptPart[] }) {
     policy,
     onTokenize,
     run({ contextTokens }: { contextTokens: number }) {
-      return tokenizeChatPrompt({ core, vocab: 1n, prompt, parts: encoded.parts, contextTokens, onTokenize });
+      return tokenizeChatPrompt({ core, vocab, prompt, parts: encoded.parts, contextTokens, onTokenize });
     },
     [Symbol.dispose]() {
       for (const pointer of allocations.keys()) {
@@ -271,7 +279,7 @@ describe('segmented native chat prompt tokenization', () => {
 
   it('rejects discontinuous byte spans before calling native code', async () => {
     using f = fixture({ parts });
-    await expect(tokenizeChatPrompt({ core: f.core, vocab: 1n, prompt: f.prompt, parts: [{ byteOffset: 1, byteLength: 3, isInput: false }], contextTokens: 32, onTokenize: f.onTokenize })).rejects.toThrow('runtime-error');
+    await expect(tokenizeChatPrompt({ core: f.core, vocab, prompt: f.prompt, parts: [{ byteOffset: 1, byteLength: 3, isInput: false }], contextTokens: 32, onTokenize: f.onTokenize })).rejects.toThrow('runtime-error');
     expect(f.core.api.llama_tokenize).not.toHaveBeenCalled();
   });
 
@@ -315,6 +323,123 @@ describe('segmented native chat prompt tokenization', () => {
     expect(result.tokens).toEqual([1, ...Array.from(new TextEncoder().encode('helloworld'), byte => byte + 10)]);
     expect(f.core.api.llama_vocab_get_attr).not.toHaveBeenCalled();
     expect(f.core.api.llama_token_to_piece).not.toHaveBeenCalled();
+  });
+
+  it('reuses a whole unrelated input run while canonicalizing a later boundary', async () => {
+    const argumentsText = JSON.stringify({ text: '日本語 <s> "quoted"' }).repeat(16);
+    const argumentBytes = new TextEncoder().encode(argumentsText);
+    const input: ChatPromptPart[] = [
+      { text: '<s>', isInput: false },
+      { text: argumentsText, isInput: true },
+      { text: '</s>', isInput: false },
+      { text: 'ok ', isInput: true },
+      { text: '\n', isInput: false },
+    ];
+    using f = fixture({ parts: input });
+    f.policy.mergeWhitespace = true;
+    const result = await f.run({ contextTokens: 2048 });
+    expect(result.tokens).toEqual([1, 1, ...Array.from(argumentBytes, byte => byte + 10), 2, 121, 117, 695]);
+    const argumentPointer = f.prompt + 3n;
+    const argumentCalls = f.core.api.llama_tokenize.mock.calls.filter(call => call[1] === argumentPointer && call[2] === argumentBytes.length);
+    expect(argumentCalls).toHaveLength(1);
+    expect(argumentCalls[0]!.slice(5)).toEqual([0, 0]);
+    // The later input/template whitespace still gets canonicalized together.
+    const joinedPointer = argumentPointer + BigInt(argumentBytes.length + 4);
+    expect(f.core.api.llama_tokenize.mock.calls.some(call => call[1] === joinedPointer && call[2] === 4 && call[5] === 0 && call[6] === 0)).toBe(true);
+    expect([...f.allocations.keys()]).toEqual([result.pointer]);
+  });
+
+  it('updates later token offsets after a merge and skips an empty original segment', async () => {
+    const value = 'literal<s>日本語';
+    const valueBytes = new TextEncoder().encode(value);
+    using f = fixture({
+      parts: [
+        { text: 'a ', isInput: true }, { text: '\n', isInput: false },
+        { text: value, isInput: true }, { text: '</s>', isInput: false },
+      ],
+    });
+    f.policy.mergeWhitespace = true;
+    const tokens = [1, 107, 42, 20, ...Array.from(valueBytes, byte => byte + 10), 2];
+    const result = await coalescePromptTokenBoundaries({
+      core: f.core,
+      vocab,
+      prompt: f.prompt,
+      tokens,
+      contextTokens: 128,
+      onTokenize: f.onTokenize,
+      joinedBoundaries: new Set([2]),
+      parts: [
+        { byteOffset: 0, byteLength: 2, tokenOffset: 1, tokenCount: 2, addSpecial: false, parseSpecial: false },
+        { byteOffset: 2, byteLength: 0, tokenOffset: 3, tokenCount: 0, addSpecial: false, parseSpecial: false },
+        { byteOffset: 2, byteLength: 1, tokenOffset: 3, tokenCount: 1, addSpecial: false, parseSpecial: true },
+        { byteOffset: 3, byteLength: valueBytes.length, tokenOffset: 4, tokenCount: valueBytes.length, addSpecial: false, parseSpecial: false },
+        { byteOffset: 3 + valueBytes.length, byteLength: 4, tokenOffset: 4 + valueBytes.length, tokenCount: 1, addSpecial: false, parseSpecial: true },
+      ],
+    });
+    expect(result?.tokens).toEqual([1, 107, 695, ...Array.from(valueBytes, byte => byte + 10), 2]);
+    expect(result?.parts).toContainEqual({ byteOffset: 3, byteLength: valueBytes.length, tokenOffset: 3, tokenCount: valueBytes.length, addSpecial: false, parseSpecial: false });
+    expect(f.core.api.llama_tokenize.mock.calls.some(call => call[1] === f.prompt + 3n && call[2] === valueBytes.length)).toBe(false);
+    expect(f.allocations.size).toBe(0);
+  });
+
+  it('keeps tokenization calls bounded for many independent segments', async () => {
+    const input: ChatPromptPart[] = [{ text: 'a ', isInput: true }, { text: '\n', isInput: false }];
+    for (let index = 2; index < 512; index++) {
+      input.push({ text: index % 2 === 0 ? 'b' : 'c', isInput: index % 2 === 0 });
+    }
+    using f = fixture({ parts: input });
+    f.policy.mergeWhitespace = true;
+    const result = await f.run({ contextTokens: 2048 });
+    expect(result.tokens).toEqual([1, 107, 695, ...input.slice(2).map(part => part.text.charCodeAt(0) + 10)]);
+    expect(f.core.api.llama_tokenize).toHaveBeenCalledTimes(512 + 1 + 255);
+    expect([...f.allocations.keys()]).toEqual([result.pointer]);
+  });
+
+  it('falls back to segmented tokens if an unchanged run cannot allocate its optional buffer', async () => {
+    const argumentsText = 'large-input'.repeat(16);
+    const argumentBytes = new TextEncoder().encode(argumentsText);
+    using f = fixture({
+      parts: [
+        { text: '<s>', isInput: false }, { text: argumentsText, isInput: true },
+        { text: '</s>', isInput: false }, { text: 'ok ', isInput: true }, { text: '\n', isInput: false },
+      ],
+    });
+    f.policy.mergeWhitespace = true;
+    const allocate = f.core.tryAlloc.getMockImplementation()!;
+    let attempts = 0;
+    f.core.tryAlloc.mockImplementation(args => {
+      if (Number(args.bytes) === (argumentBytes.length + 8) * 4 && ++attempts === 2) {
+        return undefined;
+      }
+      return allocate(args);
+    });
+    const result = await f.run({ contextTokens: 2048 });
+    expect(attempts).toBe(2);
+    expect(result.tokens).toEqual([1, 1, ...Array.from(argumentBytes, byte => byte + 10), 2, 121, 117, 42, 20]);
+    expect([...f.allocations.keys()]).toEqual([result.pointer]);
+  });
+
+  it('still propagates errors from tokenizing a genuinely joined run', async () => {
+    const argumentsText = 'large-input'.repeat(16);
+    const argumentBytes = new TextEncoder().encode(argumentsText);
+    using f = fixture({
+      parts: [
+        { text: '<s>', isInput: false }, { text: argumentsText, isInput: true },
+        { text: '</s>', isInput: false }, { text: 'ok ', isInput: true }, { text: '\n', isInput: false },
+      ],
+    });
+    f.policy.mergeWhitespace = true;
+    const tokenize = f.core.api.llama_tokenize.getMockImplementation()!;
+    const joinedPointer = f.prompt + 3n + BigInt(argumentBytes.length + 4);
+    const failure = new WebAssembly.RuntimeError('joined tokenization failed');
+    f.core.api.llama_tokenize.mockImplementation(async (...args) => {
+      if (args[1] === joinedPointer && args[2] === 4) {
+        throw failure;
+      }
+      return tokenize(...args);
+    });
+    await expect(f.run({ contextTokens: 2048 })).rejects.toBe(failure);
+    expect(f.allocations.size).toBe(0);
   });
 
   it('preserves trusted control tokens while keeping identical input markers literal', async () => {

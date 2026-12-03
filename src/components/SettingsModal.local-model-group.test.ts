@@ -121,8 +121,8 @@ beforeEach(async () => {
   mocks.loadChat.mockResolvedValue(chat);
   vi.mocked(useSettings).mockReturnValue({
     settings: ref(structuredClone(settings)),
-    availableModels: ref([]),
-    isFetchingModels: ref(false),
+    availableModelIds: ref([]),
+    isFetchingModelIds: ref(false),
     updateGlobalModelAndEndpoint: mocks.updateGlobalModelAndEndpoint,
   } as unknown as ReturnType<typeof useSettings>);
   await ensureAllStringsForTest({ locale: 'en' });

@@ -9,7 +9,7 @@ import ReasoningSettings from './ReasoningSettings.vue';
 
 defineProps<{ expanded: boolean }>();
 
-const { settings, isFetchingModels, availableModels, fetchModels, updateGlobalModel, updateGlobalReasoningEffort } = useSettings();
+const { settings, isFetchingModelIds, availableModelIds, fetchModelIds, updateGlobalModel, updateGlobalReasoningEffort } = useSettings();
 const { addToast } = useToast();
 const reasoningSaveState = ref<'idle' | 'saving'>('idle');
 const globalReasoningLabel = computed(() => {
@@ -61,7 +61,7 @@ async function handleGlobalModelChange({ modelId }: { modelId: string | undefine
 
 async function refreshModels(): Promise<void> {
   // useSettings reports refresh errors through the application's error log.
-  await fetchModels({}).catch(() => {});
+  await fetchModelIds({}).catch(() => {});
 }
 
 defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
@@ -72,9 +72,9 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
     v-if="expanded"
     surface="sidebar"
     :model-value="settings.defaultModelId"
-    :model-ids="availableModels || []"
+    :model-ids="availableModelIds || []"
     :endpoint-type="settings.endpoint.type"
-    :loading="isFetchingModels"
+    :loading="isFetchingModelIds"
     :refresh-models="refreshModels"
     :select-model="handleGlobalModelChange"
     :placeholder="lazyStrings.Sidebar__none()"

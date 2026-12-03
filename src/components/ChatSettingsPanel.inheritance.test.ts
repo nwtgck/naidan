@@ -106,11 +106,11 @@ describe('ChatSettingsPanel Inheritance UI', () => {
     mockFetchingModelsRef.value = false;
     mockAvailableModelsRef.value = [];
     vi.mocked(useChatModels).mockReturnValue({
-      availableModels: computed(() => mockAvailableModelsRef.value) as unknown as ReturnType<typeof useChatModels>['availableModels'],
-      fetchingModels: computed(() => mockFetchingModelsRef.value),
-      fetchForChat: vi.fn(),
-      fetchForGlobalEndpoint: vi.fn(),
-      fetchForEndpoint: vi.fn(),
+      availableModelIds: computed(() => mockAvailableModelsRef.value) as unknown as ReturnType<typeof useChatModels>['availableModelIds'],
+      fetchingModelIds: computed(() => mockFetchingModelsRef.value),
+      fetchModelIdsForChat: vi.fn(),
+      fetchModelIdsForGlobalEndpoint: vi.fn(),
+      fetchModelIdsForEndpoint: vi.fn(),
       TEST_ONLY: {},
     });
 

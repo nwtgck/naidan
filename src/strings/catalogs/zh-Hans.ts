@@ -185,6 +185,26 @@ import { BrowserConnectionSelection__unavailable_in_this_environment } from '@/s
 import { BrowserConnectionSelection__use_browser_managed_model } from '@/strings/messages/BrowserConnectionSelection__use_browser_managed_model/zh-Hans';
 import { BrowserConnectionSelection__use_openai_ollama_and_more } from '@/strings/messages/BrowserConnectionSelection__use_openai_ollama_and_more/zh-Hans';
 import { BrowserConnectionSelection__use_this_connection } from '@/strings/messages/BrowserConnectionSelection__use_this_connection/zh-Hans';
+import { BrowserInferenceWorkerSettings__could_not_save_inference_settings } from '@/strings/messages/BrowserInferenceWorkerSettings__could_not_save_inference_settings/zh-Hans';
+import { BrowserInferenceWorkerSettings__could_not_start_sharing_across_tabs } from '@/strings/messages/BrowserInferenceWorkerSettings__could_not_start_sharing_across_tabs/zh-Hans';
+import { BrowserInferenceWorkerSettings__currently_using_inference_mode } from '@/strings/messages/BrowserInferenceWorkerSettings__currently_using_inference_mode/zh-Hans';
+import { BrowserInferenceWorkerSettings__dedicatedworker_and_sharedworker } from '@/strings/messages/BrowserInferenceWorkerSettings__dedicatedworker_and_sharedworker/zh-Hans';
+import { BrowserInferenceWorkerSettings__default_model_limit } from '@/strings/messages/BrowserInferenceWorkerSettings__default_model_limit/zh-Hans';
+import { BrowserInferenceWorkerSettings__how_browser_inference_runs } from '@/strings/messages/BrowserInferenceWorkerSettings__how_browser_inference_runs/zh-Hans';
+import { BrowserInferenceWorkerSettings__how_to_use_llama_cpp_models } from '@/strings/messages/BrowserInferenceWorkerSettings__how_to_use_llama_cpp_models/zh-Hans';
+import { BrowserInferenceWorkerSettings__inference_settings_differ_by_engine } from '@/strings/messages/BrowserInferenceWorkerSettings__inference_settings_differ_by_engine/zh-Hans';
+import { BrowserInferenceWorkerSettings__keep_loaded_models_or_use_them_together } from '@/strings/messages/BrowserInferenceWorkerSettings__keep_loaded_models_or_use_them_together/zh-Hans';
+import { BrowserInferenceWorkerSettings__maximum_models_in_one_worker } from '@/strings/messages/BrowserInferenceWorkerSettings__maximum_models_in_one_worker/zh-Hans';
+import { BrowserInferenceWorkerSettings__model_limit_applies_when_models_use_one_worker } from '@/strings/messages/BrowserInferenceWorkerSettings__model_limit_applies_when_models_use_one_worker/zh-Hans';
+import { BrowserInferenceWorkerSettings__no_model_limit } from '@/strings/messages/BrowserInferenceWorkerSettings__no_model_limit/zh-Hans';
+import { BrowserInferenceWorkerSettings__preset_applies_to_engines_that_can_share } from '@/strings/messages/BrowserInferenceWorkerSettings__preset_applies_to_engines_that_can_share/zh-Hans';
+import { BrowserInferenceWorkerSettings__reuse_loaded_models_across_tabs } from '@/strings/messages/BrowserInferenceWorkerSettings__reuse_loaded_models_across_tabs/zh-Hans';
+import { BrowserInferenceWorkerSettings__run_in_each_tab } from '@/strings/messages/BrowserInferenceWorkerSettings__run_in_each_tab/zh-Hans';
+import { BrowserInferenceWorkerSettings__share_across_tabs } from '@/strings/messages/BrowserInferenceWorkerSettings__share_across_tabs/zh-Hans';
+import { BrowserInferenceWorkerSettings__switch_between_models } from '@/strings/messages/BrowserInferenceWorkerSettings__switch_between_models/zh-Hans';
+import { BrowserInferenceWorkerSettings__tab_sharing_unavailable } from '@/strings/messages/BrowserInferenceWorkerSettings__tab_sharing_unavailable/zh-Hans';
+import { BrowserInferenceWorkerSettings__tab_sharing_unavailable_in_standalone } from '@/strings/messages/BrowserInferenceWorkerSettings__tab_sharing_unavailable_in_standalone/zh-Hans';
+import { BrowserInferenceWorkerSettings__use_different_models_at_the_same_time } from '@/strings/messages/BrowserInferenceWorkerSettings__use_different_models_at_the_same_time/zh-Hans';
 import { BrowserModelDialog__close } from '@/strings/messages/BrowserModelDialog__close/zh-Hans';
 import { BrowserModelFileSelection__model_settings } from '@/strings/messages/BrowserModelFileSelection__model_settings/zh-Hans';
 import { BrowserModelPreparation__automatic } from '@/strings/messages/BrowserModelPreparation__automatic/zh-Hans';
@@ -647,6 +667,23 @@ import { ContextCompactProgressStrip__abort_compact } from '@/strings/messages/C
 import { ContextCompactProgressStrip__hide_request } from '@/strings/messages/ContextCompactProgressStrip__hide_request/zh-Hans';
 import { ContextCompactProgressStrip__live_output } from '@/strings/messages/ContextCompactProgressStrip__live_output/zh-Hans';
 import { ContextCompactProgressStrip__show_request } from '@/strings/messages/ContextCompactProgressStrip__show_request/zh-Hans';
+import { ContextUsageDialog__at_the_start_of_the_last_measured_request } from '@/strings/messages/ContextUsageDialog__at_the_start_of_the_last_measured_request/zh-Hans';
+import { ContextUsageDialog__close } from '@/strings/messages/ContextUsageDialog__close/zh-Hans';
+import { ContextUsageDialog__context_usage } from '@/strings/messages/ContextUsageDialog__context_usage/zh-Hans';
+import { ContextUsageDialog__image_input_tokens } from '@/strings/messages/ContextUsageDialog__image_input_tokens/zh-Hans';
+import { ContextUsageDialog__input_tokens } from '@/strings/messages/ContextUsageDialog__input_tokens/zh-Hans';
+import { ContextUsageDialog__maximum_output_tokens } from '@/strings/messages/ContextUsageDialog__maximum_output_tokens/zh-Hans';
+import { ContextUsageDialog__measured_part_of_models_webgpu_kv_cache } from '@/strings/messages/ContextUsageDialog__measured_part_of_models_webgpu_kv_cache/zh-Hans';
+import { ContextUsageDialog__models_webgpu_kv_cache_capacity } from '@/strings/messages/ContextUsageDialog__models_webgpu_kv_cache_capacity/zh-Hans';
+import { ContextUsageDialog__no_usage_has_been_recorded_for_this_branch } from '@/strings/messages/ContextUsageDialog__no_usage_has_been_recorded_for_this_branch/zh-Hans';
+import { ContextUsageDialog__no_usage_was_recorded_for_this_interrupted_request } from '@/strings/messages/ContextUsageDialog__no_usage_was_recorded_for_this_interrupted_request/zh-Hans';
+import { ContextUsageDialog__output_tokens } from '@/strings/messages/ContextUsageDialog__output_tokens/zh-Hans';
+import { ContextUsageDialog__remaining_context_capacity } from '@/strings/messages/ContextUsageDialog__remaining_context_capacity/zh-Hans';
+import { ContextUsageDialog__reused_input_tokens } from '@/strings/messages/ContextUsageDialog__reused_input_tokens/zh-Hans';
+import { ContextUsageDialog__usage_is_unavailable_for_this_request } from '@/strings/messages/ContextUsageDialog__usage_is_unavailable_for_this_request/zh-Hans';
+import { ContextUsageDialog__usage_updates_when_this_request_finishes } from '@/strings/messages/ContextUsageDialog__usage_updates_when_this_request_finishes/zh-Hans';
+import { ContextUsageDialog__used_of_capacity_context_positions } from '@/strings/messages/ContextUsageDialog__used_of_capacity_context_positions/zh-Hans';
+import { ContextUsageDialog__used_of_capacity_tokens } from '@/strings/messages/ContextUsageDialog__used_of_capacity_tokens/zh-Hans';
 import { ConversationOutlineOverlay__ai } from '@/strings/messages/ConversationOutlineOverlay__ai/zh-Hans';
 import { ConversationOutlineOverlay__close_conversation_outline } from '@/strings/messages/ConversationOutlineOverlay__close_conversation_outline/zh-Hans';
 import { ConversationOutlineOverlay__conversation_outline } from '@/strings/messages/ConversationOutlineOverlay__conversation_outline/zh-Hans';
@@ -730,6 +767,7 @@ import { DebugPanel__application_state_synchronized } from '@/strings/messages/D
 import { DebugPanel__clear_logs } from '@/strings/messages/DebugPanel__clear_logs/zh-Hans';
 import { DebugPanel__close_panel } from '@/strings/messages/DebugPanel__close_panel/zh-Hans';
 import { DebugPanel__development_tools } from '@/strings/messages/DebugPanel__development_tools/zh-Hans';
+import { DebugPanel__engine_resources } from '@/strings/messages/DebugPanel__engine_resources/zh-Hans';
 import { DebugPanel__error_count } from '@/strings/messages/DebugPanel__error_count/zh-Hans';
 import { DebugPanel__explore_opfs } from '@/strings/messages/DebugPanel__explore_opfs/zh-Hans';
 import { DebugPanel__intentional_test_error_triggered_by_user } from '@/strings/messages/DebugPanel__intentional_test_error_triggered_by_user/zh-Hans';
@@ -891,6 +929,55 @@ import { EditorV4__undo } from '@/strings/messages/EditorV4__undo/zh-Hans';
 import { EditorV4__use_regular_expression } from '@/strings/messages/EditorV4__use_regular_expression/zh-Hans';
 import { EditorV4__word_wrap } from '@/strings/messages/EditorV4__word_wrap/zh-Hans';
 import { EndpointPresetButtons__connection_presets } from '@/strings/messages/EndpointPresetButtons__connection_presets/zh-Hans';
+import { EngineResourcesPanel__about_memory_sampling } from '@/strings/messages/EngineResourcesPanel__about_memory_sampling/zh-Hans';
+import { EngineResourcesPanel__by_engine } from '@/strings/messages/EngineResourcesPanel__by_engine/zh-Hans';
+import { EngineResourcesPanel__compute_buffers } from '@/strings/messages/EngineResourcesPanel__compute_buffers/zh-Hans';
+import { EngineResourcesPanel__could_not_release_engine } from '@/strings/messages/EngineResourcesPanel__could_not_release_engine/zh-Hans';
+import { EngineResourcesPanel__could_not_release_model } from '@/strings/messages/EngineResourcesPanel__could_not_release_model/zh-Hans';
+import { EngineResourcesPanel__could_not_stop_engine_yet } from '@/strings/messages/EngineResourcesPanel__could_not_stop_engine_yet/zh-Hans';
+import { EngineResourcesPanel__dedicated_worker } from '@/strings/messages/EngineResourcesPanel__dedicated_worker/zh-Hans';
+import { EngineResourcesPanel__engine_wide_webgpu_buffers } from '@/strings/messages/EngineResourcesPanel__engine_wide_webgpu_buffers/zh-Hans';
+import { EngineResourcesPanel__image_model } from '@/strings/messages/EngineResourcesPanel__image_model/zh-Hans';
+import { EngineResourcesPanel__inference_running } from '@/strings/messages/EngineResourcesPanel__inference_running/zh-Hans';
+import { EngineResourcesPanel__inference_state } from '@/strings/messages/EngineResourcesPanel__inference_state/zh-Hans';
+import { EngineResourcesPanel__kv_cache } from '@/strings/messages/EngineResourcesPanel__kv_cache/zh-Hans';
+import { EngineResourcesPanel__kv_cache_within_state } from '@/strings/messages/EngineResourcesPanel__kv_cache_within_state/zh-Hans';
+import { EngineResourcesPanel__loaded_models } from '@/strings/messages/EngineResourcesPanel__loaded_models/zh-Hans';
+import { EngineResourcesPanel__loading_model } from '@/strings/messages/EngineResourcesPanel__loading_model/zh-Hans';
+import { EngineResourcesPanel__memory_data_unavailable } from '@/strings/messages/EngineResourcesPanel__memory_data_unavailable/zh-Hans';
+import { EngineResourcesPanel__memory_details } from '@/strings/messages/EngineResourcesPanel__memory_details/zh-Hans';
+import { EngineResourcesPanel__memory_not_measured } from '@/strings/messages/EngineResourcesPanel__memory_not_measured/zh-Hans';
+import { EngineResourcesPanel__memory_sample_note } from '@/strings/messages/EngineResourcesPanel__memory_sample_note/zh-Hans';
+import { EngineResourcesPanel__model_list_unavailable } from '@/strings/messages/EngineResourcesPanel__model_list_unavailable/zh-Hans';
+import { EngineResourcesPanel__model_manager_device_buffers } from '@/strings/messages/EngineResourcesPanel__model_manager_device_buffers/zh-Hans';
+import { EngineResourcesPanel__model_projector } from '@/strings/messages/EngineResourcesPanel__model_projector/zh-Hans';
+import { EngineResourcesPanel__model_webgpu_buffers } from '@/strings/messages/EngineResourcesPanel__model_webgpu_buffers/zh-Hans';
+import { EngineResourcesPanel__model_weights } from '@/strings/messages/EngineResourcesPanel__model_weights/zh-Hans';
+import { EngineResourcesPanel__no_loaded_models } from '@/strings/messages/EngineResourcesPanel__no_loaded_models/zh-Hans';
+import { EngineResourcesPanel__nothing_loaded } from '@/strings/messages/EngineResourcesPanel__nothing_loaded/zh-Hans';
+import { EngineResourcesPanel__other_loaded_models } from '@/strings/messages/EngineResourcesPanel__other_loaded_models/zh-Hans';
+import { EngineResourcesPanel__partial_memory_capacity } from '@/strings/messages/EngineResourcesPanel__partial_memory_capacity/zh-Hans';
+import { EngineResourcesPanel__processing } from '@/strings/messages/EngineResourcesPanel__processing/zh-Hans';
+import { EngineResourcesPanel__refresh_information } from '@/strings/messages/EngineResourcesPanel__refresh_information/zh-Hans';
+import { EngineResourcesPanel__release } from '@/strings/messages/EngineResourcesPanel__release/zh-Hans';
+import { EngineResourcesPanel__release_all } from '@/strings/messages/EngineResourcesPanel__release_all/zh-Hans';
+import { EngineResourcesPanel__releasing } from '@/strings/messages/EngineResourcesPanel__releasing/zh-Hans';
+import { EngineResourcesPanel__resources_loaded } from '@/strings/messages/EngineResourcesPanel__resources_loaded/zh-Hans';
+import { EngineResourcesPanel__shared_and_dedicated_workers } from '@/strings/messages/EngineResourcesPanel__shared_and_dedicated_workers/zh-Hans';
+import { EngineResourcesPanel__shared_worker } from '@/strings/messages/EngineResourcesPanel__shared_worker/zh-Hans';
+import { EngineResourcesPanel__speech_recognition_model } from '@/strings/messages/EngineResourcesPanel__speech_recognition_model/zh-Hans';
+import { EngineResourcesPanel__stop_and_release } from '@/strings/messages/EngineResourcesPanel__stop_and_release/zh-Hans';
+import { EngineResourcesPanel__stop_and_release_all } from '@/strings/messages/EngineResourcesPanel__stop_and_release_all/zh-Hans';
+import { EngineResourcesPanel__stop_inference_and_release } from '@/strings/messages/EngineResourcesPanel__stop_inference_and_release/zh-Hans';
+import { EngineResourcesPanel__stop_inference_and_release_all } from '@/strings/messages/EngineResourcesPanel__stop_inference_and_release_all/zh-Hans';
+import { EngineResourcesPanel__unavailable } from '@/strings/messages/EngineResourcesPanel__unavailable/zh-Hans';
+import { EngineResourcesPanel__voice_conversation_model } from '@/strings/messages/EngineResourcesPanel__voice_conversation_model/zh-Hans';
+import { EngineResourcesPanel__wasm_bar_scale } from '@/strings/messages/EngineResourcesPanel__wasm_bar_scale/zh-Hans';
+import { EngineResourcesPanel__wasm_linear_memory } from '@/strings/messages/EngineResourcesPanel__wasm_linear_memory/zh-Hans';
+import { EngineResourcesPanel__webgpu_buffer_capacity_note } from '@/strings/messages/EngineResourcesPanel__webgpu_buffer_capacity_note/zh-Hans';
+import { EngineResourcesPanel__webgpu_buffers_to_release } from '@/strings/messages/EngineResourcesPanel__webgpu_buffers_to_release/zh-Hans';
+import { EngineResourcesPanel__webgpu_measurement_unsupported } from '@/strings/messages/EngineResourcesPanel__webgpu_measurement_unsupported/zh-Hans';
+import { EngineResourcesPanel__webgpu_not_in_use } from '@/strings/messages/EngineResourcesPanel__webgpu_not_in_use/zh-Hans';
 import { ExperimentalFeatureRow__details } from '@/strings/messages/ExperimentalFeatureRow__details/zh-Hans';
 import { ExperimentalFeatureRow__details_for } from '@/strings/messages/ExperimentalFeatureRow__details_for/zh-Hans';
 import { ExperimentalFeatureRow__disabled } from '@/strings/messages/ExperimentalFeatureRow__disabled/zh-Hans';
@@ -1051,6 +1138,7 @@ import { HistoryManipulationModal__append_message } from '@/strings/messages/His
 import { HistoryManipulationModal__apply_changes } from '@/strings/messages/HistoryManipulationModal__apply_changes/zh-Hans';
 import { HistoryManipulationModal__applying_changes_creates_a } from '@/strings/messages/HistoryManipulationModal__applying_changes_creates_a/zh-Hans';
 import { HistoryManipulationModal__attach_media } from '@/strings/messages/HistoryManipulationModal__attach_media/zh-Hans';
+import { HistoryManipulationModal__branch_saved_retry_system_prompt } from '@/strings/messages/HistoryManipulationModal__branch_saved_retry_system_prompt/zh-Hans';
 import { HistoryManipulationModal__chat_changed_your_edits_are_kept } from '@/strings/messages/HistoryManipulationModal__chat_changed_your_edits_are_kept/zh-Hans';
 import { HistoryManipulationModal__chat_system_prompt } from '@/strings/messages/HistoryManipulationModal__chat_system_prompt/zh-Hans';
 import { HistoryManipulationModal__copy_message } from '@/strings/messages/HistoryManipulationModal__copy_message/zh-Hans';
@@ -1065,8 +1153,10 @@ import { HistoryManipulationModal__new_branch } from '@/strings/messages/History
 import { HistoryManipulationModal__no_system_prompt_inherited } from '@/strings/messages/HistoryManipulationModal__no_system_prompt_inherited/zh-Hans';
 import { HistoryManipulationModal__parent_prompt_cleared } from '@/strings/messages/HistoryManipulationModal__parent_prompt_cleared/zh-Hans';
 import { HistoryManipulationModal__remove_message } from '@/strings/messages/HistoryManipulationModal__remove_message/zh-Hans';
+import { HistoryManipulationModal__retry_system_prompt } from '@/strings/messages/HistoryManipulationModal__retry_system_prompt/zh-Hans';
 import { HistoryManipulationModal__super_edit } from '@/strings/messages/HistoryManipulationModal__super_edit/zh-Hans';
 import { HistoryManipulationModal__switch_role } from '@/strings/messages/HistoryManipulationModal__switch_role/zh-Hans';
+import { HistoryManipulationModal__system_prompt_changes_apply_to_all_branches } from '@/strings/messages/HistoryManipulationModal__system_prompt_changes_apply_to_all_branches/zh-Hans';
 import { HistoryManipulationModal__system_prompt_resolution } from '@/strings/messages/HistoryManipulationModal__system_prompt_resolution/zh-Hans';
 import { HistoryManipulationModal__this_chat_will_not_use_any_system_instructions } from '@/strings/messages/HistoryManipulationModal__this_chat_will_not_use_any_system_instructions/zh-Hans';
 import { HistoryManipulationModal__thoughts } from '@/strings/messages/HistoryManipulationModal__thoughts/zh-Hans';
@@ -1750,6 +1840,10 @@ import { MessageDiffModal__select_versions_to_compare_differences } from '@/stri
 import { MessageDiffModal__skip } from '@/strings/messages/MessageDiffModal__skip/zh-Hans';
 import { MessageDiffModal__target } from '@/strings/messages/MessageDiffModal__target/zh-Hans';
 import { MessageDiffModal__target_version } from '@/strings/messages/MessageDiffModal__target_version/zh-Hans';
+import { MessageEditBranchAction__choose_how_to_branch } from '@/strings/messages/MessageEditBranchAction__choose_how_to_branch/zh-Hans';
+import { MessageEditBranchAction__generate_a_reply_after_saving } from '@/strings/messages/MessageEditBranchAction__generate_a_reply_after_saving/zh-Hans';
+import { MessageEditBranchAction__save_and_branch } from '@/strings/messages/MessageEditBranchAction__save_and_branch/zh-Hans';
+import { MessageEditBranchAction__save_without_generating_a_reply } from '@/strings/messages/MessageEditBranchAction__save_without_generating_a_reply/zh-Hans';
 import { MessageItem__cancel } from '@/strings/messages/MessageItem__cancel/zh-Hans';
 import { MessageItem__clear } from '@/strings/messages/MessageItem__clear/zh-Hans';
 import { MessageItem__clear_all_text } from '@/strings/messages/MessageItem__clear_all_text/zh-Hans';
@@ -1773,6 +1867,44 @@ import { MessageItem__think_effort_note } from '@/strings/messages/MessageItem__
 import { MessageItem__tools } from '@/strings/messages/MessageItem__tools/zh-Hans';
 import { MessageItem__update_and_branch } from '@/strings/messages/MessageItem__update_and_branch/zh-Hans';
 import { MessageItem__you } from '@/strings/messages/MessageItem__you/zh-Hans';
+import { MessagePartsEditor__add_part } from '@/strings/messages/MessagePartsEditor__add_part/zh-Hans';
+import { MessagePartsEditor__arguments_are_not_valid_json } from '@/strings/messages/MessagePartsEditor__arguments_are_not_valid_json/zh-Hans';
+import { MessagePartsEditor__arguments_json } from '@/strings/messages/MessagePartsEditor__arguments_json/zh-Hans';
+import { MessagePartsEditor__attachment } from '@/strings/messages/MessagePartsEditor__attachment/zh-Hans';
+import { MessagePartsEditor__call_id } from '@/strings/messages/MessagePartsEditor__call_id/zh-Hans';
+import { MessagePartsEditor__cancelled } from '@/strings/messages/MessagePartsEditor__cancelled/zh-Hans';
+import { MessagePartsEditor__complete } from '@/strings/messages/MessagePartsEditor__complete/zh-Hans';
+import { MessagePartsEditor__could_not_apply_the_edit_your_draft_is_kept } from '@/strings/messages/MessagePartsEditor__could_not_apply_the_edit_your_draft_is_kept/zh-Hans';
+import { MessagePartsEditor__created_at } from '@/strings/messages/MessagePartsEditor__created_at/zh-Hans';
+import { MessagePartsEditor__duplicate_part } from '@/strings/messages/MessagePartsEditor__duplicate_part/zh-Hans';
+import { MessagePartsEditor__error_code } from '@/strings/messages/MessagePartsEditor__error_code/zh-Hans';
+import { MessagePartsEditor__executing } from '@/strings/messages/MessagePartsEditor__executing/zh-Hans';
+import { MessagePartsEditor__failed } from '@/strings/messages/MessagePartsEditor__failed/zh-Hans';
+import { MessagePartsEditor__file_name } from '@/strings/messages/MessagePartsEditor__file_name/zh-Hans';
+import { MessagePartsEditor__file_unavailable } from '@/strings/messages/MessagePartsEditor__file_unavailable/zh-Hans';
+import { MessagePartsEditor__interruption } from '@/strings/messages/MessagePartsEditor__interruption/zh-Hans';
+import { MessagePartsEditor__message_details } from '@/strings/messages/MessagePartsEditor__message_details/zh-Hans';
+import { MessagePartsEditor__move_part_down } from '@/strings/messages/MessagePartsEditor__move_part_down/zh-Hans';
+import { MessagePartsEditor__move_part_up } from '@/strings/messages/MessagePartsEditor__move_part_up/zh-Hans';
+import { MessagePartsEditor__next_version } from '@/strings/messages/MessagePartsEditor__next_version/zh-Hans';
+import { MessagePartsEditor__no_matching_tool_call_in_this_branch } from '@/strings/messages/MessagePartsEditor__no_matching_tool_call_in_this_branch/zh-Hans';
+import { MessagePartsEditor__no_recorded_model } from '@/strings/messages/MessagePartsEditor__no_recorded_model/zh-Hans';
+import { MessagePartsEditor__part_actions } from '@/strings/messages/MessagePartsEditor__part_actions/zh-Hans';
+import { MessagePartsEditor__partial } from '@/strings/messages/MessagePartsEditor__partial/zh-Hans';
+import { MessagePartsEditor__previous_version } from '@/strings/messages/MessagePartsEditor__previous_version/zh-Hans';
+import { MessagePartsEditor__reading_file } from '@/strings/messages/MessagePartsEditor__reading_file/zh-Hans';
+import { MessagePartsEditor__recorded_model } from '@/strings/messages/MessagePartsEditor__recorded_model/zh-Hans';
+import { MessagePartsEditor__remove_part } from '@/strings/messages/MessagePartsEditor__remove_part/zh-Hans';
+import { MessagePartsEditor__replace_file } from '@/strings/messages/MessagePartsEditor__replace_file/zh-Hans';
+import { MessagePartsEditor__role } from '@/strings/messages/MessagePartsEditor__role/zh-Hans';
+import { MessagePartsEditor__some_parts_need_the_current_role } from '@/strings/messages/MessagePartsEditor__some_parts_need_the_current_role/zh-Hans';
+import { MessagePartsEditor__status } from '@/strings/messages/MessagePartsEditor__status/zh-Hans';
+import { MessagePartsEditor__succeeded } from '@/strings/messages/MessagePartsEditor__succeeded/zh-Hans';
+import { MessagePartsEditor__text } from '@/strings/messages/MessagePartsEditor__text/zh-Hans';
+import { MessagePartsEditor__tool_call } from '@/strings/messages/MessagePartsEditor__tool_call/zh-Hans';
+import { MessagePartsEditor__tool_name } from '@/strings/messages/MessagePartsEditor__tool_name/zh-Hans';
+import { MessagePartsEditor__tool_result } from '@/strings/messages/MessagePartsEditor__tool_result/zh-Hans';
+import { MessagePartsEditor__use_super_edit_for_other_roles } from '@/strings/messages/MessagePartsEditor__use_super_edit_for_other_roles/zh-Hans';
 import { MessageThinking__hide_thought_process } from '@/strings/messages/MessageThinking__hide_thought_process/zh-Hans';
 import { MessageThinking__show_thought_process } from '@/strings/messages/MessageThinking__show_thought_process/zh-Hans';
 import { MessageThinking__thinking } from '@/strings/messages/MessageThinking__thinking/zh-Hans';
@@ -1912,6 +2044,7 @@ import { ModelSelector__add_model_files } from '@/strings/messages/ModelSelector
 import { ModelSelector__back_to_models } from '@/strings/messages/ModelSelector__back_to_models/zh-Hans';
 import { ModelSelector__clear_filter } from '@/strings/messages/ModelSelector__clear_filter/zh-Hans';
 import { ModelSelector__close } from '@/strings/messages/ModelSelector__close/zh-Hans';
+import { ModelSelector__could_not_refresh_model_list } from '@/strings/messages/ModelSelector__could_not_refresh_model_list/zh-Hans';
 import { ModelSelector__download_before_first_use } from '@/strings/messages/ModelSelector__download_before_first_use/zh-Hans';
 import { ModelSelector__download_from_hugging_face } from '@/strings/messages/ModelSelector__download_from_hugging_face/zh-Hans';
 import { ModelSelector__downloads_automatically } from '@/strings/messages/ModelSelector__downloads_automatically/zh-Hans';
@@ -3668,6 +3801,7 @@ import { llamaCppBrowser__profile } from '@/strings/messages/llamaCppBrowser__pr
 import { llamaCppBrowser__ready } from '@/strings/messages/llamaCppBrowser__ready/zh-Hans';
 import { llamaCppBrowser__refresh_models } from '@/strings/messages/llamaCppBrowser__refresh_models/zh-Hans';
 import { llamaCppBrowser__release_runtime } from '@/strings/messages/llamaCppBrowser__release_runtime/zh-Hans';
+import { llamaCppBrowser__resident_model_limit_reached } from '@/strings/messages/llamaCppBrowser__resident_model_limit_reached/zh-Hans';
 import { llamaCppBrowser__runs_in_your_browser } from '@/strings/messages/llamaCppBrowser__runs_in_your_browser/zh-Hans';
 import { llamaCppBrowser__runs_llama_cpp_in_the_browser_and_supports_many_gguf_models } from '@/strings/messages/llamaCppBrowser__runs_llama_cpp_in_the_browser_and_supports_many_gguf_models/zh-Hans';
 import { llamaCppBrowser__size_not_checked } from '@/strings/messages/llamaCppBrowser__size_not_checked/zh-Hans';
@@ -3721,6 +3855,10 @@ import { llamaCppPerformance__measure_both } from '@/strings/messages/llamaCppPe
 import { llamaCppPerformance__measure_both_help } from '@/strings/messages/llamaCppPerformance__measure_both_help/zh-Hans';
 import { llamaCppPerformance__measure_saved_models } from '@/strings/messages/llamaCppPerformance__measure_saved_models/zh-Hans';
 import { llamaCppPerformance__measurement_mode } from '@/strings/messages/llamaCppPerformance__measurement_mode/zh-Hans';
+import { llamaCppPerformance__memory_and_context } from '@/strings/messages/llamaCppPerformance__memory_and_context/zh-Hans';
+import { llamaCppPerformance__memory_and_context_details } from '@/strings/messages/llamaCppPerformance__memory_and_context_details/zh-Hans';
+import { llamaCppPerformance__memory_and_context_metric } from '@/strings/messages/llamaCppPerformance__memory_and_context_metric/zh-Hans';
+import { llamaCppPerformance__memory_checkpoints } from '@/strings/messages/llamaCppPerformance__memory_checkpoints/zh-Hans';
 import { llamaCppPerformance__model_input } from '@/strings/messages/llamaCppPerformance__model_input/zh-Hans';
 import { llamaCppPerformance__model_input_help } from '@/strings/messages/llamaCppPerformance__model_input_help/zh-Hans';
 import { llamaCppPerformance__no_saved_models } from '@/strings/messages/llamaCppPerformance__no_saved_models/zh-Hans';
@@ -3730,9 +3868,11 @@ import { llamaCppPerformance__open_speed_investigation } from '@/strings/message
 import { llamaCppPerformance__operation_diagnostic } from '@/strings/messages/llamaCppPerformance__operation_diagnostic/zh-Hans';
 import { llamaCppPerformance__operation_diagnostic_help } from '@/strings/messages/llamaCppPerformance__operation_diagnostic_help/zh-Hans';
 import { llamaCppPerformance__output_preview } from '@/strings/messages/llamaCppPerformance__output_preview/zh-Hans';
+import { llamaCppPerformance__partially_measured_capacity } from '@/strings/messages/llamaCppPerformance__partially_measured_capacity/zh-Hans';
 import { llamaCppPerformance__per_request_timeout_minutes } from '@/strings/messages/llamaCppPerformance__per_request_timeout_minutes/zh-Hans';
 import { llamaCppPerformance__planned_calls } from '@/strings/messages/llamaCppPerformance__planned_calls/zh-Hans';
 import { llamaCppPerformance__preparation_or_measurement } from '@/strings/messages/llamaCppPerformance__preparation_or_measurement/zh-Hans';
+import { llamaCppPerformance__profile_checkpoint } from '@/strings/messages/llamaCppPerformance__profile_checkpoint/zh-Hans';
 import { llamaCppPerformance__profiling_requires_hosted_mode } from '@/strings/messages/llamaCppPerformance__profiling_requires_hosted_mode/zh-Hans';
 import { llamaCppPerformance__profiling_runtime_not_installed } from '@/strings/messages/llamaCppPerformance__profiling_runtime_not_installed/zh-Hans';
 import { llamaCppPerformance__refresh_models } from '@/strings/messages/llamaCppPerformance__refresh_models/zh-Hans';
@@ -3758,6 +3898,8 @@ import { llamaCppPerformance__text } from '@/strings/messages/llamaCppPerformanc
 import { llamaCppPerformance__trial_status } from '@/strings/messages/llamaCppPerformance__trial_status/zh-Hans';
 import { llamaCppPerformance__wait_for_other_work } from '@/strings/messages/llamaCppPerformance__wait_for_other_work/zh-Hans';
 import { llamaCppPerformance__waiting_for_visible_page } from '@/strings/messages/llamaCppPerformance__waiting_for_visible_page/zh-Hans';
+import { llamaCppPerformance__webgpu_buffer_requests_since_previous_checkpoint } from '@/strings/messages/llamaCppPerformance__webgpu_buffer_requests_since_previous_checkpoint/zh-Hans';
+import { llamaCppPerformance__webgpu_capacity_unavailable } from '@/strings/messages/llamaCppPerformance__webgpu_capacity_unavailable/zh-Hans';
 import { llamaCppPerformance__workload } from '@/strings/messages/llamaCppPerformance__workload/zh-Hans';
 import { modelGraphDefinitionRegistry__add_files } from '@/strings/messages/modelGraphDefinitionRegistry__add_files/zh-Hans';
 import { modelGraphDefinitionRegistry__architecture_is_already_in_use } from '@/strings/messages/modelGraphDefinitionRegistry__architecture_is_already_in_use/zh-Hans';
@@ -4701,6 +4843,26 @@ export const catalog = {
   BrowserConnectionSelection__use_browser_managed_model,
   BrowserConnectionSelection__use_openai_ollama_and_more,
   BrowserConnectionSelection__use_this_connection,
+  BrowserInferenceWorkerSettings__could_not_save_inference_settings,
+  BrowserInferenceWorkerSettings__could_not_start_sharing_across_tabs,
+  BrowserInferenceWorkerSettings__currently_using_inference_mode,
+  BrowserInferenceWorkerSettings__dedicatedworker_and_sharedworker,
+  BrowserInferenceWorkerSettings__default_model_limit,
+  BrowserInferenceWorkerSettings__how_browser_inference_runs,
+  BrowserInferenceWorkerSettings__how_to_use_llama_cpp_models,
+  BrowserInferenceWorkerSettings__inference_settings_differ_by_engine,
+  BrowserInferenceWorkerSettings__keep_loaded_models_or_use_them_together,
+  BrowserInferenceWorkerSettings__maximum_models_in_one_worker,
+  BrowserInferenceWorkerSettings__model_limit_applies_when_models_use_one_worker,
+  BrowserInferenceWorkerSettings__no_model_limit,
+  BrowserInferenceWorkerSettings__preset_applies_to_engines_that_can_share,
+  BrowserInferenceWorkerSettings__reuse_loaded_models_across_tabs,
+  BrowserInferenceWorkerSettings__run_in_each_tab,
+  BrowserInferenceWorkerSettings__share_across_tabs,
+  BrowserInferenceWorkerSettings__switch_between_models,
+  BrowserInferenceWorkerSettings__tab_sharing_unavailable,
+  BrowserInferenceWorkerSettings__tab_sharing_unavailable_in_standalone,
+  BrowserInferenceWorkerSettings__use_different_models_at_the_same_time,
   BrowserModelDialog__close,
   BrowserModelFileSelection__model_settings,
   BrowserModelPreparation__automatic,
@@ -5163,6 +5325,23 @@ export const catalog = {
   ContextCompactProgressStrip__hide_request,
   ContextCompactProgressStrip__live_output,
   ContextCompactProgressStrip__show_request,
+  ContextUsageDialog__at_the_start_of_the_last_measured_request,
+  ContextUsageDialog__close,
+  ContextUsageDialog__context_usage,
+  ContextUsageDialog__image_input_tokens,
+  ContextUsageDialog__input_tokens,
+  ContextUsageDialog__maximum_output_tokens,
+  ContextUsageDialog__measured_part_of_models_webgpu_kv_cache,
+  ContextUsageDialog__models_webgpu_kv_cache_capacity,
+  ContextUsageDialog__no_usage_has_been_recorded_for_this_branch,
+  ContextUsageDialog__no_usage_was_recorded_for_this_interrupted_request,
+  ContextUsageDialog__output_tokens,
+  ContextUsageDialog__remaining_context_capacity,
+  ContextUsageDialog__reused_input_tokens,
+  ContextUsageDialog__usage_is_unavailable_for_this_request,
+  ContextUsageDialog__usage_updates_when_this_request_finishes,
+  ContextUsageDialog__used_of_capacity_context_positions,
+  ContextUsageDialog__used_of_capacity_tokens,
   ConversationOutlineOverlay__ai,
   ConversationOutlineOverlay__close_conversation_outline,
   ConversationOutlineOverlay__conversation_outline,
@@ -5246,6 +5425,7 @@ export const catalog = {
   DebugPanel__clear_logs,
   DebugPanel__close_panel,
   DebugPanel__development_tools,
+  DebugPanel__engine_resources,
   DebugPanel__error_count,
   DebugPanel__explore_opfs,
   DebugPanel__intentional_test_error_triggered_by_user,
@@ -5407,6 +5587,55 @@ export const catalog = {
   EditorV4__use_regular_expression,
   EditorV4__word_wrap,
   EndpointPresetButtons__connection_presets,
+  EngineResourcesPanel__about_memory_sampling,
+  EngineResourcesPanel__by_engine,
+  EngineResourcesPanel__compute_buffers,
+  EngineResourcesPanel__could_not_release_engine,
+  EngineResourcesPanel__could_not_release_model,
+  EngineResourcesPanel__could_not_stop_engine_yet,
+  EngineResourcesPanel__dedicated_worker,
+  EngineResourcesPanel__engine_wide_webgpu_buffers,
+  EngineResourcesPanel__image_model,
+  EngineResourcesPanel__inference_running,
+  EngineResourcesPanel__inference_state,
+  EngineResourcesPanel__kv_cache,
+  EngineResourcesPanel__kv_cache_within_state,
+  EngineResourcesPanel__loaded_models,
+  EngineResourcesPanel__loading_model,
+  EngineResourcesPanel__memory_data_unavailable,
+  EngineResourcesPanel__memory_details,
+  EngineResourcesPanel__memory_not_measured,
+  EngineResourcesPanel__memory_sample_note,
+  EngineResourcesPanel__model_list_unavailable,
+  EngineResourcesPanel__model_manager_device_buffers,
+  EngineResourcesPanel__model_projector,
+  EngineResourcesPanel__model_webgpu_buffers,
+  EngineResourcesPanel__model_weights,
+  EngineResourcesPanel__no_loaded_models,
+  EngineResourcesPanel__nothing_loaded,
+  EngineResourcesPanel__other_loaded_models,
+  EngineResourcesPanel__partial_memory_capacity,
+  EngineResourcesPanel__processing,
+  EngineResourcesPanel__refresh_information,
+  EngineResourcesPanel__release,
+  EngineResourcesPanel__release_all,
+  EngineResourcesPanel__releasing,
+  EngineResourcesPanel__resources_loaded,
+  EngineResourcesPanel__shared_and_dedicated_workers,
+  EngineResourcesPanel__shared_worker,
+  EngineResourcesPanel__speech_recognition_model,
+  EngineResourcesPanel__stop_and_release,
+  EngineResourcesPanel__stop_and_release_all,
+  EngineResourcesPanel__stop_inference_and_release,
+  EngineResourcesPanel__stop_inference_and_release_all,
+  EngineResourcesPanel__unavailable,
+  EngineResourcesPanel__voice_conversation_model,
+  EngineResourcesPanel__wasm_bar_scale,
+  EngineResourcesPanel__wasm_linear_memory,
+  EngineResourcesPanel__webgpu_buffer_capacity_note,
+  EngineResourcesPanel__webgpu_buffers_to_release,
+  EngineResourcesPanel__webgpu_measurement_unsupported,
+  EngineResourcesPanel__webgpu_not_in_use,
   ExperimentalFeatureRow__details,
   ExperimentalFeatureRow__details_for,
   ExperimentalFeatureRow__disabled,
@@ -5567,6 +5796,7 @@ export const catalog = {
   HistoryManipulationModal__apply_changes,
   HistoryManipulationModal__applying_changes_creates_a,
   HistoryManipulationModal__attach_media,
+  HistoryManipulationModal__branch_saved_retry_system_prompt,
   HistoryManipulationModal__chat_changed_your_edits_are_kept,
   HistoryManipulationModal__chat_system_prompt,
   HistoryManipulationModal__copy_message,
@@ -5581,8 +5811,10 @@ export const catalog = {
   HistoryManipulationModal__no_system_prompt_inherited,
   HistoryManipulationModal__parent_prompt_cleared,
   HistoryManipulationModal__remove_message,
+  HistoryManipulationModal__retry_system_prompt,
   HistoryManipulationModal__super_edit,
   HistoryManipulationModal__switch_role,
+  HistoryManipulationModal__system_prompt_changes_apply_to_all_branches,
   HistoryManipulationModal__system_prompt_resolution,
   HistoryManipulationModal__this_chat_will_not_use_any_system_instructions,
   HistoryManipulationModal__thoughts,
@@ -6266,6 +6498,10 @@ export const catalog = {
   MessageDiffModal__skip,
   MessageDiffModal__target,
   MessageDiffModal__target_version,
+  MessageEditBranchAction__choose_how_to_branch,
+  MessageEditBranchAction__generate_a_reply_after_saving,
+  MessageEditBranchAction__save_and_branch,
+  MessageEditBranchAction__save_without_generating_a_reply,
   MessageItem__cancel,
   MessageItem__clear,
   MessageItem__clear_all_text,
@@ -6289,6 +6525,44 @@ export const catalog = {
   MessageItem__tools,
   MessageItem__update_and_branch,
   MessageItem__you,
+  MessagePartsEditor__add_part,
+  MessagePartsEditor__arguments_are_not_valid_json,
+  MessagePartsEditor__arguments_json,
+  MessagePartsEditor__attachment,
+  MessagePartsEditor__call_id,
+  MessagePartsEditor__cancelled,
+  MessagePartsEditor__complete,
+  MessagePartsEditor__could_not_apply_the_edit_your_draft_is_kept,
+  MessagePartsEditor__created_at,
+  MessagePartsEditor__duplicate_part,
+  MessagePartsEditor__error_code,
+  MessagePartsEditor__executing,
+  MessagePartsEditor__failed,
+  MessagePartsEditor__file_name,
+  MessagePartsEditor__file_unavailable,
+  MessagePartsEditor__interruption,
+  MessagePartsEditor__message_details,
+  MessagePartsEditor__move_part_down,
+  MessagePartsEditor__move_part_up,
+  MessagePartsEditor__next_version,
+  MessagePartsEditor__no_matching_tool_call_in_this_branch,
+  MessagePartsEditor__no_recorded_model,
+  MessagePartsEditor__part_actions,
+  MessagePartsEditor__partial,
+  MessagePartsEditor__previous_version,
+  MessagePartsEditor__reading_file,
+  MessagePartsEditor__recorded_model,
+  MessagePartsEditor__remove_part,
+  MessagePartsEditor__replace_file,
+  MessagePartsEditor__role,
+  MessagePartsEditor__some_parts_need_the_current_role,
+  MessagePartsEditor__status,
+  MessagePartsEditor__succeeded,
+  MessagePartsEditor__text,
+  MessagePartsEditor__tool_call,
+  MessagePartsEditor__tool_name,
+  MessagePartsEditor__tool_result,
+  MessagePartsEditor__use_super_edit_for_other_roles,
   MessageThinking__hide_thought_process,
   MessageThinking__show_thought_process,
   MessageThinking__thinking,
@@ -6428,6 +6702,7 @@ export const catalog = {
   ModelSelector__back_to_models,
   ModelSelector__clear_filter,
   ModelSelector__close,
+  ModelSelector__could_not_refresh_model_list,
   ModelSelector__download_before_first_use,
   ModelSelector__download_from_hugging_face,
   ModelSelector__downloads_automatically,
@@ -8184,6 +8459,7 @@ export const catalog = {
   llamaCppBrowser__ready,
   llamaCppBrowser__refresh_models,
   llamaCppBrowser__release_runtime,
+  llamaCppBrowser__resident_model_limit_reached,
   llamaCppBrowser__runs_in_your_browser,
   llamaCppBrowser__runs_llama_cpp_in_the_browser_and_supports_many_gguf_models,
   llamaCppBrowser__size_not_checked,
@@ -8237,6 +8513,10 @@ export const catalog = {
   llamaCppPerformance__measure_both_help,
   llamaCppPerformance__measure_saved_models,
   llamaCppPerformance__measurement_mode,
+  llamaCppPerformance__memory_and_context,
+  llamaCppPerformance__memory_and_context_details,
+  llamaCppPerformance__memory_and_context_metric,
+  llamaCppPerformance__memory_checkpoints,
   llamaCppPerformance__model_input,
   llamaCppPerformance__model_input_help,
   llamaCppPerformance__no_saved_models,
@@ -8246,9 +8526,11 @@ export const catalog = {
   llamaCppPerformance__operation_diagnostic,
   llamaCppPerformance__operation_diagnostic_help,
   llamaCppPerformance__output_preview,
+  llamaCppPerformance__partially_measured_capacity,
   llamaCppPerformance__per_request_timeout_minutes,
   llamaCppPerformance__planned_calls,
   llamaCppPerformance__preparation_or_measurement,
+  llamaCppPerformance__profile_checkpoint,
   llamaCppPerformance__profiling_requires_hosted_mode,
   llamaCppPerformance__profiling_runtime_not_installed,
   llamaCppPerformance__refresh_models,
@@ -8274,6 +8556,8 @@ export const catalog = {
   llamaCppPerformance__trial_status,
   llamaCppPerformance__wait_for_other_work,
   llamaCppPerformance__waiting_for_visible_page,
+  llamaCppPerformance__webgpu_buffer_requests_since_previous_checkpoint,
+  llamaCppPerformance__webgpu_capacity_unavailable,
   llamaCppPerformance__workload,
   modelGraphDefinitionRegistry__add_files,
   modelGraphDefinitionRegistry__architecture_is_already_in_use,

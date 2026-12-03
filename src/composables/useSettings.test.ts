@@ -1,6 +1,7 @@
 import { installSecretEqualityTester } from '@/utils/secret.test-support';
 import { Secret } from '@/utils/secret';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { TEST_ONLY as endpointModelIdsTest } from '@/features/lm/endpoint-model-ids';
 import { useSettings } from './useSettings';
 import { DEFAULT_SETTINGS, EMPTY_LM_PARAMETERS, type Settings, type StorageType } from '@/01-models/types';
 import { flushPromises } from '@vue/test-utils';
@@ -14,6 +15,7 @@ import {
 } from '@/strings/runtime';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import type { ChangeListener } from '@/storage/service/synchronizer';
+import { getBrowserInferenceWorkerMode, getLlamaCppBrowserMaxResidentModelsPreference, getLlamaCppBrowserModelPlacementPreference } from '@/logic/browser-inference-worker-config';
 
 installSecretEqualityTester();
 
@@ -75,6 +77,8 @@ const mocks = vi.hoisted(() => ({
   }),
   switchProvider: vi.fn(),
   getCurrentType: vi.fn().mockReturnValue('local'),
+  captureSettingsStorage: () => () => true,
+  loadHostModelDirectories: async () => [],
   changeListeners: new Set<ChangeListener>(),
   subscribeLocalModelPromotions: () => () => {},
   subscribeToChanges: vi.fn<({ listener }: { listener: ChangeListener }) => () => void>(({ listener }) => {
@@ -102,7 +106,7 @@ vi.mock('../features/lm/openai', () => ({
   OpenAIProvider: class {
     constructor() {}
 
-    listModels = mockListModels;
+    listModelIds = mockListModels;
   },
 }));
 
@@ -110,7 +114,7 @@ vi.mock('../features/lm/ollama', () => ({
   OllamaProvider: class {
     constructor() {}
 
-    listModels = mockListModels;
+    listModelIds = mockListModels;
   },
 }));
 
@@ -119,6 +123,7 @@ describe('useSettings Initialization and Bootstrap', () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    endpointModelIdsTest.reset();
     mocks.getCurrentType.mockReturnValue('local');
     mocks.init.mockImplementation(async ({ type }: { type: StorageType }) => {
       mocks.getCurrentType.mockReturnValue(type);
@@ -134,6 +139,21 @@ describe('useSettings Initialization and Bootstrap', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals();
+  });
+
+  it('does not let a draft connection overwrite or supersede the saved connection model list', async () => {
+    const api = useSettings();
+    const endpoint = { type: 'openai', url: 'https://saved.invalid/v1' } as const;
+    api.TEST_ONLY.__testOnlySetSettings({ newSettings: { ...DEFAULT_SETTINGS, storageType: 'local', endpoint } });
+    const pending = Promise.withResolvers<string[]>();
+    mockListModels.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(['draft']);
+    const saved = api.fetchModelIds({});
+    await vi.waitFor(() => expect(mockListModels).toHaveBeenCalledOnce());
+    await expect(api.fetchModelIds({ overrides: { type: 'ollama', url: 'https://draft.invalid' } })).resolves.toEqual(['draft']);
+    expect(api.availableModelIds.value).toEqual([]);
+    pending.resolve(['saved']);
+    await expect(saved).resolves.toEqual(['saved']);
+    expect(api.availableModelIds.value).toEqual(['saved']);
   });
 
   it('merges global reasoning into the latest persisted parameters without fetching models', async () => {
@@ -186,6 +206,36 @@ describe('useSettings Initialization and Bootstrap', () => {
     await synchronizeSettings({ event: { type: 'migration', timestamp: 2 } });
     expect(settings.value).not.toBe(previous);
     expect(settings.value).toEqual(previous);
+    expect(mocks.updateSettings).not.toHaveBeenCalled();
+  });
+
+  it('publishes hydrated and cross-tab worker preferences and resets them on switching to an empty storage', async () => {
+    const { init, settings } = useSettings();
+    const saved = {
+      ...DEFAULT_SETTINGS,
+      endpoint: { type: 'llama_cpp_browser' },
+      storageType: 'local',
+      experimental: { browserInferenceWorkers: { llamaCppBrowser: 'shared' }, llamaCppBrowser: { modelPlacement: 'per_model', contextTokens: 8192, maxResidentModels: 'unlimited' }, debugPanelTab: 'engine_resources' },
+    } satisfies Settings;
+    expect(getBrowserInferenceWorkerMode({ engine: 'llamaCppBrowser' })).toBe('dedicated');
+    mocks.loadSettings.mockResolvedValue(saved);
+    await init({ storageTypeOverride: undefined, dataZipBase64: undefined, modelRefresh: 'deferred' });
+    expect(getBrowserInferenceWorkerMode({ engine: 'llamaCppBrowser' })).toBe('shared');
+    expect(getLlamaCppBrowserModelPlacementPreference()).toBe('per_model');
+    expect(getLlamaCppBrowserMaxResidentModelsPreference()).toBe('unlimited');
+    expect(settings.value.experimental?.debugPanelTab).toBe('engine_resources');
+    mocks.loadSettings.mockResolvedValue({ ...saved, experimental: { ...saved.experimental, browserInferenceWorkers: { speechCppBrowser: 'shared' }, llamaCppBrowser: { ...saved.experimental.llamaCppBrowser, maxResidentModels: 4 } } });
+    await synchronizeSettings({ event: { type: 'settings', timestamp: 1 } });
+    expect(getBrowserInferenceWorkerMode({ engine: 'llamaCppBrowser' })).toBe('dedicated');
+    expect(getBrowserInferenceWorkerMode({ engine: 'speechCppBrowser' })).toBe('shared');
+    expect(getLlamaCppBrowserMaxResidentModelsPreference()).toBe(4);
+    mocks.loadSettings.mockResolvedValue(null);
+    await synchronizeSettings({ event: { type: 'migration', timestamp: 2 } });
+    expect(getBrowserInferenceWorkerMode({ engine: 'speechCppBrowser' })).toBe('dedicated');
+    expect(getLlamaCppBrowserModelPlacementPreference()).toBeUndefined();
+    expect(getLlamaCppBrowserMaxResidentModelsPreference()).toBeUndefined();
+    expect(settings.value.experimental?.debugPanelTab).toBeUndefined();
+    expect(settings.value.experimental?.llamaCppBrowser?.contextTokens).toBe(8192);
     expect(mocks.updateSettings).not.toHaveBeenCalled();
   });
 
@@ -781,7 +831,7 @@ describe('useSettings Initialization and Bootstrap', () => {
     expect(settings.value.storageType).toBe('local');
   });
 
-  describe('fetchModels', () => {
+  describe('fetchModelIds', () => {
     it('should use saved settings when no overrides are provided', async () => {
       mocks.loadSettings.mockResolvedValue({
         ...DEFAULT_SETTINGS,
@@ -789,13 +839,13 @@ describe('useSettings Initialization and Bootstrap', () => {
         endpoint: { type: 'openai', url: 'http://saved-url' },
       });
 
-      const { init, fetchModels } = useSettings();
+      const { init, fetchModelIds } = useSettings();
       await init({ storageTypeOverride: undefined, dataZipBase64: undefined, modelRefresh: 'background' });
       mockListModels.mockClear();
 
-      await fetchModels({});
+      await fetchModelIds({});
 
-      expect(mockListModels).toHaveBeenCalledWith({});
+      expect(mockListModels).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
     });
 
     it('should use provided overrides instead of saved settings', async () => {
@@ -805,14 +855,14 @@ describe('useSettings Initialization and Bootstrap', () => {
         endpoint: { type: 'openai', url: 'http://saved-url' },
       });
 
-      const { init, fetchModels } = useSettings();
+      const { init, fetchModelIds } = useSettings();
       await init({ storageTypeOverride: undefined, dataZipBase64: undefined, modelRefresh: 'background' });
       await vi.waitFor(() => {
         expect(mockListModels).toHaveBeenCalledOnce();
       });
       mockListModels.mockClear();
 
-      await fetchModels({
+      await fetchModelIds({
         overrides: {
           url: 'http://override-url',
           type: 'ollama',
@@ -820,7 +870,7 @@ describe('useSettings Initialization and Bootstrap', () => {
         },
       });
 
-      expect(mockListModels).toHaveBeenCalledWith({});
+      expect(mockListModels).toHaveBeenCalledWith({ signal: expect.any(AbortSignal) });
       expect(mockListModels).toHaveBeenCalledTimes(1);
     });
 
@@ -838,35 +888,27 @@ describe('useSettings Initialization and Bootstrap', () => {
         .mockReturnValueOnce(secondModels);
 
       const {
-        fetchModels,
-        availableModels,
-        isFetchingModels,
+        fetchModelIds,
+        availableModelIds,
+        isFetchingModelIds,
       } = useSettings();
-      const firstRequest = fetchModels({
-        overrides: {
-          url: 'http://old-endpoint',
-          type: 'openai',
-          httpHeaders: undefined,
-        },
-      });
-      const secondRequest = fetchModels({
-        overrides: {
-          url: 'http://new-endpoint',
-          type: 'openai',
-          httpHeaders: undefined,
-        },
-      });
+      const { TEST_ONLY } = useSettings();
+      TEST_ONLY.__testOnlySetSettings({ newSettings: { ...DEFAULT_SETTINGS, storageType: 'local', endpoint: { type: 'openai', url: 'http://old-endpoint' } } });
+      const firstRequest = fetchModelIds({});
+      await vi.waitFor(() => expect(mockListModels).toHaveBeenCalledOnce());
+      TEST_ONLY.__testOnlySetSettings({ newSettings: { ...DEFAULT_SETTINGS, storageType: 'local', endpoint: { type: 'openai', url: 'http://new-endpoint' } } });
+      const secondRequest = fetchModelIds({});
 
-      expect(isFetchingModels.value).toBe(true);
+      expect(isFetchingModelIds.value).toBe(true);
       resolveSecond(['new-model']);
       await secondRequest;
-      expect(availableModels.value).toEqual(['new-model']);
-      expect(isFetchingModels.value).toBe(true);
+      expect(availableModelIds.value).toEqual(['new-model']);
+      expect(isFetchingModelIds.value).toBe(true);
 
       resolveFirst(['old-model']);
       await firstRequest;
-      expect(availableModels.value).toEqual(['new-model']);
-      expect(isFetchingModels.value).toBe(false);
+      expect(availableModelIds.value).toEqual(['new-model']);
+      expect(isFetchingModelIds.value).toBe(false);
     });
   });
 

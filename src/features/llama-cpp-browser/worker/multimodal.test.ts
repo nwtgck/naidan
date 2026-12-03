@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { prepareMultimodal, splitImagePrompt } from './multimodal';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaContext, MtmdContext } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { decodeImage } from '@/features/llama-cpp-browser/runtime/image-input';
 
 vi.mock('../runtime/image-input', () => ({ decodeImage: vi.fn(async () => ({ width: 1, height: 1, rgb: new Uint8Array([10, 20, 30]) })) }));
@@ -98,12 +99,12 @@ const blob = new Blob(['image'], { type: 'image/png' });
 describe('native multimodal orchestration', () => {
   it.each([4, 8] as const)('uses %i-byte pointer arrays, preserves part order and trusts native next position', async pointerBytes => {
     const host = fixture({ pointerBytes });
-    const prepared = await prepareMultimodal({ core: host.core, projector: 1n, prompt: [{ text: 'before<marker>after', isInput: false }], images: [{ marker: '<marker>', blob }] });
+    const prepared = await prepareMultimodal({ core: host.core, projector: 1n as MtmdContext, prompt: [{ text: 'before<marker>after', isInput: false }], images: [{ marker: '<marker>', blob }] });
     expect(host.observedParts).toEqual(['text', 'image', 'text']);
     expect(prepared.positions).toBe(11);
     expect(prepared.tokenCount).toBe(40);
     expect(prepared.textTokens).toEqual([7, 8]);
-    expect(await prepared.evaluate({ context: 2n, capacity: 100 })).toBe(13);
+    expect(await prepared.evaluate({ context: 2n as LlamaContext, capacity: 100 })).toBe(13);
     expect(host.api.mtmd_helper_eval_chunks).toHaveBeenCalledWith(1n, 2n, expect.any(BigInt), 0, 0, 128, 1, expect.any(BigInt));
     expect(host.api.mtmd_bitmap_free).toHaveBeenCalledOnce();
     await prepared.dispose();
@@ -115,14 +116,14 @@ describe('native multimodal orchestration', () => {
   it('frees native parts and bitmaps when preprocessing fails', async () => {
     const host = fixture({ pointerBytes: 8 });
     host.api.mtmd_tokenize_from_parts.mockResolvedValue(2);
-    await expect(prepareMultimodal({ core: host.core, projector: 1n, prompt: [{ text: '<marker>after', isInput: false }], images: [{ marker: '<marker>', blob }] })).rejects.toThrow('unsupported-input');
+    await expect(prepareMultimodal({ core: host.core, projector: 1n as MtmdContext, prompt: [{ text: '<marker>after', isInput: false }], images: [{ marker: '<marker>', blob }] })).rejects.toThrow('unsupported-input');
     expect([...host.allocated]).toEqual([host.tokenPointer]);
   });
 
   it('rejects an image-ending prompt without valid text logits', async () => {
     const host = fixture({ pointerBytes: 4 });
     host.api.mtmd_input_chunk_get_type.mockResolvedValue(1);
-    await expect(prepareMultimodal({ core: host.core, projector: 1n, prompt: [{ text: '<marker>', isInput: false }], images: [{ marker: '<marker>', blob }] })).rejects.toThrow('template-unsupported');
+    await expect(prepareMultimodal({ core: host.core, projector: 1n as MtmdContext, prompt: [{ text: '<marker>', isInput: false }], images: [{ marker: '<marker>', blob }] })).rejects.toThrow('template-unsupported');
     expect([...host.allocated]).toEqual([host.tokenPointer]);
   });
 
@@ -143,7 +144,7 @@ describe('multimodal prompt segment boundaries', () => {
     const host = fixture({ pointerBytes });
     const prepared = await prepareMultimodal({
       core: host.core,
-      projector: 1n,
+      projector: 1n as MtmdContext,
       prompt: [
         { text: '<s>', isInput: false },
         { text: '日本語\0<s><marker></s>', isInput: true },

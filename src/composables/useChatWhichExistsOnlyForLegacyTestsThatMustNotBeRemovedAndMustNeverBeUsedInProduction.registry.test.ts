@@ -65,13 +65,13 @@ const mockListModels = vi.fn();
 vi.mock('../features/lm/openai', () => ({
   OpenAIProvider: class {
     chat = mockLmChat;
-    listModels = mockListModels;
+    listModelIds = mockListModels;
   },
 }));
 
 vi.mock('../features/lm/ollama', () => ({
   OllamaProvider: class {
-    async listModels() {
+    async listModelIds() {
       return [];
     }
   },

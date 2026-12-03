@@ -2,13 +2,12 @@ import { preservesUnlistedModel } from '@/logic/unlisted-model-selection';
 import { toRaw } from 'vue';
 import { ensureStrings } from '@/strings';
 import type { ChatGroup, Endpoint } from '@/01-models/types';
-import type { LmProvider } from '@/01-models/lm';
 import { areEndpointsEqual, isHttpEndpoint, isSupportedEndpoint } from '@/01-models/endpoint';
-import { loadLmProvider } from '@/features/lm/providerFactory';
+import { fetchEndpointModelIds, type ModelIdRequestMode } from '@/features/lm/endpoint-model-ids';
 import { useGlobalEvents } from '@/composables/useGlobalEvents';
 import { useSettings } from '@/composables/useSettings';
 import {
-  availableModels,
+  availableModelIds,
   chatRuntimeStore,
   currentChatRef,
   getLiveChatById,
@@ -21,13 +20,15 @@ import {
   resolveGlobalEndpoint,
 } from '@/composables/chat/chat-model-helpers';
 
-export async function fetchModelsForChat({
+export async function fetchModelIdsForChat({
   chatId,
   errorSource,
+  mode,
 }: {
   chatId: ChatId,
   errorSource: string,
-}): Promise<string[]> {
+  mode?: ModelIdRequestMode,
+}): Promise<string[] | undefined> {
   const { settings } = useSettings();
   const mutableChat = getLiveChatById({ chatId });
   if (mutableChat === null) {
@@ -41,30 +42,45 @@ export async function fetchModelsForChat({
       chatGroups: collectChatGroups({ items: rootItems.value }),
       settings: settings.value,
     });
-    const models = await fetchModelsForEndpoint({
+    const previouslySelectedModelId = mutableChat.modelId;
+    const fakeLmDebugModeStatus = settings.value.experimental?.fakeLm ?? 'disabled';
+    const requestMode = mode ?? (() => {
+      switch (endpoint.type) {
+      case 'llama_cpp_browser': return 'ensure';
+      case 'openai': case 'ollama': case 'transformers_js': case 'browser_provided_lm': case 'naidan_rpc': case 'unsupported_experimental_endpoint': return 'reload';
+      default: throw new Error(String(endpoint satisfies never));
+      }
+    })();
+    const modelIds = await fetchModelIdsForEndpoint({
       endpoint,
       errorSource,
+      mode: requestMode,
     });
+    if (modelIds === undefined || isHttpEndpoint(endpoint) && fakeLmDebugModeStatus !== (settings.value.experimental?.fakeLm ?? 'disabled')) {
+      return undefined;
+    }
     const currentEndpoint = resolveChatEndpointForChat({
       chat: mutableChat,
       chatGroups: collectChatGroups({ items: rootItems.value }),
       settings: settings.value,
     });
-    const endpointIsCurrent = areEndpointsEqual({ left: endpoint, right: currentEndpoint });
+    const endpointIsCurrent = endpoint.type === currentEndpoint.type
+      && areEndpointsEqual({ left: endpoint, right: currentEndpoint });
 
     if (
       endpointIsCurrent
       && currentChatRef.value !== null
       && toRaw(currentChatRef.value).id === mutableChat.id
     ) {
-      availableModels.value = models;
+      availableModelIds.value = modelIds;
     }
 
     if (
       endpointIsCurrent
       && isSupportedEndpoint(endpoint)
       && mutableChat.modelId
-      && !models.includes(mutableChat.modelId)
+      && mutableChat.modelId === previouslySelectedModelId
+      && !modelIds.includes(mutableChat.modelId)
       && !preservesUnlistedModel({ endpoint, modelId: mutableChat.modelId })
     ) {
       let replacement = '';
@@ -74,13 +90,23 @@ export async function fetchModelsForChat({
         // the public selection name. Resolve only its exact listed directory.
         if (/^.+\.gguf$/i.test(mutableChat.modelId)) {
           const directory = `${mutableChat.modelId.slice(0, -5)}-GGUF`;
-          if (models.includes(directory)) {
+          if (modelIds.includes(directory)) {
             replacement = directory;
           }
         }
+        if (replacement === '') {
+          return modelIds;
+        }
         break;
       }
-      case 'naidan_rpc': case 'openai': case 'ollama': case 'transformers_js': case 'browser_provided_lm': break;
+      case 'openai': case 'ollama':
+        switch (mode) {
+        case 'ensure': return modelIds;
+        case 'reload': case undefined: break;
+        default: throw new Error(String(mode satisfies never));
+        }
+        break;
+      case 'naidan_rpc': case 'transformers_js': case 'browser_provided_lm': break;
       default: {
         const exhaustive: never = endpoint;
         throw new Error(`Unhandled endpoint: ${exhaustive}`);
@@ -91,46 +117,52 @@ export async function fetchModelsForChat({
       triggerCurrentChat({ chatId: mutableChat.id });
     }
 
-    return models;
+    return modelIds;
   } finally {
     chatRuntimeStore.finishTask({ key: { kind: 'fetch', chatId: mutableChat.id } });
   }
 }
 
-export async function fetchModelsForGlobalEndpoint({
+export async function fetchModelIdsForGlobalEndpoint({
   errorSource,
 }: {
   errorSource: string,
-}): Promise<string[]> {
+}): Promise<string[] | undefined> {
   const { settings } = useSettings();
   chatRuntimeStore.startTask({ key: { kind: 'fetch', chatId: undefined } });
   try {
     const endpoint = resolveGlobalEndpoint({
       settings: settings.value,
     });
-    const models = await fetchModelsForEndpoint({
+    const fakeLmDebugModeStatus = settings.value.experimental?.fakeLm ?? 'disabled';
+    const modelIds = await fetchModelIdsForEndpoint({
       endpoint,
       errorSource,
     });
+    if (modelIds === undefined || isHttpEndpoint(endpoint) && fakeLmDebugModeStatus !== (settings.value.experimental?.fakeLm ?? 'disabled')) {
+      return undefined;
+    }
     const currentEndpoint = resolveGlobalEndpoint({
       settings: settings.value,
     });
-    if (areEndpointsEqual({ left: endpoint, right: currentEndpoint })) {
-      availableModels.value = models;
+    if (endpoint.type === currentEndpoint.type && areEndpointsEqual({ left: endpoint, right: currentEndpoint })) {
+      availableModelIds.value = modelIds;
     }
-    return models;
+    return modelIds;
   } finally {
     chatRuntimeStore.finishTask({ key: { kind: 'fetch', chatId: undefined } });
   }
 }
 
-export async function fetchModelsForEndpoint({
+export async function fetchModelIdsForEndpoint({
   endpoint,
   errorSource,
+  mode,
 }: {
   endpoint: Endpoint,
   errorSource: string,
-}): Promise<string[]> {
+  mode?: ModelIdRequestMode,
+}): Promise<string[] | undefined> {
   if (!isSupportedEndpoint(endpoint)) {
     return [];
   }
@@ -141,16 +173,20 @@ export async function fetchModelsForEndpoint({
   const { addErrorEvent } = useGlobalEvents();
 
   try {
-    const provider = await loadProviderForEndpoint({ endpoint });
-    const models = await provider.listModels({ signal: undefined });
-    return Array.isArray(models) ? models : [];
+    const { settings } = useSettings();
+    return await fetchEndpointModelIds({
+      endpoint,
+      fakeLmDebugModeStatus: settings.value.experimental?.fakeLm ?? 'disabled',
+      mode: mode ?? 'reload',
+      signal: undefined,
+    });
   } catch (error) {
     addErrorEvent({
       source: errorSource,
       message: await ensureStrings.chatModelFetch__failed_to_fetch_models_for_resolution(),
       details: error instanceof Error ? error.message : String(error),
     });
-    return [];
+    return undefined;
   }
 }
 
@@ -170,18 +206,6 @@ function collectChatGroups({
       throw new Error(`Unhandled sidebar item type: ${_ex}`);
     }
     }
-  });
-}
-
-async function loadProviderForEndpoint({
-  endpoint,
-}: {
-  endpoint: Endpoint,
-}): Promise<LmProvider> {
-  const { settings } = useSettings();
-  return await loadLmProvider({
-    endpoint,
-    fakeLmDebugModeStatus: settings.value.experimental?.fakeLm ?? 'disabled',
   });
 }
 

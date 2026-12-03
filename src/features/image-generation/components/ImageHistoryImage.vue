@@ -2,17 +2,12 @@
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { BinaryObjectId } from '@/01-models/ids';
 import { lazyStrings } from '@/strings';
-const props = defineProps<{ binaryObjectId: BinaryObjectId, width: number, height: number, alt: string, eager?: boolean, thumbnail?: boolean, viewer?: boolean, invalidation?: { binaryObjectId: BinaryObjectId, revision: number }, getImage: ({ binaryObjectId }: { binaryObjectId: BinaryObjectId }) => Promise<Blob | undefined> }>();
+import { storageService } from '@/storage/service';
+const props = defineProps<{ binaryObjectId: BinaryObjectId, width: number, height: number, alt: string, source: 'stored' | 'independent', eager?: boolean, thumbnail?: boolean, viewer?: boolean, getImage: ({ binaryObjectId, readFile }: { binaryObjectId: BinaryObjectId, readFile?: () => Promise<Blob | undefined> }) => Promise<Blob | undefined> }>();
 const url = ref<string>(), state = ref<'loading' | 'ready' | 'missing' | 'failed'>('loading');
 const element = ref<HTMLElement>(), visible = ref(false);
-const imageRevision = ref(0);
-watch(() => props.invalidation, event => {
-  if (event?.binaryObjectId === props.binaryObjectId) {
-    imageRevision.value++;
-  }
-});
+const storageRevision = ref(0);
 let observer: IntersectionObserver | undefined;
-let revision = 0;
 onMounted(() => {
   if (props.eager || typeof IntersectionObserver === 'undefined') {
     visible.value = true;
@@ -33,35 +28,59 @@ function release(): void {
   url.value = undefined;
 }
 
-watch(() => [props.binaryObjectId, props.getImage, visible.value, imageRevision.value] as const, async ([binaryObjectId, , visible]) => {
-  const current = ++revision;
+watch([() => props.binaryObjectId, () => props.getImage, () => props.source, visible, storageRevision], async ([binaryObjectId, getImage, source, isVisible], _previous, onCleanup) => {
   release();
   state.value = 'loading';
-  if (!visible) {
+  if (!isVisible) {
     return;
   }
+  let active = true;
+  let read: ReturnType<typeof storageService.beginBinaryObjectRead> | undefined;
+  onCleanup(() => {
+    active = false;
+    read?.release();
+    release();
+  });
   try {
-    const blob = await props.getImage({ binaryObjectId });
-    if (revision !== current) {
+    switch (source) {
+    case 'stored':
+      read = storageService.beginBinaryObjectRead({
+        binaryObjectId,
+        onInvalidate({ reason }) {
+          active = false;
+          release();
+          switch (reason) {
+          case 'deleted': state.value = 'missing';
+            break;
+          case 'provider-replaced': storageRevision.value++;
+            break;
+          default: throw new Error(String(reason satisfies never));
+          }
+        },
+      });
+      break;
+    case 'independent': break;
+    default: throw new Error(String(source satisfies never));
+    }
+    const blob = await getImage(read === undefined ? { binaryObjectId } : { binaryObjectId, readFile: read.readFile });
+    if (!active) {
       return;
     }
     if (blob) {
       url.value = URL.createObjectURL(blob);
       state.value = 'ready';
     } else {
+      read?.stopWatchingFile();
       state.value = 'missing';
     }
   } catch {
-    if (revision === current) {
+    if (active) {
+      read?.stopWatchingFile();
       state.value = 'failed';
     }
   }
 }, { immediate: true });
-onBeforeUnmount(() => {
-  revision++;
-  observer?.disconnect();
-  release();
-});
+onBeforeUnmount(() => observer?.disconnect());
 defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
 </script>
 <template>

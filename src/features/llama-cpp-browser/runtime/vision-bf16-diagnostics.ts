@@ -1,5 +1,6 @@
 import type { AbiFunction, AbiSchema, AbiType, NativeInvoker, NativeScalar, PublicKind } from 'llama-cpp-browser-core/llama-cpp/host/abi';
 import { copyNativeUtf8 } from './native-utf8';
+import type { LlamaAllocation, LlamaCharBuffer, LlamaModel, LlamaRecordAllocation, MtmdContext } from './native-handles';
 import { visionBf16CandidateSchema, visionBf16LoadReportSchema, type VisionBf16Candidate } from './vision-bf16-storage-schema';
 
 const version = 'mtmd_vision_bf16_diagnostics_version';
@@ -49,7 +50,7 @@ function matches({ fn, name, bridge, result, params, schema, module }: {
 
 export function attachVisionBf16Diagnostics({ schema, module, invoker, assertIdle, alloc, bytes, free }: {
   schema: AbiSchema, module: object, invoker: NativeInvoker, assertIdle: () => void,
-  alloc: ({ bytes }: { bytes: NativeScalar }) => bigint, bytes: ({ pointer, length }: { pointer: bigint, length: NativeScalar }) => Uint8Array,
+  alloc: ({ bytes }: { bytes: NativeScalar }) => LlamaAllocation, bytes: ({ pointer, length }: { pointer: bigint, length: NativeScalar }) => Uint8Array,
   free: ({ pointer }: { pointer: bigint }) => void,
 }) {
   const find = ({ name }: { name: string }) => schema.functions.find(fn => fn.name === name);
@@ -98,13 +99,14 @@ export function attachVisionBf16Diagnostics({ schema, module, invoker, assertIdl
       }
     },
     async initialize({ path, model, params, mode, onProjector }: {
-      path: bigint, model: bigint, params: bigint, mode: number, onProjector: ({ pointer }: { pointer: bigint }) => void,
+      path: LlamaCharBuffer, model: LlamaModel, params: LlamaRecordAllocation<'mtmd_context_params'>, mode: number, onProjector: ({ pointer }: { pointer: MtmdContext }) => void,
     }) {
       assertIdle();
       const buffer = alloc({ bytes: record.size });
       try {
         bytes({ pointer: buffer, length: record.size }).fill(0);
-        const pointer = await invoker.bigint({ name: initialize, args: [path, model, params, mode, buffer, record.size] });
+        // The validated initializer returns a normalized mtmd_context*.
+        const pointer = await invoker.bigint({ name: initialize, args: [path, model, params, mode, buffer, record.size] }) as MtmdContext | 0n;
         if (pointer !== 0n) {
           // The caller owns the context even if report validation later fails.
           onProjector({ pointer });

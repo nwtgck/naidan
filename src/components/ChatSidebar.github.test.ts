@@ -50,8 +50,8 @@ vi.mock('../composables/useSettings', () => ({
       endpoint: { type: 'openai', url: '' },
       defaultModelId: 'test-model',
     }),
-    availableModels: ref([]),
-    isFetchingModels: ref(false),
+    availableModelIds: ref([]),
+    isFetchingModelIds: ref(false),
     save: vi.fn(),
   }),
 }));

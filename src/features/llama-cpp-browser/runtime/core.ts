@@ -1,5 +1,6 @@
 import { associateGpuRequests, createGpuRequestObserver } from './webgpu-request-diagnostics';
 import { copyNativeUtf8 } from './native-utf8';
+import type { LlamaAllocation, LlamaCharBuffer, LlamaConstant, LlamaContext, LlamaModel, LlamaModelPathTable, LlamaRecordAllocation } from './native-handles';
 import { loadCoreModule, type CoreModuleOptions } from '@/features/llama-cpp-browser/runtime/artifacts';
 import rawCatalog from 'llama-cpp-browser-core/llama-cpp/api/schema.mjs';
 import { createAbiCaller, fromEmscriptenPointer, toEmscriptenPointer, type PublicKind } from 'llama-cpp-browser-core/llama-cpp/host/abi';
@@ -13,6 +14,7 @@ import type { Q8DiagnosticAccess, Q8KernelDiagnosticAdapter } from './q8-kernel-
 import type { ModelGraphNativeExports } from '@/features/llama-cpp-browser/model-graph/native-exports';
 import type { Q8DiagnosticFunctions } from 'llama-cpp-browser-core/llama-cpp/api/extensions';
 import { attachVisionBf16Diagnostics } from './vision-bf16-diagnostics';
+import { attachWebGpuMemoryReader } from './webgpu-memory';
 
 // Direct access is limited to metadata, allocation and fixed optional extensions.
 // C calls use the shared marshaler; correlated Embind handles use chat-bindings.
@@ -85,22 +87,25 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
   const expertStorageRecovery = (() => {
     const initialize = 'llama_init_from_model_with_allocation_status';
     const reload = 'llama_model_load_without_optional_expert_storage';
+    const loadWithOutputLimit = 'llama_model_load_with_output_limit';
     const retryStatus = 'LLAMA_CONTEXT_INIT_RETRY_WITHOUT_OPTIONAL_EXPERT_STORAGE';
     const terminalStatus = 'LLAMA_CONTEXT_INIT_WEBGPU_ALLOCATION_FAILED';
-    if (![initialize, reload].every(name => {
+    const hasExport = ({ name }: { name: string }) => {
       const entry = schema.functions.find(fn => fn.name === name);
-      return entry && typeof Reflect.get(module, entry.export) === 'function';
-    }) || ![retryStatus, terminalStatus].every(name => schema.constants.includes(name))) {
+      return entry !== undefined && typeof Reflect.get(module, entry.export) === 'function';
+    };
+    if (!hasExport({ name: initialize }) || !hasExport({ name: reload }) || ![retryStatus, terminalStatus].every(name => schema.constants.includes(name))) {
       return undefined;
     }
     const retry = constant({ name: retryStatus });
     const terminal = constant({ name: terminalStatus });
     return {
-      async initialize({ model, params }: { model: bigint, params: bigint }) {
+      async initialize({ model, params }: { model: LlamaModel, params: Parameters<typeof api.llama_init_from_model>[1] }) {
         const status = alloc({ bytes: 4 });
         try {
           bytes({ pointer: status, length: 4 }).fill(0);
-          const context = await calls.invoker.bigint({ name: initialize, args: [model, params, status] });
+          // This optional export returns the same context handle as llama_init_from_model.
+          const context = await calls.invoker.bigint({ name: initialize, args: [model, params, status] }) as LlamaContext | 0n;
           const span = bytes({ pointer: status, length: 4 });
           const result = new DataView(span.buffer, span.byteOffset, span.byteLength).getInt32(0, true);
           if (context === 0n && result === terminal) {
@@ -111,9 +116,15 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
           free({ pointer: status });
         }
       },
-      reload({ paths, count, params }: { paths: bigint, count: number, params: bigint }) {
-        return calls.invoker.bigint({ name: reload, args: [paths, BigInt(count), params] });
+      reload({ paths, count, params }: { paths: LlamaModelPathTable, count: number, params: Parameters<typeof api.llama_model_load_from_file>[1] }) {
+        // The recovery path returns the same model handle as the ordinary loader.
+        return calls.invoker.bigint({ name: reload, args: [paths, BigInt(count), params] }) as Promise<LlamaModel | 0n>;
       },
+      loadWithOutputLimit: hasExport({ name: loadWithOutputLimit })
+        ? ({ paths, count, params, maximumOutputColumns }: {
+          paths: LlamaModelPathTable, count: number, params: Parameters<typeof api.llama_model_load_from_file>[1], maximumOutputColumns: number,
+        }) => calls.invoker.bigint({ name: loadWithOutputLimit, args: [paths, BigInt(count), params, maximumOutputColumns] }) as Promise<LlamaModel | 0n>
+        : undefined,
     };
   })();
   // ABI metadata belongs to this module instance. Never retain heap views or
@@ -167,12 +178,12 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     const pointer = fromEmscriptenPointer({ value: module._malloc(toEmscriptenPointer({ value: BigInt(size), pointerBytes })), pointerBytes });
     return pointer === 0n ? undefined : pointer;
   }
-  function alloc({ bytes }: { bytes: NativeScalar }): bigint {
+  function alloc({ bytes }: { bytes: NativeScalar }): LlamaAllocation {
     const pointer = tryAlloc({ bytes });
     if (pointer === undefined) {
       throw new Error('Native allocation failed');
     }
-    return pointer;
+    return pointer as LlamaAllocation;
   }
   const recordSize = ({ name }: { name: string }): number => {
     assertIdle();
@@ -188,7 +199,7 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     assertIdle();
     module._free(toEmscriptenPointer({ value: pointer, pointerBytes }));
   }
-  function constant({ name }: { name: string }): number {
+  function constant<Name extends string>({ name }: { name: Name }): LlamaConstant<Name> {
     const encoded = schema.constantValues[name];
     if (encoded === undefined || !schema.constants.includes(name)) {
       throw new Error(`Unknown native constant: ${name}`);
@@ -197,7 +208,7 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     if (!Number.isSafeInteger(value)) {
       throw new RangeError('Unsafe native constant');
     }
-    return value;
+    return value as LlamaConstant<Name>;
   }
   function q8KernelDiagnosticAvailability(): 'available' | 'unavailable' {
     assertIdle();
@@ -325,6 +336,7 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     fieldLayout,
     expertStorageRecovery,
     visionBf16Diagnostics: attachVisionBf16Diagnostics({ schema, module, invoker: calls.invoker, assertIdle, alloc, bytes, free }),
+    readWebGpuMemory: attachWebGpuMemoryReader({ schema, module, callSync: calls.callSync, assertIdle, tryAlloc, bytes, free }),
     hasFunction({ name }: { name: string }): boolean {
       return schema.functions.some(fn => fn.name === name);
     },
@@ -445,12 +457,13 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     },
     free,
     constant,
-    allocRecord({ name }: { name: string }): bigint {
+    allocRecord<Name extends string>({ name }: { name: Name }): LlamaRecordAllocation<Name> {
       const size = recordSize({ name });
       const pointer = alloc({ bytes: size });
       try {
         bytes({ pointer, length: size }).fill(0);
-        return pointer;
+        const address: bigint = pointer;
+        return address as LlamaRecordAllocation<Name>;
       } catch (error) {
         free({ pointer });
         throw error;
@@ -521,7 +534,7 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
         throw new RangeError('Unsupported native field width');
       }
     },
-    utf8({ text }: { text: string }): bigint {
+    utf8({ text }: { text: string }): LlamaCharBuffer {
       assertIdle();
       return copyNativeUtf8({ core: { alloc, bytes, free }, data: new TextEncoder().encode(text) });
     },

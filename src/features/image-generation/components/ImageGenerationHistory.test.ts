@@ -9,8 +9,13 @@ import { createImageForm } from '@/features/image-generation/form';
 import ImageGenerationHistory from './ImageGenerationHistory.vue';
 import ImageHistoryImage from './ImageHistoryImage.vue';
 import type { ImageDownloadPreferences } from '@/features/image-generation/use-image-generation-types';
+import { storageService } from '@/storage/service';
+import { notifyBinaryObjectDeletion } from '@/storage/service/binary-object-reads.test-support';
 const confirm = vi.hoisted(() => ({ show: vi.fn(async () => false) }));
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ showConfirm: confirm.show }) }));
+vi.mock('@/storage/service', async () => ({
+  storageService: (await import('@/storage/service/binary-object-reads.test-support')).withBinaryObjectReads({ storage: { getFile: vi.fn() } }),
+}));
 const onDownload = vi.fn(async () => ({ status: 'downloaded' as const }));
 const downloadPreferences = ref<ImageDownloadPreferences>({ format: 'png', metadata: 'omit' });
 const onDownloadPreferencesChange = vi.fn(({ preferences }: { preferences: ImageDownloadPreferences }) => {
@@ -57,7 +62,6 @@ function fixture(): { view: ImageGenerationHistoryView, record: ImageGenerationR
     selected: shallowRef(),
     detailLoading: ref(false),
     detailError: ref(''),
-    imageInvalidation: ref(),
     setQuery: vi.fn(),
     reload: vi.fn(async () => {}),
     goToPage: vi.fn(async () => {}),
@@ -175,7 +179,7 @@ it('confirms deletion of only the selected final image and keeps its history rec
   view.selected.value = record;
   confirm.show.mockResolvedValueOnce(true);
   view.removeImage = vi.fn(async ({ binaryObjectId }) => {
-    view.imageInvalidation.value = { binaryObjectId, revision: 1 };
+    notifyBinaryObjectDeletion({ storage: storageService, binaryObjectId });
   });
   wrapper = mount(ImageGenerationHistory, { props: { onDownload, downloadPreferences, onDownloadPreferencesChange, view, disabled: false, recordDeleteDisabled: false, editorDisabled: false, active: true } });
   const helpButton = wrapper.get('[data-testid="image-history-image-delete-help-toggle"]');
@@ -339,7 +343,7 @@ it('replaces a bounded page of cards and exposes first, previous, next and last 
 it('releases image URLs and discards a stale async image load when its record changes', async () => {
   const pending = Promise.withResolvers<Blob | undefined>();
   const getImage = vi.fn().mockReturnValueOnce(pending.promise).mockResolvedValue(new Blob(['new']));
-  wrapper = mount(ImageHistoryImage, { props: { binaryObjectId: toBinaryObjectId({ raw: 'old' }), width: 512, height: 512, alt: 'old', getImage } });
+  wrapper = mount(ImageHistoryImage, { props: { binaryObjectId: toBinaryObjectId({ raw: 'old' }), width: 512, height: 512, alt: 'old', source: 'stored', getImage } });
   await wrapper.setProps({ binaryObjectId: toBinaryObjectId({ raw: 'new' }), alt: 'new' });
   await flushPromises();
   pending.resolve(new Blob(['old']));
@@ -363,7 +367,7 @@ it('loads history thumbnails only while visible and releases their URL when they
     disconnect = disconnect;
   });
   const getImage = vi.fn(async () => new Blob(['PNG']));
-  wrapper = mount(ImageHistoryImage, { props: { binaryObjectId: toBinaryObjectId({ raw: 'visible' }), width: 512, height: 256, thumbnail: true, alt: 'image', getImage } });
+  wrapper = mount(ImageHistoryImage, { props: { binaryObjectId: toBinaryObjectId({ raw: 'visible' }), width: 512, height: 256, thumbnail: true, alt: 'image', source: 'stored', getImage } });
   await flushPromises();
   expect(getImage).not.toHaveBeenCalled();
   const entry = { isIntersecting: true } as IntersectionObserverEntry;
@@ -390,7 +394,7 @@ it('reserves detail image dimensions while loading and after releasing an offscr
     disconnect() {}
   });
   const getImage = vi.fn(async () => new Blob(['PNG']));
-  wrapper = mount(ImageHistoryImage, { props: { binaryObjectId: toBinaryObjectId({ raw: 'portrait' }), width: 512, height: 768, alt: 'portrait', getImage } });
+  wrapper = mount(ImageHistoryImage, { props: { binaryObjectId: toBinaryObjectId({ raw: 'portrait' }), width: 512, height: 768, alt: 'portrait', source: 'stored', getImage } });
   const frame = wrapper.get('[data-testid="image-history-frame"]');
   const reservedStyle = frame.attributes('style');
   expect(reservedStyle).toContain('aspect-ratio: 512 / 768');

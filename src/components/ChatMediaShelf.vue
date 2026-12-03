@@ -15,7 +15,7 @@ import { collectChatMedia, type ChatMediaItem as MediaItem } from '@/logic/chat-
 import { ImageDownloadHydrator } from './ImageDownloadHydrator';
 import ImageDownloadButton from './ImageDownloadButton.vue';
 import { idToRaw } from '@/01-models/ids';
-import type { BinaryObjectId, ChatId, MessageId } from '@/01-models/ids';
+import type { ChatId, MessageId } from '@/01-models/ids';
 
 const props = defineProps<{
   chatId: ChatId,
@@ -40,31 +40,89 @@ const allMediaItems = computed(() => {
   return mediaGroups.value.flatMap(g => g.items);
 });
 
-const thumbnails = ref(new Map<BinaryObjectId, string>());
-const isSupportedMap = ref(new Map<BinaryObjectId, boolean>());
+const thumbnails = ref(new Map<string, string>());
+const isSupportedMap = ref(new Map<string, boolean>());
+const unavailableMedia = ref(new Set<string>());
+const mediaById = computed(() => new Map(allMediaItems.value.map(item => [item.id, item])));
+const mediaReads = new Map<string, { item: MediaItem, stored?: ReturnType<typeof storageService.beginBinaryObjectRead>, retryable?: true }>();
 const thumbnailObserver = ref<IntersectionObserver | null>(null);
 let disposed = false;
 
+function clearMediaThumbnail({ id }: { id: string }): void {
+  const url = thumbnails.value.get(id);
+  if (url !== undefined) {
+    URL.revokeObjectURL(url);
+    thumbnails.value.delete(id);
+    isSupportedMap.value.delete(id);
+  }
+}
+
+function releaseMedia({ id }: { id: string }): void {
+  mediaReads.get(id)?.stored?.release();
+  mediaReads.delete(id);
+  unavailableMedia.value.delete(id);
+  clearMediaThumbnail({ id });
+}
+
 const loadMediaDetails = async ({ item }: { item: MediaItem }) => {
-  if (thumbnails.value.has(item.binaryObjectId)) {
+  const { id } = item;
+  const previous = mediaReads.get(id);
+  if (disposed || previous !== undefined && !previous.retryable) {
     return;
   }
-
+  releaseMedia({ id });
+  const entry: NonNullable<ReturnType<typeof mediaReads.get>> = { item };
+  mediaReads.set(id, entry);
   try {
-    const blob = item.memoryBlob ?? await storageService.getFile({ binaryObjectId: item.binaryObjectId });
-    if (!blob || disposed) {
+    if (item.memoryBlob === undefined) {
+      entry.stored = storageService.beginBinaryObjectRead({
+        binaryObjectId: item.binaryObjectId,
+        onInvalidate({ reason }) {
+          if (mediaReads.get(id) !== entry) {
+            return;
+          }
+          switch (reason) {
+          case 'deleted':
+            clearMediaThumbnail({ id });
+            unavailableMedia.value.add(id);
+            break;
+          case 'provider-replaced':
+            releaseMedia({ id });
+            void nextTick(() => {
+              const current = mediaById.value.get(id);
+              if (current !== undefined) {
+                void loadMediaDetails({ item: current });
+              }
+            });
+            break;
+          default: throw new Error(String(reason satisfies never));
+          }
+        },
+      });
+    }
+    const blob = item.memoryBlob ?? await entry.stored?.readFile();
+    if (mediaReads.get(id) !== entry || entry.stored?.isCurrent() === false) {
+      return;
+    }
+    if (!blob) {
+      entry.stored?.stopWatchingFile();
+      entry.retryable = true;
+      unavailableMedia.value.add(id);
       return;
     }
     const support = await ImageDownloadHydrator.detectSupport({ blob });
-    // A removed shelf or image must not retain a late object URL.
-    if (disposed || !allMediaItems.value.some(current => current.binaryObjectId === item.binaryObjectId)
-      || thumbnails.value.has(item.binaryObjectId)) {
+    if (mediaReads.get(id) !== entry || entry.stored?.isCurrent() === false) {
       return;
     }
-    thumbnails.value.set(item.binaryObjectId, URL.createObjectURL(blob));
-    isSupportedMap.value.set(item.binaryObjectId, support);
+    thumbnails.value.set(id, URL.createObjectURL(blob));
+    isSupportedMap.value.set(id, support);
   } catch (e) {
-    console.error('Failed to load shelf media details:', e);
+    if (mediaReads.get(id) === entry && entry.stored?.isCurrent() !== false) {
+      entry.stored?.stopWatchingFile();
+      entry.retryable = true;
+      unavailableMedia.value.add(id);
+      console.error('Failed to load shelf media details:', e);
+    }
   }
 };
 
@@ -72,9 +130,9 @@ const setupObserver = () => {
   thumbnailObserver.value = new IntersectionObserver((entries) => {
     entries.forEach(entry => {
       if (entry.isIntersecting) {
-        const id = (entry.target as HTMLElement).dataset.id;
+        const id = (entry.target as HTMLElement).dataset.mediaId;
         if (id) {
-          const item = allMediaItems.value.find(i => idToRaw({ id: i.binaryObjectId }) === id);
+          const item = mediaById.value.get(id);
           if (item) {
             loadMediaDetails({ item });
           }
@@ -89,15 +147,15 @@ const setupObserver = () => {
 
 const scrollContainer = ref<HTMLElement | null>(null);
 
-watch(mediaGroups, async () => {
-  const visibleIds = new Set(allMediaItems.value.map(item => item.binaryObjectId));
-  for (const [id, url] of thumbnails.value) {
-    if (visibleIds.has(id)) {
-      continue;
+watch([mediaById, () => props.chatId], async ([items, chatId], previous) => {
+  for (const [id, { item }] of mediaReads) {
+    const replacement = items.get(id);
+    if (previous[1] !== chatId || replacement?.binaryObjectId !== item.binaryObjectId || replacement.memoryBlob !== item.memoryBlob) {
+      releaseMedia({ id });
+      if (replacement !== undefined && previous[1] === chatId) {
+        void loadMediaDetails({ item: replacement });
+      }
     }
-    URL.revokeObjectURL(url);
-    thumbnails.value.delete(id);
-    isSupportedMap.value.delete(id);
   }
   await nextTick();
   if (disposed) {
@@ -114,14 +172,21 @@ watch(mediaGroups, async () => {
 onUnmounted(() => {
   disposed = true;
   thumbnailObserver.value?.disconnect();
-  thumbnails.value.forEach(url => URL.revokeObjectURL(url));
+  for (const id of mediaReads.keys()) {
+    releaseMedia({ id });
+  }
 });
 
 const handlePreview = async ({ item }: { item: MediaItem }): Promise<void> => {
+  if (unavailableMedia.value.has(item.id)) {
+    return;
+  }
   const chatId = props.chatId;
   const items = allMediaItems.value.map(image => ({ ...image }));
+  const initialIndex = items.findIndex(image => image.id === item.id);
   const generatedImageName = await ensureStrings.ChatMediaShelf__generated_image();
-  if (disposed || props.chatId !== chatId || !allMediaItems.value.some(image => image.id === item.id)) {
+  const selected = mediaById.value.get(item.id);
+  if (disposed || props.chatId !== chatId || selected?.binaryObjectId !== item.binaryObjectId || selected.memoryBlob !== item.memoryBlob || unavailableMedia.value.has(item.id)) {
     return;
   }
   const objects: BinaryObjectPreviewItem[] = items.map(i => ({
@@ -136,6 +201,7 @@ const handlePreview = async ({ item }: { item: MediaItem }): Promise<void> => {
   openPreview({
     objects,
     initialId: item.binaryObjectId,
+    initialIndex,
   });
 };
 
@@ -311,17 +377,18 @@ defineExpose({
               v-for="item in group.items"
               :key="item.id"
               :data-id="idToRaw({ id: item.binaryObjectId })"
+              :data-media-id="item.id"
               data-testid="media-preview-trigger" class="media-item-trigger" tw-class="relative w-36 h-36 shrink-0 group/item hover:z-40"
               @click="handlePreview({ item })"
             >
               <div tw-class="absolute inset-0 rounded-2xl border border-gray-100 dark:border-gray-700 bg-gray-50 dark:bg-gray-800 shadow-sm hover:shadow-md hover:border-blue-500/50 transition-all overflow-hidden">
                 <img
-                  v-if="thumbnails.get(item.binaryObjectId)"
-                  :src="thumbnails.get(item.binaryObjectId)"
+                  v-if="thumbnails.get(item.id)"
+                  :src="thumbnails.get(item.id)"
                   tw-class="w-full h-full object-cover transition-transform group-hover/item:scale-110"
                 />
                 <div v-else tw-class="w-full h-full flex items-center justify-center">
-                  <ImageIcon tw-class="w-8 h-8 text-gray-300 animate-pulse" />
+                  <ImageIcon :aria-label="unavailableMedia.has(item.id) ? lazyStrings.ChatMediaShelf__not_available() : undefined" :tw-class="['w-8 h-8 text-gray-300', { 'animate-pulse': !unavailableMedia.has(item.id) }]" />
                 </div>
 
                 <!-- Hover Gradient -->
@@ -330,9 +397,9 @@ defineExpose({
 
               <!-- Item Overlay - Top Buttons -->
               <div tw-class="absolute top-2 right-2 z-50 flex flex-col gap-1.5 opacity-0 group-hover/item:opacity-100 transition-all origin-top-right overflow-visible">
-                <div @click.stop>
+                <div v-if="!unavailableMedia.has(item.id)" @click.stop>
                   <ImageDownloadButton
-                    :is-supported="isSupportedMap.get(item.binaryObjectId)"
+                    :is-supported="isSupportedMap.get(item.id)"
                     :on-download="({ withMetadata }: { withMetadata: boolean }) => handleDownload({ item, withMetadata })"
                     :align="item.index === 1 ? 'left' : 'right'"
                   />

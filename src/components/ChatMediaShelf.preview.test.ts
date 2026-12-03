@@ -14,14 +14,16 @@ import type { UserMessageNode } from '@/01-models/types';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { TEST_ONLY } from '@/utils/stream-download';
 
-vi.mock('@/storage/service', () => ({
-  storageService: {
-    subscribeLocalModelPromotions: vi.fn(() => () => {}),
-    getFile: vi.fn(),
-    getBinaryObject: vi.fn(),
-    deleteBinaryObject: vi.fn(),
-    subscribeToChanges: vi.fn(() => () => {}),
-  },
+vi.mock('@/storage/service', async () => ({
+  storageService: (await import('@/storage/service/binary-object-reads.test-support')).withBinaryObjectReads({
+    storage: {
+      subscribeLocalModelPromotions: vi.fn(() => () => {}),
+      getFile: vi.fn(),
+      getBinaryObject: vi.fn(),
+      deleteBinaryObject: vi.fn(),
+      subscribeToChanges: vi.fn(() => () => {}),
+    },
+  }),
 }));
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ showConfirm: vi.fn() }) }));
 vi.mock('@/composables/useGlobalEvents', () => ({ useGlobalEvents: () => ({ addErrorEvent: vi.fn() }) }));
@@ -69,6 +71,7 @@ function mountOwner({ messages, showMessage }: { messages: UserMessageNode[]; sh
         preview.state.value ? h(BinaryObjectPreviewModal, {
           objects: preview.state.value.objects,
           initialId: preview.state.value.initialId,
+          initialIndex: preview.state.value.initialIndex,
           onClose: preview.closePreview,
           onDownload: (obj: BinaryObjectPreviewItem) => downloadBinaryObject({ obj, memoryBlob: obj.memoryBlob }),
         }) : undefined,
@@ -128,6 +131,21 @@ afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it('selects the clicked occurrence when stored and independent images share an ID', async () => {
+  const local = png();
+  const stored = message({ blob: undefined });
+  const independent = { ...message({ blob: local }), id: toMessageId({ raw: 'unsaved' }) };
+  const { wrapper } = mountOwner({ messages: [stored, independent], showMessage: false });
+  await flushPromises();
+  await wrapper.findAll('[data-testid="media-preview-trigger"]')[1]!.trigger('click');
+  await flushPromises();
+  const modal = wrapper.getComponent(BinaryObjectPreviewModal);
+  const url = modal.get('[data-testid="preview-image"]').attributes('src');
+  expect(urls.get(url!)).toBe(local);
+  expect(storageService.getFile).not.toHaveBeenCalled();
+  expect(modal.get('[data-testid="preview-delete-btn"]').attributes('disabled')).toBeDefined();
 });
 
 it('opens and downloads an unsaved attachment through the real shelf, preview state, modal and action', async () => {

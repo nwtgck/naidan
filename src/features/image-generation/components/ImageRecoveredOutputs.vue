@@ -88,7 +88,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
     <h3 tw-class="text-sm font-semibold">{{ lazyStrings.ImageRecoveredOutputs__unconfirmed_images() }}</h3>
     <p tw-class="text-xs text-gray-600 dark:text-gray-400">{{ lazyStrings.ImageRecoveredOutputs__recovery_explanation() }}</p>
     <div v-for="entry in unowned" :key="idToRaw({ id: entry.id })" tw-class="space-y-1 border-t border-gray-200 dark:border-gray-700 pt-2">
-      <ImageHistoryImage :binary-object-id="entry.record.result.binaryObjectId" :width="entry.record.result.width" :height="entry.record.result.height" :alt="entry.record.request.parameters.prompt" :get-image="getImage" />
+      <ImageHistoryImage source="independent" :binary-object-id="entry.record.result.binaryObjectId" :width="entry.record.result.width" :height="entry.record.result.height" :alt="entry.record.request.parameters.prompt" :get-image="getImage" />
       <p tw-class="text-xs break-words">{{ entry.record.request.parameters.prompt }}</p>
       <p tw-class="text-xs text-gray-500">{{ entry.record.result.width }} × {{ entry.record.result.height }} · {{ entry.record.request.runtime.profile === 'naidan-rpc' ? entry.record.request.runtime.label : entry.record.request.runtime.profile }}</p>
       <div tw-class="flex flex-wrap gap-3">

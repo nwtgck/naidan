@@ -43,7 +43,7 @@ const mocks = vi.hoisted(() => ({
   resolveVolumeAccess: vi.fn(),
   updateChatGroup: vi.fn(),
   openFileExplorer: vi.fn(),
-  fetchingModels: { value: false },
+  fetchingModelIds: { value: false },
   setActiveFocusArea: vi.fn(),
   openSearch: vi.fn(),
 }));
@@ -305,11 +305,11 @@ describe('ChatGroupSettingsPanel.vue', () => {
       TEST_ONLY: {},
     } as unknown as ReturnType<typeof useChatGroupMounts>);
     vi.mocked(useChatModels).mockReturnValue({
-      availableModels: ref([]),
-      fetchingModels: computed(() => mocks.fetchingModels.value),
-      fetchForChat: vi.fn(),
-      fetchForGlobalEndpoint: vi.fn(),
-      fetchForEndpoint: async ({ endpoint }) => {
+      availableModelIds: ref([]),
+      fetchingModelIds: computed(() => mocks.fetchingModelIds.value),
+      fetchModelIdsForChat: vi.fn(),
+      fetchModelIdsForGlobalEndpoint: vi.fn(),
+      fetchModelIdsForEndpoint: async ({ endpoint }) => {
         return await mockFetchAvailableModels({ endpoint });
       },
       TEST_ONLY: {},

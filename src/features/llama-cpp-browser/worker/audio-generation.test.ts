@@ -6,9 +6,13 @@ import { audioNativeFixture } from '@/features/audio-generation/test-utils/nativ
 import { audioResult } from '@/features/audio-generation/test-utils/wav.test-support';
 import { defaultAudioParameters, type AudioGenerationPreview } from '@/features/audio-generation/types';
 import type { WorkerAudioInput } from './types';
+import type { LlamaContext, MtmdContext } from '@/features/llama-cpp-browser/runtime/native-handles';
+
+const context = 20n as LlamaContext;
+const projector = 30n as MtmdContext;
 
 const session = vi.hoisted(() => ({ prepare: vi.fn(), release: vi.fn(async () => {}) }));
-vi.mock('./session', () => ({ prepareAudioSession: session.prepare, releaseSession: session.release }));
+vi.mock('./session', () => ({ prepareAudioSession: session.prepare, releaseMediaSession: session.release }));
 
 function request(): WorkerAudioInput {
   return { ...defaultAudioParameters(), modelId: 'user/voice', resolvedModel: resolvedModelFixture({ modelId: 'user/voice' }), text: 'こんにちは', options: { profile: 'cpu-wasm32' }, debug: 'off' };
@@ -33,7 +37,7 @@ afterEach(() => {
 describe.each([4, 8] as const)('audio native orchestration with %i-byte pointers', pointerBytes => {
   it('copies valid output before freeing native state and uses UTF-8 byte lengths', async () => {
     const native = audioNativeFixture({ pointerBytes });
-    const result = await synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: request(), cancellationSignal: undefined, onProgress: () => {} });
+    const result = await synthesizeAudio({ core: native.core, context, projector, request: request(), cancellationSignal: undefined, onProgress: () => {} });
     expect(result).toEqual(audioResult());
     expect(native.fields.get('mtmd_helper_gen_audio_inp.prompt_len')).toBe(15n);
     expect(native.api.mtmd_helper_gen_audio_free).toHaveBeenCalledOnce();
@@ -55,19 +59,19 @@ describe.each([4, 8] as const)('audio native orchestration with %i-byte pointers
       const initialized = native.api.mtmd_helper_gen_audio_inp_default.mock.calls.some(([initializedParams]) => initializedParams === params);
       return initialized && native.fields.get('mtmd_helper_gen_audio_inp.prompt_len') === 15n ? 0 : 2;
     });
-    await expect(synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: request(), cancellationSignal: undefined, onProgress: () => {} })).resolves.toEqual(audioResult());
+    await expect(synthesizeAudio({ core: native.core, context, projector, request: request(), cancellationSignal: undefined, onProgress: () => {} })).resolves.toEqual(audioResult());
   });
 
   it('reads out-parameters using refreshed heap views after memory growth', async () => {
     const native = audioNativeFixture({ pointerBytes });
     native.controls.growDuringStep = true;
-    await expect(synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: request(), cancellationSignal: undefined, onProgress: () => {} })).resolves.toEqual(audioResult());
+    await expect(synthesizeAudio({ core: native.core, context, projector, request: request(), cancellationSignal: undefined, onProgress: () => {} })).resolves.toEqual(audioResult());
   });
 
   it('uses a null semantic token for Pocket, requiring reference but ignoring language and token sampling', async () => {
     const native = audioNativeFixture({ pointerBytes });
     native.controls.nativeType = 2;
-    const result = await synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: { ...request(), reference: reference(), language: 'ja' }, cancellationSignal: undefined, onProgress: () => {} });
+    const result = await synthesizeAudio({ core: native.core, context, projector, request: { ...request(), reference: reference(), language: 'ja' }, cancellationSignal: undefined, onProgress: () => {} });
     expect(result.pipeline).toBe('pocket-tts');
     expect(native.fields.get('mtmd_helper_gen_audio_inp.lang')).toBe(0n);
     expect(native.api.llama_sampler_sample).not.toHaveBeenCalled();
@@ -85,7 +89,7 @@ describe.each([4, 8] as const)('audio native orchestration with %i-byte pointers
     }
     const stale = request();
     Reflect.set(stale, 'language', 'auto');
-    await expect(synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: stale, cancellationSignal: undefined, onProgress: () => {} })).rejects.toThrow();
+    await expect(synthesizeAudio({ core: native.core, context, projector, request: stale, cancellationSignal: undefined, onProgress: () => {} })).rejects.toThrow();
     expect(legacyQuery).not.toHaveBeenCalled();
     expect(native.api.mtmd_helper_gen_audio_init).not.toHaveBeenCalled();
     expect(native.api.mtmd_helper_gen_audio_set_input).not.toHaveBeenCalled();
@@ -104,7 +108,7 @@ describe.each([4, 8] as const)('audio native orchestration with %i-byte pointers
       nativeLanguage = pointer === 0n ? undefined : new TextDecoder().decode(native.core.bytes({ pointer, length: 2 }));
       return 0;
     });
-    const result = await synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: { ...request(), language }, cancellationSignal: undefined, onProgress: () => {} });
+    const result = await synthesizeAudio({ core: native.core, context, projector, request: { ...request(), language }, cancellationSignal: undefined, onProgress: () => {} });
     expect(legacyQuery).not.toHaveBeenCalled();
     expect(nativeLanguage).toBe(language === 'default' ? undefined : language);
     expect(result).toEqual(audioResult());
@@ -113,7 +117,7 @@ describe.each([4, 8] as const)('audio native orchestration with %i-byte pointers
 
   it('uses a greedy backbone sampler only when temperature is zero', async () => {
     const native = audioNativeFixture({ pointerBytes });
-    await synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: { ...request(), temperature: 0 }, cancellationSignal: undefined, onProgress: () => {} });
+    await synthesizeAudio({ core: native.core, context, projector, request: { ...request(), temperature: 0 }, cancellationSignal: undefined, onProgress: () => {} });
     expect(native.api.llama_sampler_chain_init).not.toHaveBeenCalled();
     expect(native.api.llama_sampler_free).toHaveBeenCalledExactlyOnceWith(80n);
   });
@@ -123,7 +127,7 @@ describe.each([4, 8] as const)('audio native orchestration with %i-byte pointers
     if (reason === 'context-limit') {
       native.controls.capacity = 12;
     }
-    const result = await synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: { ...request(), maxFrames: reason === 'frame-limit' ? 1 : 100 }, cancellationSignal: undefined, onProgress: () => {} });
+    const result = await synthesizeAudio({ core: native.core, context, projector, request: { ...request(), maxFrames: reason === 'frame-limit' ? 1 : 100 }, cancellationSignal: undefined, onProgress: () => {} });
     expect(result.finishReason).toBe(reason);
     expect(result.frames).toBe(1);
     expect(native.owned.size).toBe(0);
@@ -135,8 +139,8 @@ describe.each([4, 8] as const)('audio native orchestration with %i-byte pointers
     let finish = false;
     const result = await synthesizeAudio({
       core: native.core,
-      context: 20n,
-      projector: 30n,
+      context,
+      projector,
       request: request(),
       cancellationSignal: undefined,
       shouldComplete: () => finish,
@@ -156,7 +160,7 @@ describe.each([4, 8] as const)('audio native orchestration with %i-byte pointers
 
   it('waits for the first complete frame when a finish request was queued during loading', async () => {
     const native = audioNativeFixture({ pointerBytes });
-    const result = await synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: request(), cancellationSignal: undefined, shouldComplete: () => true, onProgress: () => {} });
+    const result = await synthesizeAudio({ core: native.core, context, projector, request: request(), cancellationSignal: undefined, shouldComplete: () => true, onProgress: () => {} });
     expect(result).toMatchObject({ finishReason: 'user-stop', frames: 1 });
     expect(native.api.mtmd_helper_gen_audio_step_gen).toHaveBeenCalledOnce();
     expect(native.owned.size).toBe(0);
@@ -167,8 +171,8 @@ describe.each([4, 8] as const)('audio native orchestration with %i-byte pointers
     const controller = new AbortController();
     await expect(synthesizeAudio({
       core: native.core,
-      context: 20n,
-      projector: 30n,
+      context,
+      projector,
       request: request(),
       cancellationSignal: controller.signal,
       shouldComplete: () => true,
@@ -185,7 +189,7 @@ describe.each([4, 8] as const)('audio native orchestration with %i-byte pointers
   it('uses the same finish boundary for continuous Pocket generation without a token sampler', async () => {
     const native = audioNativeFixture({ pointerBytes });
     native.controls.nativeType = 2;
-    const result = await synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: { ...request(), reference: reference() }, cancellationSignal: undefined, shouldComplete: () => true, onProgress: () => {} });
+    const result = await synthesizeAudio({ core: native.core, context, projector, request: { ...request(), reference: reference() }, cancellationSignal: undefined, shouldComplete: () => true, onProgress: () => {} });
     expect(result).toMatchObject({ finishReason: 'user-stop', frames: 1, pipeline: 'pocket-tts' });
     expect(native.api.llama_sampler_sample).not.toHaveBeenCalled();
     expect(native.api.mtmd_bitmap_free).toHaveBeenCalledOnce();
@@ -195,14 +199,14 @@ describe.each([4, 8] as const)('audio native orchestration with %i-byte pointers
   it('rejects an immediate end-of-speech with no frames', async () => {
     const native = audioNativeFixture({ pointerBytes });
     native.controls.stopAfter = 0;
-    await expect(synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: request(), cancellationSignal: undefined, onProgress: () => {} })).rejects.toThrow('audio-output-empty');
+    await expect(synthesizeAudio({ core: native.core, context, projector, request: request(), cancellationSignal: undefined, onProgress: () => {} })).rejects.toThrow('audio-output-empty');
     expect(native.owned.size).toBe(0);
   });
 
   it.each([0, 99])('rejects unsupported native pipeline %i before allocating the helper', async nativeType => {
     const native = audioNativeFixture({ pointerBytes });
     native.controls.nativeType = nativeType;
-    await expect(synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: request(), cancellationSignal: undefined, onProgress: () => {} })).rejects.toThrow('audio-model-unsupported');
+    await expect(synthesizeAudio({ core: native.core, context, projector, request: request(), cancellationSignal: undefined, onProgress: () => {} })).rejects.toThrow('audio-model-unsupported');
     expect(native.api.mtmd_helper_gen_audio_init).not.toHaveBeenCalled();
     expect(native.owned.size).toBe(0);
   });
@@ -210,7 +214,7 @@ describe.each([4, 8] as const)('audio native orchestration with %i-byte pointers
   it('requires a Pocket reference before entering the native generation helper', async () => {
     const native = audioNativeFixture({ pointerBytes });
     native.controls.nativeType = 2;
-    await expect(synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: request(), cancellationSignal: undefined, onProgress: () => {} })).rejects.toThrow('audio-reference-required');
+    await expect(synthesizeAudio({ core: native.core, context, projector, request: request(), cancellationSignal: undefined, onProgress: () => {} })).rejects.toThrow('audio-reference-required');
     expect(native.api.mtmd_helper_gen_audio_init).not.toHaveBeenCalled();
     expect(native.owned.size).toBe(0);
   });
@@ -222,7 +226,7 @@ describe.each([4, 8] as const)('audio native orchestration with %i-byte pointers
     } else {
       native.controls.referenceBytes = 24000 * 31 * 4;
     }
-    await expect(synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: { ...request(), reference: reference() }, cancellationSignal: undefined, onProgress: () => {} })).rejects.toThrow('audio-reference-invalid');
+    await expect(synthesizeAudio({ core: native.core, context, projector, request: { ...request(), reference: reference() }, cancellationSignal: undefined, onProgress: () => {} })).rejects.toThrow('audio-reference-invalid');
     expect(native.api.mtmd_bitmap_free).toHaveBeenCalledOnce();
     expect(native.owned.size).toBe(0);
   });
@@ -232,8 +236,8 @@ describe.each([4, 8] as const)('audio native orchestration with %i-byte pointers
     const controller = new AbortController();
     const promise = synthesizeAudio({
       core: native.core,
-      context: 20n,
-      projector: 30n,
+      context,
+      projector,
       request: request(),
       cancellationSignal: controller.signal,
       onProgress: ({ progress }) => {
@@ -263,7 +267,7 @@ describe.each([4, 8] as const)('audio native orchestration with %i-byte pointers
       throw new Error(String(exhaustive));
     }
     }
-    await expect(synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: { ...request(), reference: reference() }, cancellationSignal: undefined, onProgress: () => {} })).rejects.toThrow();
+    await expect(synthesizeAudio({ core: native.core, context, projector, request: { ...request(), reference: reference() }, cancellationSignal: undefined, onProgress: () => {} })).rejects.toThrow();
     expect(native.api.mtmd_helper_gen_audio_free).toHaveBeenCalledOnce();
     expect(native.api.mtmd_bitmap_free).toHaveBeenCalledOnce();
     expect(native.owned.size).toBe(0);
@@ -272,7 +276,7 @@ describe.each([4, 8] as const)('audio native orchestration with %i-byte pointers
   it('releases a not-yet-owned sampler child when adding it to a chain fails', async () => {
     const native = audioNativeFixture({ pointerBytes });
     native.api.llama_sampler_chain_add.mockRejectedValueOnce(new Error('native failure'));
-    await expect(synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: request(), cancellationSignal: undefined, onProgress: () => {} })).rejects.toThrow('native failure');
+    await expect(synthesizeAudio({ core: native.core, context, projector, request: request(), cancellationSignal: undefined, onProgress: () => {} })).rejects.toThrow('native failure');
     expect(native.api.llama_sampler_free.mock.calls.map(call => call[0])).toEqual([82n, 81n]);
     expect(native.owned.size).toBe(0);
   });
@@ -293,7 +297,7 @@ describe.each([4, 8] as const)('audio native orchestration with %i-byte pointers
 it('releases session resources even when model preparation fails', async () => {
   session.prepare.mockRejectedValueOnce(new Error('load failed'));
   await expect(generateAudio({ request: request(), onProgress: () => {}, cancellationSignal: undefined })).rejects.toThrow('load failed');
-  expect(session.release).toHaveBeenCalledExactlyOnceWith({ releaseRuntime: false });
+  expect(session.release).toHaveBeenCalledExactlyOnceWith();
 });
 
 describe('reviewed preview boundaries', () => {
@@ -342,8 +346,8 @@ describe.each([4, 8] as const)('continuing audio previews with %i-byte pointers'
     const versions: number[] = [];
     const result = await synthesizeAudio({
       core: native.core,
-      context: 20n,
-      projector: 30n,
+      context,
+      projector,
       request: request(),
       cancellationSignal: undefined,
       onProgress: ({ progress }) => {
@@ -385,7 +389,7 @@ describe.each([4, 8] as const)('continuing audio previews with %i-byte pointers'
     native.controls.stopAfter = 71;
     const outputs = growingOutput({ native });
     const onPreview = vi.fn(async () => {});
-    const result = await synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: request(), cancellationSignal: undefined, onProgress: () => {}, preview: { requestedVersion: () => 1, onPreview } });
+    const result = await synthesizeAudio({ core: native.core, context, projector, request: request(), cancellationSignal: undefined, onProgress: () => {}, preview: { requestedVersion: () => 1, onPreview } });
     expect(outputs).toEqual([71]);
     expect(onPreview).not.toHaveBeenCalled();
     expect(result.frames).toBe(71);
@@ -396,7 +400,7 @@ describe.each([4, 8] as const)('continuing audio previews with %i-byte pointers'
     native.controls.stopAfter = 145;
     const outputs = growingOutput({ native });
     const onPreview = vi.fn(async () => {});
-    await synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: request(), cancellationSignal: undefined, onProgress: () => {}, preview: { requestedVersion: () => 0, onPreview } });
+    await synthesizeAudio({ core: native.core, context, projector, request: request(), cancellationSignal: undefined, onProgress: () => {}, preview: { requestedVersion: () => 0, onPreview } });
     expect(outputs).toEqual([145]);
     expect(onPreview).not.toHaveBeenCalled();
   });
@@ -410,8 +414,8 @@ describe.each([4, 8] as const)('continuing audio previews with %i-byte pointers'
     const ack = Promise.withResolvers<void>();
     const pending = synthesizeAudio({
       core: native.core,
-      context: 20n,
-      projector: 30n,
+      context,
+      projector,
       request: request(),
       cancellationSignal: cancellation.signal,
       onProgress: () => {},
@@ -438,7 +442,7 @@ describe.each([4, 8] as const)('continuing audio previews with %i-byte pointers'
     native.controls.stopAfter = 150;
     const outputs = growingOutput({ native });
     const onPreview = vi.fn(async () => {});
-    const result = await synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: request(), cancellationSignal: undefined, shouldComplete: () => native.controls.steps === 72, onProgress: () => {}, preview: { requestedVersion: () => 1, onPreview } });
+    const result = await synthesizeAudio({ core: native.core, context, projector, request: request(), cancellationSignal: undefined, shouldComplete: () => native.controls.steps === 72, onProgress: () => {}, preview: { requestedVersion: () => 1, onPreview } });
     expect(outputs).toEqual([72]);
     expect(onPreview).not.toHaveBeenCalled();
     expect(result.finishReason).toBe('user-stop');
@@ -450,7 +454,7 @@ describe.each([4, 8] as const)('continuing audio previews with %i-byte pointers'
     native.controls.stopAfter = 5;
     const outputs = growingOutput({ native });
     const onPreview = vi.fn(async () => {});
-    const result = await synthesizeAudio({ core: native.core, context: 20n, projector: 30n, request: { ...request(), reference: reference() }, cancellationSignal: undefined, onProgress: () => {}, preview: { requestedVersion: () => native.controls.steps > 1 ? 2 : 1, onPreview } });
+    const result = await synthesizeAudio({ core: native.core, context, projector, request: { ...request(), reference: reference() }, cancellationSignal: undefined, onProgress: () => {}, preview: { requestedVersion: () => native.controls.steps > 1 ? 2 : 1, onPreview } });
     expect(outputs).toEqual([1, 2, 5]);
     expect(onPreview).toHaveBeenCalledTimes(2);
     expect(result.frames).toBe(5);
@@ -462,8 +466,8 @@ describe.each([4, 8] as const)('continuing audio previews with %i-byte pointers'
     growingOutput({ native });
     await expect(synthesizeAudio({
       core: native.core,
-      context: 20n,
-      projector: 30n,
+      context,
+      projector,
       request: request(),
       cancellationSignal: undefined,
       onProgress: () => {},
@@ -485,8 +489,8 @@ it('does not feed worker-only temporary sources into the strict audio input sche
   const entry = { relativePath: 'model.gguf', file: new File(['fixture'], 'model.gguf'), storageKind: 'temp' as const, registrationRevision: 1 };
   const result = await synthesizeAudio({
     core: native.core,
-    context: 20n,
-    projector: 30n,
+    context,
+    projector,
     request: { ...request(), modelId, resolvedModel: { modelId, location: { kind: 'temp', rootPath: 'temp/voice' }, directory: { files: [entry], primaryFile: entry, projectorFile: undefined } } },
     cancellationSignal: undefined,
     onProgress: () => {},

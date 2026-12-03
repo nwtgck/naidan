@@ -10,6 +10,10 @@ import { visionBf16Metadata } from '@/features/llama-cpp-browser/runtime/vision-
 import { loadProjector, loadProjectorForBackend } from './projector';
 import { metadataGguf } from '@/features/llama-cpp-browser/model-graph/gguf-metadata.test-support';
 import type { VisionBf16Diagnostics } from '@/features/llama-cpp-browser/runtime/vision-bf16-diagnostics';
+import type { LlamaModel, MtmdContext } from '@/features/llama-cpp-browser/runtime/native-handles';
+
+const model = 1n as LlamaModel;
+const projectorPointer = 500n as MtmdContext;
 
 const metadata = vi.hoisted(() => ({ value: undefined as unknown }));
 vi.mock('llama-cpp-browser-core/llama-cpp/api/schema.mjs', () => ({
@@ -94,7 +98,7 @@ describe('projector callback ownership', () => {
       expect(tail.every(value => value === 47)).toBe(true);
       return 500n;
     });
-    const loaded = await loadProjector({ core: f.core, model: 1n, file: f.file, profile: 'cpu-wasm32', debug: 'off', signal: undefined, visionBf16Storage: undefined, observation: 'disabled' });
+    const loaded = await loadProjector({ core: f.core, model, file: f.file, profile: 'cpu-wasm32', debug: 'off', signal: undefined, visionBf16Storage: undefined, observation: 'disabled' });
     await using _projector = { [Symbol.asyncDispose]: () => loaded.release() };
     expect(readWithTail).toHaveBeenCalledOnce();
     expect(read).not.toHaveBeenCalled();
@@ -104,7 +108,7 @@ describe('projector callback ownership', () => {
 
   it.each([4, 8] as const)('keeps the %i-byte callback alive until native projector release', async pointerBytes => {
     const f = fixture({ pointerBytes });
-    const projector = await loadProjector({ core: f.core, model: 1n, file: f.file, profile: 'cpu-wasm32', debug: 'on', signal: undefined, visionBf16Storage: undefined, observation: 'disabled' });
+    const projector = await loadProjector({ core: f.core, model, file: f.file, profile: 'cpu-wasm32', debug: 'on', signal: undefined, visionBf16Storage: undefined, observation: 'disabled' });
     expect(f.addFunction).toHaveBeenCalledWith(expect.any(Function), pointerBytes === 8 ? 'ijij' : 'iiii');
     expect(f.fields.get('cb_eval')).toBe(7n);
     expect(f.fields.get('cb_eval_user_data')).toBe(0n);
@@ -117,7 +121,7 @@ describe('projector callback ownership', () => {
 
   it('installs no callback with debugging off', async () => {
     const f = fixture({ pointerBytes: 4 });
-    const projector = await loadProjector({ core: f.core, model: 1n, file: f.file, profile: 'cpu-wasm32', debug: 'off', signal: undefined, visionBf16Storage: undefined, observation: 'disabled' });
+    const projector = await loadProjector({ core: f.core, model, file: f.file, profile: 'cpu-wasm32', debug: 'off', signal: undefined, visionBf16Storage: undefined, observation: 'disabled' });
     expect(f.fields.get('cb_eval')).toBe(0n);
     expect(f.addFunction).not.toHaveBeenCalled();
     await projector.release();
@@ -127,7 +131,7 @@ describe('projector callback ownership', () => {
   it('releases a callback when native initialization fails', async () => {
     const f = fixture({ pointerBytes: 8 });
     f.api.mtmd_init_from_file.mockResolvedValue(0n);
-    await expect(loadProjector({ core: f.core, model: 1n, file: f.file, profile: 'cpu-wasm32', debug: 'on', signal: undefined, visionBf16Storage: undefined, observation: 'disabled' })).rejects.toThrow('unsupported-input');
+    await expect(loadProjector({ core: f.core, model, file: f.file, profile: 'cpu-wasm32', debug: 'on', signal: undefined, visionBf16Storage: undefined, observation: 'disabled' })).rejects.toThrow('unsupported-input');
     expect(f.order).toEqual(['callback-free']);
     expect(f.close).toHaveBeenCalledOnce();
     expect(f.free).toHaveBeenCalledTimes(2);
@@ -140,14 +144,14 @@ describe('projector callback ownership', () => {
       controller.abort();
       return 500n;
     });
-    await expect(loadProjector({ core: f.core, model: 1n, file: f.file, profile: 'cpu-wasm32', debug: 'on', signal: controller.signal, visionBf16Storage: undefined, observation: 'disabled' })).rejects.toThrow('aborted');
+    await expect(loadProjector({ core: f.core, model, file: f.file, profile: 'cpu-wasm32', debug: 'on', signal: controller.signal, visionBf16Storage: undefined, observation: 'disabled' })).rejects.toThrow('aborted');
     expect(f.order).toEqual(['native-free', 'callback-free']);
     expect(f.close).toHaveBeenCalledOnce();
   });
 
   it('does not remove a callback if native projector release fails', async () => {
     const f = fixture({ pointerBytes: 8 });
-    const projector = await loadProjector({ core: f.core, model: 1n, file: f.file, profile: 'cpu-wasm32', debug: 'on', signal: undefined, visionBf16Storage: undefined, observation: 'disabled' });
+    const projector = await loadProjector({ core: f.core, model, file: f.file, profile: 'cpu-wasm32', debug: 'on', signal: undefined, visionBf16Storage: undefined, observation: 'disabled' });
     f.api.mtmd_free.mockRejectedValueOnce(new Error('native release failed'));
     await expect(projector.release()).rejects.toThrow();
     expect(f.removeFunction).not.toHaveBeenCalled();
@@ -161,7 +165,7 @@ describe('projector callback ownership', () => {
       return 500n;
     });
     f.api.mtmd_free.mockRejectedValueOnce(new Error('native cleanup failed'));
-    await expect(loadProjector({ core: f.core, model: 1n, file: f.file, profile: 'cpu-wasm32', debug: 'on', signal: controller.signal, visionBf16Storage: undefined, observation: 'disabled' })).rejects.toThrow('native cleanup failed');
+    await expect(loadProjector({ core: f.core, model, file: f.file, profile: 'cpu-wasm32', debug: 'on', signal: controller.signal, visionBf16Storage: undefined, observation: 'disabled' })).rejects.toThrow('native cleanup failed');
     expect(f.removeFunction).not.toHaveBeenCalled();
   });
 
@@ -170,14 +174,14 @@ describe('projector callback ownership', () => {
     f.close.mockImplementationOnce(() => {
       throw new Error('close failed');
     });
-    await expect(loadProjector({ core: f.core, model: 1n, file: f.file, profile: 'cpu-wasm32', debug: 'on', signal: undefined, visionBf16Storage: undefined, observation: 'disabled' })).rejects.toThrow('close failed');
+    await expect(loadProjector({ core: f.core, model, file: f.file, profile: 'cpu-wasm32', debug: 'on', signal: undefined, visionBf16Storage: undefined, observation: 'disabled' })).rejects.toThrow('close failed');
     expect(f.order).toEqual(['native-free', 'callback-free']);
   });
 });
 
 it.each(['cpu', 'profile'] as const)('applies the explicit %s audio backend independently of a WebGPU backbone', async backend => {
   const f = fixture({ pointerBytes: 8 });
-  const projector = await loadProjectorForBackend({ core: f.core, model: 1n, file: f.file, profile: 'webgpu-wasm64-jspi', debug: 'off', signal: undefined, backend, visionBf16Storage: undefined, observation: 'disabled', purpose: 'audio' });
+  const projector = await loadProjectorForBackend({ core: f.core, model, file: f.file, profile: 'webgpu-wasm64-jspi', debug: 'off', signal: undefined, backend, visionBf16Storage: undefined, observation: 'disabled', purpose: 'audio' });
   expect(f.fields.get('use_gpu')).toBe(backend === 'profile' ? 1 : 0);
   expect(f.fields.get('n_threads')).toBe(1);
   await projector.release();
@@ -211,7 +215,7 @@ it.each(['success', 'native-failure', 'close-failure'] as const)('owns and clear
     throw new Error(exhaustive);
   }
   }
-  const loading = loadProjector({ core: f.core, model: 1n, file: f.file, profile: 'cpu-wasm32', debug: 'off', signal: undefined, visionBf16Storage: undefined, observation: 'disabled' });
+  const loading = loadProjector({ core: f.core, model, file: f.file, profile: 'cpu-wasm32', debug: 'off', signal: undefined, visionBf16Storage: undefined, observation: 'disabled' });
   if (outcome === 'success') {
     await (await loading).release();
   } else {
@@ -240,7 +244,7 @@ function modern({ pointerBytes, requested }: { pointerBytes: 4 | 8, requested: n
 
 it.each([4, 8] as const)('captures and confirms the retained policy before handing off a %i-byte projector', async pointerBytes => {
   const f = modern({ pointerBytes, requested: 1 });
-  const loaded = await loadProjector({ core: f.core, model: 1n, file: f.file, profile: 'webgpu-wasm64-jspi', debug: 'off', signal: undefined, visionBf16Storage: 'retain-checked', observation: 'enabled' });
+  const loaded = await loadProjector({ core: f.core, model, file: f.file, profile: 'webgpu-wasm64-jspi', debug: 'off', signal: undefined, visionBf16Storage: 'retain-checked', observation: 'enabled' });
   expect(loaded.visionStorage).toMatchObject({ preference: 'retain-checked', selectedMode: 'retain-checked', contextRequestedMode: 'retain-checked', apiVersion: 1, evidence: 'requested-policy-only', status: 'initialized' });
   expect(f.initialize).toHaveBeenCalledWith(expect.any(BigInt), 1n, expect.any(BigInt), 1);
   expect(f.api.mtmd_init_from_file).not.toHaveBeenCalled();
@@ -255,7 +259,7 @@ it.each(['reviewed', 'duplicate-key', 'read-error'] as const)('reads the leased 
   const diagnostics = {
     version: vi.fn<VisionBf16Diagnostics['version']>().mockResolvedValue(1),
     classify: vi.fn<VisionBf16Diagnostics['classify']>().mockResolvedValue('reviewed'),
-    initialize: vi.fn<VisionBf16Diagnostics['initialize']>().mockResolvedValue({ pointer: 500n, report: { status: 'succeeded', reason: 'none', phase: 'complete', cleanup: 'not-required' } }),
+    initialize: vi.fn<VisionBf16Diagnostics['initialize']>().mockResolvedValue({ pointer: projectorPointer, report: { status: 'succeeded', reason: 'none', phase: 'complete', cleanup: 'not-required' } }),
   };
   f.core.visionBf16Diagnostics = diagnostics;
   const key = 'clip.projector_type';
@@ -283,9 +287,9 @@ it.each(['reviewed', 'duplicate-key', 'read-error'] as const)('reads the leased 
   });
   diagnostics.initialize.mockImplementationOnce(async () => {
     expect(f.close).not.toHaveBeenCalled();
-    return { pointer: 500n, report: { status: 'succeeded', reason: 'none', phase: 'complete', cleanup: 'not-required' } };
+    return { pointer: projectorPointer, report: { status: 'succeeded', reason: 'none', phase: 'complete', cleanup: 'not-required' } };
   });
-  const load = loadProjector({ core: f.core, model: 1n, file: f.file, profile: 'webgpu-wasm64-jspi', debug: 'off', signal: undefined, visionBf16Storage: undefined, observation: 'enabled' });
+  const load = loadProjector({ core: f.core, model, file: f.file, profile: 'webgpu-wasm64-jspi', debug: 'off', signal: undefined, visionBf16Storage: undefined, observation: 'enabled' });
   if (scenario === 'read-error') {
     await expect(load).rejects.toBe(ioError);
     expect(diagnostics.classify).not.toHaveBeenCalled();
@@ -309,7 +313,7 @@ it.each(['reviewed', 'duplicate-key', 'read-error'] as const)('reads the leased 
 
 it('cleans an owned projector on getter mismatch without legacy retry', async () => {
   const f = modern({ pointerBytes: 8, requested: 0 });
-  await expect(loadProjector({ core: f.core, model: 1n, file: f.file, profile: 'cpu-wasm32', debug: 'off', signal: undefined, visionBf16Storage: 'retain-checked', observation: 'enabled' })).rejects.toThrow('mismatch');
+  await expect(loadProjector({ core: f.core, model, file: f.file, profile: 'cpu-wasm32', debug: 'off', signal: undefined, visionBf16Storage: 'retain-checked', observation: 'enabled' })).rejects.toThrow('mismatch');
   expect(f.api.mtmd_free).toHaveBeenCalledExactlyOnceWith(500n);
   expect(f.api.mtmd_init_from_file).not.toHaveBeenCalled();
   expect(f.close).toHaveBeenCalledOnce();
@@ -322,12 +326,12 @@ it('keeps native ownership when a report fails validation after returning a proj
     version: async () => 1,
     classify: async () => 'reviewed',
     async initialize({ onProjector }) {
-      onProjector({ pointer: 500n });
+      onProjector({ pointer: projectorPointer });
       throw failure;
     },
   };
   f.core.visionBf16Diagnostics = diagnostics;
-  await expect(loadProjector({ core: f.core, model: 1n, file: f.file, profile: 'cpu-wasm32', debug: 'on', signal: undefined, visionBf16Storage: 'retain-checked', observation: 'enabled' })).rejects.toBe(failure);
+  await expect(loadProjector({ core: f.core, model, file: f.file, profile: 'cpu-wasm32', debug: 'on', signal: undefined, visionBf16Storage: 'retain-checked', observation: 'enabled' })).rejects.toBe(failure);
   expect(f.api.mtmd_free).toHaveBeenCalledExactlyOnceWith(500n);
   expect(f.order).toEqual(['native-free', 'callback-free']);
   expect(f.initialize).not.toHaveBeenCalled();
@@ -338,7 +342,7 @@ it('does not query a newly loaded context after cancellation, and frees it after
   const f = modern({ pointerBytes: 8, requested: 1 }), control = new AbortController();
   const pending = Promise.withResolvers<bigint>();
   f.initialize.mockReturnValueOnce(pending.promise);
-  const load = loadProjector({ core: f.core, model: 1n, file: f.file, profile: 'cpu-wasm32', debug: 'off', signal: control.signal, visionBf16Storage: 'retain-checked', observation: 'disabled' });
+  const load = loadProjector({ core: f.core, model, file: f.file, profile: 'cpu-wasm32', debug: 'off', signal: control.signal, visionBf16Storage: 'retain-checked', observation: 'disabled' });
   await vi.waitFor(() => expect(f.initialize).toHaveBeenCalledOnce());
   control.abort();
   expect(f.api.mtmd_free).not.toHaveBeenCalled();
@@ -350,7 +354,7 @@ it('does not query a newly loaded context after cancellation, and frees it after
 
 it('leaves audio projector loading on the existing entry even when retained APIs exist', async () => {
   const f = modern({ pointerBytes: 8, requested: 1 });
-  const loaded = await loadProjectorForBackend({ core: f.core, model: 1n, file: f.file, profile: 'webgpu-wasm64-jspi', debug: 'off', signal: undefined, backend: 'cpu', purpose: 'audio', visionBf16Storage: undefined, observation: 'disabled' });
+  const loaded = await loadProjectorForBackend({ core: f.core, model, file: f.file, profile: 'webgpu-wasm64-jspi', debug: 'off', signal: undefined, backend: 'cpu', purpose: 'audio', visionBf16Storage: undefined, observation: 'disabled' });
   expect(loaded.purpose).toBe('audio');
   expect(loaded.visionStorage).toBeUndefined();
   expect(f.version).not.toHaveBeenCalled();
@@ -369,7 +373,7 @@ it('keeps cleanup failure priority, both bounded diagnostics and the callback on
       observation.finish({ outcome: 'failed' });
     },
   };
-  await expect(loadProjector({ core: f.core, model: 1n, file: f.file, profile: 'cpu-wasm32', debug: 'on', signal: undefined, visionBf16Storage: 'retain-checked', observation: 'enabled' })).rejects.toThrow('native cleanup failed');
+  await expect(loadProjector({ core: f.core, model, file: f.file, profile: 'cpu-wasm32', debug: 'on', signal: undefined, visionBf16Storage: 'retain-checked', observation: 'enabled' })).rejects.toThrow('native cleanup failed');
   const diagnostic = observation.finish({ outcome: 'failed' });
   expect(diagnostic.storage).toMatchObject({ status: 'unavailable', reason: 'context-request-mismatch', contextRequestedMode: 'legacy-expand', evidence: 'requested-policy-only' });
   expect(diagnostic.nativeFailures).toEqual(expect.arrayContaining([

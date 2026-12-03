@@ -41,6 +41,32 @@ const optionalFunctions = {
   sd_scheduler_name: ['pointer', 'const char *', [['signed', 'enum scheduler_t']]],
 } as const satisfies Record<string, readonly [returnKind: string, returnType: string, parameters: readonly ValueContract[]]>;
 
+const bf16Version = ['unsigned', 'uint32_t', []] as const;
+const optionalObservations = {
+  sd_ctx_get_runtime_info: ['boolean', 'bool', [['pointer', 'sd_ctx_t *'], ['pointer', 'sd_runtime_info_t *'], ['u64', 'size_t']]],
+  sd_ctx_get_memory_info: ['boolean', 'bool', [['pointer', 'sd_ctx_t *'], ['pointer', 'sd_memory_info_t *'], ['u64', 'size_t']]],
+  sd_ctx_get_params: ['boolean', 'bool', [['pointer', 'sd_ctx_t *'], ['pointer', 'sd_ctx_params_t *'], ['u64', 'size_t']]],
+} as const satisfies Record<string, readonly [returnKind: string, returnType: string, parameters: readonly ValueContract[]]>;
+const selectableFunctions = { ...optionalFunctions, ...optionalObservations, sd_browser_bf16_retention_version: bf16Version };
+
+export type OptionalImageFunction = keyof typeof selectableFunctions;
+type FunctionDeclaration = z.infer<typeof runtimeSchema.shape.functions.element>;
+export type ImageFunctionSchema = { functions: readonly FunctionDeclaration[] };
+
+function matchesFunction({ actual, contract: [returnKind, returnType, parameters] }: {
+  actual: FunctionDeclaration,
+  contract: readonly [returnKind: string, returnType: string, parameters: readonly ValueContract[]],
+}): boolean {
+  return actual.returnKind === returnKind && actual.returnType === returnType && actual.parameters.length === parameters.length
+    && parameters.every(([kind, cType], index) => actual.parameters[index]?.kind === kind && actual.parameters[index]?.cType === cType);
+}
+
+/** Generated facades can expose a callable even when the selected Wasm lacks it. */
+export function declaresOptionalImageFunction({ schema, name }: { schema: ImageFunctionSchema, name: OptionalImageFunction }): boolean {
+  const actual = schema.functions.find(entry => entry.name === name);
+  return actual !== undefined && matchesFunction({ actual, contract: selectableFunctions[name] });
+}
+
 const records = {
   sd_ctx_params_t: {
     webgpu_bf16_type: ['signed', 'enum sd_type_t'],
@@ -99,9 +125,9 @@ export function assertImageRuntimeContract({ schema, bf16WeightRetention }: { sc
   // becomes mandatory only when their verified manifest advertises retention.
   const requiredFunctions = bf16WeightRetention ? {
     ...functions,
-    sd_browser_bf16_retention_version: ['unsigned', 'uint32_t', []],
+    sd_browser_bf16_retention_version: bf16Version,
   } as const : functions;
-  for (const [name, [returnKind, returnType, parameters]] of Object.entries({ ...requiredFunctions, ...optionalFunctions })) {
+  for (const [name, contract] of Object.entries({ ...requiredFunctions, ...optionalFunctions })) {
     const actual = functionMap.get(name);
     if (!actual) {
       // Old generated schemas can omit observational naming APIs.
@@ -110,8 +136,7 @@ export function assertImageRuntimeContract({ schema, bf16WeightRetention }: { sc
       }
       throw new Error('Image core is missing a required upstream function: ' + name);
     }
-    if (actual.returnKind !== returnKind || actual.returnType !== returnType || actual.parameters.length !== parameters.length
-      || parameters.some(([kind, cType], index) => actual.parameters[index]?.kind !== kind || actual.parameters[index]?.cType !== cType)) {
+    if (!matchesFunction({ actual, contract })) {
       throw new Error('Image core has an incompatible upstream function: ' + name);
     }
   }

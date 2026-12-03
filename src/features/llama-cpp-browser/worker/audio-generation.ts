@@ -2,12 +2,16 @@ import { audioGenerationInputSchema, audioGenerationResultSchema, audioGeneratio
 import { exactObject } from '@/utils/exact-object';
 import { validateAudioWav } from '@/features/audio-generation/wav';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaContext, LlamaRecordAllocation, MtmdAudioGenerator, MtmdBitmap, MtmdContext } from '@/features/llama-cpp-browser/runtime/native-handles';
+import type { CBool, CChar, CFloat, CInt, CLongLong, CPointer, CQualified, CUChar, CULong, NullablePtr, PointerArgument, Ptr } from 'llama-cpp-browser-core/llama-cpp/api/functions';
 import { LlamaCppBrowserError, type Progress } from '@/features/llama-cpp-browser/types';
 import { logFailure, logOperation, type DiagnosticStage } from '@/features/llama-cpp-browser/debug-log';
-import { prepareAudioSession, releaseSession } from './session';
+import { prepareAudioSession, releaseMediaSession } from './session';
+import { setWorkerModelActivity } from './model-activity';
 import { createAudioCooperator } from './audio-cooperate';
 import { readAudioField, readAudioScalar } from './audio-memory';
 import type { WorkerAudioInput } from './types';
+import type { LlamaSampler } from './chat-sampler';
 
 type AudioCapabilities = { pipeline: AudioGenerationResult['pipeline'], reference: 'optional' | 'required', language: 'selectable' | 'weights', sampling: 'token' | 'continuous' };
 
@@ -55,25 +59,25 @@ export async function generateAudio({ request, onProgress, cancellationSignal, s
     const { core, context, projector } = await prepareAudioSession({ request, contextTokens: request.contextTokens, audioBackend: request.audioBackend, onProgress, signal: cancellationSignal });
     return await synthesizeAudio({ core, context, projector, request, onProgress, cancellationSignal, shouldComplete, preview });
   } finally {
-    await releaseSession({ releaseRuntime: false });
+    await releaseMediaSession();
   }
 }
 
 /** A model-independent transcription of upstream llama-tts's native helper loop.
  * No chat templates, JS token rendering, or model-specific audio graph in Naidan. */
 export async function synthesizeAudio({ core, context, projector, request, onProgress, cancellationSignal, shouldComplete, preview }: {
-  core: Core, context: bigint, projector: bigint, request: WorkerAudioInput,
+  core: Core, context: LlamaContext | 0n, projector: MtmdContext | 0n, request: WorkerAudioInput,
   onProgress: ({ progress }: { progress: Progress }) => void, cancellationSignal: AbortSignal | undefined, shouldComplete?: () => boolean, preview?: NativeAudioPreview,
 }): Promise<AudioGenerationResult> {
   // The wire schema also includes transport-only fields; validate the model input separately.
-  const { assetBaseURL: _assetBaseURL, resolvedModel: _resolvedModel, modelGraphRegistrations: _modelGraphRegistrations, ...input } = request;
+  const { assetBaseURL: _assetBaseURL, resolvedModel: _resolvedModel, modelGraphRegistrations: _modelGraphRegistrations, maxResidentModels: _maxResidentModels, ...input } = request;
   const accepted = audioGenerationInputSchema.parse(exactObject<AudioGenerationInput>()(input));
   const api = core.api;
   let stage: DiagnosticStage = 'audio-info';
   const allocations: bigint[] = [];
-  let helper = 0n;
-  let speaker = 0n;
-  let sampler = 0n;
+  let helper: MtmdAudioGenerator | 0n = 0n;
+  let speaker: MtmdBitmap | 0n = 0n;
+  let sampler: LlamaSampler | 0n = 0n;
   let abortCallback: number | bigint | undefined;
   const alloc = ({ bytes }: { bytes: number }): bigint => {
     const pointer = core.alloc({ bytes });
@@ -81,12 +85,12 @@ export async function synthesizeAudio({ core, context, projector, request, onPro
     core.bytes({ pointer, length: bytes }).fill(0);
     return pointer;
   };
-  const record = ({ name }: { name: string }): bigint => {
+  const record = <Name extends string>({ name }: { name: Name }): LlamaRecordAllocation<Name> => {
     const pointer = core.allocRecord({ name });
     allocations.push(pointer);
     return pointer;
   };
-  const string = ({ text }: { text: string }): bigint => {
+  const string = ({ text }: { text: string }): ReturnType<Core['utf8']> => {
     const pointer = core.utf8({ text });
     allocations.push(pointer);
     return pointer;
@@ -126,8 +130,8 @@ export async function synthesizeAudio({ core, context, projector, request, onPro
       const opts = record({ name: 'mtmd_helper_init_opt' });
       await api.mtmd_helper_init_opt_default(opts);
       const wrapper = record({ name: 'mtmd_helper_bitmap_wrapper' });
-      await api.mtmd_helper_bitmap_init_from_buf(wrapper, projector, buffer, BigInt(encoded.length), 0, opts);
-      speaker = readAudioField({ core, pointer: wrapper, name: 'mtmd_helper_bitmap_wrapper', field: 'bitmap', kind: 'pointer' });
+      await api.mtmd_helper_bitmap_init_from_buf(wrapper, projector, buffer as Ptr<CUChar>, BigInt(encoded.length), 0, opts);
+      speaker = readAudioField({ core, pointer: wrapper, name: 'mtmd_helper_bitmap_wrapper', field: 'bitmap', kind: 'pointer' }) as MtmdBitmap | 0n;
       if (!speaker || !await api.mtmd_bitmap_is_audio(speaker)) {
         throw new LlamaCppBrowserError({ code: 'audio-reference-invalid' });
       }
@@ -139,7 +143,8 @@ export async function synthesizeAudio({ core, context, projector, request, onPro
       }
     }
     abortCallback = core.module.addFunction(() => cancellationSignal?.aborted ? 1 : 0, core.pointerBytes === 8 ? 'ij' : 'ii');
-    await api.llama_set_abort_callback(context, BigInt(abortCallback), 0n);
+    const abortCallbackPointer = BigInt(abortCallback) as Parameters<typeof api.llama_set_abort_callback>[1];
+    await api.llama_set_abort_callback(context, abortCallbackPointer, 0n);
     helper = await api.mtmd_helper_gen_audio_init(context, projector);
     if (!helper) {
       throw new LlamaCppBrowserError({ code: 'audio-model-unsupported' });
@@ -162,6 +167,7 @@ export async function synthesizeAudio({ core, context, projector, request, onPro
       throw new LlamaCppBrowserError({ code: 'runtime-error' });
     }
     stage = 'audio-prompt';
+    setWorkerModelActivity({ model: request.resolvedModel, phase: 'running' });
     let processed = 0;
     while (true) {
       await yieldControl({ force: false });
@@ -189,16 +195,16 @@ export async function synthesizeAudio({ core, context, projector, request, onPro
       throw new Error(String(exhaustive));
     }
     }
-    const hiddenOut = alloc({ bytes: core.pointerBytes });
-    const stopOut = alloc({ bytes: 1 });
-    let hidden = await api.llama_get_embeddings_ith(context, -1);
+    const hiddenOut = alloc({ bytes: core.pointerBytes }) as Ptr<CPointer<CQualified<CFloat, 'const'>>>;
+    const stopOut = alloc({ bytes: 1 }) as Ptr<CBool>;
+    let hidden: PointerArgument<CQualified<CFloat, 'const'>> = await api.llama_get_embeddings_ith(context, -1);
     if (!hidden) {
       throw new LlamaCppBrowserError({ code: 'runtime-error' });
     }
-    const rateOut = alloc({ bytes: 4 });
-    const dataOut = alloc({ bytes: core.pointerBytes });
-    const lengthOut = alloc({ bytes: core.pointerBytes });
-    const samplesOut = alloc({ bytes: 8 });
+    const rateOut = alloc({ bytes: Int32Array.BYTES_PER_ELEMENT }) as Ptr<CInt>;
+    const dataOut = alloc({ bytes: core.pointerBytes }) as Ptr<CPointer<CQualified<CChar, 'const'>>>;
+    const lengthOut = alloc({ bytes: core.pointerBytes }) as Ptr<CULong>;
+    const samplesOut = alloc({ bytes: BigInt64Array.BYTES_PER_ELEMENT }) as Ptr<CLongLong>;
     // The returned pointer is borrowed and may change on the next output call.
     // Always copy before resuming generation or crossing the Worker boundary.
     const readOutput = async () => {
@@ -262,7 +268,7 @@ export async function synthesizeAudio({ core, context, projector, request, onPro
       if (await checked({ call: () => api.mtmd_helper_gen_audio_step_gen(helper, token, hidden, hiddenOut, stopOut) }) !== 0) {
         throw new LlamaCppBrowserError({ code: 'runtime-error' });
       }
-      hidden = readAudioScalar({ core, pointer: hiddenOut, kind: 'pointer' });
+      hidden = readAudioScalar({ core, pointer: hiddenOut, kind: 'pointer' }) as NullablePtr<CQualified<CFloat, 'const'>>;
       const stop = readAudioScalar({ core, pointer: stopOut, kind: 'bool' }) !== 0n;
       if (hidden) {
         frames++;
@@ -316,7 +322,7 @@ export async function synthesizeAudio({ core, context, projector, request, onPro
 
 async function createAudioSampler({ core, temperature, topK, topP, seed }: {
   core: Core, temperature: number, topK: number, topP: number, seed: number,
-}): Promise<bigint> {
+}): Promise<LlamaSampler> {
   if (temperature === 0) {
     const greedy = await core.api.llama_sampler_init_greedy();
     if (!greedy) {
@@ -325,8 +331,8 @@ async function createAudioSampler({ core, temperature, topK, topP, seed }: {
     return greedy;
   }
   const options = core.allocRecord({ name: 'llama_sampler_chain_params' });
-  let chain = 0n;
-  let child = 0n;
+  let chain: LlamaSampler | 0n = 0n;
+  let child: LlamaSampler | 0n = 0n;
   try {
     await core.api.llama_sampler_chain_default_params(options);
     chain = await core.api.llama_sampler_chain_init(options);

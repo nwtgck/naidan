@@ -7,6 +7,10 @@ const transferBytes = 64 * 1024;
 const fixtureSeed = 0x6d2b79f5;
 type Shape = readonly [number, number];
 type NativeCall = { report: Q8KernelDiagnosticResult, wallMs: number };
+type Backend = Awaited<ReturnType<Core['api']['ggml_backend_init_by_name']>>;
+type Context = Awaited<ReturnType<Core['api']['ggml_init']>>;
+type BackendBuffer = Awaited<ReturnType<Core['api']['ggml_backend_alloc_ctx_tensors']>>;
+type Tensor = Awaited<ReturnType<Core['api']['ggml_new_tensor_2d']>>;
 type BenchmarkInput = {
   core: Core, diagnostic: Q8KernelDiagnosticAdapter, signal: AbortSignal | undefined,
   onProgress: ({ progress }: { progress: Q8KernelBenchmarkProgress }) => void,
@@ -63,7 +67,7 @@ async function runBenchmark({ input, shapes, pairedShapes, validate }: { input: 
   const { core, diagnostic, signal, onProgress } = input;
   const cancelled = Symbol('Q8 benchmark cancellation');
   let safeToCleanup = true;
-  let backend = 0n;
+  let backend: Backend = 0n;
   let baseCompletedSamples = 0, pairedCompletedSamples = 0;
   const runStarted = performance.now();
   const result: Q8KernelBenchmark = { version: 1, fixtureId: 'q8-dyadic-v1', status: 'complete', repetitions: 32, rounds: 4, pairedComparisonProtocol: 'abba-baab-v1', shapes: [] };
@@ -151,7 +155,8 @@ async function runBenchmark({ input, shapes, pairedShapes, validate }: { input: 
       };
       result.shapes.push(shape);
       boundary();
-      let context = 0n, buffer = 0n;
+      let context: Context = 0n;
+      let buffer: BackendBuffer = 0n;
       const owned: bigint[] = [];
       try {
         const params = nativeSync({ call: () => core.allocRecord({ name: 'ggml_init_params' }) });
@@ -177,7 +182,9 @@ async function runBenchmark({ input, shapes, pairedShapes, validate }: { input: 
         }
         const transfer = nativeSync({ call: () => core.alloc({ bytes: transferBytes + 32 }) });
         owned.push(transfer);
-        const upload = async ({ tensor, data }: { tensor: bigint, data: Uint8Array }): Promise<void> => {
+        // The 16-byte prefix and suffix are guards, outside the native readback span.
+        const readback = (transfer + 16n) as Parameters<Core['api']['ggml_backend_tensor_get_async']>[2];
+        const upload = async ({ tensor, data }: { tensor: Tensor, data: Uint8Array }): Promise<void> => {
           if (await native({ call: () => core.api.ggml_nbytes(tensor) }) !== BigInt(data.length)) {
             fail({ message: 'Unexpected Q8 tensor byte count' });
           }
@@ -190,17 +197,17 @@ async function runBenchmark({ input, shapes, pairedShapes, validate }: { input: 
         };
         await upload({ tensor: weights, data: fixture.weights });
         await upload({ tensor: vector, data: fixture.input });
-        const download = async ({ tensor, data }: { tensor: bigint, data: Uint8Array }): Promise<Uint8Array<ArrayBuffer>> => {
+        const download = async ({ tensor, data }: { tensor: Tensor, data: Uint8Array }): Promise<Uint8Array<ArrayBuffer>> => {
           const captured = data.length <= transferBytes ? new Uint8Array(data.length) : new Uint8Array(0);
           for (let offset = 0; offset < data.length; offset += transferBytes) {
             boundary();
             const length = Math.min(transferBytes, data.length - offset);
             core.bytes({ pointer: transfer, length: length + 32 }).fill(0xcc);
-            await native({ call: () => core.api.ggml_backend_tensor_get_async(backend, tensor, transfer + 16n, BigInt(offset), BigInt(length)) });
+            await native({ call: () => core.api.ggml_backend_tensor_get_async(backend, tensor, readback, BigInt(offset), BigInt(length)) });
             boundary();
-            const actual = core.bytes({ pointer: transfer + 16n, length });
+            const actual = core.bytes({ pointer: readback, length });
             const guards = core.bytes({ pointer: transfer, length: 16 }).every(value => value === 0xcc)
-              && core.bytes({ pointer: transfer + 16n + BigInt(length), length: 16 }).every(value => value === 0xcc);
+              && core.bytes({ pointer: readback + BigInt(length), length: 16 }).every(value => value === 0xcc);
             if (!guards || actual.some((value, index) => value !== data[offset + index])) {
               fail({ message: 'Q8 diagnostic exact bytes or readback guard mismatch' });
             }

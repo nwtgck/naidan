@@ -1,43 +1,134 @@
 import { imageDiagnosticEnvelopeSchema, sanitizeImageLog, imageErrorContext, type ImageDiagnostic } from '@/features/stable-diffusion-cpp-browser/diagnostics';
 import { releaseWorkerRemote, workerProxy, wrapWorkerRemote, subscribeWorkerNotifications, postWorkerNotification, type WorkerRemote } from '@/utils/worker-transport';
-import { progressSchema, requestSchema, workerResultSchema, cancelControlSchema, previewSettingsSchema, previewControlSchema, previewFrameSchema, type PreviewSettings } from '@/features/stable-diffusion-cpp-browser/types';
+import { progressSchema, requestSchema, workerResultSchema, cancelControlSchema, previewSettingsSchema, previewControlSchema, previewFrameSchema, type PreviewSettings, type WorkerResult } from '@/features/stable-diffusion-cpp-browser/types';
 import { createImageSessionKeys } from '@/features/stable-diffusion-cpp-browser/session-key';
-import type { ImageClient, ImageReleaseReason, ImageWorker } from './types';
-import { imageEngineInspectionSchema } from '@/features/stable-diffusion-cpp-browser/engine-state';
+import { imageResourceReleaseSchema, imageWorkerActivitySchema, sharedImageActivitySchema, sharedImageEngineBusyMessage, sharedImageResourcesReleasedSchema, sharedImageWorkerEngine, type ImageClient, type ImageReleaseReason, type ImageWorker, type ImageWorkerModelActivity, type Report, type SharedImageWorker } from './types';
+import { getImageResourceMemory, imageEngineInspectionSchema, imageResourceMemorySchema, type ImageEngineInspection, type ImageResourceMemory } from '@/features/stable-diffusion-cpp-browser/engine-state';
+import { SharedWorkerConnectionError, sharedWorkerStartupTimeoutMs, type SharedWorkerConnection } from '@/utils/shared-worker-connection';
+import { getBrowserInferenceWorkerAvailability, getBrowserInferenceWorkerMode, setBrowserInferenceWorkerActualMode, setBrowserInferenceWorkerAvailability, subscribeBrowserInferenceWorkerState, type BrowserInferenceWorkerUnavailableReason } from '@/logic/browser-inference-worker-config';
+import { z } from 'zod';
+import { managedImageRequestSources, type ManagedImageSources } from './shared-model-source';
+import type { BrowserInferenceWorkerMode } from '@/01-models/types';
+import { openSharedImageWorker } from './shared-connection';
 
-type WorkerState = { worker: Worker, remote: WorkerRemote<ImageWorker>, key: string, id: string, closed: boolean, unsubscribe: (() => void)[] };
+type Profile = Parameters<SharedImageWorker['probe']>[0]['profile'];
+type WorkerResources = ImageWorkerModelActivity & { foreignInferenceActive: boolean };
+type WorkerState = { modelKey: string, clientSessionId: string, profile: Profile, requestedWorkerMode: BrowserInferenceWorkerMode, closed: boolean, unsubscribe: (() => void)[], resources: WorkerResources } & (
+  { mode: 'dedicated', endpoint: Worker, remote: WorkerRemote<ImageWorker> } |
+  { mode: 'shared', endpoint: MessagePort, connection: SharedWorkerConnection<SharedImageWorker> }
+);
 type Active = { state: WorkerState, runId: number, revision: number, mode: PreviewSettings['mode'], enabled: boolean, cancelRequested: boolean,
   reject({ error }: { error: unknown }): void, diagnostic({ diagnostic }: { diagnostic: ImageDiagnostic }): void,
   preview: NonNullable<Parameters<ImageClient['generate']>[0]['onPreview']>, crash: EventListener };
 
 /** Page-owned, lazy client. Success and safe cooperative cancellation retain a
  * compatible worker. Failure or forced abort retires it. No profiles are retried. */
-export function createImageClient({ onReleased }: { onReleased?: () => void } = {}): ImageClient {
+export function createImageClient({ onReleased, onSharedResourcesReleased, onResourcesChanged, workerMode }: { onReleased?: () => void, onSharedResourcesReleased?: ({ resourceId }: { resourceId: string | undefined }) => void, onResourcesChanged?: () => void, workerMode?: 'dedicated' } = {}): ImageClient {
   const keys = createImageSessionKeys();
-  let disposed = false, state: WorkerState | undefined, active: Active | undefined, nextRun = 0, nextWorker = 0;
+  const modeOwner = {};
+  let disposed = false, state: WorkerState | undefined, active: Active | undefined, nextRun = 0, nextClientSession = 0;
+  let opening: AbortController | undefined;
+  let releasingResources = false;
   let lastRetired: ImageReleaseReason | undefined;
+  function reportMode({ mode, reason }: { mode: WorkerState['mode'] | undefined, reason: BrowserInferenceWorkerUnavailableReason | undefined }): void {
+    if (workerMode === undefined) {
+      setBrowserInferenceWorkerActualMode({ engine: sharedImageWorkerEngine, mode, reason, owner: modeOwner });
+    }
+  }
+  function readPreferredMode(): BrowserInferenceWorkerMode {
+    return workerMode ?? getBrowserInferenceWorkerMode({ engine: sharedImageWorkerEngine });
+  }
+  function selectMode({ requestedWorkerMode }: { requestedWorkerMode: BrowserInferenceWorkerMode }) {
+    switch (requestedWorkerMode) {
+    case 'dedicated': return { mode: requestedWorkerMode, reason: undefined } as const;
+    case 'shared': break;
+    default: {
+      const exhaustive: never = requestedWorkerMode;
+      throw new Error(String(exhaustive));
+    }
+    }
+    const availability = getBrowserInferenceWorkerAvailability({ engine: sharedImageWorkerEngine });
+    switch (availability.status) {
+    case 'unavailable': {
+      switch (availability.reason) {
+      case 'startup-failed': return { mode: requestedWorkerMode, reason: undefined } as const;
+      case 'standalone': case 'missing-api': case 'not-implemented': return { mode: 'dedicated', reason: availability.reason } as const;
+      default: {
+        const exhaustive: never = availability.reason;
+        throw new Error(String(exhaustive));
+      }
+      }
+    }
+    case 'available': return { mode: requestedWorkerMode, reason: undefined } as const;
+    default: {
+      const exhaustive: never = availability;
+      throw new Error(String(exhaustive));
+    }
+    }
+  }
+
+  function modeChanged(): void {
+    const preferredMode = readPreferredMode();
+    if (state && !active && !opening && !releasingResources && state.requestedWorkerMode !== preferredMode) {
+      if (state.mode === preferredMode) {
+        state.requestedWorkerMode = preferredMode;
+        reportMode({ mode: state.mode, reason: undefined });
+      } else {
+        retire({ target: state, reason: 'view-settings-changed' });
+      }
+    }
+  }
+  const unsubscribeMode = workerMode === undefined ? subscribeBrowserInferenceWorkerState({ listener: modeChanged }) : undefined;
+
+  function notifyReleased(): void {
+    try {
+      onReleased?.();
+    } catch { /* UI is observational */ }
+  }
+
+  function notifyResourcesChanged(): void {
+    try {
+      onResourcesChanged?.();
+    } catch { /* UI is observational */ }
+  }
+
+  function forgetCurrent({ target, reason }: { target: WorkerState, reason: ImageReleaseReason }): void {
+    if (state !== target) {
+      return;
+    }
+    state = undefined;
+    lastRetired = reason;
+    reportMode({ mode: undefined, reason: undefined });
+    notifyReleased();
+  }
+
   function retire({ target, reason = 'failed' }: { target: WorkerState | undefined, reason?: ImageReleaseReason }): void {
     if (!target || target.closed) {
       return;
     }
     target.closed = true;
-    lastRetired = reason;
     for (const unsubscribe of target.unsubscribe) {
       unsubscribe();
     }
-    // Never wait for a response from a suspended native call.
-    try {
-      Promise.resolve(releaseWorkerRemote({ remote: target.remote })).catch(() => undefined);
-    } catch { /* already gone */ }
-    target.worker.terminate();
-    if (state === target) {
-      state = undefined;
+    switch (target.mode) {
+    case 'dedicated':
+      // Never wait for a response from a suspended native call.
+      try {
+        Promise.resolve(releaseWorkerRemote({ remote: target.remote })).catch(() => undefined);
+      } catch { /* already gone */ }
+      target.endpoint.terminate();
+      break;
+    case 'shared':
+      target.connection.close();
+      break;
+    default: {
+      const exhaustive: never = target;
+      throw new Error(String(exhaustive));
     }
-    try {
-      onReleased?.();
-    } catch { /* UI is observational */ }
+    }
+    forgetCurrent({ target, reason });
   }
-  function create({ key }: { key: string }): WorkerState {
+  function createDedicated({ modelKey, profile, requestedWorkerMode }: { modelKey: string, profile: Profile, requestedWorkerMode: BrowserInferenceWorkerMode }): WorkerState {
     const worker = new Worker(new URL('./entry.ts', import.meta.url), { type: 'module', name: 'stable-diffusion-cpp-browser' });
     let remote: WorkerRemote<ImageWorker>;
     try {
@@ -46,17 +137,132 @@ export function createImageClient({ onReleased }: { onReleased?: () => void } = 
       worker.terminate();
       throw error;
     }
-    const target: WorkerState = { worker, remote, key, id: String(++nextWorker), closed: false, unsubscribe: [] };
+    const resources: WorkerResources = { foreignInferenceActive: false };
+    const target: WorkerState = { mode: 'dedicated', endpoint: worker, remote, resources, modelKey, profile, requestedWorkerMode, clientSessionId: String(++nextClientSession), closed: false, unsubscribe: [] };
+    subscribe({ target, errorTarget: worker });
     target.unsubscribe.push(subscribeWorkerNotifications({
-      endpoint: worker,
+      endpoint: target.endpoint,
+      schema: imageWorkerActivitySchema,
+      listener({ value }) {
+        updateResources({ target: resources, foreignInferenceActive: false, activity: value });
+      },
+    }));
+    return target;
+  }
+
+  function updateResources({ target, foreignInferenceActive, activity: { resourceId, loadingResourceId, runningResourceId, wasmCapacityBytes } }: { target: WorkerResources, foreignInferenceActive: boolean, activity: ImageWorkerModelActivity }): void {
+    if (target.foreignInferenceActive === foreignInferenceActive && target.resourceId === resourceId && target.loadingResourceId === loadingResourceId && target.runningResourceId === runningResourceId && target.wasmCapacityBytes === wasmCapacityBytes) {
+      return;
+    }
+    const foreignInferenceDrained = target.foreignInferenceActive && !foreignInferenceActive;
+    target.foreignInferenceActive = foreignInferenceActive;
+    target.resourceId = resourceId;
+    target.loadingResourceId = loadingResourceId;
+    target.runningResourceId = runningResourceId;
+    target.wasmCapacityBytes = wasmCapacityBytes;
+    if (state?.resources === target) {
+      // The foreign run can replace the old context and then stop before loading its own.
+      if (foreignInferenceDrained && resourceId === undefined && active === undefined) {
+        notifyReleased();
+      }
+      notifyResourcesChanged();
+    }
+  }
+
+  async function createShared({ modelKey, profile, signal }: { modelKey: string, profile: Profile, signal: AbortSignal }): Promise<WorkerState | undefined> {
+    let connection: SharedWorkerConnection<SharedImageWorker>;
+    try {
+      connection = await openSharedImageWorker();
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof SharedWorkerConnectionError && (error.reason === 'closed' || error.reason === 'startup-timeout')) {
+        throw error;
+      }
+      setBrowserInferenceWorkerAvailability({ engine: sharedImageWorkerEngine, availability: { status: 'unavailable', reason: 'startup-failed' } });
+      return undefined;
+    }
+    const resources: WorkerResources = { foreignInferenceActive: false };
+    const stopActivity = subscribeWorkerNotifications({
+      endpoint: connection.endpoint,
+      schema: sharedImageActivitySchema,
+      listener({ value }) {
+        updateResources({ target: resources, foreignInferenceActive: value.active, activity: value });
+      },
+    });
+    connection.signal.addEventListener('abort', stopActivity, { once: true });
+    const stopProbe = () => connection.close();
+    let probeTimedOut = false;
+    const timeout = setTimeout(() => {
+      probeTimedOut = true;
+      stopProbe();
+    }, sharedWorkerStartupTimeoutMs);
+    signal.addEventListener('abort', stopProbe, { once: true });
+    try {
+      signal.throwIfAborted();
+      const supported = z.boolean().parse(await connection.call({
+        operation: ({ remote }) => remote.probe({ file: new File([new Uint8Array([42])], 'probe'), profile }),
+      }));
+      signal.throwIfAborted();
+      connection.signal.throwIfAborted();
+      if (!supported) {
+        connection.close();
+        return undefined;
+      }
+      setBrowserInferenceWorkerAvailability({ engine: sharedImageWorkerEngine, availability: { status: 'available' } });
+    } catch (error) {
+      connection.close();
+      signal.throwIfAborted();
+      if (probeTimedOut) {
+        throw new SharedWorkerConnectionError({ reason: 'startup-timeout', cause: error });
+      }
+      if (error instanceof SharedWorkerConnectionError && error.reason === 'closed') {
+        throw error;
+      }
+      setBrowserInferenceWorkerAvailability({ engine: sharedImageWorkerEngine, availability: { status: 'unavailable', reason: 'startup-failed' } });
+      return undefined;
+    } finally {
+      clearTimeout(timeout);
+      signal.removeEventListener('abort', stopProbe);
+    }
+    const target: WorkerState = { mode: 'shared', endpoint: connection.endpoint, connection, resources, modelKey, profile, requestedWorkerMode: 'shared', clientSessionId: String(++nextClientSession), closed: false, unsubscribe: [] };
+    target.unsubscribe.push(() => connection.signal.removeEventListener('abort', stopActivity), stopActivity);
+    subscribe({ target, errorTarget: undefined });
+    target.unsubscribe.push(subscribeWorkerNotifications({
+      endpoint: connection.endpoint,
+      schema: sharedImageResourcesReleasedSchema,
+      listener({ value: { resourceId } }) {
+        const currentResourceId = target.resources.resourceId;
+        if (state === target && !target.closed && (resourceId === undefined || currentResourceId === undefined || currentResourceId === resourceId)) {
+          try {
+            onSharedResourcesReleased?.({ resourceId });
+          } finally {
+            notifyReleased();
+          }
+        }
+      },
+    }));
+    function closed(): void {
+      if (active?.state === target) {
+        active.reject({ error: connection.signal.reason });
+      }
+      retire({ target });
+    }
+    connection.signal.addEventListener('abort', closed, { once: true });
+    target.unsubscribe.push(() => connection.signal.removeEventListener('abort', closed));
+    return target;
+  }
+
+  function subscribe({ target, errorTarget }: { target: WorkerState, errorTarget: Worker | undefined }): void {
+    target.unsubscribe.push(subscribeWorkerNotifications({
+      endpoint: target.endpoint,
       schema: imageDiagnosticEnvelopeSchema,
       listener({ value }) {
         if (target.closed) {
           return;
         }
         if (active?.state === target) {
-          const id = value.diagnostic.fields.runId;
-          if (id === undefined || id === active.runId) {
+          const runId = value.diagnostic.fields.runId;
+          if (runId === undefined || runId === active.runId) {
             active.diagnostic({ diagnostic: value.diagnostic });
           }
         } else if (value.diagnostic.event === 'failed' || (value.diagnostic.event === 'gpu' && /^(?:uncaptured GPU error:|device lost:|GPU error scope:)/.test(value.diagnostic.message ?? ''))) {
@@ -65,7 +271,7 @@ export function createImageClient({ onReleased }: { onReleased?: () => void } = 
       },
     }));
     target.unsubscribe.push(subscribeWorkerNotifications({
-      endpoint: worker,
+      endpoint: target.endpoint,
       schema: previewFrameSchema,
       listener({ value }) {
         if (target.closed || active?.state !== target || value.runId !== active.runId || value.revision !== active.revision || active.cancelRequested || !active.enabled || value.mode !== active.mode) {
@@ -83,27 +289,121 @@ export function createImageClient({ onReleased }: { onReleased?: () => void } = 
         retire({ target });
       }
     };
-    worker.addEventListener('error', crash);
-    worker.addEventListener('messageerror', crash);
-    target.unsubscribe.push(() => {
-      worker.removeEventListener('error', crash);
-      worker.removeEventListener('messageerror', crash);
-    });
-    return target;
+    if (errorTarget) {
+      errorTarget.addEventListener('error', crash);
+      errorTarget.addEventListener('messageerror', crash);
+      target.unsubscribe.push(() => {
+        errorTarget.removeEventListener('error', crash);
+        errorTarget.removeEventListener('messageerror', crash);
+      });
+    }
   }
   function release({ reason = 'explicit-release' }: { reason?: ImageReleaseReason } = {}): void {
+    opening?.abort();
     const target = state;
     if (active && active.state === target) {
       active.reject({ error: new DOMException('Image runtime released', 'AbortError') });
     }
+    if (target?.mode === 'shared' && !active && (reason === 'explicit-release' || reason === 'retention-disabled')) {
+      // Release only residence attached to this port, which the shared
+      // owner may retain if another attached port still uses it.
+      forgetCurrent({ target, reason });
+      const timeout = setTimeout(() => retire({ target, reason }), sharedWorkerStartupTimeoutMs);
+      void target.connection.call({ operation: ({ remote }) => remote.releaseResident() }).catch(() => undefined).finally(() => {
+        clearTimeout(timeout);
+        retire({ target, reason });
+      });
+      return;
+    }
     retire({ target, reason });
   }
-  return {
+  async function releaseResources({ resourceId }: { resourceId: string | undefined }): ReturnType<NonNullable<ImageClient['releaseResources']>> {
+    const target = state;
+    if (resourceId !== undefined && target?.resources.resourceId !== resourceId) {
+      return 'idle';
+    }
+    if (releasingResources || (opening && resourceId !== undefined)) {
+      return 'busy';
+    }
+    if (opening) {
+      release({ reason: 'explicit-release' });
+      return 'released';
+    }
+    if (disposed || !target || target.closed) {
+      return 'idle';
+    }
+    switch (target.mode) {
+    case 'dedicated':
+      release({ reason: 'explicit-release' });
+      return 'released';
+    case 'shared': {
+      releasingResources = true;
+      const runId = nextRun;
+      const timeout = Promise.withResolvers<'failed'>();
+      const deadlineAt = Date.now() + sharedWorkerStartupTimeoutMs;
+      const timer = setTimeout(() => timeout.resolve('failed'), sharedWorkerStartupTimeoutMs);
+      try {
+        const acknowledgement = target.connection.call({ operation: ({ remote }) => remote.releaseResources({ resourceId, deadlineAt }) }).then(response => {
+          const result = imageResourceReleaseSchema.parse(response);
+          const currentResourceId = target.resources.resourceId;
+          // A late acknowledgement belongs to the resource and run that requested it.
+          const matchingRelease = resourceId === undefined ? result !== 'busy'
+            : result === 'released' && (currentResourceId === undefined || currentResourceId === resourceId);
+          if (state === target && nextRun === runId && matchingRelease) {
+            notifyReleased();
+          }
+          return result;
+        });
+        return await Promise.race([acknowledgement, timeout.promise]);
+      } catch {
+        return 'failed';
+      } finally {
+        clearTimeout(timer);
+        releasingResources = false;
+        modeChanged();
+      }
+    }
+    default: {
+      const exhaustive: never = target;
+      throw new Error(String(exhaustive));
+    }
+    }
+  }
+
+  const client: ImageClient = {
+    getSharedInferenceActive: () => state?.resources.foreignInferenceActive ?? false,
+    hasSharedWorkerConnection: () => state?.mode === 'shared',
+    getLoadedModelResourceId: () => state?.resources.resourceId,
+    getNativeModelActivity: () => state?.resources,
+    releaseResources: () => releaseResources({ resourceId: undefined }),
+    releaseModel: ({ resourceId }) => releaseResources({ resourceId }),
+    async inspectResourceMemory({ resourceId }) {
+      const target = state;
+      if (disposed || active || opening || releasingResources || !target || target.closed || target.resources.resourceId !== resourceId || target.resources.foreignInferenceActive) {
+        return undefined;
+      }
+      let memory: ImageResourceMemory | undefined;
+      switch (target.mode) {
+      case 'dedicated':
+        memory = getImageResourceMemory({ inspection: await client.inspectEngine() });
+        break;
+      case 'shared': {
+        const result = await target.connection.call({ operation: ({ remote }) => remote.inspectResourceMemory({ resourceId }) });
+        memory = imageResourceMemorySchema.optional().parse(result);
+        break;
+      }
+      default: {
+        const exhaustive: never = target;
+        throw new Error(String(exhaustive));
+      }
+      }
+      return state === target && !active && !releasingResources && target.resources.resourceId === resourceId && !target.resources.foreignInferenceActive ? memory : undefined;
+    },
     async inspectEngine() {
       if (disposed) {
         return { status: 'unavailable', reason: 'released' };
       }
-      if (active) {
+      if (active || opening || releasingResources) {
         return { status: 'unavailable', reason: 'busy' };
       }
       const target = state;
@@ -111,7 +411,18 @@ export function createImageClient({ onReleased }: { onReleased?: () => void } = 
         return { status: 'unavailable', reason: 'not-loaded' };
       }
       try {
-        const result = imageEngineInspectionSchema.parse(await target.remote.inspectEngine());
+        let inspection: Promise<ImageEngineInspection>;
+        switch (target.mode) {
+        case 'dedicated': inspection = target.remote.inspectEngine();
+          break;
+        case 'shared': inspection = target.connection.call<ImageEngineInspection>({ operation: ({ remote }) => remote.inspectEngine() });
+          break;
+        default: {
+          const exhaustive: never = target;
+          throw new Error(String(exhaustive));
+        }
+        }
+        const result = imageEngineInspectionSchema.parse(await inspection);
         if (disposed || target.closed || state !== target) {
           return { status: 'unavailable', reason: 'released' };
         }
@@ -130,17 +441,69 @@ export function createImageClient({ onReleased }: { onReleased?: () => void } = 
       }
     },
     async generate({ request: rawRequest, signal, onProgress, onPreview, onDiagnostic }) {
-      if (disposed || active) {
+      if (disposed || active || opening || releasingResources) {
         throw new Error('Image client is disposed or busy');
       }
       signal.throwIfAborted();
-      const parsedRequest = requestSchema.parse(rawRequest), key = keys.key({ request: parsedRequest });
-      if (state && state.key !== key) {
+      const parsedRequest = requestSchema.parse(rawRequest), profile = parsedRequest.artifact.profile;
+      const requestedWorkerMode = readPreferredMode();
+      // Managed sources identify the context across ports. Other captured
+      // Files use a connection-local session ID tied to their object identity.
+      let managedSources: ManagedImageSources | undefined;
+      switch (requestedWorkerMode) {
+      case 'dedicated': break;
+      case 'shared': managedSources = managedImageRequestSources({ request: parsedRequest });
+        break;
+      default: {
+        const exhaustive: never = requestedWorkerMode;
+        throw new Error(String(exhaustive));
+      }
+      }
+      const modelKey = keys.key({ request: parsedRequest, allowLibrarySourceReuse: requestedWorkerMode === 'dedicated', managedSources });
+      const selected = selectMode({ requestedWorkerMode });
+      let fallbackReason: BrowserInferenceWorkerUnavailableReason | undefined = selected.reason;
+      const previousState = state;
+      if (state && (state.mode === 'shared' && selected.mode === 'dedicated' || state.mode === 'dedicated' && (state.profile !== profile || state.modelKey !== modelKey))) {
         retire({ target: state, reason: 'context-key-changed' });
       }
-      const reused = !!state, workerReason = reused ? 'same-session-key' : lastRetired ?? 'first-use';
-      state ??= create({ key });
-      const target = state, request = { ...parsedRequest, runId: ++nextRun, sessionId: target.id };
+      const changedSharedProfile = state?.mode === 'shared' && state.profile !== profile;
+      const changedSharedModel = state?.mode === 'shared' && !changedSharedProfile && state.modelKey !== modelKey;
+      if (state && changedSharedModel) {
+        state.modelKey = modelKey;
+        state.clientSessionId = String(++nextClientSession);
+      }
+      // Keep a normal owner until its replacement has attached to the same Shared Worker.
+      if (selected.mode === 'shared' && (state?.mode !== 'shared' || changedSharedProfile)) {
+        const preparation = new AbortController();
+        opening = preparation;
+        try {
+          const openingSignal = AbortSignal.any([signal, preparation.signal]);
+          const target = await createShared({ modelKey, profile, signal: openingSignal });
+          if (openingSignal.aborted) {
+            retire({ target, reason: 'forced-abort' });
+            openingSignal.throwIfAborted();
+          }
+          if (target === undefined) {
+            if (changedSharedProfile) {
+              retire({ target: state, reason: 'context-key-changed' });
+            }
+            // A retry may fail for this realm again. Keep the compatible
+            // Dedicated model for subsequent requests using the fallback.
+            fallbackReason = 'startup-failed';
+          } else {
+            retire({ target: state, reason: 'context-key-changed' });
+            state = target;
+            notifyResourcesChanged();
+          }
+        } finally {
+          opening = undefined;
+        }
+      }
+      const reused = state !== undefined && state === previousState && !changedSharedModel;
+      const workerReason = reused ? 'same-session-key' : changedSharedModel ? 'context-key-changed' : lastRetired ?? 'first-use';
+      state ??= createDedicated({ modelKey, profile, requestedWorkerMode });
+      state.requestedWorkerMode = requestedWorkerMode;
+      const target = state, request = { ...parsedRequest, runId: ++nextRun, sessionId: target.clientSessionId };
       const began = performance.now();
       let lastMessage = began, lastStage: ImageDiagnostic['stage'] = 'worker', firstFailureStage: ImageDiagnostic['stage'] | undefined;
       let closed = false;
@@ -242,6 +605,7 @@ export function createImageClient({ onReleased }: { onReleased?: () => void } = 
         },
       };
       active = operation;
+      reportMode({ mode: target.mode, reason: fallbackReason });
       const abort = () => {
         stopped.reject(new DOMException('Image generation cancelled', 'AbortError'));
         retire({ target, reason: 'forced-abort' });
@@ -252,7 +616,7 @@ export function createImageClient({ onReleased }: { onReleased?: () => void } = 
         if (signal.aborted) {
           abort();
         }
-        const generated = target.remote.generate(request, workerProxy({
+        const report = workerProxy<Report>({
           value: ({ event }) => {
             const parsed = progressSchema.safeParse(event);
             if (parsed.success && !closed && active === operation && !signal.aborted && !disposed) {
@@ -261,7 +625,18 @@ export function createImageClient({ onReleased }: { onReleased?: () => void } = 
               } catch { /* observational */ }
             }
           },
-        }));
+        });
+        let generated: Promise<WorkerResult>;
+        switch (target.mode) {
+        case 'dedicated': generated = target.remote.generate(request, report);
+          break;
+        case 'shared': generated = target.connection.call<WorkerResult>({ operation: ({ remote }) => remote.generate({ request, managedSources }, report) });
+          break;
+        default: {
+          const exhaustive: never = target;
+          throw new Error(String(exhaustive));
+        }
+        }
         // Queue the generate command before callbacks may request a live update.
         // Worker endpoint ordering then preserves even an immediate ON/OFF.
         publish({ diagnostic: { event: 'start', stage: 'worker', elapsedMs: 0, fields: { profile: request.artifact.profile } } });
@@ -271,7 +646,15 @@ export function createImageClient({ onReleased }: { onReleased?: () => void } = 
             event: 'native',
             stage: 'worker',
             elapsedMs: Math.max(0, performance.now() - began),
-            fields: { metric: 'worker-selection', perfVersion: 1, runId: request.runId, reusedWorker: reused, reason: workerReason },
+            fields: {
+              metric: 'worker-selection',
+              perfVersion: 1,
+              runId: request.runId,
+              reusedWorker: reused,
+              reason: workerReason,
+              workerType: target.mode,
+              ...(fallbackReason === undefined ? {} : { fallbackReason }),
+            },
           },
         });
           break;
@@ -298,7 +681,9 @@ export function createImageClient({ onReleased }: { onReleased?: () => void } = 
           `Image Worker failed: stage=${firstFailureStage ?? lastStage}, profile=${request.artifact.profile}, source=${request.artifact.modulePath.split('/')[1]}`,
           ...failureContext, 'Its runtime has been released.',
         ].join('\n')) : caught;
-        retire({ target });
+        if (target.mode !== 'shared' || !(error instanceof Error) || error.message !== sharedImageEngineBusyMessage) {
+          retire({ target });
+        }
         const cancelled = signal.aborted || disposed || error instanceof DOMException && error.name === 'AbortError';
         try {
           onDiagnostic?.({
@@ -319,6 +704,7 @@ export function createImageClient({ onReleased }: { onReleased?: () => void } = 
         if (active === operation) {
           active = undefined;
         }
+        modeChanged();
       }
     },
     cancel() {
@@ -328,7 +714,7 @@ export function createImageClient({ onReleased }: { onReleased?: () => void } = 
       active.cancelRequested = true;
       try {
         postWorkerNotification({
-          endpoint: active.state.worker,
+          endpoint: active.state.endpoint,
           schema: cancelControlSchema,
           value: { type: 'naidan-image-cancel-v1', runId: active.runId },
         });
@@ -344,7 +730,7 @@ export function createImageClient({ onReleased }: { onReleased?: () => void } = 
       }
       const control = { type: 'naidan-image-preview-control-v1' as const, runId: active.runId, revision: ++active.revision, settings: parsed.data };
       active.enabled = parsed.data.enabled;
-      postWorkerNotification({ endpoint: active.state.worker, schema: previewControlSchema, value: control });
+      postWorkerNotification({ endpoint: active.state.endpoint, schema: previewControlSchema, value: control });
     },
     release,
     dispose() {
@@ -352,9 +738,11 @@ export function createImageClient({ onReleased }: { onReleased?: () => void } = 
         return;
       }
       disposed = true;
+      unsubscribeMode?.();
       release({ reason: 'page-exit' });
     },
   };
+  return client;
 }
 
 export const TEST_ONLY = {

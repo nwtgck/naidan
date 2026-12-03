@@ -16,6 +16,7 @@ import {
 import ExperimentalFeatureRow from './ExperimentalFeatureRow.vue';
 import SettingsChoiceControl from './SettingsChoiceControl.vue';
 import GenerationSpeedServerSettings from './GenerationSpeedServerSettings.vue';
+import BrowserInferenceWorkerSettings from './BrowserInferenceWorkerSettings.vue';
 import { lazyStrings, ensureStrings } from '@/strings';
 
 const { isEnabled: isVolumeEnabled, setEnabled: setVolumeEnabled } = useVolumeSettings();
@@ -424,6 +425,7 @@ defineExpose({
           <GenerationSpeedServerSettings presentation="settings" tw-class="sm:ml-12" />
         </div>
       </div>
+      <BrowserInferenceWorkerSettings />
       <NaidanRpcFeatureRow />
       <label data-testid="launcher-unimplemented-entries-row" tw-class="flex cursor-pointer items-center justify-between gap-4 px-4 py-3.5 sm:px-5">
         <span tw-class="space-y-1">

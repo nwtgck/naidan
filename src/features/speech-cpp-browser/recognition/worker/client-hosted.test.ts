@@ -3,9 +3,18 @@ import type { SpeechRecognitionWorker } from './protocol';
 import { createSpeechRecognitionClient } from './client-hosted';
 import { recognitionInfo } from '@/features/speech-cpp-browser/recognition/recognition.test-support';
 import { createSpeechRecognitionController } from '@/features/speech-cpp-browser/recognition/controller';
+import { setBrowserInferenceWorkerPreferences } from '@/logic/browser-inference-worker-config';
+import { speechCppBrowserResources } from '@/features/speech-cpp-browser/resources';
+import type { SharedRecognitionWorker } from '@/features/speech-cpp-browser/worker/shared-protocol';
+import { SharedWorkerConnectionError } from '@/utils/shared-worker-connection';
 
 const selectedProfile = vi.hoisted(() => ({ value: 'webgpu-wasm64-jspi' }));
 const transport = vi.hoisted(() => ({ remotes: [] as SpeechRecognitionWorker[], post: vi.fn(), transfers: vi.fn() }));
+const attachShared = vi.hoisted(() => vi.fn());
+vi.mock('@/utils/shared-worker-connection', async importOriginal => ({
+  ...await importOriginal<typeof import('@/utils/shared-worker-connection')>(),
+  openSharedWorkerConnection: attachShared,
+}));
 vi.mock('virtual:speech-cpp-browser/config', () => ({
   default: {
     kind: 'available',
@@ -16,11 +25,11 @@ vi.mock('virtual:speech-cpp-browser/config', () => ({
     },
   },
 }));
-vi.mock('@/utils/worker-transport', () => ({
+vi.mock('@/utils/worker-transport', async importOriginal => ({
+  subscribeWorkerNotifications: (await importOriginal<typeof import('@/utils/worker-transport')>()).subscribeWorkerNotifications,
   wrapWorkerRemote: () => transport.remotes.shift()!,
   releaseWorkerRemote: () => undefined,
   postWorkerNotification: transport.post,
-  subscribeWorkerNotifications: () => () => {},
   workerTransfer: ({ value, transferables }: { value: object, transferables: Transferable[] }) => {
     transport.transfers({ value, transferables });
     return structuredClone(value, { transfer: transferables });
@@ -56,6 +65,7 @@ beforeEach(() => {
   transport.remotes.length = 0;
   transport.post.mockClear();
   transport.transfers.mockClear();
+  attachShared.mockReset();
   vi.stubGlobal('Worker', WorkerDouble);
   vi.stubGlobal('navigator', { gpu: {} });
   vi.stubGlobal('WebAssembly', { validate: () => true, Suspending: class {}, promising() {} });
@@ -64,6 +74,190 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+it('stops an active recognition Worker and reloads its selected model only on next use', async () => {
+  const first = remoteFixture();
+  const second = remoteFixture();
+  const loading = Promise.withResolvers<Awaited<ReturnType<SpeechRecognitionWorker['loadModel']>>>();
+  const running = Promise.withResolvers<Awaited<ReturnType<SpeechRecognitionWorker['transcribe']>>>();
+  vi.mocked(first.loadModel).mockReturnValueOnce(loading.promise);
+  vi.mocked(first.transcribe).mockReturnValueOnce(running.promise);
+  vi.mocked(first.releaseModel).mockImplementationOnce(async () => {
+    running.resolve({ kind: 'recognized', result: { text: '', languages: [], status: 'cancelled' } });
+  });
+  transport.remotes.push(first, second);
+  await using fixture = clientFixture();
+  const file = new File(['asr'], 'model.gguf');
+  const opening = fixture.client.loadModel({ file });
+  let loadingResourceId: string | undefined;
+  try {
+    await vi.waitFor(() => expect(first.loadModel).toHaveBeenCalledOnce());
+    const models = speechCppBrowserResources.getModelActivity?.()?.loadingModels;
+    expect(models).toMatchObject([{ role: 'speech_recognition' }]);
+    loadingResourceId = models?.[0]?.resourceId;
+  } finally {
+    loading.resolve({ kind: 'loaded', model: recognitionInfo });
+    await opening;
+  }
+  expect(speechCppBrowserResources.getStatus()).toBe('resident');
+  expect(speechCppBrowserResources.getLoadedModels?.()).toMatchObject({ loadedModelCount: 1, models: [{ role: 'speech_recognition' }] });
+  const loaded = speechCppBrowserResources.getLoadedModels?.()?.models?.[0];
+  if (loaded === undefined) {
+    throw new Error('Recognition did not list its loaded model');
+  }
+  expect(loaded.resourceId).toBe(loadingResourceId);
+  expect(speechCppBrowserResources.getModelActivity?.()?.loadingModels).toEqual([]);
+
+  const pending = fixture.client.transcribe({ samples: new Float32Array([0]), sampleRate: 16000, language: undefined });
+  expect(speechCppBrowserResources.getStatus()).toBe('busy');
+  expect(speechCppBrowserResources.getModelActivity?.()?.runningResourceIds).toEqual([loaded.resourceId]);
+  await expect(speechCppBrowserResources.releaseModel?.({ resourceId: loaded.resourceId })).resolves.toBe('released');
+  await expect(pending).resolves.toMatchObject({ status: 'cancelled' });
+  expect(first.releaseModel).toHaveBeenCalledOnce();
+  expect(workers[0]?.terminate).toHaveBeenCalledOnce();
+  expect(workers).toHaveLength(1);
+  expect(speechCppBrowserResources.getStatus()).toBe('idle');
+  expect(speechCppBrowserResources.getLoadedModels?.()).toEqual({ loadedModelCount: 0, models: [] });
+  expect(speechCppBrowserResources.getModelActivity?.()?.runningResourceIds).toEqual([]);
+  expect(fixture.client.getState().phase).toBe('ready');
+
+  await expect(fixture.client.transcribe({ samples: new Float32Array([0]), sampleRate: 16000, language: undefined })).resolves.toMatchObject({ status: 'complete' });
+  expect(second.loadModel).toHaveBeenCalledWith(expect.objectContaining({ file }));
+  expect(speechCppBrowserResources.getLoadedModels?.()).toMatchObject({ loadedModelCount: 1 });
+  await expect(speechCppBrowserResources.releaseModel?.({ resourceId: loaded.resourceId })).resolves.toBe('idle');
+  expect(second.releaseModel).not.toHaveBeenCalled();
+  expect(workers).toHaveLength(2);
+});
+
+it('does not stop a Dedicated replacement requested before release of its previous model', async () => {
+  const first = remoteFixture();
+  const second = remoteFixture();
+  const closing = Promise.withResolvers<void>();
+  vi.mocked(first.releaseModel).mockReturnValueOnce(closing.promise);
+  transport.remotes.push(first, second);
+  await using fixture = clientFixture();
+  await fixture.client.loadModel({ file: new File(['old'], 'old.gguf') });
+  const previous = speechCppBrowserResources.getLoadedModels?.()?.models?.[0];
+  if (previous === undefined) {
+    throw new Error('The previous Dedicated model was not listed');
+  }
+
+  const nextFile = new File(['new'], 'new.gguf');
+  const replacing = fixture.client.loadModel({ file: nextFile });
+  try {
+    await expect(speechCppBrowserResources.releaseModel?.({ resourceId: previous.resourceId })).resolves.toBe('busy');
+    expect(first.releaseModel).toHaveBeenCalledOnce();
+    expect(second.loadModel).not.toHaveBeenCalled();
+  } finally {
+    closing.resolve();
+    await replacing;
+  }
+  expect(second.loadModel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ file: nextFile }));
+  await expect(speechCppBrowserResources.releaseModel?.({ resourceId: previous.resourceId })).resolves.toBe('idle');
+  expect(second.releaseModel).not.toHaveBeenCalled();
+});
+
+it('replaces a provisional loading row when a new load supersedes a pending Shared connection', async () => {
+  vi.stubGlobal('SharedWorker', WorkerDouble);
+  setBrowserInferenceWorkerPreferences({ modes: { speechCppBrowser: 'shared' }, modelPlacement: undefined });
+  using preference = { [Symbol.dispose]: () => setBrowserInferenceWorkerPreferences({ modes: undefined, modelPlacement: undefined }) };
+  const first = Promise.withResolvers<never>();
+  const second = Promise.withResolvers<never>();
+  attachShared.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  await using fixture = clientFixture();
+  const openingFirst = fixture.client.loadModel({ file: new File(['first'], 'first.gguf') }).catch(() => undefined);
+  let openingSecond: Promise<void> | undefined;
+  try {
+    await vi.waitFor(() => expect(attachShared).toHaveBeenCalledOnce());
+    const oldId = speechCppBrowserResources.getModelActivity?.()?.loadingModels?.[0]?.resourceId;
+    expect(oldId).toBeDefined();
+    openingSecond = fixture.client.loadModel({ file: new File(['second'], 'second.gguf') }).catch(() => undefined);
+    await vi.waitFor(() => expect(attachShared).toHaveBeenCalledTimes(2));
+    const pending = speechCppBrowserResources.getModelActivity?.()?.loadingModels;
+    expect(pending).toHaveLength(1);
+    expect(pending?.[0]?.resourceId).not.toBe(oldId);
+  } finally {
+    const closed = new SharedWorkerConnectionError({ reason: 'closed' });
+    first.reject(closed);
+    if (openingSecond !== undefined) {
+      second.reject(closed);
+    }
+    await openingFirst;
+    await openingSecond;
+  }
+  expect(speechCppBrowserResources.getModelActivity?.()?.loadingModels).toEqual([]);
+  void preference;
+});
+
+it('stops work restarted in another tab using a locally idle SharedWorker connection', async () => {
+  vi.stubGlobal('SharedWorker', WorkerDouble);
+  setBrowserInferenceWorkerPreferences({ modes: { speechCppBrowser: 'shared' }, modelPlacement: undefined });
+  using preference = { [Symbol.dispose]: () => setBrowserInferenceWorkerPreferences({ modes: undefined, modelPlacement: undefined }) };
+  const workerInstanceId = '00000000-0000-4000-8000-000000000001';
+  let resident = false;
+  let stopRemoteRecognition: (() => void) | undefined;
+  const workerApi = {
+    async loadModel() {
+      resident = true;
+      return { kind: 'loaded', model: recognitionInfo, modelGeneration: 1 };
+    },
+    getResourceActivity: async () => ({ workerInstanceId, revision: 0, running: false, loadedModelCount: 0 }),
+    releaseResources: vi.fn<SharedRecognitionWorker['releaseResources']>(async () => {
+      if (!resident) {
+        return 'idle';
+      }
+      stopRemoteRecognition?.();
+      resident = false;
+      return 'released';
+    }),
+  } satisfies Partial<SharedRecognitionWorker>;
+  const connection = new AbortController();
+  const endpoint = new EventTarget();
+  attachShared.mockResolvedValueOnce({
+    endpoint,
+    signal: connection.signal,
+    close: () => connection.abort(),
+    call<T>({ operation }: { operation: ({ remote }: { remote: typeof workerApi }) => Promise<T> }) {
+      return operation({ remote: workerApi });
+    },
+  });
+  await using fixture = clientFixture();
+  await fixture.client.loadModel({ file: new File(['asr'], 'model.gguf') });
+  await expect(speechCppBrowserResources.release()).resolves.toBe('released');
+  expect(speechCppBrowserResources.getStatus()).toBe('idle');
+
+  resident = true;
+  const firstRemoteStop = vi.fn();
+  stopRemoteRecognition = firstRemoteStop;
+  await expect(speechCppBrowserResources.release()).resolves.toBe('released');
+  expect(firstRemoteStop).toHaveBeenCalledOnce();
+  expect(workerApi.releaseResources).toHaveBeenCalledTimes(2);
+
+  resident = true;
+  const remoteStop = vi.fn(() => {
+    endpoint.dispatchEvent(new MessageEvent('message', { data: { type: 'naidan_shared_speech_resource_activity_v1', workerInstanceId, revision: 3, running: false, loadedModelCount: 0 } }));
+  });
+  stopRemoteRecognition = remoteStop;
+  endpoint.dispatchEvent(new MessageEvent('message', { data: { type: 'naidan_shared_speech_resource_activity_v1', workerInstanceId, revision: 1, running: false, loadedModelCount: 1, recognitionModelGeneration: 1 } }));
+  expect(speechCppBrowserResources.getStatus()).toBe('resident');
+  expect(speechCppBrowserResources.getLoadedModels?.()).toMatchObject({ loadedModelCount: 1, models: [{ role: 'speech_recognition' }] });
+  endpoint.dispatchEvent(new MessageEvent('message', { data: { type: 'naidan_shared_speech_resource_activity_v1', workerInstanceId, revision: 2, running: true, loadedModelCount: 1, recognitionModelGeneration: 1 } }));
+  expect(speechCppBrowserResources.getStatus()).toBe('busy');
+  await expect(speechCppBrowserResources.release()).resolves.toBe('released');
+  expect(speechCppBrowserResources.getStatus()).toBe('idle');
+  expect(speechCppBrowserResources.getLoadedModels?.()).toEqual({ loadedModelCount: 0, models: [] });
+  expect(remoteStop).toHaveBeenCalledOnce();
+  expect(workerApi.releaseResources).toHaveBeenCalledTimes(3);
+  expect(attachShared).toHaveBeenCalledOnce();
+  expect(workers).toHaveLength(1);
+
+  await fixture.client.dispose();
+  expect(connection.signal.aborted).toBe(true);
+  expect(speechCppBrowserResources.getLoadedModels?.()).toBeUndefined();
+  await expect(speechCppBrowserResources.release()).resolves.toBe('idle');
+  expect(workerApi.releaseResources).toHaveBeenCalledTimes(3);
+  void preference;
 });
 
 it('accepts wasm32 without Memory64 while preserving the selected wasm64 and JSPI requirements', async () => {
@@ -78,6 +272,25 @@ it('accepts wasm32 without Memory64 while preserving the selected wasm64 and JSP
   vi.stubGlobal('WebAssembly', { validate });
   await using noJspi = clientFixture();
   expect(noJspi.client.capability).toEqual({ kind: 'unavailable', reason: 'jspi_unavailable' });
+});
+
+it('rebinds a loaded model at the next recognition when the preference changes and keeps its fallback binding', async () => {
+  vi.stubGlobal('SharedWorker', undefined);
+  using preference = { [Symbol.dispose]: () => setBrowserInferenceWorkerPreferences({ modes: undefined, modelPlacement: undefined }) };
+  const initial = remoteFixture(), fallback = remoteFixture();
+  transport.remotes.push(initial, fallback);
+  await using fixture = clientFixture();
+  const file = new File([], 'model.gguf');
+  await fixture.client.loadModel({ file });
+
+  setBrowserInferenceWorkerPreferences({ modes: { speechCppBrowser: 'shared' }, modelPlacement: undefined });
+  await fixture.client.transcribe({ samples: new Float32Array([0]), sampleRate: 16000, language: undefined });
+  await fixture.client.transcribe({ samples: new Float32Array([0]), sampleRate: 16000, language: undefined });
+  expect(initial.transcribe).not.toHaveBeenCalled();
+  expect(fallback.loadModel).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ file }));
+  expect(fallback.transcribe).toHaveBeenCalledTimes(2);
+  expect(workers).toHaveLength(2);
+  void preference;
 });
 
 it('transfers PCM ownership once and physically retires the previous heap before loading another model', async () => {

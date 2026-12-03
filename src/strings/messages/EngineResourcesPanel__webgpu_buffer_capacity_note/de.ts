@@ -1,0 +1,1 @@
+export const EngineResourcesPanel__webgpu_buffer_capacity_note = (): string => 'Die WebGPU-Werte geben die erfassten Puffergrößen an. Die Menge des freigegebenen physischen Speichers kann abweichen.';

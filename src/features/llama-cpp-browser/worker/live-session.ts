@@ -1,12 +1,16 @@
 import { liveInfoSchema, type LiveAnswer, type LiveEventHandler, type LiveInfo, type LiveRequest, type LiveResult } from '@/features/llama-cpp-browser/live-types';
 import { LlamaCppBrowserError, type Progress } from '@/features/llama-cpp-browser/types';
-import { prepareLiveSession, releaseSession } from './session';
+import { prepareLiveSession, releaseMediaSession } from './session';
 import { readAudioField } from './audio-memory';
 import { createAudioCooperator } from './audio-cooperate';
 import { captureLiveCheckpoint, createLiveAllocations, freeLiveCheckpoint, restoreLiveCheckpoint, type LiveCheckpoint, type LiveNative } from './live-memory';
 import { createLiveTemplateRenderer, deriveLiveTemplate, sliceLivePrompt, type LiveTemplate } from './live-template';
 import { evaluateLiveParts, decodeLiveRows } from './live-input';
 import { generateLiveAnswer } from './live-output';
+import { setWorkerModelActivity } from './model-activity';
+import type { WorkerResolvedModel } from './model-transport-schema';
+import type { MtmdAudioStream } from '@/features/llama-cpp-browser/runtime/native-handles';
+import type { CFloat, Ptr } from 'llama-cpp-browser-core/llama-cpp/api/functions';
 
 type Turn = {
   id: string, phase: 'input' | 'responding' | 'tools' | 'complete',
@@ -16,8 +20,9 @@ type Turn = {
 };
 type Session = {
   id: string, native: LiveNative, info: LiveInfo, template: LiveTemplate,
+  resolvedModel: WorkerResolvedModel,
   render: ReturnType<typeof createLiveTemplateRenderer>,
-  footer: string, turns: number, usedToolIds: Set<string>, stream: bigint, turn: Turn | undefined, discardedTurnId: string | undefined,
+  footer: string, turns: number, usedToolIds: Set<string>, stream: MtmdAudioStream | 0n, turn: Turn | undefined, discardedTurnId: string | undefined,
 };
 
 /** Exactly one owner in the ordinary Worker. Public API admission serializes
@@ -57,7 +62,7 @@ export function createLiveSessionController() {
       try {
         freeLiveCheckpoint({ native: current.native, checkpoint: current.turn?.checkpoint });
       } finally {
-        await releaseSession({ releaseRuntime: false });
+        await releaseMediaSession();
       }
     }
   };
@@ -146,6 +151,7 @@ export function createLiveSessionController() {
           });
           session = {
             id: request.sessionId,
+            resolvedModel: request.prepare.resolvedModel,
             info,
             template,
             render,
@@ -159,7 +165,7 @@ export function createLiveSessionController() {
           };
           return info;
         } catch (error) {
-          await releaseSession({ releaseRuntime: false });
+          await releaseMediaSession();
           throw error;
         }
       }
@@ -274,6 +280,7 @@ export function createLiveSessionController() {
             answer: undefined,
           };
           interrupted = false;
+          setWorkerModelActivity({ model: current.resolvedModel, phase: 'running' });
           await evaluateLiveParts({
             native,
             parts: [
@@ -285,6 +292,8 @@ export function createLiveSessionController() {
           return { type: 'accepted' };
         }
         case 'audio': {
+          // The continuous input encoder runs per packet. Model activity
+          // follows turn evaluation, avoiding a start/stop notice per frame.
           const turn = current.turn!;
           if (turn.samples + command.pcm.length > current.info.inputSampleRate * 180) {
             throw new Error('Live input exceeded three minutes');
@@ -299,9 +308,9 @@ export function createLiveSessionController() {
                 throw new Error('Cannot open live audio stream');
               }
             }
-            const pointer = allocations.alloc({ bytes: command.pcm.byteLength });
+            const pointer: bigint = allocations.alloc({ bytes: command.pcm.byteLength });
             core.bytes({ pointer, length: command.pcm.byteLength }).set(new Uint8Array(command.pcm.buffer, command.pcm.byteOffset, command.pcm.byteLength));
-            if (await core.api.mtmd_audio_stream_push(current.stream, pointer, BigInt(command.pcm.length)) !== 0) {
+            if (await core.api.mtmd_audio_stream_push(current.stream, pointer as Ptr<CFloat>, BigInt(command.pcm.length)) !== 0) {
               throw new Error('Live audio stream is closed');
             }
             await drain({ current, signal });
@@ -342,6 +351,7 @@ export function createLiveSessionController() {
             await core.api.llama_memory_clear(native.memory, 1);
             const temporary: Session = { ...current, stream: 0n, native: { ...native, position: 0 } };
             try {
+              setWorkerModelActivity({ model: current.resolvedModel, phase: 'running' });
               await evaluateLiveParts({ native: temporary.native, parts: [{ type: 'text', text: template.firstHeader, isInput: false }] });
               const allocations = createLiveAllocations({ core });
               try {
@@ -351,14 +361,14 @@ export function createLiveSessionController() {
                 if (!temporary.stream) {
                   throw new Error('Cannot open transcription audio stream');
                 }
-                const pointer = allocations.alloc({ bytes: 32000 * 4 });
+                const pointer: bigint = allocations.alloc({ bytes: 32000 * Float32Array.BYTES_PER_ELEMENT });
                 for (const pcm of turn.audio!) {
                   signal?.throwIfAborted();
                   if (interrupted) {
                     throw new Error('Live transcription interrupted');
                   }
                   core.bytes({ pointer, length: pcm.byteLength }).set(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
-                  if (await core.api.mtmd_audio_stream_push(temporary.stream, pointer, BigInt(pcm.length)) !== 0) {
+                  if (await core.api.mtmd_audio_stream_push(temporary.stream, pointer as Ptr<CFloat>, BigInt(pcm.length)) !== 0) {
                     throw new Error('Cannot encode transcription audio');
                   }
                   await drain({ current: temporary, signal });
@@ -453,6 +463,7 @@ export function createLiveSessionController() {
                 offset += part.text.length;
                 return start < end ? [{ type: 'text' as const, text: part.text.slice(0, end - start), isInput: part.isInput }] : [];
               });
+              setWorkerModelActivity({ model: current.resolvedModel, phase: 'running' });
               await evaluateLiveParts({ native, parts: [{ type: 'text', text: current.template.assistantFooter, isInput: false }, ...inputParts] });
               prepared = continuation;
               continuation = undefined;
@@ -473,6 +484,7 @@ export function createLiveSessionController() {
           }
           try {
             turn.phase = 'responding';
+            setWorkerModelActivity({ model: current.resolvedModel, phase: 'running' });
             const answer = await generateLiveAnswer({
               native,
               prepared,

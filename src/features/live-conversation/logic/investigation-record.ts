@@ -234,6 +234,13 @@ export function createInvestigationRecord({ changed }: { changed: ({ id }: { id:
       break;
     case 'stage': {
       const runtime = current.environment.runtime;
+      if (event.stage === 'worker_transport' && event.state === 'completed' && runtime.status === 'observed') {
+        const { workerKind, isolated, fallbackReason } = event.details ?? {};
+        if ((workerKind === 'dedicated' || workerKind === 'shared') && typeof isolated === 'boolean'
+          && (fallbackReason === undefined || fallbackReason === 'startup-failed' || fallbackReason === 'missing-api')) {
+          current.environment.runtime = { ...runtime, value: { ...runtime.value, workerTransport: { kind: workerKind, isolated, fallbackReason } } };
+        }
+      }
       if (event.stage === 'runtime_integrity_verified' && event.state === 'completed' && runtime.status === 'observed' && event.details?.wasmSha256 === runtime.value.wasmSha256 && event.details.schemaSha256 === runtime.value.schemaSha256) {
         current.environment.runtime = observed({ value: { ...runtime.value, wasmVerification: 'verified' }, source: 'Matching Worker artifact hashes after mandatory loadSpeechCore raw-Wasm/schema/ABI checks' });
       }

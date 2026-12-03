@@ -196,9 +196,9 @@ vi.mock('../composables/chat/global/chat-core-singletons', async (importOriginal
 vi.mock('../composables/useSettings', () => ({
   useSettings: () => ({
     settings: mockSettings,
-    availableModels: mockAvailableModels,
-    isFetchingModels: mockIsFetchingModels,
-    fetchModels: mockFetchModels,
+    availableModelIds: mockAvailableModels,
+    isFetchingModelIds: mockIsFetchingModels,
+    fetchModelIds: mockFetchModels,
     save: mockSaveSettings,
     updateGlobalModel: mockUpdateGlobalModel,
     updateGlobalReasoningEffort: mockUpdateGlobalReasoningEffort,

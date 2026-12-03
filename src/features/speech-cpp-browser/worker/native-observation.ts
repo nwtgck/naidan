@@ -1,5 +1,5 @@
 import type { Core } from 'speech-cpp-browser-core/speech-cpp/host';
-import { readSpeechPointer } from './native-memory';
+import { allocateSpeechPointerSlot, speechAllocationAddress, type SpeechAllocation, type SpeechModelHandle, type SpeechModelInfoHandle, type SpeechResultHandle, type SpeechUtf8Pointer } from './native-memory';
 import type { SpeechInvestigationEvent, SpeechInvestigationObserver, SpeechObservation } from '@/features/speech-cpp-browser/investigation/types';
 import { createSpeechReadCoverage } from './load-progress';
 import { subscribeNativeSpeechLogs } from './native-log-router';
@@ -62,7 +62,7 @@ export function createNativeSpeechObservation({ core, observer, modelBytes, now 
   function observed<T>({ value, source }: { value: T, source: string }): SpeechObservation<T> {
     return { status: 'observed', value, source };
   }
-  function text({ pointer, source }: { pointer: bigint, source: string }): SpeechObservation<string> {
+  function text({ pointer, source }: { pointer: SpeechUtf8Pointer, source: string }): SpeechObservation<string> {
     const value = core.readUtf8(pointer, 4096);
     return value === null ? { status: 'unknown', reason: `${source} returned no value` } : observed({ value, source });
   }
@@ -133,7 +133,7 @@ export function createNativeSpeechObservation({ core, observer, modelBytes, now 
         blobMilliseconds += Math.max(0, now() - started);
       }
     },
-    async modelInfo({ metadata }: { metadata: bigint }): Promise<void> {
+    async modelInfo({ metadata }: { metadata: SpeechModelInfoHandle }): Promise<void> {
       const finished = stage({ name: 'native_model_info' });
       try {
         const pointer = await core.api.speech_model_info_json(metadata);
@@ -152,13 +152,13 @@ export function createNativeSpeechObservation({ core, observer, modelBytes, now 
         finished({ state: 'failed' });
       }
     },
-    async loadedModel({ model }: { model: bigint }): Promise<void> {
-      let output = 0n, metadata = 0n;
+    async loadedModel({ model }: { model: SpeechModelHandle }): Promise<void> {
+      let output: ReturnType<typeof allocateSpeechPointerSlot> | undefined, metadata: SpeechModelInfoHandle = 0n;
       try {
-        output = core.alloc(core.pointerBytes);
-        core.bytes(output, core.pointerBytes).fill(0);
-        const status = await core.api.speech_model_get_info(model, output);
-        metadata = readSpeechPointer({ core, address: output });
+        output = allocateSpeechPointerSlot({ core });
+        const slot = output.prepare({ kind: 'modelInfo' });
+        const status = await core.api.speech_model_get_info(model, slot.address);
+        metadata = slot.read();
         if (status === core.constant('SPEECH_OK') && metadata !== 0n) {
           await this.modelInfo({ metadata });
         }
@@ -169,13 +169,13 @@ export function createNativeSpeechObservation({ core, observer, modelBytes, now 
           } catch { /* Observational cleanup only. */ }
         }
         try {
-          core.free(output);
+          output?.free();
         } catch { /* Observational cleanup only. */ }
       }
     },
     async devices(): Promise<void> {
       const devices: Extract<SpeechInvestigationEvent, { kind: 'devices' }>['devices'][number][] = [];
-      let output = 0n;
+      let output: SpeechAllocation | 0n = 0n;
       try {
         output = core.alloc(24);
         const count = await core.api.speech_device_count();
@@ -183,10 +183,13 @@ export function createNativeSpeechObservation({ core, observer, modelBytes, now 
           const name = core.readUtf8(await core.api.speech_device_name(index), 4096) ?? '';
           const description = core.readUtf8(await core.api.speech_device_description(index), 4096) ?? '';
           core.bytes(output, 24).fill(0);
-          const kindStatus = await core.api.speech_device_get_kind(index, output);
+          const kindOutput = speechAllocationAddress<Parameters<Core['api']['speech_device_get_kind']>[1]>({ allocation: output, byteOffset: 0n });
+          const kindStatus = await core.api.speech_device_get_kind(index, kindOutput);
           const kindBytes = core.bytes(output, 4);
           const kindValue = new DataView(kindBytes.buffer, kindBytes.byteOffset, 4).getInt32(0, true);
-          const status = await core.api.speech_device_memory(index, output + 8n, output + 16n);
+          const totalOutput = speechAllocationAddress<Parameters<Core['api']['speech_device_memory']>[1]>({ allocation: output, byteOffset: 8n });
+          const freeOutput = speechAllocationAddress<Parameters<Core['api']['speech_device_memory']>[2]>({ allocation: output, byteOffset: 16n });
+          const status = await core.api.speech_device_memory(index, totalOutput, freeOutput);
           const bytes = core.bytes(output, 24), view = new DataView(bytes.buffer, bytes.byteOffset, 24);
           const total = view.getBigUint64(8, true), free = view.getBigUint64(16, true);
           const memory = ({ value }: { value: bigint }): SpeechObservation<string> => status === core.constant('SPEECH_OK') && value > 0n ? observed({ value: String(value), source: 'speech_device_memory' }) : { status: 'unknown', reason: 'Device memory was not reported; zero is not a measured capacity' };
@@ -199,7 +202,7 @@ export function createNativeSpeechObservation({ core, observer, modelBytes, now 
         } catch { /* Observational cleanup only. */ }
       }
     },
-    async result({ result, nativeStatus }: { result: bigint, nativeStatus: number }): Promise<void> {
+    async result({ result, nativeStatus }: { result: SpeechResultHandle, nativeStatus: number }): Promise<void> {
       try {
         const stop = await core.api.speech_result_stop(result);
         const seed = await core.api.speech_result_seed(result);

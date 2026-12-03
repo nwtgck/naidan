@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { writeImageInputs } from './image-input';
+import type { Core } from './core-types';
 import { emptyImageInputs } from '@/features/image-generation/image-input-form';
 
 function harness({ pointerBytes }: { pointerBytes: 4 | 8 }) {
@@ -26,10 +27,10 @@ function harness({ pointerBytes }: { pointerBytes: 4 | 8 }) {
   });
   const core = {
     pointerBytes,
-    alloc: vi.fn((bytes: number | bigint) => {
+    alloc: vi.fn((bytes: number | bigint): ReturnType<Core['alloc']> | 0n => {
       const ptr = next;
       next += BigInt(bytes);
-      return ptr;
+      return ptr as ReturnType<Core['alloc']>;
     }),
     bytes: vi.fn((pointer: bigint, length: number | bigint) => memory.subarray(Number(pointer), Number(pointer) + Number(length))),
     fieldAddress: vi.fn(() => 64n),

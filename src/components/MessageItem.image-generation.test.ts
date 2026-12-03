@@ -31,21 +31,23 @@ vi.mock('../composables/useSettings', () => ({
 }));
 
 // Mock storage service
-vi.mock('../storage/service', () => ({
-  storageService: {
-    subscribeLocalModelPromotions: vi.fn(() => () => {}),
-    getFile: vi.fn().mockResolvedValue(new Blob(['data'], { type: 'image/png' })),
-    getBinaryObject: vi.fn().mockResolvedValue({
-      id: 'default-id',
-      name: 'default.png',
-      mimeType: 'image/png',
-      size: 100,
-      createdAt: Date.now(),
-    }),
-    subscribeToChanges: vi.fn(),
-    loadSettings: vi.fn().mockResolvedValue({}),
-    saveSettings: vi.fn(),
-  },
+vi.mock('../storage/service', async () => ({
+  storageService: (await import('@/storage/service/binary-object-reads.test-support')).withBinaryObjectReads({
+    storage: {
+      subscribeLocalModelPromotions: vi.fn(() => () => {}),
+      getFile: vi.fn().mockResolvedValue(new Blob(['data'], { type: 'image/png' })),
+      getBinaryObject: vi.fn().mockResolvedValue({
+        id: 'default-id',
+        name: 'default.png',
+        mimeType: 'image/png',
+        size: 100,
+        createdAt: Date.now(),
+      }),
+      subscribeToChanges: vi.fn(),
+      loadSettings: vi.fn().mockResolvedValue({}),
+      saveSettings: vi.fn(),
+    },
+  }),
 }));
 
 // Mock global events

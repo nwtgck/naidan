@@ -4,6 +4,8 @@ import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { mount as baseMount, flushPromises } from '@vue/test-utils';
 import { nextTick } from 'vue';
 import MessageItem from './MessageItem.vue';
+import type { MessageEditSubmission } from '@/composables/chat/chat-scoped/chat-history-flow';
+import { getMessageText } from '@/01-models/message-text';
 import { createImageRequestMarker, TEST_ONLY as IMAGE_GENERATION_TEST_ONLY } from '@/utils/image-generation';
 
 beforeEach(async () => {
@@ -19,6 +21,8 @@ const mount: any = (component: unknown, options?: Record<string, unknown>) => {
       ...normalizedOptions,
       props: {
         chatId: toChatId({ raw: 'chat-1' }),
+        beginEdit: () => undefined,
+        onEditDraft: ({ complete }: MessageEditSubmission) => complete({ outcome: 'saved' }),
         ...props,
       },
     });
@@ -28,15 +32,17 @@ const mount: any = (component: unknown, options?: Record<string, unknown>) => {
 };
 
 // Mock storage service
-vi.mock('../storage/service', () => ({
-  storageService: {
-    subscribeLocalModelPromotions: vi.fn(() => () => {}),
-    getFile: vi.fn(),
-    getBinaryObject: vi.fn(),
-    subscribeToChanges: vi.fn(),
-    loadSettings: vi.fn().mockResolvedValue({}),
-    saveSettings: vi.fn(),
-  },
+vi.mock('../storage/service', async () => ({
+  storageService: (await import('@/storage/service/binary-object-reads.test-support')).withBinaryObjectReads({
+    storage: {
+      subscribeLocalModelPromotions: vi.fn(() => () => {}),
+      getFile: vi.fn(),
+      getBinaryObject: vi.fn(),
+      subscribeToChanges: vi.fn(),
+      loadSettings: vi.fn().mockResolvedValue({}),
+      saveSettings: vi.fn(),
+    },
+  }),
 }));
 
 // Mock speech service
@@ -67,7 +73,7 @@ describe('MessageItem Edit Image Generation', () => {
     ImageGenerationSettings: {
       name: 'ImageGenerationSettings',
       template: '<div data-testid="mock-image-settings"></div>',
-      props: ['canGenerateImage', 'isProcessing', 'isImageMode', 'selectedWidth', 'selectedHeight', 'selectedCount', 'selectedPersistAs', 'availableImageModels', 'selectedImageModel', 'showHeader'],
+      props: ['canGenerateImage', 'isProcessing', 'isImageMode', 'selectedWidth', 'selectedHeight', 'selectedCount', 'selectedPersistAs', 'availableImageModelIds', 'selectedImageModelId', 'showHeader'],
     },
   };
 
@@ -92,7 +98,7 @@ describe('MessageItem Edit Image Generation', () => {
         endpoint: undefined,
         message,
         canGenerateImage: true,
-        availableImageModels: ['x/z-image-turbo:v1', 'x/other-model:v1'],
+        availableImageModelIds: ['x/z-image-turbo:v1', 'x/other-model:v1'],
       },
       global: { stubs },
     });
@@ -110,7 +116,7 @@ describe('MessageItem Edit Image Generation', () => {
     expect(settings.props('selectedWidth')).toBe(1024);
     expect(settings.props('selectedCount')).toBe(3);
     expect(settings.props('selectedPersistAs')).toBe('webp');
-    expect(settings.props('selectedImageModel')).toBe('x/z-image-turbo:v1');
+    expect(settings.props('selectedImageModelId')).toBe('x/z-image-turbo:v1');
 
     // Panel should be embedded in the edit mode container
     expect(wrapper.find('[data-testid="embedded-experimental-tools"]').exists()).toBe(true);
@@ -131,7 +137,7 @@ describe('MessageItem Edit Image Generation', () => {
         endpoint: undefined,
         message,
         canGenerateImage: true,
-        availableImageModels: ['x/z-image-turbo:v1'],
+        availableImageModelIds: ['x/z-image-turbo:v1'],
       },
       global: { stubs },
     });
@@ -150,11 +156,12 @@ describe('MessageItem Edit Image Generation', () => {
     // Save changes
     await wrapper.find('[data-testid="save-edit"]').trigger('click');
 
-    const emitted = wrapper.emitted('edit');
+    const emitted = wrapper.emitted('edit-draft');
     expect(emitted).toBeTruthy();
-    const [msgId, newContent] = emitted![0] as [string, string];
+    const [request] = emitted![0] as [MessageEditSubmission];
+    const newContent = getMessageText({ message: request.message });
 
-    expect(msgId).toBe(message.id);
+    expect(request.message.id).toBe(message.id);
     expect(newContent).toContain(IMAGE_GENERATION_TEST_ONLY.SENTINEL_IMAGE_REQUEST_PREFIX);
     expect(newContent).toContain('"width":256');
     expect(newContent).toContain('"count":4');
@@ -171,7 +178,7 @@ describe('MessageItem Edit Image Generation', () => {
         endpoint: undefined,
         message,
         canGenerateImage: true,
-        availableImageModels: ['x/z-image-turbo:v1'],
+        availableImageModelIds: ['x/z-image-turbo:v1'],
       },
       global: { stubs },
     });
@@ -195,8 +202,9 @@ describe('MessageItem Edit Image Generation', () => {
 
     await wrapper.find('[data-testid="save-edit"]').trigger('click');
 
-    const emitted = wrapper.emitted('edit');
-    const [_, newContent] = emitted![0] as [string, string];
+    const emitted = wrapper.emitted('edit-draft');
+    const [request] = emitted![0] as [MessageEditSubmission];
+    const newContent = getMessageText({ message: request.message });
     expect(newContent).toContain(IMAGE_GENERATION_TEST_ONLY.SENTINEL_IMAGE_REQUEST_PREFIX);
     expect(newContent).toContain('Convert me to an image');
   });
@@ -211,7 +219,7 @@ describe('MessageItem Edit Image Generation', () => {
         endpoint: undefined,
         message,
         canGenerateImage: true,
-        availableImageModels: ['x/z-image-turbo:v1'],
+        availableImageModelIds: ['x/z-image-turbo:v1'],
       },
       global: { stubs },
     });
@@ -229,8 +237,9 @@ describe('MessageItem Edit Image Generation', () => {
 
     await wrapper.find('[data-testid="save-edit"]').trigger('click');
 
-    const emitted = wrapper.emitted('edit');
-    const [_, newContent] = emitted![0] as [string, string];
+    const emitted = wrapper.emitted('edit-draft');
+    const [request] = emitted![0] as [MessageEditSubmission];
+    const newContent = getMessageText({ message: request.message });
     expect(newContent).not.toContain(IMAGE_GENERATION_TEST_ONLY.SENTINEL_IMAGE_REQUEST_PREFIX);
     expect(newContent).toBe('I want to be text only');
   });
@@ -317,7 +326,8 @@ describe('MessageItem Edit Image Generation', () => {
     expect(textarea.element.value).toBe(content);
 
     await wrapper.find('[data-testid="save-edit"]').trigger('click');
-    const [_, newContent] = (wrapper.emitted('edit')![0] as [string, string]);
+    const [request] = wrapper.emitted('edit-draft')![0] as [MessageEditSubmission];
+    const newContent = getMessageText({ message: request.message });
     expect(newContent).toBe(content); // Should not be trimStart'ed
   });
 });

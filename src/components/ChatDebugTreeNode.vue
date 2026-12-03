@@ -5,7 +5,7 @@ import { ChevronRightIcon, ChevronDownIcon, CopyIcon, CheckIcon, ImageIcon, CpuI
 import { storageService } from '@/storage/service';
 import { useGlobalEvents } from '@/composables/useGlobalEvents';
 import { stripNaidanSentinels } from '@/utils/image-generation';
-import type { MessageNode } from '@/01-models/types';
+import type { Attachment, MessageNode } from '@/01-models/types';
 import { getMessageText } from '@/01-models/message-text';
 import { inspectDebugImages } from '@/logic/chat-debug-images';
 import { getMessagePartDisplayKey } from '@/logic/message-part-display-key';
@@ -26,7 +26,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  (e: 'preview-attachment', objId: BinaryObjectId): void,
+  (e: 'preview-attachment', objId: BinaryObjectId, source?: Exclude<Attachment, { status: 'missing' }> | 'stored'): void,
   (e: 'select-node', node: Readonly<MessageNode>): void,
 }>();
 
@@ -88,6 +88,8 @@ const isLinear = computed(() => props.node.replies?.items?.length === 1);
 
 // --- Image Extraction & Thumbnail Logic ---
 const thumbnailUrls = ref<Record<string, string>>({});
+const thumbnailReads = new Map<string, ReturnType<typeof storageService.beginBinaryObjectRead>>();
+const thumbnailStorageRevision = ref(0);
 
 const imageInspection = computed(() => inspectDebugImages({ message: props.node }));
 const inlineImages = computed(() => imageInspection.value.images);
@@ -118,20 +120,27 @@ const cleanContentCompact = computed(() => {
 let thumbnailsVersion = 0;
 let disposed = false;
 
+function debugAttachmentThumbnailKey({ attachment }: { attachment: Attachment }): string {
+  switch (attachment.status) {
+  case 'memory': return `attachment:${idToRaw({ id: attachment.id })}`;
+  case 'persisted': return `stored:${idToRaw({ id: attachment.binaryObjectId })}`;
+  case 'missing': return '';
+  default: throw new Error(String(attachment satisfies never));
+  }
+}
+
 async function loadThumbnails() {
   const version = ++thumbnailsVersion;
   cleanupThumbnails();
-  const blobs = new Map<BinaryObjectId, Blob | undefined>();
+  const sources = new Map<string, { id: BinaryObjectId, blob: Blob | undefined }>();
   for (const { attachment } of attachmentParts.value) {
     if (!attachment.mimeType.startsWith('image/')) {
       continue;
     }
     switch (attachment.status) {
-    case 'memory': blobs.set(attachment.binaryObjectId, attachment.blob);
+    case 'memory': sources.set(debugAttachmentThumbnailKey({ attachment }), { id: attachment.binaryObjectId, blob: attachment.blob });
       break;
-    case 'persisted': if (!blobs.has(attachment.binaryObjectId)) {
-      blobs.set(attachment.binaryObjectId, undefined);
-    }
+    case 'persisted': sources.set(debugAttachmentThumbnailKey({ attachment }), { id: attachment.binaryObjectId, blob: undefined });
       break;
     case 'missing': break;
     default: {
@@ -142,31 +151,61 @@ async function loadThumbnails() {
   }
   for (const { image } of inlineImages.value) {
     const id = toBinaryObjectId({ raw: image.binaryObjectId });
-    if (!blobs.has(id)) {
-      blobs.set(id, undefined);
-    }
+    sources.set(`stored:${image.binaryObjectId}`, { id, blob: undefined });
   }
-  for (const [id, memoryBlob] of blobs) {
+  for (const [key, { id, blob: memoryBlob }] of sources) {
+    let read: ReturnType<typeof storageService.beginBinaryObjectRead> | undefined;
     try {
-      const blob = memoryBlob ?? await storageService.getFile({ binaryObjectId: id });
+      if (memoryBlob === undefined) {
+        read = storageService.beginBinaryObjectRead({
+          binaryObjectId: id,
+          onInvalidate({ reason }) {
+            const url = thumbnailUrls.value[key];
+            if (url !== undefined) {
+              delete thumbnailUrls.value[key];
+              URL.revokeObjectURL(url);
+            }
+            switch (reason) {
+            case 'deleted': break;
+            case 'provider-replaced': thumbnailStorageRevision.value++;
+              break;
+            default: throw new Error(String(reason satisfies never));
+            }
+          },
+        });
+        thumbnailReads.set(key, read);
+      }
+      const blob = memoryBlob ?? await read?.readFile();
       if (disposed || version !== thumbnailsVersion) {
         return;
       }
-      if (blob) {
-        thumbnailUrls.value[idToRaw({ id })] = URL.createObjectURL(blob);
+      if (blob && read?.isCurrent() !== false) {
+        thumbnailUrls.value[key] = URL.createObjectURL(blob);
+      } else {
+        read?.stopWatchingFile();
       }
     } catch (error) {
-      console.error('Failed to load debug thumbnail:', error);
+      if (disposed || version !== thumbnailsVersion) {
+        return;
+      }
+      if (read?.isCurrent() !== false) {
+        read?.stopWatchingFile();
+        console.error('Failed to load debug thumbnail:', error);
+      }
     }
   }
 }
 
 function cleanupThumbnails() {
+  for (const read of thumbnailReads.values()) {
+    read.release();
+  }
+  thumbnailReads.clear();
   Object.values(thumbnailUrls.value).forEach(url => URL.revokeObjectURL(url));
   thumbnailUrls.value = {};
 }
 
-watch([attachmentParts, inlineImages], () => {
+watch([attachmentParts, inlineImages, thumbnailStorageRevision], () => {
   loadThumbnails();
 }, { immediate: true, deep: true });
 
@@ -310,12 +349,12 @@ export default {
                   <span>{{ lazyStrings.ChatDebugTreeNode__generated_image_reference() }}</span>
                 </div>
                 <div
-                  @click.stop="emit('preview-attachment', toBinaryObjectId({ raw: img.binaryObjectId }))"
+                  @click.stop="emit('preview-attachment', toBinaryObjectId({ raw: img.binaryObjectId }), 'stored')"
                   tw-class="rounded-xl overflow-hidden border border-gray-100 dark:border-white/5 cursor-pointer bg-gray-100/30 dark:bg-white/5 flex items-center justify-center w-fit max-w-full shadow-sm hover:shadow-md transition-shadow"
                 >
                   <img
-                    v-if="thumbnailUrls[img.binaryObjectId]"
-                    :src="thumbnailUrls[img.binaryObjectId]"
+                    v-if="thumbnailUrls[`stored:${img.binaryObjectId}`]"
+                    :src="thumbnailUrls[`stored:${img.binaryObjectId}`]"
                     tw-class="max-h-[300px] object-contain block"
                     :style="{ width: img.displayWidth + 'px', maxWidth: '100%' }"
                   />
@@ -333,10 +372,10 @@ export default {
               <div
                 v-for="part in attachmentParts"
                 :key="getMessagePartDisplayKey({ part })"
-                @click.stop="emit('preview-attachment', part.attachment.binaryObjectId)"
+                @click.stop="part.attachment.status !== 'missing' && emit('preview-attachment', part.attachment.binaryObjectId, part.attachment)"
                 tw-class="relative w-14 h-14 rounded-xl overflow-hidden border border-gray-100 dark:border-white/5 cursor-pointer bg-gray-100/30 dark:bg-white/5 flex items-center justify-center group/att"
               >
-                <img v-if="thumbnailUrls[idToRaw({ id: part.attachment.binaryObjectId })]" :src="thumbnailUrls[idToRaw({ id: part.attachment.binaryObjectId })]" tw-class="w-full h-full object-cover" />
+                <img v-if="thumbnailUrls[debugAttachmentThumbnailKey({ attachment: part.attachment })]" :src="thumbnailUrls[debugAttachmentThumbnailKey({ attachment: part.attachment })]" tw-class="w-full h-full object-cover" />
                 <div v-else tw-class="flex flex-col items-center justify-center gap-1">
                   <ImageIcon v-if="part.attachment.mimeType.startsWith('image/')" tw-class="w-4 h-4 text-gray-400" />
                   <FileIcon v-else tw-class="w-4 h-4 text-gray-400" />
@@ -374,7 +413,7 @@ export default {
         :is-last="index === node.replies.items.length - 1"
         :mode="mode"
         :has-linear-parent="isLinear"
-        @preview-attachment="emit('preview-attachment', $event)"
+        @preview-attachment="(id, source) => emit('preview-attachment', id, source)"
         @select-node="emit('select-node', $event)"
       />
     </div>
@@ -394,7 +433,7 @@ export default {
         :mode="mode"
         :has-linear-parent="isLinear"
         @select-node="emit('select-node', $event)"
-        @preview-attachment="emit('preview-attachment', $event)"
+        @preview-attachment="(id, source) => emit('preview-attachment', id, source)"
       />
     </div>
   </div>

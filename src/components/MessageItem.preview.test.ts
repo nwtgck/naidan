@@ -30,13 +30,15 @@ const mount: any = (component: unknown, options?: Record<string, unknown>) => {
 
 // --- Mocks ---
 
-vi.mock('../storage/service', () => ({
-  storageService: {
-    subscribeLocalModelPromotions: vi.fn(() => () => {}),
-    getFile: vi.fn(),
-    getBinaryObject: vi.fn(),
-    subscribeToChanges: vi.fn(() => vi.fn()), // Returns an unsubscribe function
-  },
+vi.mock('../storage/service', async () => ({
+  storageService: (await import('@/storage/service/binary-object-reads.test-support')).withBinaryObjectReads({
+    storage: {
+      subscribeLocalModelPromotions: vi.fn(() => () => {}),
+      getFile: vi.fn(),
+      getBinaryObject: vi.fn(),
+      subscribeToChanges: vi.fn(() => vi.fn()), // Returns an unsubscribe function
+    },
+  }),
 }));
 
 const mockOpenPreview = vi.fn();

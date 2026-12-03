@@ -4,6 +4,21 @@ import { openNativeSpeechRecognitionModel } from './native-model';
 import { nativeRecognitionFixture } from './native-model.test-support';
 import { recognitionFile } from '@/features/speech-cpp-browser/recognition/recognition.test-support';
 
+it('releases the mounted recognition model and partial native setup when device allocation fails', async () => {
+  const native = nativeRecognitionFixture({ pointerBytes: 8 });
+  const file = await recognitionFile({ architecture: 'qwen3-asr', task: 'recognition', sampleRate: 16000 });
+  const failure = new Error('Device allocation failed');
+  const alloc = vi.spyOn(native.core, 'alloc');
+  const nativeUtf8 = native.core.utf8;
+  const utf8 = vi.spyOn(native.core, 'utf8').mockImplementationOnce(nativeUtf8).mockImplementationOnce(() => {
+    throw failure;
+  });
+  await expect(openNativeSpeechRecognitionModel({ ...native, file, signal: new AbortController().signal, readBlob: () => new ArrayBuffer(0), onProgress() {} })).rejects.toBe(failure);
+  expect(native.remove).toHaveBeenCalledOnce();
+  expect(native.freed).toEqual([utf8.mock.results[0]!.value, alloc.mock.results[0]!.value]);
+  expect(native.api.speech_load_params_new).not.toHaveBeenCalled();
+});
+
 it.each([4, 8] as const)('uses %s-byte C pointer slots and the matching progress callback signature', async pointerBytes => {
   const native = nativeRecognitionFixture({ pointerBytes });
   const file = await recognitionFile({ architecture: 'qwen3-asr', task: 'recognition', sampleRate: 16000 });

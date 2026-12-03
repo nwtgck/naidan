@@ -814,6 +814,9 @@ function handleInput() {
 
 // Shortcuts
 function handleKeyDown({ event }: { event: KeyboardEvent }) {
+  if (event.isComposing || event.keyCode === 229) {
+    return;
+  }
   const isMod = event.ctrlKey || event.metaKey;
 
   // Emacs keybindings (Ctrl only, not Cmd on Mac)

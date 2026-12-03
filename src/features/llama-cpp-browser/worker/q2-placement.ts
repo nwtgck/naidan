@@ -1,4 +1,5 @@
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaAllocation, LlamaRecordAllocation } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { readGpuRequests } from '@/features/llama-cpp-browser/runtime/webgpu-request-diagnostics';
 import { LlamaCppBrowserError, usesWebGpu, type LlamaCppProfile } from '@/features/llama-cpp-browser/types';
 import { prefillMicroBatchTokens } from './prefill-config';
@@ -19,6 +20,12 @@ const requiredFunctions = [
   'gguf_get_tensor_type', 'gguf_get_tensor_ne', 'gguf_get_tensor_size', 'gguf_free', 'ggml_get_tensor',
   'ggml_free', 'llama_max_tensor_buft_overrides',
 ] as const;
+type Q2Core = Pick<Core, 'alloc' | 'allocRecord' | 'bytes' | 'constant' | 'free' | 'hasFunction' | 'pointerBytes' | 'recordSize' | 'setField' | 'utf8'> & {
+  api: Pick<Core['api'], typeof requiredFunctions[number]>,
+  module: Pick<Core['module'], 'HEAPU8'>,
+};
+type BufferType = Exclude<Awaited<ReturnType<Q2Core['api']['ggml_backend_dev_buffer_type']>>, 0n>;
+type TensorContext = Awaited<ReturnType<Core['api']['ggml_init']>>;
 
 function unavailable({ reason }: { reason: string }): never {
   throw new LlamaCppBrowserError({ code: 'unavailable', details: `Q2 placement: ${reason}` });
@@ -96,7 +103,7 @@ function checkDeviceLimits({ limits, shape }: { limits: Readonly<Record<string, 
   return maxBuffer;
 }
 
-export async function resolveQ2PlacementDevice({ core, profile }: { core: Core, profile: LlamaCppProfile }) {
+export async function resolveQ2PlacementDevice({ core, profile }: { core: Q2Core, profile: LlamaCppProfile }) {
   if (!usesWebGpu({ profile })) {
     unavailable({ reason: 'requires a WebGPU runtime' });
   }
@@ -127,7 +134,7 @@ export async function resolveQ2PlacementDevice({ core, profile }: { core: Core, 
   return { buft, maxAllocation, limits };
 }
 
-export async function resolveQ2BaselineBuffer({ core }: { core: Core }): Promise<bigint> {
+export async function resolveQ2BaselineBuffer({ core }: { core: Q2Core }): Promise<BufferType> {
   const { api } = core;
   const device = await api.ggml_backend_dev_by_type(core.constant({ name: 'GGML_BACKEND_DEVICE_TYPE_CPU' }));
   const buft = device === 0n ? 0n : await api.ggml_backend_dev_buffer_type(device);
@@ -138,32 +145,32 @@ export async function resolveQ2BaselineBuffer({ core }: { core: Core }): Promise
 }
 
 export async function inspectQ2Placement({ core, device, paths, allocations, signal }: {
-  core: Core, device: Awaited<ReturnType<typeof resolveQ2PlacementDevice>>, paths: readonly string[],
+  core: Q2Core, device: Awaited<ReturnType<typeof resolveQ2PlacementDevice>>, paths: readonly string[],
   allocations: bigint[], signal: AbortSignal | undefined,
 }): Promise<string[]> {
-  const own = ({ pointer }: { pointer: bigint }): bigint => {
+  const own = <Pointer extends bigint>({ pointer }: { pointer: Pointer }): Pointer => {
     allocations.push(pointer);
     return pointer;
   };
   const { api, pointerBytes } = core;
-  const out = own({ pointer: core.alloc({ bytes: pointerBytes }) });
+  const tensorContextSlot = own({ pointer: core.alloc({ bytes: pointerBytes }) });
   const params = own({ pointer: core.allocRecord({ name: 'gguf_init_params' }) });
   core.setField({ name: 'gguf_init_params', pointer: params, field: 'no_alloc', value: 1 });
-  core.setField({ name: 'gguf_init_params', pointer: params, field: 'ctx', value: out });
+  core.setField({ name: 'gguf_init_params', pointer: params, field: 'ctx', value: tensorContextSlot });
   const maximumNameBytes = Number(core.constant({ name: 'GGML_MAX_NAME' }));
-  const q2Type = Number(core.constant({ name: 'GGML_TYPE_Q2_0' }));
+  const q2Type = core.constant({ name: 'GGML_TYPE_Q2_0' });
   const decoder = new TextDecoder();
   const found: string[] = [];
   const seen = new Set<string>();
   let packedBytes = 0n;
   for (const path of paths) {
     signal?.throwIfAborted();
-    core.bytes({ pointer: out, length: pointerBytes }).fill(0);
+    core.bytes({ pointer: tensorContextSlot, length: pointerBytes }).fill(0);
     const file = own({ pointer: core.utf8({ text: path }) });
-    let gguf = 0n;
+    let gguf: Awaited<ReturnType<Q2Core['api']['gguf_init_from_file']>> = 0n;
     try {
       gguf = await api.gguf_init_from_file(file, params);
-      const context = nativePointer({ core, pointer: out });
+      const context = readGgufTensorContext({ core, pointer: tensorContextSlot });
       if (gguf === 0n || context === 0n) {
         invalidMetadata();
       }
@@ -227,7 +234,7 @@ export async function inspectQ2Placement({ core, device, paths, allocations, sig
         found.push(name);
       }
     } finally {
-      const context = nativePointer({ core, pointer: out });
+      const context = readGgufTensorContext({ core, pointer: tensorContextSlot });
       try {
         if (context !== 0n) {
           await api.ggml_free(context);
@@ -249,14 +256,16 @@ export async function inspectQ2Placement({ core, device, paths, allocations, sig
   return found;
 }
 
-function nativePointer({ core, pointer }: { core: Core, pointer: bigint }): bigint {
+function readGgufTensorContext({ core, pointer }: { core: Q2Core, pointer: LlamaAllocation }): TensorContext {
   const bytes = core.bytes({ pointer, length: core.pointerBytes });
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  return core.pointerBytes === 8 ? view.getBigUint64(0, true) : BigInt(view.getUint32(0, true));
+  const context = core.pointerBytes === 8 ? view.getBigUint64(0, true) : BigInt(view.getUint32(0, true));
+  // gguf_init_from_file writes the nullable ggml_context pointer through gguf_init_params.ctx.
+  return context as TensorContext;
 }
 
 export function setQ2PlacementOverrides({ core, params, names, buft, allocations }: {
-  core: Core, params: bigint, names: readonly string[], buft: bigint, allocations: bigint[],
+  core: Q2Core, params: LlamaRecordAllocation<'llama_model_params'>, names: readonly string[], buft: BufferType, allocations: bigint[],
 }): void {
   const name = 'llama_model_tensor_buft_override';
   const stride = core.recordSize({ name });

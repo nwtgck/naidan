@@ -10,7 +10,7 @@ import { idToRaw } from '@/01-models/ids';
 import type { Endpoint } from '@/01-models/types';
 import type { ImageGenerationTranslationOverride } from '@/01-models/image-generation';
 import { cloneEndpoint } from '@/01-models/endpoint';
-import { loadLmProvider } from '@/features/lm/providerFactory';
+import { fetchEndpointModelIds, readCachedEndpointModelIds } from '@/features/lm/endpoint-model-ids';
 import ModelSelector from '@/components/ModelSelector.vue';
 import type { ModelSelectorItem } from '@/components/model-selector-item';
 import ReasoningSettings from '@/components/ReasoningSettings.vue';
@@ -27,7 +27,7 @@ const endpointUrlId = useId();
 const { settings } = useSettings();
 const rpcEnabled = computed(() => settings.value.experimental?.naidanRpc === 'enabled');
 const draft = ref<ImageGenerationTranslationOverride>({ endpoint: undefined, modelId: undefined, lmParameters: undefined });
-const models = ref<string[]>([]), loading = ref(false), saving = ref(false), failure = ref(''), saved = ref(false);
+const modelIds = ref<string[]>([]), loading = ref(false), saving = ref(false), failure = ref(''), saved = ref(false);
 const requestFailureEndpoint = ref<Endpoint>();
 let controller: AbortController | undefined, epoch = 0, disposed = false;
 const isSessionScope = computed(() => {
@@ -49,7 +49,7 @@ watch(() => ({ owner: ownerKey.value, stored: cloneImagePromptTranslationOverrid
   epoch++;
   controller?.abort();
   loading.value = false;
-  models.value = [];
+  modelIds.value = [];
   failure.value = '';
   requestFailureEndpoint.value = undefined;
   saved.value = false;
@@ -71,7 +71,7 @@ const modelAvailability = computed(() => {
   }
   }
 });
-const modelOptions = computed<ModelSelectorItem[]>(() => models.value.map(id => ({ id, label: id, description: undefined, availability: modelAvailability.value })));
+const modelOptions = computed<ModelSelectorItem[]>(() => modelIds.value.map(id => ({ id, label: id, description: undefined, availability: modelAvailability.value })));
 const endpointLabel = computed(() => imagePromptTranslationEndpointLabel({ endpoint: effective.value.endpoint }));
 const endpointTypes = ['inherit', 'llama_cpp_browser', 'openai', 'ollama', 'naidan_rpc', 'transformers_js', 'browser_provided_lm'] as const;
 const endpointOptions = computed(() => endpointTypes.filter(value => value !== 'naidan_rpc' || rpcEnabled.value));
@@ -150,11 +150,20 @@ watch(() => cloneEndpoint({ endpoint: effective.value.endpoint }), (current, pre
   epoch++;
   controller?.abort();
   loading.value = false;
-  models.value = [];
+  modelIds.value = [];
   requestFailureEndpoint.value = undefined;
 }, { flush: 'sync' });
 
-async function fetchModels(): Promise<void> {
+watch(() => settings.value.experimental?.fakeLm ?? 'disabled', () => {
+  epoch++;
+  controller?.abort();
+  loading.value = false;
+  modelIds.value = [];
+  failure.value = '';
+  requestFailureEndpoint.value = undefined;
+}, { flush: 'sync' });
+
+async function fetchModelIds(): Promise<void> {
   if (saving.value || props.workspace.busy.value) {
     return;
   }
@@ -169,11 +178,14 @@ async function fetchModels(): Promise<void> {
   try {
     const endpoint: Endpoint = cloneEndpoint({ endpoint: effective.value.endpoint });
     requestedEndpoint = endpoint;
-    const provider = await loadLmProvider({ endpoint, fakeLmDebugModeStatus: settings.value.experimental?.fakeLm ?? 'disabled' });
-    abort.signal.throwIfAborted();
-    const values = await provider.listModels({ signal: abort.signal });
-    if (!disposed && token === epoch) {
-      models.value = values;
+    const fakeLmDebugModeStatus = settings.value.experimental?.fakeLm ?? 'disabled';
+    const known = readCachedEndpointModelIds({ endpoint, fakeLmDebugModeStatus });
+    if (known !== undefined) {
+      modelIds.value = known;
+    }
+    const foundModelIds = await fetchEndpointModelIds({ endpoint, fakeLmDebugModeStatus, mode: 'reload', signal: abort.signal });
+    if (!disposed && token === epoch && fakeLmDebugModeStatus === (settings.value.experimental?.fakeLm ?? 'disabled')) {
+      modelIds.value = foundModelIds;
     }
   } catch (error) {
     if (!disposed && token === epoch && !abort.signal.aborted) {
@@ -264,7 +276,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
         allow-clear
         :clear-label="lazyStrings.imageGeneration__translation_inherit()"
         data-testid="translation-model-select"
-        @refresh="fetchModels"
+        @refresh="fetchModelIds"
       />
     </div>
     <ReasoningSettings :selected-effort="draft.lmParameters?.reasoning.effort" :default-label="lazyStrings.imageGeneration__translation_inherit()" surface="card" @update:effort="changeReasoning({ effort: $event })" />

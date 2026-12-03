@@ -1,4 +1,6 @@
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaCharBuffer, LlamaVocabulary } from '@/features/llama-cpp-browser/runtime/native-handles';
+import { allocNativeCharBuffer } from '@/features/llama-cpp-browser/runtime/native-utf8';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
 
 const maximumEntries = 1024;
@@ -13,7 +15,7 @@ type RenderingCore = Pick<Core, 'alloc' | 'free' | 'bytes'> & {
  * UTF-8 decoding must still consume every piece in stream order. No native view
  * or request-specific parser/sampler state is kept in the cache. */
 export function createTokenRenderer({ core, vocab, cacheMode }: {
-  core: RenderingCore, vocab: bigint, cacheMode: 'bounded' | 'disabled',
+  core: RenderingCore, vocab: LlamaVocabulary, cacheMode: 'bounded' | 'disabled',
 }) {
   const decoder = new TextDecoder();
   const entries = new Map<number, { bytes: Uint8Array, endOfGeneration: boolean }>();
@@ -30,7 +32,7 @@ export function createTokenRenderer({ core, vocab, cacheMode }: {
   };
   let cachedBytes = 0;
   let cacheState: 'active' | 'allocation-failed' = 'active';
-  let scratch: bigint | undefined;
+  let scratch: LlamaCharBuffer | undefined;
   let capacity = 256;
   let busy = false;
   let disposed = false;
@@ -63,7 +65,8 @@ export function createTokenRenderer({ core, vocab, cacheMode }: {
       }
       // Both modes may occur for the same token. Multiplication (not bitwise
       // shifts) preserves signed-int32 token IDs without truncating the key.
-      const key = token * 2 + Number(special);
+      const specialFlag = special ? 1 : 0;
+      const key = token * 2 + specialFlag;
       const cached = entries.get(key);
       if (cached) {
         entries.delete(key);
@@ -80,11 +83,11 @@ export function createTokenRenderer({ core, vocab, cacheMode }: {
           return invalidResult();
         }
         if (scratch === undefined) {
-          scratch = core.alloc({ bytes: capacity });
+          scratch = allocNativeCharBuffer({ core, bytes: capacity });
         }
         const piece = async (): Promise<number> => {
           counters.pieceCalls++;
-          return core.api.llama_token_to_piece(vocab, token, scratch!, capacity, 0, Number(special));
+          return core.api.llama_token_to_piece(vocab, token, scratch!, capacity, 0, specialFlag);
         };
         let length = await piece();
         if (!Number.isSafeInteger(length) || Math.abs(length) > maximumPieceBytes) {
@@ -101,7 +104,7 @@ export function createTokenRenderer({ core, vocab, cacheMode }: {
           scratch = undefined;
           core.free({ pointer: previous });
           capacity = required;
-          scratch = core.alloc({ bytes: capacity });
+          scratch = allocNativeCharBuffer({ core, bytes: capacity });
           length = await piece();
           if (length !== required) {
             return invalidResult();

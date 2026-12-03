@@ -18,7 +18,7 @@ let mockHierarchy: Hierarchy = { items: [] };
 const mockLm = {
   chat: vi.fn<LmProvider['chat']>(),
   generateImage: vi.fn(),
-  listModels: vi.fn().mockResolvedValue(['gpt-4', 'x/z-image-turbo:v1']),
+  listModelIds: vi.fn().mockResolvedValue(['gpt-4', 'x/z-image-turbo:v1']),
 };
 
 vi.mock('../01-models/lm', () => ({
@@ -201,8 +201,8 @@ describe('useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBe
     __testOnlySetCurrentChat({ chat });
     vi.mocked(storageService.loadChat).mockResolvedValue(chat);
 
-    const { handleImageGeneration, availableModels } = chatStore;
-    availableModels.value = ['gpt-4', 'x/z-image-turbo:v1'];
+    const { handleImageGeneration, availableModelIds } = chatStore;
+    availableModelIds.value = ['gpt-4', 'x/z-image-turbo:v1'];
 
     mockLm.generateImage.mockResolvedValue({
       image: new Blob(['img'], { type: 'image/png' }),

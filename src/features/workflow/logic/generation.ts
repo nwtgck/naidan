@@ -375,7 +375,7 @@ export async function generateWorkflowText({ input, provider, tools, onProgress 
   };
   try {
     if (provider.runChatOperation) {
-      await provider.runChatOperation({ signal: controller.signal, operation: run });
+      await provider.runChatOperation({ modelId: target.modelId, signal: controller.signal, operation: run });
     } else {
       await run({ chat: provider.chat.bind(provider), signal: controller.signal });
     }

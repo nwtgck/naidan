@@ -45,7 +45,7 @@ function provider({ items }: { items: ChatGenerationItem[] }): LmProvider {
     chat: vi.fn(async function* () {
       yield* items;
     }),
-    listModels: vi.fn(async () => ['test']),
+    listModelIds: vi.fn(async () => ['test']),
   };
 }
 
@@ -174,7 +174,7 @@ question
         }
         yield { type: 'result', result: { type: 'finished', next: 'user' } };
       },
-      async listModels() {
+      async listModelIds() {
         return [];
       },
     };

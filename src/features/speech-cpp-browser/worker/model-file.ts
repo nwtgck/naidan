@@ -1,6 +1,20 @@
 import { readGgufMetadata, type GgufMetadataFile } from '@/utils/gguf-metadata';
 import { speechError, type SpeechModelInfo } from '@/features/speech-cpp-browser/types';
 
+interface SyncBlobReader {
+  // eslint-disable-next-line local-rules-named-args/require-named-args -- Standard Worker FileReaderSync method, not declared by this project's DOM library.
+  readAsArrayBuffer(blob: Blob): ArrayBuffer;
+}
+declare const FileReaderSync: { new(): SyncBlobReader };
+
+export function createSpeechBlobReader(): ({ blob }: { blob: Blob }) => ArrayBuffer {
+  if (typeof FileReaderSync !== 'function') {
+    throw speechError({ code: 'unavailable', message: 'Synchronous model reading is unavailable in this Worker' });
+  }
+  const reader = new FileReaderSync();
+  return ({ blob }) => reader.readAsArrayBuffer(blob);
+}
+
 /** Header-only selection. Tensor layout and model options remain the native
  * speech runtime's authority when an actual SDK adapter opens the file. */
 export async function inspectSpeechCandidate({ file, name, signal }: { file: GgufMetadataFile, name: string, signal: AbortSignal | undefined }): Promise<{ kind: 'speech', info: SpeechModelInfo } | { kind: 'other' }> {

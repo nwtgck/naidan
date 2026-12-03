@@ -76,7 +76,7 @@ function response({ signal }: Parameters<LmProvider['chat']>[0]) {
 describe('chat runtime operation ownership', () => {
   it('keeps stateless Providers on their ordinary single-message chat contract', async () => {
     const chat = vi.fn<LmProvider['chat']>(response);
-    const f = fixture({ provider: { chat, listModels: async () => [] }, tools: [] });
+    const f = fixture({ provider: { chat, listModelIds: async () => [] }, tools: [] });
     expect(await f.run()).toEqual({ type: 'finished', next: 'user' });
     expect(chat).toHaveBeenCalledOnce();
     expect(f.history).toHaveLength(1);
@@ -124,7 +124,7 @@ describe('chat runtime operation ownership', () => {
     });
     const direct = vi.fn<LmProvider['chat']>(response);
     const f = fixture({
-      provider: { chat: direct, runChatOperation: hook, listModels: async () => [] },
+      provider: { chat: direct, runChatOperation: hook, listModelIds: async () => [] },
       tools: [{ name: 'f', description: 'fixture', parametersSchema: z.object({}), execute }],
     });
     const pending = f.run();
@@ -151,7 +151,7 @@ describe('chat runtime operation ownership', () => {
     const received: Parameters<LmProvider['chat']>[0][] = [];
     const provider: LmProvider = {
       chat: response,
-      listModels: async () => [],
+      listModelIds: async () => [],
       runChatOperation: async ({ operation, signal }) => {
         entered.resolve();
         await release.promise;
@@ -181,7 +181,7 @@ describe('chat runtime operation ownership', () => {
     let count = 0;
     const provider: LmProvider = {
       chat: response,
-      listModels: async () => [],
+      listModelIds: async () => [],
       runChatOperation: async ({ operation }) => {
         await operation({
           signal: owner.signal,
@@ -215,7 +215,7 @@ describe('chat runtime operation ownership', () => {
   });
 
   it('does not treat an operation that never invokes its callback as a successful turn', async () => {
-    const f = fixture({ provider: { chat: response, listModels: async () => [], runChatOperation: async () => {} }, tools: [] });
+    const f = fixture({ provider: { chat: response, listModelIds: async () => [], runChatOperation: async () => {} }, tools: [] });
     await expect(f.run()).rejects.toThrow('did not run');
     expect(f.history).toHaveLength(1);
     expect(f.history[0]?.parts).toEqual([]);
@@ -225,7 +225,7 @@ describe('chat runtime operation ownership', () => {
     const f = fixture({
       provider: {
         chat: response,
-        listModels: async () => [],
+        listModelIds: async () => [],
         runChatOperation: async ({ operation, signal }) => {
           const scoped = { chat: response, signal: signal ?? new AbortController().signal };
           await operation(scoped);
@@ -240,7 +240,7 @@ describe('chat runtime operation ownership', () => {
 
   it('removes the runtime abort relay after the operation settles', async () => {
     const owner = new AbortController();
-    const f = fixture({ provider: { chat: response, listModels: async () => [], runChatOperation: async ({ operation }) => operation({ chat: response, signal: owner.signal }) }, tools: [] });
+    const f = fixture({ provider: { chat: response, listModelIds: async () => [], runChatOperation: async ({ operation }) => operation({ chat: response, signal: owner.signal }) }, tools: [] });
     await f.run();
     owner.abort();
     expect(f.abortController.signal.aborted).toBe(false);

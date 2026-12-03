@@ -12,6 +12,8 @@ import WelcomeScreen from './WelcomeScreen.vue';
 import { createRouter, createWebHistory } from 'vue-router';
 import { useChatDraft } from '@/composables/useChatDraft';
 import { useImageGeneration } from '@/composables/useImageGeneration';
+import { contextUsageState } from '@/composables/chat/global/context-usage-state';
+import { llamaCppBrowserResources } from '@/features/llama-cpp-browser';
 import { setupScrollToMock } from '@/utils/utils.test-support';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import type { WeshMount } from '@/features/wesh/types';
@@ -36,7 +38,7 @@ const router = createRouter({
   routes: [{ path: '/', component: {} }],
 });
 
-import type { MessageNode, Chat, Endpoint } from '@/01-models/types';
+import type { AssistantMessageNode, MessageNode, Chat, Endpoint } from '@/01-models/types';
 import { EMPTY_LM_PARAMETERS } from '@/01-models/types';
 import { getMessageText } from '@/01-models/message-text';
 import type { ChatFlowItem } from '@/composables/useChatDisplayFlow';
@@ -325,8 +327,8 @@ vi.mock('../composables/useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemoved
     editMessage: vi.fn(),
     switchVersion: vi.fn(),
     abortChat: mockAbortChat,
-    availableModels: mockAvailableModels,
-    fetchingModels: mockFetchingModels,
+    availableModelIds: mockAvailableModels,
+    fetchingModelIds: mockFetchingModels,
     generatingTitle: mockGeneratingTitle,
     fetchAvailableModels: mockFetchAvailableModels,
     generateChatTitle: mockGenerateChatTitle,
@@ -354,8 +356,8 @@ vi.mock('../composables/useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemoved
     getPersistAs: vi.fn(() => 'original'),
     updatePersistAs: vi.fn(),
     setImageModel: vi.fn(),
-    getSelectedImageModel: vi.fn(),
-    getSortedImageModels: vi.fn(() => []),
+    getSelectedImageModelId: vi.fn(),
+    getSortedImageModelIds: vi.fn(() => []),
     imageModeMap: ref({}),
     imageResolutionMap: ref({}),
     imageCountMap: ref({}),
@@ -478,7 +480,8 @@ const paneCspHintStub = {
   template: '<aside v-if="target" data-testid="pane-csp-hint" :data-endpoint="target.endpoint" :data-api-path="target.apiPath" :data-presentation="presentation"><button data-testid="pane-csp-trigger" :aria-expanded="expanded" @click="expanded = !expanded">Connection notice</button><div v-if="expanded" data-testid="pane-csp-details">Embedded connection details</div></aside>',
 };
 
-vi.mock('../composables/useChatDisplayFlow', () => ({
+vi.mock('@/composables/useChatDisplayFlow', async importOriginal => ({
+  ...await importOriginal<typeof import('@/composables/useChatDisplayFlow')>(),
   useChatDisplayFlow: () => ({
     chatFlow: computed(() => mockChatFlowOverride.value ?? mockActiveMessages.value.map(m => ({
       type: 'message',
@@ -675,15 +678,15 @@ vi.mock('../composables/chat/useChatMetadata', () => ({
 
 vi.mock('../composables/chat/useChatModels', () => ({
   useChatModels: () => ({
-    availableModels: mockAvailableModels,
-    fetchingModels: computed(() => mockFetchingModels.value),
-    fetchForChat: ({ chatId }: { chatId: string }) =>
+    availableModelIds: mockAvailableModels,
+    fetchingModelIds: computed(() => mockFetchingModels.value),
+    fetchModelIdsForChat: ({ chatId }: { chatId: string }) =>
       mockFetchAvailableModels({
         chatId,
         customEndpoint: undefined,
       }),
-    fetchForGlobalEndpoint: vi.fn(),
-    fetchForEndpoint: mockFetchModelsForEndpoint,
+    fetchModelIdsForGlobalEndpoint: vi.fn(),
+    fetchModelIdsForEndpoint: mockFetchModelsForEndpoint,
   }),
 }));
 
@@ -704,14 +707,14 @@ vi.mock('../composables/chat/useChatMounts', () => ({
 
 vi.mock('../composables/chat/useChatImageGeneration', () => ({
   useChatImageGeneration: () => ({
-    availableModels: mockAvailableModels,
+    availableModelIds: mockAvailableModels,
     isImageMode: computed(() => false),
     resolution: computed(() => ({ width: 512, height: 512 })),
     count: computed(() => 1),
     persistAs: computed(() => 'original'),
     steps: computed(() => undefined),
     seed: computed(() => 'browser_random'),
-    selectedImageModel: computed(() => undefined),
+    selectedImageModelId: computed(() => undefined),
     toggleImageMode: vi.fn(),
     updateResolution: vi.fn(),
     updateCount: vi.fn(),
@@ -805,9 +808,9 @@ vi.mock('../composables/useChatWeshTerminalSessions', () => ({
 vi.mock('../composables/useSettings', () => ({
   useSettings: () => ({
     settings: mockSettings,
-    availableModels: mockAvailableModels,
-    isFetchingModels: mockFetchingModels,
-    fetchModels: mockFetchAvailableModels,
+    availableModelIds: mockAvailableModels,
+    isFetchingModelIds: mockFetchingModels,
+    fetchModelIds: mockFetchAvailableModels,
     save: mockSaveSettings,
     setIsOnboardingDismissed: mockSetIsOnboardingDismissed,
     setFakeLmDebugModeStatus: mockSetFakeLmDebugModeStatus,
@@ -1083,6 +1086,101 @@ describe('ChatPane UI States', () => {
 
     expect(wrapper.findComponent({ name: 'ContextCompactSettingsDialog' }).exists()).toBe(true);
     expect(mockCompactCurrentBranch).not.toHaveBeenCalled();
+  });
+
+  it('shows the context dialog for a branch with no measured request and closes it on navigation', async () => {
+    wrapper = mountChatPane({ global: { plugins: [router], stubs: { teleport: true } } });
+    await wrapper.get('[data-testid="more-actions-button"]').trigger('click');
+    expect(wrapper.find('[data-testid="context-usage-menu-percent"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="open-context-usage-button"]').trigger('click');
+    await import('./ContextUsageDialog.vue');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="context-usage-dialog"]').find('[role="status"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="context-usage-window"]').exists()).toBe(false);
+
+    await wrapper.setProps({ chatId: toChatId({ raw: 'different-chat' }) });
+    expect(wrapper.find('[data-testid="context-usage-dialog"]').exists()).toBe(false);
+  });
+
+  it('keeps KV capacity from the exact measured allocation during the next request', async () => {
+    const chat = mockCurrentChat.value!;
+    const assistant = {
+      ...createTextNode({ id: toMessageId({ raw: 'context-assistant' }), role: 'assistant', text: 'Reply', createdAt: 1 }),
+      role: 'assistant' as const,
+      interruption: undefined,
+      modelId: 'local/model',
+    };
+    chat.root.items = [assistant];
+    chat.currentLeafId = assistant.id;
+    mockActiveMessages.value = [assistant];
+    using _usage = { [Symbol.dispose]: () => contextUsageState.clearChat({ chatId: chat.id }) };
+    const owner = new AbortController().signal;
+    contextUsageState.start({ chatId: chat.id, owner });
+    contextUsageState.observe({ chatId: chat.id, owner, node: assistant, event: { type: 'started', messageId: assistant.id } });
+    contextUsageState.observe({
+      chatId: chat.id,
+      owner,
+      node: assistant,
+      event: {
+        type: 'finished',
+        messageId: assistant.id,
+        result: {
+          type: 'finished',
+          next: 'user',
+          contextUsage: {
+            inputTokens: 64,
+            inputContextSlots: 64,
+            contextCapacityTokens: 256,
+            maximumOutputTokens: 32,
+            reusedInputTokens: 40,
+            modelAllocation: { runtimeId: 'runtime', allocationId: 'allocation' },
+          },
+        },
+      },
+    });
+    contextUsageState.finish({ chatId: chat.id, owner });
+    using status = vi.spyOn(llamaCppBrowserResources, 'getStatus').mockReturnValue('resident');
+    using read = vi.spyOn(llamaCppBrowserResources, 'readMemorySnapshot').mockResolvedValue({
+      allocations: [
+        { resourceId: assistant.modelId, runtimeId: 'other-runtime', allocationId: 'allocation', webGpu: { status: 'measured', trackedBytes: '1048576', kvCacheBytes: '1048576' } },
+        { resourceId: assistant.modelId, runtimeId: 'runtime', allocationId: 'other-allocation', webGpu: { status: 'measured', trackedBytes: '2097152', kvCacheBytes: '2097152' } },
+        { resourceId: assistant.modelId, runtimeId: 'runtime', allocationId: 'allocation', webGpu: { status: 'measured', trackedBytes: '26214400', kvCacheBytes: '26214400' } },
+      ],
+    });
+    wrapper = mountChatPane({ global: { plugins: [router], stubs: { teleport: true } } });
+    expect(read).not.toHaveBeenCalled();
+    await wrapper.get('[data-testid="more-actions-button"]').trigger('click');
+    expect(wrapper.get('[data-testid="context-usage-menu-percent"]').text()).toBe('25%');
+    expect(read).not.toHaveBeenCalled();
+    await wrapper.get('[data-testid="open-context-usage-button"]').trigger('click');
+    await import('./ContextUsageDialog.vue');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="context-usage-kv-cache"]').text()).toBe('25 MiB');
+    expect(read).toHaveBeenCalledOnce();
+
+    const pending = {
+      ...createTextNode({ id: toMessageId({ raw: 'pending-assistant' }), role: 'assistant', text: '', createdAt: 3 }),
+      role: 'assistant' as const,
+      interruption: undefined,
+      modelId: assistant.modelId,
+    };
+    const user = createTextNode({ id: toMessageId({ raw: 'next-prompt' }), role: 'user', text: 'Continue', createdAt: 2 });
+    user.replies.items.push(pending);
+    assistant.replies.items.push(user);
+    chat.currentLeafId = pending.id;
+    status.mockReturnValue('busy');
+    const nextOwner = new AbortController().signal;
+    contextUsageState.start({ chatId: chat.id, owner: nextOwner });
+    contextUsageState.prepare({ chatId: chat.id, owner: nextOwner, node: pending });
+    await flushPromises();
+    const dialog = wrapper.get('[data-testid="context-usage-dialog"]');
+    expect(dialog.get('[role="status"]').text()).toBe('Usage updates when this request finishes.');
+    expect(dialog.get('[data-testid="context-usage-kv-cache"]').text()).toBe('25 MiB');
+    expect(read).toHaveBeenCalledOnce();
+    await wrapper.get('[data-testid="context-usage-close"]').trigger('click');
+    await wrapper.get('[data-testid="more-actions-button"]').trigger('click');
+    expect(wrapper.get('[data-testid="context-usage-menu-percent"]').text()).toBe('25%');
+    expect(read).toHaveBeenCalledOnce();
   });
 
   it('runs compact context after confirming the settings dialog', async () => {
@@ -3483,6 +3581,46 @@ describe('ChatPane Export Functionality', () => {
       wrapper = null;
     }
     document.body.innerHTML = '';
+  });
+
+  it('hides a separate process summary while editing its message and restores it on cancel', async () => {
+    const node: AssistantMessageNode = {
+      id: toMessageId({ raw: 'edit-thinking' }),
+      role: 'assistant',
+      createdAt: 1,
+      modelId: undefined,
+      lmParameters: undefined,
+      interruption: undefined,
+      replies: { items: [] },
+      parts: [
+        { type: 'reasoning', text: 'Recorded thought', completeness: 'complete' },
+        { type: 'text', text: 'Visible answer', completeness: 'complete' },
+      ],
+    };
+    mockActiveMessages.value = [node];
+    mockChatFlowOverride.value = [
+      {
+        type: 'process_sequence',
+        id: 'edit-process',
+        items: [
+          { type: 'message', key: 'separate-thinking', node, mode: 'thinking', partContent: 'Recorded thought', flow: { position: 'standalone', nesting: 'inside-group' }, isFirstInNode: true, isLastInNode: false, isFirstInTurn: true, isCompletedThinking: true },
+        ],
+        flow: { position: 'start', nesting: 'none' },
+        stats: { thinkingSteps: 1, toolCallCount: 0, toolNames: [], isCurrentlyThinking: false, isCurrentlyToolRunning: false, isWaiting: false },
+        isFirstInTurn: true,
+      },
+      { type: 'message', key: 'edited-body', node, mode: 'content', partContent: 'Visible answer', flow: { position: 'end', nesting: 'none' }, isFirstInNode: false, isLastInNode: true, isFirstInTurn: false },
+    ];
+    wrapper = mountChatPane({ global: { plugins: [router] } });
+    await nextTick();
+    expect(wrapper.find('[data-testid="assistant-process-toggle"]').exists()).toBe(true);
+    await wrapper.get('[data-testid="edit-message-button"]').trigger('click');
+    expect(wrapper.find('[data-testid="assistant-process-toggle"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="thinking-block"]').exists()).toBe(false);
+    expect(wrapper.get<HTMLTextAreaElement>('[data-part-kind="reasoning"] textarea').element.value).toBe('Recorded thought');
+    await wrapper.get('[data-testid="cancel-edit"]').trigger('click');
+    expect(wrapper.find('[data-testid="edit-mode"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="assistant-process-toggle"]').exists()).toBe(true);
   });
 
   it('renders volatile tool arguments but excludes their row from Markdown export', async () => {

@@ -7,7 +7,7 @@ import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { flushPromises } from '@vue/test-utils';
 import { useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction, type AddToastOptions } from './useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction.test-support';
 import { storageService } from '@/storage/service';
-import { OpenAIProvider } from '@/features/lm/openai';
+import { TEST_ONLY as endpointModelIdsTest } from '@/features/lm/endpoint-model-ids';
 import { reactive, triggerRef, toRaw } from 'vue';
 import type { Chat, MessageNode, SidebarItem, ChatSidebarItem, Attachment, Hierarchy, HierarchyChatGroupNode, UserMessageNode, AssistantMessageNode } from '@/01-models/types';
 import { EMPTY_LM_PARAMETERS } from '@/01-models/types';
@@ -86,12 +86,14 @@ const mockLmChat = vi.fn<LmProvider['chat']>().mockImplementation(({ signal }) =
   },
 }));
 
+const mockOpenAiListModelIds = vi.fn<LmProvider['listModelIds']>();
+
 vi.mock('../features/lm/openai', () => {
   return {
     OpenAIProvider: function() {
       return {
         chat: mockLmChat,
-        listModels: vi.fn().mockResolvedValue(['gpt-4']),
+        listModelIds: mockOpenAiListModelIds,
       };
     },
   };
@@ -102,7 +104,7 @@ vi.mock('../features/lm/ollama', () => {
     OllamaProvider: function() {
       return {
         chat: mockLmChat,
-        listModels: vi.fn().mockResolvedValue(['gpt-4']),
+        listModelIds: vi.fn().mockResolvedValue(['gpt-4']),
       };
     },
   };
@@ -123,6 +125,8 @@ describe('useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBe
 
   beforeEach(() => {
     vi.clearAllMocks();
+    endpointModelIdsTest.reset();
+    mockOpenAiListModelIds.mockReset().mockResolvedValue(['gpt-4']);
     chatStore.TEST_ONLY.clearLiveChatRegistry();
     __testOnlySetCurrentChat({ chat: null });
     rootItems.value = [];
@@ -1272,41 +1276,40 @@ describe('useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBe
     expect(chatStore.generatingTitle.value).toBe(false);
   });
 
-  it('should show fetchingModels as true for global fetch or current chat fetch', async () => {
+  it('should show fetchingModelIds as true for global fetch or current chat fetch', async () => {
     const { fetchAvailableModels, TEST_ONLY: { __testOnlySetCurrentChat, clearActiveTaskCounts } } = useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction();
     clearActiveTaskCounts();
 
-    const chatA = reactive({ id: 'chat-A', root: { items: [] } }) as any;
+    const chatA = reactive({ id: 'chat-A', root: { items: [] }, endpoint: { type: 'openai', url: 'http://localhost:8080' } }) as any;
     const chatB = reactive({ id: 'chat-B', root: { items: [] } }) as any;
 
-    // Mock OpenAIProvider.listModels to be slow
-    const listModelsMock = vi.fn().mockImplementation(async () => {
-      await new Promise(resolve => setTimeout(resolve, 50));
-      return ['model1'];
-    });
-    vi.mocked(OpenAIProvider as any).prototype.listModels = listModelsMock;
+    const globalModelIds = Promise.withResolvers<string[]>();
+    const chatModelIds = Promise.withResolvers<string[]>();
+    mockOpenAiListModelIds.mockReturnValueOnce(globalModelIds.promise).mockReturnValueOnce(chatModelIds.promise);
 
     // 1. Global fetch
     const promiseGlobal = fetchAvailableModels({ chatId: undefined, customEndpoint: undefined });
-    expect(chatStore.fetchingModels.value).toBe(true);
+    expect(chatStore.fetchingModelIds.value).toBe(true);
+    globalModelIds.resolve(['model1']);
     await promiseGlobal;
-    expect(chatStore.fetchingModels.value).toBe(false);
+    expect(chatStore.fetchingModelIds.value).toBe(false);
 
     // 2. Chat-specific fetch
     __testOnlySetCurrentChat({ chat: chatA });
     const promiseA = fetchAvailableModels({ chatId: chatA.id });
-    expect(chatStore.fetchingModels.value).toBe(true);
+    expect(chatStore.fetchingModelIds.value).toBe(true);
 
     // Switch to Chat B
     __testOnlySetCurrentChat({ chat: chatB });
-    expect(chatStore.fetchingModels.value).toBe(false);
+    expect(chatStore.fetchingModelIds.value).toBe(false);
 
     // Switch back to Chat A
     __testOnlySetCurrentChat({ chat: chatA });
-    expect(chatStore.fetchingModels.value).toBe(true);
+    expect(chatStore.fetchingModelIds.value).toBe(true);
 
+    chatModelIds.resolve(['model2']);
     await promiseA;
-    expect(chatStore.fetchingModels.value).toBe(false);
+    expect(chatStore.fetchingModelIds.value).toBe(false);
   });
 
   it('should update the title even if it is already set when generateChatTitle is called', async () => {
@@ -1481,19 +1484,25 @@ describe('useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBe
     expect(vi.mocked(storageService.updateChatContent).mock.calls).toHaveLength(writes);
   });
 
-  it('should clear chat modelId if it is not in the newly fetched models in fetchAvailableModels', async () => {
-    const chat = reactive({ id: toChatId({ raw: 'chat-1' }), modelId: 'old-model', root: { items: [] } }) as any;
-    const { registerLiveInstance, fetchAvailableModels } = useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction();
-    registerLiveInstance({ chat });
+  it('keeps the selected model when automatic fetching returns a different model list', async () => {
+    const chat = reactive<Chat>({
+      id: toChatId({ raw: 'chat-1' }),
+      title: 'Chat',
+      modelId: 'old-model',
+      root: { items: [] },
+      createdAt: 0,
+      updatedAt: 0,
+      debugEnabled: false,
+    });
+    const { fetchAvailableModels } = chatStore;
+    __testOnlySetCurrentChat({ chat });
+    mockOpenAiListModelIds.mockResolvedValueOnce(['new-model']);
 
-    // Mock provider to return a different model
-    const mockListModels = vi.fn().mockResolvedValue(['new-model']);
-    vi.mocked(OpenAIProvider as any).prototype.listModels = mockListModels;
+    await expect(fetchAvailableModels({ chatId: 'chat-1' })).resolves.toEqual(['new-model']);
 
-    await fetchAvailableModels({ chatId: 'chat-1' });
-    await flushPromises();
-
-    expect(chat.modelId).toBe('');
+    expect(mockOpenAiListModelIds).toHaveBeenCalledOnce();
+    expect(chatStore.availableModelIds.value).toEqual(['new-model']);
+    expect(chat.modelId).toBe('old-model');
   });
 
   describe('findRestorationIndex Logic (Bidirectional Context)', () => {

@@ -2,10 +2,11 @@ import { classifyFailure, logDiagnostic, type Diagnostic } from '@/features/llam
 import { copyNativeUtf8 } from '@/features/llama-cpp-browser/runtime/native-utf8';
 import { LlamaCppBrowserError, errorCode, gpuProfilingProfile, type GenerationCallback, type GenerationResult, type Progress } from '@/features/llama-cpp-browser/types';
 import type { WorkerGenerateInput } from '@/features/llama-cpp-browser/worker/types';
-import { createChatSampler } from '@/features/llama-cpp-browser/worker/chat-sampler';
+import { createChatSampler, type LlamaSampler } from '@/features/llama-cpp-browser/worker/chat-sampler';
 import { createGenerationPerformance } from '@/features/llama-cpp-browser/worker/generation-performance';
 import { createGenerationSpeedTracker } from '@/features/llama-cpp-browser/worker/generation-speed';
 import { createGenerationYieldPacing } from '@/features/llama-cpp-browser/worker/generation-yield-pacing';
+import { setWorkerModelActivity } from '@/features/llama-cpp-browser/worker/model-activity';
 import { createOutputPacing } from '@/features/llama-cpp-browser/worker/output-pacing';
 import { createChatOutput } from '@/features/llama-cpp-browser/worker/output-stream';
 import { createTokenRenderer } from '@/features/llama-cpp-browser/worker/token-renderer';
@@ -53,7 +54,7 @@ export async function generateWithRegisteredGraph({ request, signal, onEvent, on
   let sampler: Awaited<ReturnType<typeof createChatSampler>> | undefined;
   let workspace: ReturnType<typeof boundary.createSamplerWorkspace> | undefined;
   let renderer: ReturnType<typeof createTokenRenderer> | undefined;
-  let chain = 0n;
+  let chain: LlamaSampler | 0n = 0n;
   const allocations: bigint[] = [];
   const check = (): void => {
     signal?.throwIfAborted();
@@ -93,6 +94,7 @@ export async function generateWithRegisteredGraph({ request, signal, onEvent, on
     await engine.reset();
     measured.counters.memoryReset = { requestedClears: 1, skippedInitialClears: 0 };
     logDiagnostic({ diagnostic: { event: 'prefill-start', modelExecution: execution } });
+    setWorkerModelActivity({ model: request.resolvedModel, phase: 'running' });
     for (let offset = 0; offset < promptTokens.length; offset += batchSize) {
       check();
       measured.enter({ next: 'prefill-decode' });
@@ -117,7 +119,7 @@ export async function generateWithRegisteredGraph({ request, signal, onEvent, on
     if (!chain) {
       throw new Error('Registered graph sampler allocation failed');
     }
-    const add = async ({ child }: { child: bigint }): Promise<void> => {
+    const add = async ({ child }: { child: LlamaSampler | 0n }): Promise<void> => {
       if (!child) {
         throw new Error('Registered graph sampling operation is unavailable');
       }
@@ -291,7 +293,22 @@ export async function generateWithRegisteredGraph({ request, signal, onEvent, on
     const generationMetrics = speed.finish();
     outcome = 'completed';
     logDiagnostic({ diagnostic: { event: 'generation-complete', modelExecution: execution, tokens: measured.counters.sampledTokens } });
-    result = { ...parsed, finishReason, ...(generationMetrics === undefined ? {} : { generationMetrics }) };
+    const contextUsage = {
+      contextCapacityTokens: contextSize,
+      inputTokens: promptTokens.length,
+      inputContextSlots: promptTokens.length,
+      maximumOutputTokens: maximum,
+      // Each graph call resets its sequence state before prefill.
+      reusedInputTokens: 0,
+      outputTokens: speed.outputTokens,
+      ...(session.modelAllocation === undefined ? {} : { modelAllocation: session.modelAllocation }),
+    };
+    result = {
+      ...parsed,
+      finishReason,
+      contextUsage,
+      ...(generationMetrics === undefined ? {} : { generationMetrics }),
+    };
   } catch (caught) {
     let error = caught;
     if (errorCode({ error }) === 'aborted' && !deliveryFailed && flushAccepted) {
@@ -307,7 +324,7 @@ export async function generateWithRegisteredGraph({ request, signal, onEvent, on
     switch (code) {
     case 'aborted': outcome = 'aborted';
       break;
-    case 'unavailable': case 'invalid-gguf': case 'duplicate-model': case 'missing-model': case 'storage-error': case 'runtime-error': case 'template-unsupported': case 'reasoning-unsupported': case 'context-full': case 'unsupported-input': case 'busy': case 'worker-failed': case 'audio-model-unsupported': case 'audio-reference-required': case 'audio-reference-invalid': case 'audio-output-empty': outcome = 'failed';
+    case 'unavailable': case 'invalid-gguf': case 'duplicate-model': case 'missing-model': case 'storage-error': case 'runtime-error': case 'template-unsupported': case 'reasoning-unsupported': case 'context-full': case 'unsupported-input': case 'resident-model-limit': case 'busy': case 'worker-failed': case 'audio-model-unsupported': case 'audio-reference-required': case 'audio-reference-invalid': case 'audio-output-empty': outcome = 'failed';
       break;
     default: {
       const exhaustive: never = code;

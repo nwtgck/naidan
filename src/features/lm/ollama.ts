@@ -388,7 +388,7 @@ export class OllamaProvider implements LmProvider {
     });
   }
 
-  async listModels({ signal }: { signal: AbortSignal | undefined }): Promise<string[]> {
+  async listModelIds({ signal }: { signal: AbortSignal | undefined }): Promise<string[]> {
     const { endpoint, headers, fetcher } = this.config;
     const url = `${endpoint.replace(/\/$/, '')}/api/tags`;
     let response: Response;

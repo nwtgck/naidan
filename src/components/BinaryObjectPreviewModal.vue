@@ -15,6 +15,7 @@ import {
 interface Props {
   objects: BinaryObjectPreviewItem[],
   initialId: BinaryObjectId,
+  initialIndex?: number | undefined,
 }
 
 const props = defineProps<Props>();
@@ -24,11 +25,19 @@ const emit = defineEmits<{
   (e: 'download', obj: BinaryObjectPreviewItem): void,
 }>();
 
-const currentIndex = ref(props.objects.findIndex(object => object.id === props.initialId));
-watch([() => props.objects, () => props.initialId], ([objects, initialId], [previousObjects, previousInitialId]) => {
+function resolveInitialIndex(): number {
+  const { objects, initialId, initialIndex } = props;
+  if (initialIndex !== undefined && objects[initialIndex]?.id === initialId) {
+    return initialIndex;
+  }
+  return objects.findIndex(object => object.id === initialId);
+}
+
+const currentIndex = ref(resolveInitialIndex());
+watch([() => props.objects, () => props.initialId, () => props.initialIndex], ([objects, initialId, initialIndex], [previousObjects, previousInitialId]) => {
   const previous = previousObjects[currentIndex.value];
-  if (initialId !== previousInitialId || previous === undefined) {
-    currentIndex.value = objects.findIndex(object => object.id === initialId);
+  if (initialIndex !== undefined || initialId !== previousInitialId || previous === undefined) {
+    currentIndex.value = resolveInitialIndex();
     return;
   }
   // Keep the selected occurrence: a message may reference the same binary more than once.
@@ -43,6 +52,8 @@ watch([() => props.objects, () => props.initialId], ([objects, initialId], [prev
 const currentObject = computed(() => props.objects[currentIndex.value]);
 
 const previewUrl = ref<string | undefined>(undefined);
+const previewDeleted = ref(false);
+const storageRevision = ref(0);
 const isImage = computed(() => currentObject.value?.mimeType.startsWith('image/'));
 const isLoading = ref(false);
 
@@ -70,24 +81,31 @@ const handleMouseMove = () => {
   showControls();
 };
 
-watch(currentObject, (obj, _previous, onCleanup) => {
+watch([currentObject, storageRevision], ([obj], _previous, onCleanup) => {
   // The read and URL belong to this exact selection, not just to its binary ID.
   let active = true;
   let url: string | undefined;
+  let read: ReturnType<typeof storageService.beginBinaryObjectRead> | undefined;
   let loadingTimeout: ReturnType<typeof setTimeout> | undefined;
   previewUrl.value = undefined;
+  previewDeleted.value = false;
   isLoading.value = false;
   zoom.value = 1;
   position.value = { x: 0, y: 0 };
   isDragging.value = false;
-  onCleanup(() => {
+  const clearReadResult = () => {
     active = false;
     if (loadingTimeout !== undefined) {
       clearTimeout(loadingTimeout);
     }
     if (url !== undefined) {
       URL.revokeObjectURL(url);
+      url = undefined;
     }
+  };
+  onCleanup(() => {
+    read?.release();
+    clearReadResult();
   });
   if (!obj) {
     return;
@@ -99,7 +117,24 @@ watch(currentObject, (obj, _previous, onCleanup) => {
   }, 200);
   void (async () => {
     try {
-      const blob = obj.memoryBlob ?? await storageService.getFile({ binaryObjectId: obj.id });
+      if (obj.memoryBlob === undefined) {
+        read = storageService.beginBinaryObjectRead({
+          binaryObjectId: obj.id,
+          onInvalidate({ reason }) {
+            clearReadResult();
+            previewUrl.value = undefined;
+            isLoading.value = false;
+            switch (reason) {
+            case 'deleted': previewDeleted.value = true;
+              break;
+            case 'provider-replaced': storageRevision.value++;
+              break;
+            default: throw new Error(String(reason satisfies never));
+            }
+          },
+        });
+      }
+      const blob = obj.memoryBlob ?? await read?.readFile();
       if (!active || !blob) {
         return;
       }
@@ -111,6 +146,9 @@ watch(currentObject, (obj, _previous, onCleanup) => {
       }
     } finally {
       if (active) {
+        if (url === undefined) {
+          read?.stopWatchingFile();
+        }
         if (loadingTimeout !== undefined) {
           clearTimeout(loadingTimeout);
         }
@@ -386,7 +424,7 @@ defineExpose({
 
           <div tw-class="flex items-center gap-3 shrink-0">
             <!-- Zoom Controls -->
-            <div v-if="isImage" tw-class="flex items-center bg-white/10 backdrop-blur-xl rounded-2xl border border-white/10 p-1 mr-2">
+            <div v-if="isImage && !previewDeleted" tw-class="flex items-center bg-white/10 backdrop-blur-xl rounded-2xl border border-white/10 p-1 mr-2">
               <button @click="zoom = Math.max(0.1, zoom / 1.2)" tw-class="p-2 text-white/60 hover:text-white transition-colors" :title="lazyStrings.binaryObjects__zoom_out()" data-testid="preview-zoom-out-btn">
                 <ZoomOutIcon tw-class="w-4 h-4" />
               </button>
@@ -398,7 +436,7 @@ defineExpose({
               </button>
             </div>
 
-            <button @click="emit('download', currentObject)" tw-class="p-3 bg-white/10 hover:bg-white/20 text-white rounded-2xl border border-white/10 transition-all active:scale-95" :title="lazyStrings.binaryObjects__download()" data-testid="preview-download-btn">
+            <button :disabled="previewDeleted" @click="emit('download', currentObject)" tw-class="p-3 bg-white/10 hover:bg-white/20 text-white rounded-2xl border border-white/10 transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed" :title="lazyStrings.binaryObjects__download()" data-testid="preview-download-btn">
               <DownloadIcon tw-class="w-5 h-5" />
             </button>
             <button :disabled="currentObject.memoryBlob !== undefined" @click="currentObject.memoryBlob === undefined && emit('delete', currentObject)" tw-class="p-3 bg-red-500/20 hover:bg-red-500/40 text-red-400 rounded-2xl border border-red-500/20 transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed" :title="lazyStrings.binaryObjects__delete()" data-testid="preview-delete-btn">

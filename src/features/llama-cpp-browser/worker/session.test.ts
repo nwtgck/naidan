@@ -1,18 +1,23 @@
 import * as runtimeModule from '@/features/llama-cpp-browser/runtime/load-runtime';
+import * as profileModule from '@/features/llama-cpp-browser/runtime/detect-profile';
 import { subscribeDiagnostics } from '@/features/llama-cpp-browser/debug-log';
 import { subscribeMemoryDiagnostics } from '@/features/llama-cpp-browser/runtime/memory-diagnostics';
 import type { MemoryDiagnostic } from '@/features/llama-cpp-browser/memory-diagnostics';
 import * as readOnlyModule from '@/features/llama-cpp-browser/runtime/read-only-file';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaContext, LlamaModel, LlamaStateBuffer, MtmdContext } from '@/features/llama-cpp-browser/runtime/native-handles';
 import type { ModelDirectory, StoredModelFile } from '@/features/llama-cpp-browser/runtime/model-directory';
 import type { loadProjector, loadProjectorForBackend } from './projector';
 import { workerGenerateCallSchema, type WorkerGenerateInput } from './types';
 import * as modelReadModule from '@/features/llama-cpp-browser/runtime/model-read-cache';
 import * as modelFileModule from './model-file-access';
+import * as modelFileIdentity from './model-file-identity';
 import * as q2PlacementModule from './q2-placement';
 import type { ModelFileSource } from '@/features/llama-cpp-browser/runtime/model-file-source';
-import { prepareSession, prepareGenerationSession, prepareAudioSession, prepareLiveSession, releaseSession } from './session';
+import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
+import { configureModelResidency, invalidateStoredModel, prepareSession, prepareGenerationSession, prepareAudioSession, prepareLiveSession, readNativeLoadedModels, releaseMediaSession, releaseNativeLoadedModel, releaseSession, releaseTemporarySourceScope } from './session';
+import { subscribeWorkerLoadedModelsChanged } from './loaded-model-events';
 
 const host = vi.hoisted(() => ({ core: undefined as Core | undefined, directory: undefined as (Omit<ModelDirectory, 'files'> & { files: StoredModelFile[] }) | undefined, load: vi.fn<typeof loadProjector>(), loadAudio: vi.fn<typeof loadProjectorForBackend>() }));
 vi.mock('../runtime/load-runtime', () => ({ loadRuntime: async () => host.core }));
@@ -24,6 +29,13 @@ function request({ debug }: { debug: 'off' | 'on' }): WorkerGenerateInput {
   return { debug, modelId: 'Model', resolvedModel: { modelId: 'Model', location: { kind: 'opfs-user', rootName: 'Model' }, directory: host.directory! }, messages: [{ role: 'user', content: 'hello' }], temperature: 0, topP: 1, maxTokens: 1, presencePenalty: 0, frequencyPenalty: 0, stop: [], options: { profile: 'cpu-wasm32' }, assetBaseURL: 'https://example.invalid/' };
 }
 
+// The fake allocator and native getters share these synthetic addresses.
+const firstModel = 10n as LlamaModel;
+const secondModel = 12n as LlamaModel;
+const thirdModel = 14n as LlamaModel;
+const firstContext = 20n as LlamaContext;
+const secondContext = 22n as LlamaContext;
+const checkpointAddress = 999n as LlamaStateBuffer;
 const releases: ReturnType<typeof vi.fn>[] = [];
 
 beforeEach(() => {
@@ -34,10 +46,10 @@ beforeEach(() => {
   host.core = {
     api: {
       llama_model_default_params: vi.fn(async () => {}),
-      llama_model_load_from_file: vi.fn(async () => 10n),
+      llama_model_load_from_file: vi.fn(async () => firstModel),
       llama_context_default_params: vi.fn(async () => {}),
       llama_model_n_ctx_train: vi.fn(async () => 64),
-      llama_init_from_model: vi.fn(async () => 20n),
+      llama_init_from_model: vi.fn(async () => firstContext),
       llama_n_batch: vi.fn(async () => 512),
       llama_n_ctx: vi.fn(async () => 64),
       llama_model_get_vocab: vi.fn(async () => 11n),
@@ -83,7 +95,7 @@ beforeEach(() => {
   host.load.mockImplementation(async ({ debug }) => {
     const release = vi.fn(async () => {});
     releases.push(release);
-    return { pointer: BigInt(30 + releases.length), debug, release, purpose: 'chat', visionStorage: { preference: 'default', selectedMode: 'legacy-expand', capability: 'absent', status: 'initialized', evidence: 'requested-policy-only', reason: 'default-legacy-api-absent' } };
+    return { pointer: BigInt(30 + releases.length) as Awaited<ReturnType<typeof loadProjector>>['pointer'], debug, release, purpose: 'chat', visionStorage: { preference: 'default', selectedMode: 'legacy-expand', capability: 'absent', status: 'initialized', evidence: 'requested-policy-only', reason: 'default-legacy-api-absent' } };
   });
 });
 
@@ -93,13 +105,331 @@ beforeEach(() => {
 
 afterEach(async () => {
   await releaseSession({ releaseRuntime: true });
+  configureModelResidency({ mode: 'single', fileAccess: 'default' });
+});
+
+describe('multiple native resident models', () => {
+  function inputFor({ modelId }: { modelId: string }): WorkerGenerateInput {
+    return { ...request({ debug: 'off' }), modelId, resolvedModel: { modelId, location: { kind: 'opfs-user', rootName: modelId }, directory: host.directory! } };
+  }
+
+  function prepare({ modelId, signal, maxResidentModels }: { modelId: string, signal?: AbortSignal, maxResidentModels?: WorkerGenerateInput['maxResidentModels'] }) {
+    return prepareGenerationSession({ request: { ...inputFor({ modelId }), maxResidentModels }, signal, onProgress: () => {} });
+  }
+
+  beforeEach(() => {
+    configureModelResidency({ mode: 'multiple', fileAccess: 'snapshot-opfs' });
+    Object.assign(host.core!.module, { FS: { analyzePath: () => ({ exists: false }) } });
+    vi.stubGlobal('FileReaderSync', class {});
+  });
+
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each([
+    { maxResidentModels: undefined, limit: 2 },
+    { maxResidentModels: 4, limit: 4 },
+  ])('evicts the least recently used model at the $limit-model limit with preference $maxResidentModels', async ({ maxResidentModels, limit }) => {
+    const otherModels = ['B', 'C', 'D'].slice(0, limit - 1);
+    const first = await prepare({ modelId: 'A', maxResidentModels });
+    for (const modelId of otherModels) {
+      await prepare({ modelId, maxResidentModels });
+    }
+    expect((await prepare({ modelId: 'A', maxResidentModels: 1 })).cache).toBe(first.cache);
+    expect(host.core!.api.llama_model_load_from_file).toHaveBeenCalledTimes(limit);
+    expect(host.core!.api.llama_model_free).not.toHaveBeenCalled();
+    await prepare({ modelId: 'E', maxResidentModels });
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: limit, modelIds: ['A', ...otherModels.slice(1), 'E'] });
+    expect(host.core!.api.llama_model_free).toHaveBeenCalledOnce();
+    expect((await prepare({ modelId: 'A', maxResidentModels })).cache).toBe(first.cache);
+  });
+
+  it('uses an explicit unlimited override and makes only the required room when the limit is lowered', async () => {
+    await prepare({ modelId: 'A', maxResidentModels: 1 });
+    for (const modelId of ['B', 'C', 'D', 'E']) {
+      await prepare({ modelId, maxResidentModels: 'unlimited' });
+    }
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 5, modelIds: ['A', 'B', 'C', 'D', 'E'] });
+    expect(host.core!.api.llama_model_free).not.toHaveBeenCalled();
+    await prepare({ modelId: 'C', maxResidentModels: 2 });
+    expect(host.core!.api.llama_model_free).not.toHaveBeenCalled();
+    await prepare({ modelId: 'F', maxResidentModels: 2 });
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 2, modelIds: ['C', 'F'] });
+    expect(host.core!.api.llama_model_free).toHaveBeenCalledTimes(4);
+  });
+
+  it('awaits an eviction and stops the remaining evictions when admission is cancelled', async () => {
+    await prepare({ modelId: 'A' });
+    await prepare({ modelId: 'B' });
+    await prepare({ modelId: 'C', maxResidentModels: 'unlimited' });
+    const core = host.core!;
+    const controller = new AbortController();
+    const destructor = Promise.withResolvers<void>();
+    using _cleanup = { [Symbol.dispose]: () => destructor.resolve() };
+    vi.mocked(core.api.llama_model_free).mockReturnValueOnce(destructor.promise);
+    const pending = prepare({ modelId: 'D', maxResidentModels: 1, signal: controller.signal });
+    void pending.catch(() => {});
+    await vi.waitFor(() => expect(core.api.llama_model_free).toHaveBeenCalledOnce());
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledTimes(3);
+    controller.abort(new Error('cancelled during eviction'));
+    destructor.resolve();
+    await expect(pending).rejects.toThrow('aborted');
+    expect(core.api.llama_model_free).toHaveBeenCalledOnce();
+    expect(core.api.llama_backend_free).not.toHaveBeenCalled();
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 2, modelIds: ['B', 'C'] });
+  });
+
+  it('keeps existing models when a new request is invalid before loading', async () => {
+    await prepare({ modelId: 'A', maxResidentModels: 1 });
+    const input = inputFor({ modelId: 'B' });
+    const directory = { ...input.resolvedModel.directory, projectorFile: undefined };
+    await expect(prepareAudioSession({
+      request: { ...input, resolvedModel: { ...input.resolvedModel, directory }, maxResidentModels: 1 },
+      contextTokens: 4096,
+      audioBackend: 'cpu',
+      signal: undefined,
+      onProgress() {},
+    })).rejects.toThrow('audio-model-unsupported');
+    expect(host.core!.api.llama_model_free).not.toHaveBeenCalled();
+  });
+
+  it('only reports a resident limit error when every occupied slot is protected', async () => {
+    await prepareAudioSession({ request: inputFor({ modelId: 'A' }), contextTokens: 64, audioBackend: 'cpu', onProgress: () => {}, signal: undefined });
+    await expect(prepare({ modelId: 'B', maxResidentModels: 1 })).rejects.toThrow('resident-model-limit');
+    expect(host.core!.api.llama_model_free).not.toHaveBeenCalled();
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 1, modelIds: ['A'] });
+  });
+
+  it('preserves the native failure and retires the runtime if an eviction destructor fails', async () => {
+    await prepare({ modelId: 'A', maxResidentModels: 1 });
+    const core = host.core!;
+    vi.mocked(core.api.llama_model_free).mockRejectedValueOnce(new Error('model destructor failed'));
+    await expect(prepare({ modelId: 'B', maxResidentModels: 1 })).rejects.toThrow('model destructor failed');
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledOnce();
+    expect(core.api.llama_backend_free).toHaveBeenCalledOnce();
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 0, modelIds: [] });
+  });
+
+  it('reuses A after B and keeps identical relative paths in distinct mount directories', async () => {
+    const core = host.core!;
+    const loads = vi.mocked(core.api.llama_model_load_from_file);
+    loads.mockResolvedValueOnce(firstModel).mockResolvedValueOnce(secondModel);
+    vi.mocked(core.api.llama_init_from_model).mockResolvedValueOnce(firstContext).mockResolvedValueOnce(secondContext);
+    using mounts = vi.spyOn(readOnlyModule, 'mountReadOnlyFile');
+    const a = await prepare({ modelId: 'A' });
+    a.cache.tokens.push(27);
+    const b = await prepare({ modelId: 'B' });
+    expect(b.model).toBe(12n);
+    expect(b.context).toBe(22n);
+    expect(b.cache.tokens).toEqual([]);
+    expect(mounts.mock.calls.map(([{ path }]) => path)).toEqual([
+      expect.stringMatching(/^\/resident-models\/\d+\/model\.gguf$/),
+      expect.stringMatching(/^\/resident-models\/\d+\/model\.gguf$/),
+    ]);
+    expect(mounts.mock.calls[0]![0].path).not.toBe(mounts.mock.calls[1]![0].path);
+    const reused = await prepare({ modelId: 'A' });
+    expect(reused.model).toBe(a.model);
+    expect(reused.context).toBe(a.context);
+    expect(reused.cache).toBe(a.cache);
+    expect(reused.cache.tokens).toEqual([27]);
+    expect(loads).toHaveBeenCalledTimes(2);
+    await invalidateStoredModel({ modelId: 'B' });
+    expect(core.api.llama_model_free).toHaveBeenCalledExactlyOnceWith(b.model);
+    expect((await prepare({ modelId: 'A' })).cache).toBe(a.cache);
+  });
+
+  it('retains temporary selections per source through replacement and disconnect', async () => {
+    const core = host.core!;
+    const loads = vi.mocked(core.api.llama_model_load_from_file);
+    loads.mockResolvedValueOnce(firstModel).mockResolvedValueOnce(secondModel).mockResolvedValueOnce(thirdModel);
+    const firstSourceScopeId = '00000000-0000-4000-8000-000000000001';
+    const secondSourceScopeId = '00000000-0000-4000-8000-000000000002';
+    const observerSourceScopeId = '00000000-0000-4000-8000-000000000003';
+    const changes = vi.fn();
+    using _models = { [Symbol.dispose]: subscribeWorkerLoadedModelsChanged({ listener: () => changes(readNativeLoadedModels({ sourceScopeId: observerSourceScopeId })) }) };
+    const prepareTemporary = ({ sourceScopeId, registrationRevision, content }: { sourceScopeId: string, registrationRevision: number, content: string }) => {
+      const modelId = 'temp/Models';
+      const entry = {
+        relativePath: 'model.gguf',
+        file: new File([content], 'model.gguf', { lastModified: 1 }),
+        storageKind: 'temp' as const,
+        sourceScopeId,
+        registrationRevision,
+        snapshotId: `${sourceScopeId}:${registrationRevision}`,
+      };
+      return prepareGenerationSession({
+        request: { ...request({ debug: 'off' }), modelId, resolvedModel: { modelId, location: { kind: 'temp', rootPath: modelId }, directory: { files: [entry], primaryFile: entry, projectorFile: undefined } } },
+        signal: undefined,
+        onProgress: () => {},
+      });
+    };
+    const first = await prepareTemporary({ sourceScopeId: firstSourceScopeId, registrationRevision: 1, content: 'a' });
+    const second = await prepareTemporary({ sourceScopeId: secondSourceScopeId, registrationRevision: 1, content: 'b' });
+    expect(changes.mock.calls).toEqual([[{ loadedModelCount: 1, modelIds: [] }], [{ loadedModelCount: 2, modelIds: [] }]]);
+    expect(readNativeLoadedModels({ sourceScopeId: secondSourceScopeId })).toEqual({ loadedModelCount: 2, modelIds: ['temp/Models'] });
+    await expect(releaseNativeLoadedModel({ modelId: 'temp/Models', sourceScopeId: observerSourceScopeId })).resolves.toBe(false);
+    expect((await prepareTemporary({ sourceScopeId: firstSourceScopeId, registrationRevision: 1, content: 'a' })).cache).toBe(first.cache);
+    expect(core.api.llama_model_free).not.toHaveBeenCalled();
+    const replaced = await prepareTemporary({ sourceScopeId: firstSourceScopeId, registrationRevision: 2, content: 'c' });
+    expect(replaced.cache).not.toBe(first.cache);
+    expect(core.api.llama_model_free).toHaveBeenCalledExactlyOnceWith(first.model);
+    expect((await prepareTemporary({ sourceScopeId: secondSourceScopeId, registrationRevision: 1, content: 'b' })).cache).toBe(second.cache);
+    expect(loads).toHaveBeenCalledTimes(3);
+    await releaseTemporarySourceScope({ sourceScopeId: firstSourceScopeId });
+    await releaseTemporarySourceScope({ sourceScopeId: firstSourceScopeId });
+    expect(changes).toHaveBeenLastCalledWith({ loadedModelCount: 1, modelIds: [] });
+    expect(vi.mocked(core.api.llama_model_free).mock.calls).toEqual([[first.model], [replaced.model]]);
+    expect((await prepareTemporary({ sourceScopeId: secondSourceScopeId, registrationRevision: 1, content: 'b' })).cache).toBe(second.cache);
+    expect(loads).toHaveBeenCalledTimes(3);
+  });
+
+  it('rolls back a storage failure or cancelled request without invalidating another model', async () => {
+    const core = host.core!;
+    const a = await prepare({ modelId: 'A' });
+    using open = vi.spyOn(modelFileModule, 'openModelFileAccess');
+    open.mockRejectedValueOnce(new LlamaCppBrowserError({ code: 'storage-error' }));
+    await expect(prepare({ modelId: 'B', maxResidentModels: 1 })).rejects.toThrow('storage-error');
+    await expect(prepare({ modelId: 'C', signal: AbortSignal.abort(new Error('cancelled')) })).rejects.toThrow('aborted');
+    expect(core.api.llama_backend_free).not.toHaveBeenCalled();
+    expect(core.api.llama_model_free).not.toHaveBeenCalled();
+    expect((await prepare({ modelId: 'A' })).cache).toBe(a.cache);
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledOnce();
+  });
+
+  it('keeps each model in the reported residency until its destructor settles', async () => {
+    await prepare({ modelId: 'A' });
+    await prepare({ modelId: 'B' });
+    const first = Promise.withResolvers<void>();
+    const second = Promise.withResolvers<void>();
+    using _cleanup = {
+      [Symbol.dispose]: () => {
+        first.resolve();
+        second.resolve();
+      },
+    };
+    const releases = vi.mocked(host.core!.api.llama_model_free);
+    releases.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    const released = releaseSession({ releaseRuntime: false });
+
+    await vi.waitFor(() => expect(releases).toHaveBeenCalledOnce());
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 2, modelIds: ['A', 'B'] });
+    first.resolve();
+    await vi.waitFor(() => expect(releases).toHaveBeenCalledTimes(2));
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 1, modelIds: ['B'] });
+    second.resolve();
+    await released;
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 0, modelIds: [] });
+  });
+
+  it('releases one named resident without retiring unrelated model or heap state', async () => {
+    const core = host.core!;
+    vi.mocked(core.api.llama_model_load_from_file).mockResolvedValueOnce(firstModel).mockResolvedValueOnce(secondModel);
+    const first = await prepare({ modelId: 'A' });
+    const target = await prepare({ modelId: 'B' });
+    await expect(releaseNativeLoadedModel({ modelId: 'B', sourceScopeId: undefined })).resolves.toBe(true);
+    expect(core.api.llama_model_free).toHaveBeenCalledExactlyOnceWith(target.model);
+    expect(core.api.llama_backend_free).not.toHaveBeenCalled();
+    expect(readNativeLoadedModels({ sourceScopeId: undefined })).toEqual({ loadedModelCount: 1, modelIds: ['A'] });
+    expect((await prepare({ modelId: 'A' })).cache).toBe(first.cache);
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledTimes(2);
+  });
+
+  it('reports an in-place saved name even when the multiple-model preparation is cancelled', async () => {
+    const file = new File(['x'], 'Model.gguf');
+    const entry = { relativePath: 'Model.gguf', file, storageKind: 'temp' as const, registrationRevision: 1 };
+    const modelId = '~user/Repo/Model';
+    const resolvedModel = {
+      modelId,
+      location: { kind: 'local-files' as const, rootPath: 'temp/Repo', sourceId: 'first-source', rootName: 'Repo', savedRootName: undefined },
+      directory: { files: [entry], primaryFile: entry, projectorFile: undefined },
+    };
+    const first = { ...request({ debug: 'off' }), modelId, resolvedModel };
+    await prepareSession({ request: first, onProgress: () => {}, signal: undefined });
+    const savedId = 'user/Repo-2/Model';
+    const saved = { ...first, modelId: savedId, resolvedModel: { ...resolvedModel, modelId: savedId, location: { ...resolvedModel.location, savedRootName: 'Repo-2' } } };
+    const changes = vi.fn();
+    const controller = new AbortController();
+    using _models = { [Symbol.dispose]: subscribeWorkerLoadedModelsChanged({ listener: () => changes(readNativeLoadedModels({ sourceScopeId: undefined })) }) };
+    using _sameFile = vi.spyOn(modelFileIdentity, 'sameModelFile').mockImplementationOnce(async () => {
+      controller.abort();
+      return true;
+    });
+    await expect(prepareSession({ request: saved, onProgress: () => {}, signal: controller.signal })).rejects.toThrow('aborted');
+    expect(changes).toHaveBeenCalledExactlyOnceWith({ loadedModelCount: 1, modelIds: [savedId] });
+    expect(host.core!.api.llama_model_load_from_file).toHaveBeenCalledOnce();
+  });
+
+  it('retires an unhealthy runtime without inferring an OOM from a null model pointer', async () => {
+    const core = host.core!;
+    const a = await prepare({ modelId: 'A' });
+    vi.mocked(core.api.llama_model_load_from_file).mockResolvedValueOnce(0n);
+    await expect(prepare({ modelId: 'B' })).rejects.toThrow('runtime-error');
+    expect(core.api.llama_model_free).toHaveBeenCalledExactlyOnceWith(a.model);
+    expect(core.api.llama_backend_free).toHaveBeenCalledOnce();
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledTimes(2);
+  });
+
+  it('retires every resident after an unknown native preparation failure', async () => {
+    const core = host.core!;
+    await prepare({ modelId: 'A' });
+    const loads = vi.mocked(core.api.llama_model_load_from_file);
+    loads.mockResolvedValueOnce(secondModel);
+    vi.mocked(core.api.llama_init_from_model).mockRejectedValueOnce(new WebAssembly.RuntimeError('native trap'));
+    await expect(prepare({ modelId: 'B' })).rejects.toThrow('native trap');
+    expect(vi.mocked(core.api.llama_model_free).mock.calls).toEqual([[12n], [10n]]);
+    expect(core.api.llama_backend_free).toHaveBeenCalledOnce();
+    await prepare({ modelId: 'A' });
+    expect(loads).toHaveBeenCalledTimes(3);
+  });
+
+  it('retires media resources without discarding another model or its context', async () => {
+    const core = host.core!;
+    const a = await prepare({ modelId: 'A' });
+    vi.mocked(core.api.llama_model_load_from_file).mockResolvedValueOnce(secondModel);
+    await prepareAudioSession({ request: inputFor({ modelId: 'B' }), contextTokens: 64, audioBackend: 'cpu', onProgress: () => {}, signal: undefined });
+    await releaseMediaSession();
+    expect(core.api.llama_model_free).toHaveBeenCalledExactlyOnceWith(12n);
+    expect((await prepare({ modelId: 'A' })).cache).toBe(a.cache);
+  });
+});
+
+describe('bounded output storage for WebGPU chat', () => {
+  it.each([1, 2])('loads %i model shards with the physical microbatch limit and reuses an OOM recovery', async count => {
+    using profile = vi.spyOn(profileModule, 'resolveRuntimeProfile').mockResolvedValue('webgpu-wasm64-jspi');
+    const core = host.core!;
+    const recoveredModel = 30n as LlamaModel;
+    const loadWithOutputLimit = vi.fn(async () => firstModel);
+    const reload = vi.fn(async () => recoveredModel);
+    const initialize = vi.fn<NonNullable<Core['expertStorageRecovery']>['initialize']>().mockResolvedValue({ context: 0n, retry: true });
+    core.expertStorageRecovery = { loadWithOutputLimit, reload, initialize };
+    const modelFile = host.directory!.files[0]!;
+    host.directory!.files = Array.from({ length: count }, (_, index) => ({ ...modelFile, relativePath: `shard-${index}.gguf` }));
+
+    const args = { request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} };
+    const first = await prepareGenerationSession(args);
+    const second = await prepareGenerationSession(args);
+    expect(profile).toHaveBeenCalledOnce();
+    expect(first.model).toBe(recoveredModel);
+    expect(second.model).toBe(first.model);
+    expect(core.api.llama_model_load_from_file).not.toHaveBeenCalled();
+    expect(loadWithOutputLimit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ count, maximumOutputColumns: 128 }));
+    expect(reload).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ count }));
+    expect(core.setField).toHaveBeenCalledWith(expect.objectContaining({ field: 'n_ubatch', value: 128 }));
+  });
+
+  it('uses the ordinary single-file loader when the runtime lacks bounded output storage', async () => {
+    using profile = vi.spyOn(profileModule, 'resolveRuntimeProfile').mockResolvedValue('webgpu-wasm64-jspi');
+    host.directory!.files.length = 1;
+    await prepareGenerationSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
+    expect(profile).toHaveBeenCalledOnce();
+    expect(host.core!.api.llama_model_load_from_file).toHaveBeenCalledOnce();
+  });
 });
 
 describe('Q2 placement measurement sessions', () => {
   it('leaves ordinary requests alone, inspects both arms, and reloads on a policy change', async () => {
-    const device = { buft: 30n, maxAllocation: 268435456n, limits: undefined };
+    const device = { buft: 30n as Awaited<ReturnType<typeof q2PlacementModule.resolveQ2BaselineBuffer>>, maxAllocation: 268435456n, limits: undefined };
     using lookup = vi.spyOn(q2PlacementModule, 'resolveQ2PlacementDevice').mockResolvedValue(device);
-    using baseline = vi.spyOn(q2PlacementModule, 'resolveQ2BaselineBuffer').mockResolvedValue(31n);
+    using baseline = vi.spyOn(q2PlacementModule, 'resolveQ2BaselineBuffer').mockResolvedValue(31n as Awaited<ReturnType<typeof q2PlacementModule.resolveQ2BaselineBuffer>>);
     using inspect = vi.spyOn(q2PlacementModule, 'inspectQ2Placement').mockResolvedValue(['blk.1.ffn_down_exps.weight']);
     using overrides = vi.spyOn(q2PlacementModule, 'setQ2PlacementOverrides').mockImplementation(() => {});
     using mount = vi.spyOn(readOnlyModule, 'mountReadOnlyFile').mockImplementation(({ path }) => ({ path, remove: () => {} }));
@@ -171,7 +501,7 @@ describe('resident projector debug changes', () => {
       expect(source!.read({ destination: tail, offset: 65536 })).toBe(1024);
       expect(body.every(value => value === 31)).toBe(true);
       expect(tail.every(value => value === 47)).toBe(true);
-      return 10n;
+      return firstModel;
     });
     await prepareSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
     expect(readWithTail).toHaveBeenCalledOnce();
@@ -260,7 +590,7 @@ describe('resident projector debug changes', () => {
     if (!core) {
       throw new Error('Expected native fixture');
     }
-    vi.mocked(core.api.llama_init_from_model).mockResolvedValueOnce(0n).mockResolvedValueOnce(20n);
+    vi.mocked(core.api.llama_init_from_model).mockResolvedValueOnce(0n).mockResolvedValueOnce(firstContext);
     const session = await prepareSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
     expect(session.contextTokens).toBe(64);
     expect(session.prefillBatchTokens).toBe(128);
@@ -340,7 +670,7 @@ describe('resident projector debug changes', () => {
 
   it.each(['release', 'cancel'] as const)('disposes an owned host checkpoint exactly once on %s', async operation => {
     const session = await prepareSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
-    session.cache.checkpoint = { pointer: 999n, bytes: 64, tokens: [1], positionMin: 0, positionMax: 0 };
+    session.cache.checkpoint = { pointer: checkpointAddress, bytes: 64, tokens: [1], positionMin: 0, positionMax: 0 };
     const free = vi.spyOn(session.core, 'free');
     if (operation === 'release') {
       await releaseSession({ releaseRuntime: false });
@@ -621,9 +951,9 @@ expect(host.load).not.toHaveBeenCalled();
     first.cache.tokens = [7];
     first.cache.validity = 'valid';
     first.cache.initialMemoryState = 'unknown';
-    first.cache.checkpoint = { pointer: 999n, bytes: 64, tokens: [7], positionMin: 0, positionMax: 0 };
+    first.cache.checkpoint = { pointer: checkpointAddress, bytes: 64, tokens: [7], positionMin: 0, positionMax: 0 };
     const free = vi.spyOn(first.core, 'free');
-    vi.mocked(first.core.api.llama_init_from_model).mockResolvedValueOnce(22n);
+    vi.mocked(first.core.api.llama_init_from_model).mockResolvedValueOnce(secondContext);
     const originalLoad = host.load.getMockImplementation()!;
     host.load.mockImplementationOnce(async args => {
       expect(first.core.api.llama_free).toHaveBeenCalledExactlyOnceWith(first.context);
@@ -738,7 +1068,7 @@ expect(first.core.api.llama_free).not.toHaveBeenCalled();
   it('retains batch and context fallback after allocating the first deferred projector', async () => {
     const first = await prepareGenerationSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
     vi.mocked(first.core.api.llama_model_n_ctx_train).mockResolvedValue(32768);
-    vi.mocked(first.core.api.llama_init_from_model).mockResolvedValueOnce(0n).mockResolvedValueOnce(0n).mockResolvedValueOnce(22n);
+    vi.mocked(first.core.api.llama_init_from_model).mockResolvedValueOnce(0n).mockResolvedValueOnce(0n).mockResolvedValueOnce(secondContext);
     const set = vi.mocked(first.core.setField);
     set.mockClear();
     const next = await prepareSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
@@ -821,7 +1151,7 @@ describe('model read-window ownership', () => {
       vi.spyOn(cache, 'wrap');
       return cache;
     });
-    core.api.llama_model_load_from_splits = vi.fn(async () => 10n);
+    core.api.llama_model_load_from_splits = vi.fn(async () => firstModel);
     core.bytes = ({ length }) => new Uint8Array(Number(length)).fill(1);
     host.directory!.files = Array.from({ length: 4 }, (_, i) => ({ ...host.directory!.files[0]!, relativePath: `model-${i}.gguf` }));
     host.directory!.files = host.directory!.files.filter(entry => entry.relativePath !== 'mmproj.gguf');
@@ -851,8 +1181,8 @@ describe('model read-window ownership', () => {
         createSyncAccessHandle: async () => ({ getSize: () => 1024, read: ({ length }: Uint8Array) => length, close }),
       } as unknown as FileSystemFileHandle,
     }];
-    let complete: (value: bigint) => void = () => {};
-    vi.mocked(core.api.llama_model_load_from_file).mockImplementationOnce(() => new Promise<bigint>(resolve => {
+    let complete: (value: LlamaModel) => void = () => {};
+    vi.mocked(core.api.llama_model_load_from_file).mockImplementationOnce(() => new Promise<LlamaModel>(resolve => {
       complete = resolve;
     }));
     const controller = new AbortController();
@@ -862,7 +1192,7 @@ describe('model read-window ownership', () => {
     controller.abort();
     expect(close).not.toHaveBeenCalled();
     expect(caches[0]!.dispose).not.toHaveBeenCalled();
-    complete(10n);
+    complete(firstModel);
     await rejected;
     expect(core.api.llama_model_free).toHaveBeenCalledWith(10n);
     expect(close).toHaveBeenCalledOnce();
@@ -876,7 +1206,7 @@ describe('cancelled model acquisition and complete shard cleanup', () => {
   function shards() {
     const core = host.core!;
     core.bytes = ({ length }) => new Uint8Array(Number(length)).fill(1);
-    core.api.llama_model_load_from_splits = vi.fn(async () => 10n);
+    core.api.llama_model_load_from_splits = vi.fn(async () => firstModel);
     const events: string[] = [];
     const resources = Array.from({ length: 3 }, (_, index) => {
       const close = vi.fn(() => {
@@ -982,7 +1312,7 @@ describe('cancelled model acquisition and complete shard cleanup', () => {
     const controller = new AbortController();
     vi.mocked(core.api.llama_model_load_from_splits).mockImplementationOnce(async () => {
       controller.abort();
-      return 10n;
+      return firstModel;
     });
     await expect(prepareGenerationSession({ request: request({ debug: 'off' }), signal: controller.signal, onProgress: () => {} })).rejects.toThrow('aborted');
     expect(core.api.llama_model_free).toHaveBeenCalledExactlyOnceWith(10n);
@@ -1247,7 +1577,7 @@ function swaMeasurementFixture({ defaultFull, slidingWindowTokens }: { defaultFu
   });
   vi.mocked(core.api.llama_init_from_model).mockImplementation(async (_model, pointer) => {
     seen.push(fields.get(pointer)![0]!);
-    return BigInt(19 + seen.length);
+    return BigInt(19 + seen.length) as LlamaContext;
   });
   vi.mocked(core.setField).mockImplementation(({ name, pointer, field, value }) => {
     if (name === 'llama_context_params' && field === 'swa_full') {
@@ -1295,7 +1625,7 @@ describe('SWA cache measurements', () => {
     expect(full.slidingWindow).toBe(0);
     full.cache.tokens = [1];
     full.cache.validity = 'valid';
-    full.cache.checkpoint = { pointer: 999n, bytes: 64, tokens: [1], positionMin: 0, positionMax: 0 };
+    full.cache.checkpoint = { pointer: checkpointAddress, bytes: 64, tokens: [1], positionMin: 0, positionMax: 0 };
     using free = vi.spyOn(core, 'free');
 
     const compact = await prepare({ measurement: { sequence: 'fresh', swaCacheMode: 'compact' } });
@@ -1337,7 +1667,7 @@ describe('SWA cache measurements', () => {
     const { core, prepare } = swaMeasurementFixture({ defaultFull: true, slidingWindowTokens });
     const first = await prepare({ measurement: undefined });
     first.cache.validity = 'valid';
-    first.cache.checkpoint = { pointer: 999n, bytes: 64, tokens: [1], positionMin: 0, positionMax: 0 };
+    first.cache.checkpoint = { pointer: checkpointAddress, bytes: 64, tokens: [1], positionMin: 0, positionMax: 0 };
     using free = vi.spyOn(core, 'free');
     for (const swaCacheMode of ['full', 'compact'] as const) {
       await expect(prepare({ measurement: { sequence: 'fresh', swaCacheMode } })).rejects.toThrow('unsupported-input');
@@ -1426,7 +1756,7 @@ describe('chat context target changes without weight reload', () => {
     const first = await prepare({ contextTokens: 65536 });
     first.cache.tokens = [1, 2, 3];
     first.cache.validity = 'valid';
-    first.cache.checkpoint = { pointer: 999n, bytes: 64, tokens: [1], positionMin: 0, positionMax: 0 };
+    first.cache.checkpoint = { pointer: checkpointAddress, bytes: 64, tokens: [1], positionMin: 0, positionMax: 0 };
     const free = vi.spyOn(core, 'free');
     const second = await prepare({ contextTokens: 131072 });
     expect(second.contextTokens).toBe(131072);
@@ -1454,7 +1784,7 @@ describe('chat context target changes without weight reload', () => {
 
   it('remembers the request after native allocation fallback instead of retrying on every generation', async () => {
     const { core, prepare, targets } = configurableContextFixture();
-    vi.mocked(core.api.llama_init_from_model).mockResolvedValueOnce(0n).mockResolvedValueOnce(0n).mockResolvedValueOnce(20n);
+    vi.mocked(core.api.llama_init_from_model).mockResolvedValueOnce(0n).mockResolvedValueOnce(0n).mockResolvedValueOnce(firstContext);
     expect((await prepare({ contextTokens: 65536 })).contextTokens).toBe(32768);
     await prepare({ contextTokens: 65536 });
     expect(targets()).toEqual([65536, 65536, 32768]);
@@ -1557,9 +1887,12 @@ describe('temporary resident model cache', () => {
     const modelId = '~user/Repo/Model';
     const resolvedModel = { modelId, location: { kind: 'local-files' as const, rootPath: 'temp/Repo', sourceId: 'first-source', rootName: 'Repo', savedRootName: undefined }, directory: { files: [entry], primaryFile: entry, projectorFile: undefined } };
     const first = { ...request({ debug: 'off' }), modelId, resolvedModel };
+    const changes = vi.fn();
+    using _models = { [Symbol.dispose]: subscribeWorkerLoadedModelsChanged({ listener: () => changes(readNativeLoadedModels({ sourceScopeId: undefined })) }) };
     await prepareSession({ request: first, onProgress: () => {}, signal: undefined });
     const saved = { ...first, modelId: 'user/Repo-2/Model', resolvedModel: { ...resolvedModel, modelId: 'user/Repo-2/Model', location: { ...resolvedModel.location, savedRootName: 'Repo-2' } } };
     await prepareSession({ request: saved, onProgress: () => {}, signal: undefined });
+    expect(changes.mock.calls).toEqual([[{ loadedModelCount: 1, modelIds: [modelId] }], [{ loadedModelCount: 1, modelIds: [saved.modelId] }]]);
     expect(host.core!.api.llama_model_load_from_file).toHaveBeenCalledTimes(1);
     expect(host.core!.api.llama_model_free).not.toHaveBeenCalled();
     const replacement = { ...saved, resolvedModel: { ...saved.resolvedModel, location: { ...saved.resolvedModel.location, sourceId: 'different-source' } } };
@@ -1580,7 +1913,7 @@ describe('immutable vision storage identity', () => {
       const release = vi.fn(async () => {});
       releases.push(release);
       const selectedMode = visionBf16Storage ?? autoMode;
-      return { pointer: BigInt(100 + releases.length), debug, release, purpose: 'chat', visionStorage: { preference: visionBf16Storage ?? 'default', selectedMode, contextRequestedMode: selectedMode, capability: 'available', status: 'initialized', apiVersion: 1, evidence: 'requested-policy-only', reason: visionBf16Storage === undefined ? autoMode === 'legacy-expand' ? 'auto-retention-refused' : 'auto-review' : 'explicit' } };
+      return { pointer: BigInt(100 + releases.length) as MtmdContext, debug, release, purpose: 'chat', visionStorage: { preference: visionBf16Storage ?? 'default', selectedMode, contextRequestedMode: selectedMode, capability: 'available', status: 'initialized', apiVersion: 1, evidence: 'requested-policy-only', reason: visionBf16Storage === undefined ? autoMode === 'legacy-expand' ? 'auto-retention-refused' : 'auto-review' : 'explicit' } };
     });
   }
 

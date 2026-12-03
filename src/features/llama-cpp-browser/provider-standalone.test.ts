@@ -7,6 +7,7 @@ import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 
 const service = vi.hoisted(() => ({ generate: vi.fn<LlamaCppBrowserService['generate']>(), listModelEntries: vi.fn<LlamaCppBrowserService['listModelEntries']>(), runGenerationOperation: vi.fn<LlamaCppBrowserService['runGenerationOperation']>() }));
 vi.mock('@/features/llama-cpp-browser', () => ({ llamaCppBrowserService: service }));
+vi.mock('./composables/model-inventory', () => ({ readModelInventory: async ({ signal }: { signal: AbortSignal | undefined }) => ({ models: await service.listModelEntries({ signal }), issues: [] }) }));
 
 beforeEach(async () => {
   vi.clearAllMocks();
@@ -20,7 +21,7 @@ describe('standalone llama.cpp generation facade', () => {
     const provider = new LlamaCppBrowserProvider();
     const readBinaryObject = vi.fn();
     using fetcher = vi.spyOn(globalThis, 'fetch');
-    expect(await provider.listModels({ signal: undefined })).toEqual([]);
+    expect(await provider.listModelIds({ signal: undefined })).toEqual([]);
     const { text, result } = await collectChatGeneration({ items: provider.chat({ ...chatRequest(), readBinaryObject }), abortController: new AbortController() });
     expect(text).toBe('answer');
     expect(result).toEqual({ type: 'finished', next: 'user' });

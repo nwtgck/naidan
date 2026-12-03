@@ -396,13 +396,13 @@ describe('ChatSettingsPanel.vue', () => {
       TEST_ONLY: {},
     });
     vi.mocked(useChatModels).mockReturnValue({
-      availableModels: computed(() => mockAvailableModelsRef.value) as unknown as ReturnType<typeof useChatModels>['availableModels'],
-      fetchingModels: computed(() => mockFetchingModelsRef.value),
-      fetchForChat: async ({ chatId }) => {
+      availableModelIds: computed(() => mockAvailableModelsRef.value) as unknown as ReturnType<typeof useChatModels>['availableModelIds'],
+      fetchingModelIds: computed(() => mockFetchingModelsRef.value),
+      fetchModelIdsForChat: async ({ chatId }) => {
         return await mockFetchAvailableModels({ chatId });
       },
-      fetchForGlobalEndpoint: vi.fn(),
-      fetchForEndpoint: async ({ endpoint }) => {
+      fetchModelIdsForGlobalEndpoint: vi.fn(),
+      fetchModelIdsForEndpoint: async ({ endpoint }) => {
         return await mockFetchAvailableModels({ endpoint });
       },
       TEST_ONLY: {},

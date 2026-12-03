@@ -27,7 +27,7 @@ export { sameLocalModelBinding } from './local-model-references';
 export type { LocalModelPromotion } from './local-model-references';
 export type { LocalModelChatRequest } from './local-model-chat';
 import { iterateAttachmentParts } from './message-attachments';
-import type { Chat, Settings, ChatGroup, SidebarItem, ChatSummary, ChatMeta, ChatContent, Hierarchy, BinaryObject, Volume, VolumeType, Mount } from '@/01-models/types';
+import type { Chat, Settings, ChatGroup, SidebarItem, ChatSummary, ChatMeta, ChatContent, Hierarchy, BinaryObject, Volume, VolumeType, Mount, StorageType } from '@/01-models/types';
 import { DEFAULT_SETTINGS, DEFAULT_SETTINGS_ENDPOINT } from '@/01-models/types';
 // eslint-disable-next-line local-rules/enforce-dependency-directions -- TODO(dependency-direction): Move storage notification text translation to the application layer.
 import { ensureStrings } from '@/strings';
@@ -50,6 +50,12 @@ import type { NaidanRpcRegistryAccess, NaidanRpcRegistrySnapshot } from './naida
 import type { LazyVolumeState, ManagedVolumeReference, VolumeAccess } from '@/01-models/volume-access';
 import type { LazyVolumeManager, ManagedVolumeConnection } from './lazy-volumes';
 import { readLazyVolumeState, subscribeLazyVolumeState } from './lazy-volume-state';
+import { BinaryObjectReads, type BinaryObjectRead, type BinaryObjectReadInvalidation } from './binary-object-reads';
+import { nanoid } from 'nanoid';
+export type { BinaryObjectRead } from './binary-object-reads';
+
+/** New IDs owned by a proposed chat-content write. */
+export type ChatContentAttachmentFile = { binaryObjectId: BinaryObjectId, blob: Blob, name: string };
 
 async function createStorageProvider({ type }: { type: 'local' | 'opfs' | 'memory' }): Promise<IStorageProvider> {
   switch (type) {
@@ -187,6 +193,8 @@ export class StorageService {
   private readonly contentWrites = new WeakSet<ChatContentWrite>();
   private readonly rpcRegistryListeners = new Set<() => void>();
   private readonly currentSettingsStorageListeners = new Set<ChangeListener>();
+  private readonly binaryObjectReads = new BinaryObjectReads();
+  private readonly receivedBinaryObjectDeletions = new Set<string>();
 
   constructor() {
     this.synchronizer = new StorageSynchronizer();
@@ -205,8 +213,11 @@ export class StorageService {
             forgetModelLaunches({ provider: this.provider });
           }
           break;
+        case 'binary_objects':
+          this.receiveBinaryObjectDeletion({ deletion: event.deletion });
+          break;
         case 'chat_meta_and_chat_group': case 'chat_content': case 'chat_content_generation':
-        case 'settings': case 'binary_objects': case 'model_graph_registry': case 'naidan_rpc_registry':
+        case 'settings': case 'model_graph_registry': case 'naidan_rpc_registry':
           break;
         default: {
           const exhaustive: never = event;
@@ -428,6 +439,7 @@ export class StorageService {
           await migrateLegacyFeatureFlags({ type: targetType, provider });
           this.currentType = targetType;
           this.provider = provider;
+          this.binaryObjectReads.replaceProvider();
         },
         lockKey: SYNC_LOCK_KEY,
         ...this.getLockOptions({ source: 'init' }),
@@ -901,7 +913,7 @@ export class StorageService {
     return write;
   }
 
-  async updateChatContent({ id, updater, write }: { id: ChatId, updater: ({ current }: { current: ChatContent | null }) => ChatContent | Promise<ChatContent>, write: ChatContentWrite }): Promise<ChatContent> {
+  async updateChatContent({ id, updater, write, newAttachmentFiles }: { id: ChatId, updater: ({ current }: { current: ChatContent | null }) => ChatContent | Promise<ChatContent>, write: ChatContentWrite, newAttachmentFiles?: readonly ChatContentAttachmentFile[] }): Promise<ChatContent> {
     const provider = this.getProvider();
     if (!this.contentWrites.has(write)) {
       throw new ChatContentBindingChangedError();
@@ -948,7 +960,30 @@ export class StorageService {
                         }
                       }
                       readChatContentWrite({ write, id });
-                      await provider.saveChatContent({ id, content: proposed });
+                      const attemptedFiles: BinaryObjectId[] = [];
+                      try {
+                        for (const { binaryObjectId, blob, name } of newAttachmentFiles ?? []) {
+                          if (await provider.getBinaryObject({ binaryObjectId }) != null) {
+                            throw new Error('A new chat attachment would overwrite an existing binary object');
+                          }
+                          readChatContentWrite({ write, id });
+                          attemptedFiles.push(binaryObjectId);
+                          await provider.saveFile({ binaryObjectId, blob, name, mimeType: blob.type || undefined });
+                        }
+                        readChatContentWrite({ write, id });
+                        await provider.saveChatContent({ id, content: proposed });
+                      } catch (error) {
+                        // A rejected file write can already have created its body. The
+                        // metadata lock still excludes other writers during cleanup.
+                        for (const binaryObjectId of attemptedFiles) {
+                          try {
+                            await provider.deleteBinaryObject({ binaryObjectId });
+                          } catch (cleanupError) {
+                            console.error('Failed to remove an uncommitted chat attachment:', cleanupError);
+                          }
+                        }
+                        throw error;
+                      }
                       state.baseline = fingerprint;
                     },
                   }),
@@ -1367,6 +1402,96 @@ export class StorageService {
     return this.getProvider().getFile({ binaryObjectId });
   }
 
+  /** Keep observing the stored file for as long as a view owns its result. */
+  beginBinaryObjectRead({ binaryObjectId, onInvalidate }: {
+    binaryObjectId: BinaryObjectId, onInvalidate({ reason }: { reason: BinaryObjectReadInvalidation }): void,
+  }): BinaryObjectRead {
+    const provider = this.getProvider();
+    return this.binaryObjectReads.begin({ binaryObjectId, readFile: () => provider.getFile({ binaryObjectId }), onInvalidate });
+  }
+
+  private receiveBinaryObjectDeletion({ deletion }: {
+    deletion: Extract<StorageChangeEvent, { type: 'binary_objects' }>['deletion'],
+  }): void {
+    if (deletion === undefined || this.receivedBinaryObjectDeletions.has(deletion.notificationId)) {
+      return;
+    }
+    const received = this.receivedBinaryObjectDeletions;
+    received.add(deletion.notificationId);
+    if (received.size > 256) {
+      const oldest = received.values().next();
+      if (!oldest.done) {
+        received.delete(oldest.value);
+      }
+    }
+    this.invalidateOpfsBinaryObjectReads({ ids: new Set(deletion.binaryObjectIds.map(raw => toBinaryObjectId({ raw }))) });
+  }
+
+  private invalidateOpfsBinaryObjectReads({ ids }: { ids: ReadonlySet<BinaryObjectId> }): void {
+    switch (this.currentType) {
+    case 'opfs': this.binaryObjectReads.delete({ ids });
+      break;
+    case 'local': case 'memory': case null: break;
+    default: throw new Error(String(this.currentType satisfies never));
+    }
+  }
+
+  private publishBinaryObjectDeletion({ ids, storageType, provider }: {
+    ids: ReadonlySet<BinaryObjectId>, storageType: StorageType, provider: IStorageProvider,
+  }): void {
+    if (!ids.size) {
+      return;
+    }
+    switch (storageType) {
+    case 'opfs': {
+      this.invalidateOpfsBinaryObjectReads({ ids });
+      try {
+        this.notify({
+          event: {
+            type: 'binary_objects',
+            timestamp: Date.now(),
+            deletion: { notificationId: nanoid(), binaryObjectIds: [...ids].map(id => idToRaw({ id })) },
+          },
+        });
+      } catch (error) {
+        console.error('Failed to notify other pages of a binary object deletion:', error);
+      }
+      break;
+    }
+    case 'memory':
+      if (this.provider === provider) {
+        this.binaryObjectReads.delete({ ids });
+      }
+      break;
+    case 'local': break;
+    default: throw new Error(String(storageType satisfies never));
+    }
+  }
+
+  private async removeBinaryObject({ binaryObjectId, provider, storageType, absent }: {
+    binaryObjectId: BinaryObjectId, provider: IStorageProvider, storageType: StorageType, absent: Set<BinaryObjectId>,
+  }): Promise<void> {
+    switch (storageType) {
+    case 'opfs':
+      await provider.deleteBinaryObject({
+        binaryObjectId,
+        onBodyAbsent() {
+          absent.add(binaryObjectId);
+        },
+      });
+      absent.add(binaryObjectId);
+      break;
+    case 'memory':
+      await provider.deleteBinaryObject({ binaryObjectId });
+      absent.add(binaryObjectId);
+      break;
+    case 'local':
+      await provider.deleteBinaryObject({ binaryObjectId });
+      break;
+    default: throw new Error(String(storageType satisfies never));
+    }
+  }
+
   async getBinaryObject({ binaryObjectId }: { binaryObjectId: BinaryObjectId }): Promise<BinaryObject | null> {
     return this.getProvider().getBinaryObject({ binaryObjectId });
   }
@@ -1382,14 +1507,19 @@ export class StorageService {
   async deleteBinaryObject({ binaryObjectId }: { binaryObjectId: BinaryObjectId }): Promise<void> {
     try {
       const provider = this.getProvider();
+      const storageType = this.getCurrentType();
       await this.synchronizer.withLock({
         fn: async () => {
-          await provider.deleteBinaryObject({ binaryObjectId });
+          const absent = new Set<BinaryObjectId>();
+          try {
+            await this.removeBinaryObject({ binaryObjectId, provider, storageType, absent });
+          } finally {
+            this.publishBinaryObjectDeletion({ ids: absent, storageType, provider });
+          }
         },
         lockKey: LOCK_METADATA,
         ...this.getLockOptions({ source: 'deleteBinaryObject' }),
       });
-      this.notify({ event: { type: 'binary_objects', timestamp: Date.now() } });
     } catch (e) {
       await this.handleStorageError({ error: e, source: 'deleteBinaryObject' });
       throw e;
@@ -1574,21 +1704,27 @@ export class StorageService {
     }
     const provider = this.getProvider();
     const { deleteImageGenerationAsset } = await import('./image-generation-curation');
-    try {
-      await this.synchronizer.withLock({
-        lockKey: LOCK_METADATA,
-        ...this.getLockOptions({ source: 'deleteImageGenerationOutput' }),
-        fn: async () => {
-          if (this.getProvider() !== provider) {
-            throw new Error('The storage provider changed before deletion.');
-          }
-          await deleteImageGenerationAsset({ store, sessionId, assetId, expectedRevision, removeBinary: ({ binaryObjectId }) => provider.deleteBinaryObject({ binaryObjectId }) });
-        },
-      });
-    } finally {
-      // Notify even on partial failure: completed byte removals are irreversible.
-      this.notify({ event: { type: 'binary_objects', timestamp: Date.now() } });
-    }
+    await this.synchronizer.withLock({
+      lockKey: LOCK_METADATA,
+      ...this.getLockOptions({ source: 'deleteImageGenerationOutput' }),
+      fn: async () => {
+        if (this.getProvider() !== provider) {
+          throw new Error('The storage provider changed before deletion.');
+        }
+        const absent = new Set<BinaryObjectId>();
+        try {
+          await deleteImageGenerationAsset({
+            store,
+            sessionId,
+            assetId,
+            expectedRevision,
+            removeBinary: ({ binaryObjectId }) => this.removeBinaryObject({ binaryObjectId, provider, storageType: 'opfs', absent }),
+          });
+        } finally {
+          this.publishBinaryObjectDeletion({ ids: absent, storageType: 'opfs', provider });
+        }
+      },
+    });
   }
 
   async captureImageGenerationExport({ store, sessionId }: { store: ImageGenerationStoreAccess, sessionId: ImageGenerationSessionId }): Promise<ImageGenerationExportSnapshot> {
@@ -2106,6 +2242,7 @@ export class StorageService {
           writeStoredBootstrapStorageType({ type: actualType });
           this.provider = newProvider;
           this.currentType = actualType;
+          this.binaryObjectReads.replaceProvider();
           this.providerGeneration++;
           if (this.provider !== null) {
             forgetModelLaunches({ provider: this.provider });

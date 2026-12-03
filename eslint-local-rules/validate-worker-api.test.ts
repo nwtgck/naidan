@@ -172,6 +172,17 @@ describe('validate-worker-api rule', () => {
     expect(messages.some(message => message.includes('named-worker-api-contract-required'))).toBe(true);
   }, 20_000);
 
+  it('requires and validates feature API contracts on SharedWorker connections', async () => {
+    const [result] = await createEslint().lintFiles([
+      path.join(fixtureRoot, 'worker-api-shared-connection-probe.ts'),
+    ]);
+    expect(result.messages.map(message => message.message)).toEqual([
+      expect.stringContaining('request.callback: function-must-be-proxied'),
+      expect.stringContaining('request.callback: function-must-be-proxied'),
+      expect.stringContaining('explicit-worker-api-contract-required'),
+    ]);
+  }, 20_000);
+
   it('allows only explicitly listed generic forwarding bridges', async () => {
     const allowed = path.join(fixtureRoot, 'allowed-generic-worker-bridge.ts');
     const disallowed = path.join(fixtureRoot, 'disallowed-generic-worker-bridge.ts');

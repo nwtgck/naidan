@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import type { CGgmlContext, CGgmlTensor, NullablePtr, Ptr } from 'llama-cpp-browser-core/llama-cpp/api/functions';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
 import { graphNameSchema, graphNumberSchema, type GraphNumber } from './expressions';
 import { graphAxes, graphSameShape, graphStorageFormats, graphTensorBytes, requireGraphContiguous, requireGraphF32, type GraphTensorLayout } from './tensor-layout';
@@ -54,14 +55,14 @@ const numbers = ({ integers }: { integers: boolean }): Field<number[]> => ({
 });
 
 export type OperatorLoweringContext = {
-  core: Core; context: bigint; inputs: readonly bigint[];
-  constant: ({ shape, type, values }: { shape: readonly number[]; type: 'F32' | 'I32'; values: readonly number[] }) => Promise<bigint>;
+  core: Core; context: Ptr<CGgmlContext>; inputs: readonly Ptr<CGgmlTensor>[];
+  constant: ({ shape, type, values }: { shape: readonly number[]; type: 'F32' | 'I32'; values: readonly number[] }) => Promise<Ptr<CGgmlTensor>>;
 };
 export type BoundTensorOperation = {
   tensor: GraphTensorLayout;
   extraTensorCount: number;
   nativeFunctions: readonly (keyof Core['api'])[];
-  lower: ({ environment }: { environment: OperatorLoweringContext }) => Promise<bigint>;
+  lower: ({ environment }: { environment: OperatorLoweringContext }) => Promise<NullablePtr<CGgmlTensor>>;
 };
 type Values<F extends Record<string, Field<unknown>>> = { [K in keyof F]: ReturnType<F[K]['resolve']> };
 type Operator = {
@@ -95,7 +96,7 @@ function activation({ shape }: { shape: readonly number[] }): GraphTensorLayout 
   return { shape: [...shape], type: 'F32', layout: 'contiguous', indices: undefined };
 }
 
-function elementwise({ fn }: { fn: ({ environment }: { environment: OperatorLoweringContext }) => Promise<bigint> }) {
+function elementwise({ fn }: { fn: BoundTensorOperation['lower'] }) {
   return ({ input }: { input: readonly GraphTensorLayout[] }) => {
     const a = input[0]!;
     requireGraphF32({ tensor: a });
@@ -105,7 +106,7 @@ function elementwise({ fn }: { fn: ({ environment }: { environment: OperatorLowe
 
 function pointwise({ broadcasting, call }: {
   broadcasting: 'equal' | 'rows';
-  call: ({ environment }: { environment: OperatorLoweringContext }) => Promise<bigint>;
+  call: BoundTensorOperation['lower'];
 }) {
   return ({ input }: { input: readonly GraphTensorLayout[] }) => {
     const a = input[0]!, b = input[1]!;
@@ -132,7 +133,7 @@ function pointwise({ broadcasting, call }: {
   };
 }
 
-function normalization({ fn }: { fn: ({ environment, epsilon }: { environment: OperatorLoweringContext; epsilon: number }) => Promise<bigint> }) {
+function normalization({ fn }: { fn: ({ environment, epsilon }: { environment: OperatorLoweringContext; epsilon: number }) => Promise<NullablePtr<CGgmlTensor>> }) {
   return ({ input, attributes }: { input: readonly GraphTensorLayout[]; attributes: { epsilon: number } }) => {
     requireGraphF32({ tensor: input[0]! });
     if (attributes.epsilon <= 0 || attributes.epsilon > 1) {

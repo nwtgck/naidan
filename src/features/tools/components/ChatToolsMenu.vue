@@ -21,8 +21,8 @@ const props = withDefaults(defineProps<{
   selectedSteps: number | undefined,
   selectedSeed: number | 'browser_random' | undefined,
   selectedPersistAs: 'original' | 'webp' | 'jpeg' | 'png',
-  availableImageModels: string[],
-  selectedImageModel: string | undefined,
+  availableImageModelIds: string[],
+  selectedImageModelId: string | undefined,
   direction?: 'up' | 'down',
   surface?: 'default' | 'composer',
   disabled?: boolean,
@@ -166,8 +166,8 @@ defineExpose({
                   :selected-steps="selectedSteps"
                   :selected-seed="selectedSeed"
                   :selected-persist-as="selectedPersistAs"
-                  :available-image-models="availableImageModels"
-                  :selected-image-model="selectedImageModel"
+                  :available-image-model-ids="availableImageModelIds"
+                  :selected-image-model-id="selectedImageModelId"
                   @toggle-image-mode="emit('toggle-image-mode')"
                   @update:resolution="(w, h) => emit('update:resolution', w, h)"
                   @update:count="c => emit('update:count', c)"

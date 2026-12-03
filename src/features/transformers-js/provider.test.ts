@@ -104,7 +104,7 @@ describe('TransformersJsProvider', () => {
     const { TransformersJsProvider } = await import('./provider');
     const provider = new TransformersJsProvider();
 
-    const models = await provider.listModels({ signal: undefined });
+    const models = await provider.listModelIds({ signal: undefined });
     expect(models).toEqual(['model-1']);
   });
 

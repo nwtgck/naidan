@@ -139,7 +139,7 @@ vi.mock('../features/lm/openai', () => ({
   OpenAIProvider: function() {
     return {
       chat: mockLmChat,
-      listModels: (...args: any[]) => mockListModels(...args),
+      listModelIds: (...args: any[]) => mockListModels(...args),
     };
   },
 }));
@@ -148,7 +148,7 @@ vi.mock('../features/lm/ollama', () => ({
   OllamaProvider: function() {
     return {
       chat: mockLmChat,
-      listModels: (...args: any[]) => mockListModels(...args),
+      listModelIds: (...args: any[]) => mockListModels(...args),
     };
   },
 }));

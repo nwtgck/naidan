@@ -6,6 +6,7 @@ import BinaryObjectsTab from './BinaryObjectsTab.vue';
 import { storageService } from '@/storage/service';
 import type { BinaryObject } from '@/01-models/types';
 import { idToRaw, toBinaryObjectId } from '@/01-models/ids';
+import { notifyBinaryObjectDeletion } from '@/storage/service/binary-object-reads.test-support';
 
 beforeEach(async () => {
   await ensureAllStringsForTest({ locale: 'en' });
@@ -13,12 +14,14 @@ beforeEach(async () => {
 
 // --- Mocks ---
 
-vi.mock('../storage/service', () => ({
-  storageService: {
-    listBinaryObjects: vi.fn(),
-    getFile: vi.fn(),
-    deleteBinaryObject: vi.fn(),
-  },
+vi.mock('../storage/service', async () => ({
+  storageService: (await import('@/storage/service/binary-object-reads.test-support')).withBinaryObjectReads({
+    storage: {
+      listBinaryObjects: vi.fn(),
+      getFile: vi.fn(),
+      deleteBinaryObject: vi.fn(),
+    },
+  }),
 }));
 
 const mockShowConfirm = vi.fn();
@@ -229,6 +232,12 @@ describe('BinaryObjectsTab.vue', () => {
     await flushPromises();
 
     expect(wrapper.find('[data-testid="binary-thumbnail-' + idToRaw({ id: firstRowId }) + '"]').exists()).toBe(true);
+    notifyBinaryObjectDeletion({ storage: storageService, binaryObjectId: firstRowId });
+    await nextTick();
+    expect(firstRow.find('img').exists()).toBe(false);
+    expect(firstRow.get('[data-testid^="download-button-"]').attributes('disabled')).toBeDefined();
+    expect(storageService.listBinaryObjects).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
   });
 
   it('cleans up thumbnails from memory when off-screen and limit exceeded', async () => {

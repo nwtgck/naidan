@@ -5,8 +5,10 @@ import type { AssistantMessageNode, Chat, ChatContent, ChatMeta, Hierarchy, Mess
 import { EMPTY_LM_PARAMETERS } from '@/01-models/types';
 import { toAttachmentId, toBinaryObjectId, toChatId, toMessageId, toToolCallId, type ChatId } from '@/01-models/ids';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
+import { copyMessageWithoutReplies } from '@/logic/copy-message-node';
 import { getChatBranchIterator } from '@/logic/chat-tree';
 import { createChatMessageSnapshot } from '@/01-models/chat-message';
+import type { ChatContentAttachmentFile } from '@/storage/service';
 
 const state = vi.hoisted(() => ({
   current: undefined as Chat | undefined,
@@ -22,6 +24,8 @@ const state = vi.hoisted(() => ({
   processing: false,
   persistBinary: false,
   saveFile: vi.fn(),
+  confirm: vi.fn(),
+  heavyContentAlertDismissed: undefined as boolean | undefined,
 }));
 vi.mock('@/composables/chat/global/chat-core-singletons', () => ({
   getLiveChatById: ({ chatId }: { chatId: ChatId }) => state.live.get(chatId) ?? null,
@@ -40,7 +44,8 @@ vi.mock('@/composables/chat/global/chat-core-singletons', () => ({
 }));
 vi.mock('@/composables/chat/chat-scoped/chat-generation-flow', () => ({ sendMessageToTargetChat: state.sent }));
 vi.mock('@/logic/chat-settings-resolver', () => ({ resolveChatSettings: () => ({ endpoint: { type: 'llama_cpp_browser' }, modelId: state.current?.modelId ?? 'm', sources: { endpoint: 'chat', modelId: 'chat' } }) }));
-vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: { value: {} }, synchronizeModelBindingSettings: async () => 'synchronized' }) }));
+vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: { value: { heavyContentAlertDismissed: state.heavyContentAlertDismissed } }, synchronizeModelBindingSettings: async () => 'synchronized' }) }));
+vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ showConfirm: state.confirm }) }));
 vi.mock('@/composables/chat/chat-scoped/chat-processing-abort', () => ({
   abortProcessingForChat: () => {
     state.abort();
@@ -57,11 +62,10 @@ vi.mock('@/storage/service', () => ({
     get canPersistBinary() {
       return state.persistBinary;
     },
-    saveFile: state.saveFile,
     updateHierarchy: async ({ updater }: { updater: ({ current }: { current: Hierarchy }) => Hierarchy }) => updater({ current: { items: [] } }),
   },
 }));
-import { commitFullHistoryManipulationForChat, editMessageForChat, forkChatForChat, switchVersionForChat } from './chat-history-flow';
+import { beginMessageEditForChat, commitFullHistoryManipulationForChat, commitMessageEditForChat, editMessageForChat, forkChatForChat, switchVersionForChat } from './chat-history-flow';
 import { captureChatContentWrite } from './chat-model-binding-operations';
 
 function fixture(): { chat: Chat, user: MessageNode, assistant: AssistantMessageNode } {
@@ -98,10 +102,14 @@ beforeEach(async () => {
   state.fork = undefined;
   state.processing = false;
   state.persistBinary = false;
+  state.heavyContentAlertDismissed = undefined;
   state.saveFile.mockReset();
   state.captureWrite.mockImplementation(({ id, content, binding }: { id: Chat['id'], content: import('@/01-models/types').ChatContent | undefined, binding: ChatContentModelBinding | undefined }) => createChatContentWrite({ id, content, binding, isCurrent: () => true }));
-  state.save.mockImplementation(async ({ id, updater }: { id: ChatId, updater: ({ current }: { current: ChatContent | null }) => ChatContent }) => {
+  state.save.mockImplementation(async ({ id, updater, newAttachmentFiles }: { id: ChatId, updater: ({ current }: { current: ChatContent | null }) => ChatContent, newAttachmentFiles?: readonly ChatContentAttachmentFile[] }) => {
     const next = updater({ current: state.stored.get(id) ?? null });
+    for (const file of newAttachmentFiles ?? []) {
+      await state.saveFile(file);
+    }
     state.stored.set(id, next);
     const live = state.live.get(id);
     if (live !== undefined) {
@@ -157,6 +165,38 @@ describe('parts history branches', () => {
       copy.lmParameters.stop.push('changed');
     }
     expect(assistant.lmParameters?.stop).toEqual(['STOP']);
+  });
+
+  it('saves an edited tool call and thinking on a sibling with the original reply intact', async () => {
+    const { chat, assistant } = fixture();
+    const before = JSON.stringify(chat.root);
+    state.stored.set(chat.id, { root: chat.root, currentLeafId: chat.currentLeafId });
+    const write = beginMessageEditForChat({ chatId: chat.id, messageId: assistant.id })!;
+    const draft = copyMessageWithoutReplies({ message: assistant });
+    const thinking = draft.parts[0];
+    const call = draft.parts[2];
+    if (thinking?.type !== 'reasoning' || call?.type !== 'tool_call') {
+      throw new Error('Expected thinking and tool call');
+    }
+    thinking.text = 'edited thought';
+    call.toolCall.function.arguments = '{ "earlier_schema": true }';
+    const save = Promise.withResolvers<void>();
+    const update = state.save.getMockImplementation()!;
+    state.save.mockImplementationOnce(async request => {
+      await save.promise;
+      return await update(request);
+    });
+    const request = commitMessageEditForChat({ chatId: chat.id, message: draft, action: 'save', write });
+    await vi.waitFor(() => expect(state.save).toHaveBeenCalledOnce());
+    expect(JSON.stringify(chat.root)).toBe(before);
+    save.resolve();
+    await expect(request).resolves.toBe(true);
+    const siblings = chat.root.items[0]!.replies.items;
+    expect(siblings).toHaveLength(2);
+    expect(siblings[0]).toEqual(assistant);
+    expect(siblings[1]).toMatchObject({ parts: draft.parts, interruption: assistant.interruption });
+    expect(chat.currentLeafId).toBe(siblings[1]!.id);
+    expect(state.sent).not.toHaveBeenCalled();
   });
 
   it('user resend forwards attachment parts and chosen parameters', async () => {
@@ -288,7 +328,7 @@ describe('parts history branches', () => {
     expect(chat.systemPrompt).toEqual(prompt);
   });
 
-  it('retains an unsaved attachment body if persistence fails', async () => {
+  it('keeps the original and draft when attachment persistence fails', async () => {
     const { chat, user } = fixture();
     if (user.role !== 'user') {
       throw new Error('Expected user');
@@ -297,11 +337,44 @@ describe('parts history branches', () => {
     user.parts.push({ type: 'attachment', attachment: { id: toAttachmentId({ raw: 'a' }), binaryObjectId: toBinaryObjectId({ raw: 'b' }), originalName: 'x.png', mimeType: 'image/png', size: blob.size, uploadedAt: 1, status: 'memory', blob } });
     state.persistBinary = true;
     state.saveFile.mockRejectedValueOnce(new Error('disk full'));
-    using log = vi.spyOn(console, 'error').mockImplementation(() => {});
-    await commitFullHistoryManipulationForChat({ chatId: chat.id, messages: [user], systemPrompt: undefined });
-    const copy = chat.root.items[1]!.parts[1];
-    expect(copy).toMatchObject({ type: 'attachment', attachment: { status: 'memory', blob } });
-    expect(log).toHaveBeenCalledOnce();
+    await expect(commitFullHistoryManipulationForChat({ chatId: chat.id, messages: [user], systemPrompt: undefined })).rejects.toThrow('disk full');
+    expect(state.stored.has(chat.id)).toBe(false);
+    expect(user.parts[1]).toMatchObject({ type: 'attachment', attachment: { status: 'memory', blob } });
+    expect(chat.root.items).toHaveLength(1);
+  });
+
+  it('keeps the draft if the user declines to keep a new Local Storage attachment only for this session', async () => {
+    const { chat, user } = fixture();
+    const draft = copyMessageWithoutReplies({ message: user });
+    if (draft.role !== 'user') {
+      throw new Error('Expected a user');
+    }
+    const blob = new Blob(['temporary']);
+    draft.parts.push({ type: 'attachment', attachment: { id: toAttachmentId({ raw: 'a' }), binaryObjectId: toBinaryObjectId({ raw: 'b' }), originalName: 'test.png', mimeType: 'image/png', size: blob.size, uploadedAt: 1, status: 'memory', blob } });
+    state.heavyContentAlertDismissed = false;
+    state.confirm.mockResolvedValueOnce(false);
+    const write = beginMessageEditForChat({ chatId: chat.id, messageId: draft.id })!;
+    await expect(commitMessageEditForChat({ chatId: chat.id, message: draft, action: 'save', write })).resolves.toBe(false);
+    expect(state.confirm).toHaveBeenCalledOnce();
+    expect(state.save).not.toHaveBeenCalled();
+    expect(draft.parts[1]).toMatchObject({ attachment: { status: 'memory', blob } });
+  });
+
+  it.each([false, true])('branches from a legacy attachment without its body when canPersistBinary=%s', async canPersistBinary => {
+    const { chat, user } = fixture();
+    if (user.role !== 'user') {
+      throw new Error('Expected a user');
+    }
+    // Metadata-only memory records can be read from older versions of OPFS data.
+    user.parts.push({ type: 'attachment', attachment: { id: toAttachmentId({ raw: 'legacy' }), binaryObjectId: toBinaryObjectId({ raw: 'legacy-bin' }), originalName: 'legacy.png', mimeType: 'image/png', size: 1, uploadedAt: 1, status: 'memory', blob: undefined! } });
+    state.persistBinary = canPersistBinary;
+    state.stored.set(chat.id, { root: chat.root, currentLeafId: chat.currentLeafId });
+    const write = beginMessageEditForChat({ chatId: chat.id, messageId: user.id })!;
+    const draft = copyMessageWithoutReplies({ message: user });
+    await expect(commitMessageEditForChat({ chatId: chat.id, message: draft, action: 'save', write })).resolves.toBe(true);
+    expect(state.saveFile).not.toHaveBeenCalled();
+    expect(chat.root.items[1]!.parts[1]).toMatchObject({ attachment: { status: 'missing', originalName: 'legacy.png' } });
+    expect(user.parts[1]).toMatchObject({ attachment: { status: 'memory' } });
   });
 
   it('keeps the editor proposal without installing it over the original nodes when content save fails', async () => {

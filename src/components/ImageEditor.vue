@@ -71,6 +71,14 @@ function confirmClose() {
   emit('cancel');
 }
 
+function requestClose() {
+  if (showCloseConfirm.value) {
+    showCloseConfirm.value = false;
+  } else {
+    handleClose();
+  }
+}
+
 const selectedFormat = ref<OutputFormat>(props.initialOutputFormat ?? 'image/png');
 
 type AspectRatioLock = 'locked' | 'free';
@@ -795,6 +803,7 @@ const cropBoxStyle = computed(() => {
 });
 
 defineExpose({
+  requestClose,
   ...((__BUILD_MODE_IS_TEST__ && {
     TEST_ONLY: {
       history,
@@ -1159,6 +1168,7 @@ defineExpose({
       confirm-button-variant="danger"
       @confirm="confirmClose"
       @cancel="showCloseConfirm = false"
+      @keydown.esc.stop.prevent
     />
   </div>
 </template>

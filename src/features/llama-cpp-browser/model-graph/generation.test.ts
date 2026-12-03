@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createCore, type Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaModel, LlamaVocabulary } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { createPositionSensitiveGguf } from '@/features/llama-cpp-browser/worker/test-utils/synthetic-gguf.test-support';
 import { resolvedModelFixture } from '@/features/llama-cpp-browser/worker/test-utils/resolved-model.test-support';
 import type { WorkerGenerateInput } from '@/features/llama-cpp-browser/worker/types';
@@ -20,7 +21,7 @@ const calls = vi.hoisted(() => ({ prepare: vi.fn(), release: vi.fn(), releaseWor
 vi.mock('./session', () => ({ prepareRegisteredGraph: calls.prepare, releaseRegisteredGraph: calls.release }));
 
 describe('registered graph generation with real CPU execution and native sampling', () => {
-  let core: Core, model: bigint, vocab: bigint;
+  let core: Core, model: LlamaModel | 0n = 0n, vocab: LlamaVocabulary;
   let current: RegisteredGraphSession | undefined;
   const bytes = createPositionSensitiveGguf({ chatTemplate: 'chatml' });
 
@@ -38,8 +39,16 @@ describe('registered graph generation with real CPU execution and native samplin
     };
     await core.api.llama_model_default_params(params);
     core.setField({ name: 'llama_model_params', pointer: params, field: 'n_gpu_layers', value: 0 });
-    model = await core.api.llama_model_load_from_file(file, params);
-    vocab = await core.api.llama_model_get_vocab(model);
+    const loaded = await core.api.llama_model_load_from_file(file, params);
+    if (!loaded) {
+      throw new Error('Failed to load the native fixture model');
+    }
+    model = loaded;
+    const borrowedVocabulary = await core.api.llama_model_get_vocab(loaded);
+    if (!borrowedVocabulary) {
+      throw new Error('The native fixture model has no vocabulary');
+    }
+    vocab = borrowedVocabulary;
     const releaseWorkspace = core.module._lcb_model_graph_sampler_workspace_free;
     if (!releaseWorkspace) {
       throw new Error('Missing installed model graph workspace release');
@@ -48,7 +57,7 @@ describe('registered graph generation with real CPU execution and native samplin
       calls.releaseWorkspace(pointer);
       return Reflect.apply(releaseWorkspace, core.module, [pointer]);
     });
-    vi.spyOn(core.chat, 'prepareFromVocabulary').mockImplementation(({ assertIdle, request }) => core.chat.prepare({ assertIdle, model, request }));
+    vi.spyOn(core.chat, 'prepareFromVocabulary').mockImplementation(({ assertIdle, request }) => core.chat.prepare({ assertIdle, model: loaded, request }));
     calls.prepare.mockImplementation(() => current);
     calls.release.mockImplementation(async () => {
       const previous = current;
@@ -67,8 +76,10 @@ describe('registered graph generation with real CPU execution and native samplin
   });
 
   afterAll(async () => {
-    core.chat.releaseModel({ assertIdle: core.assertIdle, model });
-    await core.api.llama_model_free(model);
+    if (model) {
+      core.chat.releaseModel({ assertIdle: core.assertIdle, model });
+      await core.api.llama_model_free(model);
+    }
     vi.restoreAllMocks();
   });
 
@@ -88,6 +99,7 @@ describe('registered graph generation with real CPU execution and native samplin
       engine,
       vocabularySize: 259,
       contextSize: 256,
+      modelAllocation: { runtimeId: 'test-runtime', allocationId: 'test-graph' },
       batchSize: 128,
       vocabulary: { owner: model, vocab, close() {} },
       boundary: bindModelGraphBoundary({ core }),
@@ -117,11 +129,21 @@ describe('registered graph generation with real CPU execution and native samplin
     expect(first.content.length).toBeGreaterThan(0);
     expect(deltas.join('')).toBe(first.content);
     expect(first.finishReason).toBe('length');
+    expect(first.contextUsage).toMatchObject({
+      contextCapacityTokens: 256,
+      inputTokens: summaries[0]?.performance?.promptTokens,
+      inputContextSlots: summaries[0]?.performance?.promptTokens,
+      maximumOutputTokens: 4,
+      outputTokens: 4,
+      reusedInputTokens: 0,
+      modelAllocation: { runtimeId: 'test-runtime', allocationId: 'test-graph' },
+    });
     expect(summaries[0]?.modelExecution?.kind).toBe('registeredModelGraph');
     expect(summaries[0]?.performance?.registeredGraphTiming?.reuseHits).toBeGreaterThan(0);
     expect(summaries[0]?.performance?.decodedTokens).toBe(3);
     const second = await generateWithRegisteredGraph({ request, signal: undefined, onEvent: async () => {}, onProgress() {}, onSummary: undefined, native });
     expect(second.content).toBe(first.content);
+    expect(second.contextUsage).toEqual(first.contextUsage);
     expect(native).not.toHaveBeenCalled();
   }, 30000);
 

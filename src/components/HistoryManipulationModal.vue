@@ -1,36 +1,38 @@
 <script setup lang="ts">
 import { lazyStrings } from '@/strings';
 import { generateId } from '@/01-models/id';
-import { ref, watch, onUnmounted, computed } from 'vue';
+import { ref, watch, onBeforeUnmount, onUnmounted, computed } from 'vue';
 import draggable from 'vuedraggable';
 import {
   XIcon, SaveIcon, PlusIcon, Trash2Icon,
   UserIcon, BotIcon, HammerIcon, CpuIcon,
-  PaperclipIcon, ImageIcon, HistoryIcon,
+  HistoryIcon,
   CopyIcon, GripVerticalIcon, MessageSquareQuoteIcon, InfoIcon,
 } from 'lucide-vue-next';
+import { toolNamesByResultMessage } from '@/logic/chat-tool-history';
 import { copyMessageWithoutReplies } from '@/logic/copy-message-node';
-import { getMessagePartDisplayKey } from '@/logic/message-part-display-key';
+import MessagePartsEditor from './MessagePartsEditor.vue';
 import { cloneLmParameters } from '@/utils/lm-parameters';
+import { useEventTargetListener } from '@/composables/useEventTargetListener';
 import { useLayout } from '@/composables/useLayout';
 import { EMPTY_LM_PARAMETERS } from '@/01-models/types';
-import type { Attachment, MessageNode, SystemPrompt } from '@/01-models/types';
-import { ChatContentBindingChangedError, storageService, type ChatContentWrite } from '@/storage/service';
+import type { MessageNode, SystemPrompt } from '@/01-models/types';
+import { ChatContentBindingChangedError, type ChatContentWrite } from '@/storage/service';
 import { useCurrentChatState } from '@/composables/chat/ui/useCurrentChatState';
 import { captureChatContentWrite } from '@/composables/chat/chat-scoped/chat-model-binding-operations';
 import { commitFullHistoryManipulationForChat } from '@/composables/chat/chat-scoped/chat-history-flow';
-import { idToRaw } from '@/01-models/ids';
-import type { AttachmentId, BinaryObjectId, ChatId, EditableHistoryItemId, MessageId } from '@/01-models/ids';
+import type { ChatId, EditableHistoryItemId, MessageId, ToolCallId } from '@/01-models/ids';
 
 const props = defineProps<{
   isOpen: boolean,
+  modelIds?: readonly string[],
 }>();
 
 const emit = defineEmits<{
   (e: 'close'): void,
 }>();
 
-const { currentChat, activeMessages, inheritedSettings } = useCurrentChatState();
+const { currentChat, activeMessages, resolvedSettings, inheritedSettings } = useCurrentChatState();
 const { setActiveFocusArea } = useLayout();
 
 type EditableHistoryItem = {
@@ -39,37 +41,95 @@ type EditableHistoryItem = {
 };
 
 const editableMessages = ref<EditableHistoryItem[]>([]);
-const attachmentUrls = ref(new Map<string, string>());
-const fileInputs = ref<(HTMLInputElement | null)[]>([]);
+const toolNames = computed(() => toolNamesByResultMessage({ messages: editableMessages.value.map(item => item.message) }));
 const isDragging = ref(false);
 const isSaving = ref(false);
-const saveError = ref<'chat_binding_changed' | undefined>(undefined);
+const saveError = ref<'chat_binding_changed' | 'save_failed' | 'system_prompt_failed'>();
+const historySaved = ref(false);
 const editingChatId = ref<ChatId | undefined>(undefined);
 const editingContentWrite = ref<ChatContentWrite | undefined>(undefined);
+const systemPromptChanged = ref(false);
 const localSystemPrompt = ref<SystemPrompt | undefined>(undefined);
 const inheritedSystemPromptMessages = ref<string[]>([]);
 let editSession = 0;
-let previewVersion = 0;
 let disposed = false;
 
-function setFileInputRef({ el, index }: { el: unknown, index: number }) {
-  fileInputs.value[index] = el instanceof HTMLInputElement ? el : null;
+let orderBeforeDrag: EditableHistoryItem[] | undefined;
+let dragPointerId: number | undefined;
+let dropTimer: ReturnType<typeof setTimeout> | undefined;
+
+function trackMessageDrag({ pointerId }: { pointerId: number | undefined }) {
+  if (orderBeforeDrag === undefined && !isSaving.value && !historySaved.value) {
+    orderBeforeDrag = [...editableMessages.value];
+    dragPointerId = pointerId;
+  }
 }
 
-function clearAttachmentUrls() {
-  previewVersion++;
-  for (const url of attachmentUrls.value.values()) {
-    URL.revokeObjectURL(url);
-  }
-  attachmentUrls.value = new Map();
+function beginMessageDrag({ event }: { event: { originalEvent?: Event } | undefined }) {
+  const original = event?.originalEvent;
+  const pointerId = typeof PointerEvent !== 'undefined' && original instanceof PointerEvent ? original.pointerId : undefined;
+  trackMessageDrag({ pointerId });
+  isDragging.value = true;
 }
+
+function endMessageDrag() {
+  clearTimeout(dropTimer);
+  orderBeforeDrag = undefined;
+  dragPointerId = undefined;
+  isDragging.value = false;
+  dropTimer = undefined;
+}
+
+function releaseMessageDrag({ keepOrder }: { keepOrder: boolean }) {
+  const originalOrder = orderBeforeDrag;
+  if (originalOrder === undefined) {
+    return;
+  }
+  // Sortable's fallback mode ends on a document mouseup. Forward a release if
+  // the browser delivers only a pointer event or the window loses that release.
+  document.dispatchEvent(new MouseEvent('mouseup', { cancelable: true }));
+  endMessageDrag();
+  if (!keepOrder) {
+    editableMessages.value = originalOrder;
+  }
+}
+
+function recoverPointerRelease({ event }: { event: PointerEvent }) {
+  if (orderBeforeDrag === undefined || (dragPointerId !== undefined && dragPointerId !== event.pointerId)) {
+    return;
+  }
+  if (event.type === 'pointercancel') {
+    releaseMessageDrag({ keepOrder: false });
+    return;
+  }
+  // A move with no pressed button also recovers releases outside the viewport.
+  if (event.type === 'pointermove' && (event.pointerType === 'touch' || event.buttons !== 0)) {
+    return;
+  }
+  if (dropTimer === undefined) {
+    dropTimer = setTimeout(() => {
+      dropTimer = undefined;
+      releaseMessageDrag({ keepOrder: true });
+    }, 0);
+  }
+}
+
+useEventTargetListener(document, 'pointerup', event => recoverPointerRelease({ event }), { capture: true });
+useEventTargetListener(document, 'pointermove', event => recoverPointerRelease({ event }), { capture: true, passive: true });
+useEventTargetListener(document, 'pointercancel', event => recoverPointerRelease({ event }), { capture: true });
+useEventTargetListener(document, 'touchcancel', () => releaseMessageDrag({ keepOrder: false }), { capture: true });
+useEventTargetListener(window, 'blur', () => releaseMessageDrag({ keepOrder: false }));
+onBeforeUnmount(() => releaseMessageDrag({ keepOrder: false }));
 
 watch(() => props.isOpen, (open, wasOpen) => {
   editSession++;
+  if (!open) {
+    releaseMessageDrag({ keepOrder: false });
+  }
   isSaving.value = false;
   saveError.value = undefined;
-  clearAttachmentUrls();
-  fileInputs.value = [];
+  systemPromptChanged.value = false;
+  historySaved.value = false;
   if (open && currentChat.value) {
     setActiveFocusArea({ area: 'dialog' });
     editingChatId.value = currentChat.value.id;
@@ -94,62 +154,9 @@ watch(() => props.isOpen, (open, wasOpen) => {
   }
 }, { immediate: true });
 
-function attachmentKey({ item, part }: { item: EditableHistoryItem; part: MessageNode['parts'][number] }): string {
-  return JSON.stringify([idToRaw({ id: item.localId }), getMessagePartDisplayKey({ part })]);
-}
-
-const attachmentPreviews = computed(() => editableMessages.value.flatMap(item =>
-  item.message.parts.flatMap(part => {
-    switch (part.type) {
-    case 'attachment': return [{ key: attachmentKey({ item, part }), attachment: part.attachment }];
-    case 'text':
-    case 'reasoning':
-    case 'tool_call':
-    case 'tool_result': return [];
-    default: {
-      const _ex: never = part;
-      throw new Error(`Unhandled part: ${_ex}`);
-    }
-    }
-  }),
-));
-
-watch(attachmentPreviews, async entries => {
-  clearAttachmentUrls();
-  const version = previewVersion;
-  for (const { key, attachment } of entries) {
-    try {
-      let blob: Blob | undefined;
-      switch (attachment.status) {
-      case 'memory': blob = attachment.blob;
-        break;
-      case 'persisted': blob = await storageService.getFile({ binaryObjectId: attachment.binaryObjectId }) ?? undefined;
-        break;
-      case 'missing': continue;
-      default: {
-        const _ex: never = attachment;
-        throw new Error(`Unhandled attachment: ${_ex}`);
-      }
-      }
-      if (disposed || !props.isOpen || version !== previewVersion) {
-        return;
-      }
-      if (blob !== undefined) {
-        attachmentUrls.value.set(key, URL.createObjectURL(blob));
-      }
-    } catch (error) {
-      if (disposed || version !== previewVersion) {
-        return;
-      }
-      console.error('Failed to load history attachment preview:', error);
-    }
-  }
-});
-
 onUnmounted(() => {
   disposed = true;
   editSession++;
-  clearAttachmentUrls();
 });
 
 function predictNextRole({ index }: { index: number }): 'user' | 'assistant' {
@@ -196,20 +203,32 @@ function removeMessage({ index }: { index: number }) {
   editableMessages.value.splice(index, 1);
 }
 
-function canDuplicateMessage({ message }: { message: MessageNode }): boolean {
-  // Duplicating a single call or result would duplicate its call identity without
-  // a corresponding pair. Keep this action visible but unavailable for such rows.
-  return !message.parts.some(part => part.type === 'tool_call' || part.type === 'tool_result');
-}
-
 function duplicateMessage({ index }: { index: number }) {
   const item = editableMessages.value[index];
-  if (item === undefined || !canDuplicateMessage({ message: item.message })) {
+  if (!item) {
     return;
+  }
+  const message = copyMessageWithoutReplies({ message: item.message });
+  switch (message.role) {
+  case 'assistant':
+    for (const part of message.parts) {
+      switch (part.type) {
+      case 'tool_call': part.toolCall.id = generateId<ToolCallId>();
+        break;
+      case 'text':
+      case 'reasoning': break;
+      default: throw new Error(String(part satisfies never));
+      }
+    }
+    break;
+  case 'user':
+  case 'system':
+  case 'tool': break;
+  default: throw new Error(String(message satisfies never));
   }
   editableMessages.value.splice(index + 1, 0, {
     localId: generateId<EditableHistoryItemId>(),
-    message: { ...copyMessageWithoutReplies({ message: item.message }), id: generateId<MessageId>() },
+    message: { ...message, id: generateId<MessageId>() },
   });
 }
 
@@ -260,102 +279,6 @@ function switchRole({ item }: { item: EditableHistoryItem }) {
   }
 }
 
-function triggerFileInput({ index }: { index: number }) {
-  const message = editableMessages.value[index]?.message;
-  if (message === undefined) {
-    return;
-  }
-  switch (message.role) {
-  case 'user': fileInputs.value[index]?.click();
-    break;
-  case 'assistant':
-  case 'system':
-  case 'tool': break;
-  default: {
-    const _ex: never = message;
-    throw new Error(`Unhandled message: ${_ex}`);
-  }
-  }
-}
-
-function appendImages({ index, files }: { index: number; files: readonly File[] }) {
-  const message = editableMessages.value[index]?.message;
-  if (message === undefined) {
-    return;
-  }
-  switch (message.role) {
-  case 'user': break;
-  case 'assistant':
-  case 'system':
-  case 'tool': return;
-  default: {
-    const _ex: never = message;
-    throw new Error(`Unhandled message: ${_ex}`);
-  }
-  }
-  for (const file of files) {
-    if (!file.type.startsWith('image/')) {
-      continue;
-    }
-    const attachment: Attachment = {
-      id: generateId<AttachmentId>(),
-      binaryObjectId: generateId<BinaryObjectId>(),
-      originalName: file.name,
-      mimeType: file.type,
-      size: file.size,
-      uploadedAt: Date.now(),
-      status: 'memory',
-      blob: file,
-    };
-    message.parts.push({ type: 'attachment', attachment });
-  }
-}
-
-function handleFileSelect({ event, index }: { event: Event, index: number }) {
-  const input = event.currentTarget;
-  if (!(input instanceof HTMLInputElement) || input.files === null) {
-    return;
-  }
-  appendImages({ index, files: Array.from(input.files) });
-  input.value = '';
-}
-
-function handlePaste({ event, index }: { event: ClipboardEvent, index: number }) {
-  const files: File[] = [];
-  for (const item of Array.from(event.clipboardData?.items ?? [])) {
-    if (!item.type.startsWith('image/')) {
-      continue;
-    }
-    const file = item.getAsFile();
-    if (file !== null) {
-      files.push(file);
-    }
-  }
-  appendImages({ index, files });
-}
-
-function removeAttachment({ index, part }: { index: number; part: MessageNode['parts'][number] }) {
-  const message = editableMessages.value[index]?.message;
-  if (message === undefined) {
-    return;
-  }
-  switch (message.role) {
-  case 'user': break;
-  case 'assistant':
-  case 'system':
-  case 'tool': return;
-  default: {
-    const _ex: never = message;
-    throw new Error(`Unhandled message: ${_ex}`);
-  }
-  }
-  message.parts = message.parts.filter(candidate => candidate !== part || candidate.type !== 'attachment');
-}
-
-function hasReasoning({ message }: { message: MessageNode }): boolean {
-  return message.parts.some(part => part.type === 'reasoning');
-}
-
 const systemPromptBehavior = computed({
   get: () => {
     if (!localSystemPrompt.value) {
@@ -367,6 +290,10 @@ const systemPromptBehavior = computed({
     return localSystemPrompt.value.behavior;
   },
   set: (val: 'inherit' | 'clear' | 'override' | 'append') => {
+    if (val === systemPromptBehavior.value) {
+      return;
+    }
+    systemPromptChanged.value = true;
     switch (val) {
     case 'inherit':
       localSystemPrompt.value = undefined;
@@ -394,26 +321,43 @@ const systemPromptBehavior = computed({
 
 async function handleSave() {
   const chatId = editingChatId.value;
-  if (chatId === undefined || isSaving.value) {
+  if (chatId === undefined || isSaving.value || isDragging.value || (editableMessages.value.length === 0 && !systemPromptChanged.value)) {
     return;
   }
   const session = editSession;
   const write = editingContentWrite.value;
-  const messages = editableMessages.value.map(item => copyMessageWithoutReplies({ message: item.message }));
+  if (currentChat.value?.id !== chatId) {
+    saveError.value = 'chat_binding_changed';
+    return;
+  }
+  const messages = (historySaved.value ? [] : editableMessages.value).map(item => copyMessageWithoutReplies({ message: item.message }));
   const systemPrompt = localSystemPrompt.value === undefined ? undefined : { ...localSystemPrompt.value };
   isSaving.value = true;
   saveError.value = undefined;
   try {
-    await commitFullHistoryManipulationForChat({ chatId, messages, systemPrompt, write });
-    if (!disposed && session === editSession && props.isOpen) {
-      emit('close');
+    const result = await commitFullHistoryManipulationForChat({ chatId, messages, systemPrompt, systemPromptChange: systemPromptChanged.value ? 'replace' : 'preserve', write });
+    if (disposed || session !== editSession || !props.isOpen) {
+      return;
+    }
+    switch (result) {
+    case 'cancelled': break;
+    case 'unavailable': saveError.value = 'chat_binding_changed';
+      break;
+    case 'saved_without_system_prompt':
+      historySaved.value = true;
+      saveError.value = 'system_prompt_failed';
+      break;
+    case 'saved': emit('close');
+      break;
+    default: throw new Error(String(result satisfies never));
     }
   } catch (error) {
-    if (!(error instanceof ChatContentBindingChangedError)) {
-      throw error;
+    const changed = error instanceof ChatContentBindingChangedError;
+    if (!changed) {
+      console.error('Unable to save edited history:', error);
     }
     if (!disposed && session === editSession && props.isOpen) {
-      saveError.value = 'chat_binding_changed';
+      saveError.value = changed ? 'chat_binding_changed' : 'save_failed';
     }
   } finally {
     if (!disposed && session === editSession) {
@@ -423,7 +367,10 @@ async function handleSave() {
 }
 
 function handleCancel() {
-  emit('close');
+  if (!isSaving.value) {
+    releaseMessageDrag({ keepOrder: false });
+    emit('close');
+  }
 }
 
 function capitalize({ s }: { s: string }) {
@@ -446,7 +393,7 @@ defineExpose({
       <div class="modal-content-zoom" tw-class="bg-white dark:bg-gray-900 rounded-3xl shadow-2xl w-full max-w-5xl h-[90vh] flex flex-col border border-gray-100 dark:border-gray-800 overflow-hidden">
 
         <!-- Header -->
-        <div tw-class="flex items-center justify-between px-6 py-5 border-b border-gray-100 dark:border-gray-800 shrink-0 bg-white dark:bg-gray-900 z-10">
+        <div tw-class="flex items-center justify-between px-4 py-3.5 sm:px-6 border-b border-gray-100 dark:border-gray-800 shrink-0 bg-white dark:bg-gray-900 z-10">
           <div tw-class="flex items-center gap-4">
             <div tw-class="p-2.5 bg-orange-500/10 rounded-xl border border-orange-200 dark:border-orange-500/20">
               <HammerIcon tw-class="w-5 h-5 text-orange-500" />
@@ -456,15 +403,15 @@ defineExpose({
               <p tw-class="text-[11px] text-gray-500 dark:text-gray-400 font-medium">{{ lazyStrings.HistoryManipulationModal__manipulate_full_chat_history_a_new_branch_will_be_created() }}</p>
             </div>
           </div>
-          <button @click="handleCancel" tw-class="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl transition-colors">
+          <button @click="handleCancel" :disabled="isSaving" tw-class="p-2 text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 hover:bg-gray-50 dark:hover:bg-gray-800 rounded-xl transition-colors">
             <XIcon tw-class="w-5 h-5" />
           </button>
         </div>
 
-        <div :inert="isSaving ? true : undefined" tw-class="flex-1 overflow-y-auto flex flex-col overscroll-contain bg-gray-50/30 dark:bg-black/10">
+        <div :inert="isSaving || historySaved ? true : undefined" tw-class="flex-1 overflow-y-auto flex flex-col overscroll-contain bg-gray-50/30 dark:bg-black/10">
 
           <!-- Banner -->
-          <div tw-class="px-6 pt-6">
+          <div tw-class="px-4 pt-4 sm:px-6">
             <div tw-class="flex items-center gap-3 px-4 py-3 bg-blue-50/50 dark:bg-blue-900/10 border border-blue-100/50 dark:border-blue-900/20 rounded-2xl">
               <InfoIcon tw-class="w-4 h-4 text-blue-500 shrink-0" />
               <p tw-class="text-[11px] text-blue-700/70 dark:text-blue-300/70 font-medium leading-relaxed">
@@ -474,8 +421,9 @@ defineExpose({
           </div>
 
           <!-- Chat System Prompt Section -->
-          <div tw-class="p-6">
+          <div tw-class="px-4 py-4 sm:px-6">
             <div tw-class="space-y-4">
+              <p tw-class="text-sm text-gray-500 dark:text-gray-400">{{ lazyStrings.HistoryManipulationModal__system_prompt_changes_apply_to_all_branches() }}</p>
               <div tw-class="flex items-center justify-between px-1">
                 <label tw-class="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest flex items-center gap-2">
                   <MessageSquareQuoteIcon tw-class="w-3.5 h-3.5" />
@@ -497,6 +445,7 @@ defineExpose({
               <div v-if="systemPromptBehavior === 'override' || systemPromptBehavior === 'append'" class="animate-in fade-in slide-in-from-top-1" tw-class="duration-200">
                 <textarea
                   v-model="localSystemPrompt!.content"
+                  @input="systemPromptChanged = true"
                   tw-class="w-full bg-white dark:bg-gray-800 border border-gray-100 dark:border-gray-700 rounded-xl px-4 py-3 text-sm font-medium text-gray-800 focus:ring-4 focus:ring-blue-500/10 outline-none transition-all dark:text-white shadow-sm resize-none min-h-[120px]"
                   :placeholder="lazyStrings.HistoryManipulationModal__enter_system_prompt_content()"
                 ></textarea>
@@ -522,7 +471,7 @@ defineExpose({
           </div>
 
           <!-- Message List -->
-          <div tw-class="p-6 pt-0 space-y-6">
+          <div tw-class="space-y-3 px-4 pb-3 sm:px-6">
             <label tw-class="text-[10px] font-bold text-gray-400 dark:text-gray-500 uppercase tracking-widest ml-1 flex items-center gap-2">
               <HistoryIcon tw-class="w-3.5 h-3.5" />
               {{ lazyStrings.HistoryManipulationModal__message_list() }}
@@ -547,20 +496,22 @@ defineExpose({
               :animation="250"
               :delay="200"
               :delay-on-touch-only="true"
-              @start="isDragging = true"
-              @end="isDragging = false"
+              @start="(event: { originalEvent?: Event } | undefined) => beginMessageDrag({ event })"
+              @unchoose="endMessageDrag"
+              @end="endMessageDrag"
               ghost-class="sortable-ghost"
-              :tw-class="['space-y-6', isDragging ? 'pb-40' : 'pb-8']"
+              :tw-class="['space-y-3', isDragging ? 'pb-40' : 'pb-4']"
               :scroll="true"
+              :disabled="isSaving || historySaved"
               :force-fallback="true"
               tw-fallback-class="opacity-0"
             >
               <template #item="{ element: msg, index }">
                 <div tw-class="relative group">
-                  <div tw-class="flex gap-5 items-start">
+                  <div data-testid="history-edit-row" tw-class="grid grid-cols-[2.5rem_minmax(0,1fr)_2rem] items-start gap-2 sm:gap-3">
                     <!-- Control Column -->
-                    <div tw-class="flex flex-col items-center gap-3 pt-3 shrink-0">
-                      <div class="handle" tw-class="p-1.5 text-gray-300 dark:text-gray-700 cursor-grab active:cursor-grabbing hover:text-blue-500 transition-colors bg-white dark:bg-gray-900 rounded-lg border border-gray-100 dark:border-gray-800 shadow-sm">
+                    <div tw-class="flex shrink-0 flex-col items-center gap-1.5 pt-1.5">
+                      <div class="handle" data-testid="history-drag-handle" @pointerdown="event => { if (event.isPrimary !== false && event.button === 0) trackMessageDrag({ pointerId: event.pointerId }); }" @mousedown="event => { if (event.button === 0) trackMessageDrag({ pointerId: undefined }); }" @touchstart.passive="trackMessageDrag({ pointerId: undefined })" tw-class="touch-none select-none p-1.5 text-gray-300 dark:text-gray-700 cursor-grab active:cursor-grabbing hover:text-blue-500 transition-colors bg-white dark:bg-gray-900 rounded-lg border border-gray-100 dark:border-gray-800 shadow-sm">
                         <GripVerticalIcon tw-class="w-3.5 h-3.5" />
                       </div>
 
@@ -581,84 +532,23 @@ defineExpose({
                       <div tw-class="text-[9px] font-bold text-gray-400 tracking-tight" data-testid="role-label">{{ capitalize({ s: msg.message.role }) }}</div>
                     </div>
 
-                    <!-- Message Card -->
-                    <div tw-class="flex-1 bg-white dark:bg-gray-900 rounded-2xl border border-gray-100 dark:border-gray-800 overflow-hidden focus-within:ring-4 focus-within:ring-blue-500/10 focus-within:border-blue-500 transition-all flex flex-col shadow-sm group-hover:shadow-md">
-                      <div data-testid="history-parts">
-                        <div v-for="part in msg.message.parts" :key="getMessagePartDisplayKey({ part })" :data-testid="`history-part-${part.type}`">
-                          <textarea
-                            v-if="part.type === 'text'"
-                            v-model="part.text"
-                            @paste="handlePaste({ event: $event, index })"
-                            tw-class="w-full bg-transparent p-4 text-[14px] text-gray-800 dark:text-gray-100 focus:outline-none resize-none min-h-[100px] font-medium leading-relaxed"
-                            :placeholder="lazyStrings.HistoryManipulationModal__type_message_content()"
-                          ></textarea>
-                          <div v-else-if="part.type === 'attachment'" tw-class="px-5 pt-5">
-                            <div tw-class="relative group/att pb-5">
-                              <img
-                                v-if="part.attachment.mimeType.startsWith('image/')"
-                                :src="attachmentUrls.get(attachmentKey({ item: msg, part }))"
-                                :alt="part.attachment.originalName"
-                                tw-class="w-20 h-20 object-cover rounded-xl border-2 border-white dark:border-gray-800 shadow-sm"
-                              />
-                              <div v-else tw-class="w-20 h-20 flex items-center justify-center bg-gray-100 dark:bg-gray-800 rounded-xl border border-gray-200 dark:border-gray-700">
-                                <ImageIcon tw-class="w-8 h-8 text-gray-400" />
-                              </div>
-                              <button
-                                @click="removeAttachment({ index, part })"
-                                data-testid="remove-history-attachment"
-                                tw-class="absolute -top-2 -right-2 p-1.5 bg-white dark:bg-gray-800 border border-gray-100 dark:border-gray-700 rounded-full text-gray-400 hover:text-red-500 shadow-lg opacity-0 group-hover/att:opacity-100 transition-opacity"
-                              ><XIcon tw-class="w-3.5 h-3.5" /></button>
-                            </div>
-                          </div>
-                          <div v-else tw-class="px-4 py-3 text-xs text-gray-500 dark:text-gray-400">
-                            <div tw-class="font-bold">{{ part.type === 'reasoning' ? lazyStrings.HistoryManipulationModal__thoughts() : part.type }}</div>
-                            <pre tw-class="whitespace-pre-wrap break-words">{{ part.type === 'reasoning' ? part.text : part.type === 'tool_call' ? JSON.stringify(part.toolCall, null, 2) : JSON.stringify(part.result, null, 2) }}</pre>
-                          </div>
-                        </div>
-                      </div>
-
-                      <!-- Card Toolbar -->
-                      <div tw-class="px-4 py-1.5 bg-gray-50/50 dark:bg-gray-800/30 flex items-center justify-between border-t border-gray-50 dark:border-gray-800">
-                        <div tw-class="flex gap-4 text-[9px] font-bold font-mono text-gray-400/80 tracking-tight">
-                          <span v-if="msg.message.modelId" tw-class="flex items-center gap-1"><CpuIcon tw-class="w-3 h-3" /> {{ msg.message.modelId }}</span>
-                          <span v-if="hasReasoning({ message: msg.message })" tw-class="flex items-center gap-1"><HistoryIcon tw-class="w-3 h-3" /> {{ lazyStrings.HistoryManipulationModal__thoughts() }}</span>
-                        </div>
-
-                        <div tw-class="flex items-center gap-2">
-                          <input
-                            :ref="(el: unknown) => setFileInputRef({ el, index })"
-                            type="file" accept="image/*" multiple tw-class="hidden"
-                            @change="handleFileSelect({ event: $event, index })"
-                          />
-                          <button
-                            data-testid="history-attach-media"
-                            @click="triggerFileInput({ index })"
-                            :disabled="msg.message.role !== 'user'"
-                            tw-class="p-1.5 rounded-lg text-gray-400 hover:text-blue-600 hover:bg-white dark:hover:bg-gray-800 transition-all border border-transparent hover:border-gray-100 dark:hover:border-gray-700 shadow-sm"
-                            :title="lazyStrings.HistoryManipulationModal__attach_media()"
-                          >
-                            <PaperclipIcon tw-class="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </div>
-                    </div>
+                    <MessagePartsEditor v-model="msg.message" :disabled="isSaving || historySaved" :compact="true" :model-ids="modelIds" :inherited-effort="resolvedSettings?.lmParameters?.reasoning?.effort" :inherited-lm-parameters="resolvedSettings?.lmParameters" :preceding-tool-names="toolNames.get(msg.message.id)" tw-class="w-full min-w-0" />
 
                     <!-- Side Action Column -->
-                    <div tw-class="flex flex-col gap-2 pt-3">
-                      <button @click="removeMessage({ index })" tw-class="p-2.5 text-gray-400 hover:text-red-500 hover:bg-white dark:hover:bg-gray-800 rounded-xl transition-all border border-transparent hover:border-gray-100 dark:hover:border-gray-800 shadow-sm" :title="lazyStrings.HistoryManipulationModal__remove_message()">
+                    <div tw-class="flex shrink-0 flex-col gap-1 pt-1.5">
+                      <button @click="removeMessage({ index })" tw-class="grid h-8 w-8 place-items-center rounded-md text-gray-500 transition-colors hover:bg-red-50 hover:text-red-600 dark:text-gray-400 dark:hover:bg-red-900/25 dark:hover:text-red-400" :title="lazyStrings.HistoryManipulationModal__remove_message()">
                         <Trash2Icon tw-class="w-4.5 h-4.5" />
                       </button>
-                      <button @click="duplicateMessage({ index })" :disabled="!canDuplicateMessage({ message: msg.message })" tw-class="p-2.5 text-gray-400 hover:text-blue-500 hover:bg-white dark:hover:bg-gray-800 rounded-xl transition-all border border-transparent hover:border-gray-100 dark:hover:border-gray-800 shadow-sm" :title="lazyStrings.HistoryManipulationModal__copy_message()">
+                      <button @click="duplicateMessage({ index })" tw-class="grid h-8 w-8 place-items-center rounded-md text-gray-500 transition-colors hover:bg-gray-100 hover:text-blue-600 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-blue-400" :title="lazyStrings.HistoryManipulationModal__copy_message()">
                         <CopyIcon tw-class="w-4.5 h-4.5" />
                       </button>
-                      <button @click="addMessage({ index })" tw-class="p-2.5 text-gray-400 hover:text-blue-500 hover:bg-white dark:hover:bg-gray-800 rounded-xl transition-all border border-transparent hover:border-gray-100 dark:hover:border-gray-800 shadow-sm" :title="lazyStrings.HistoryManipulationModal__add_message_after()">
+                      <button @click="addMessage({ index })" tw-class="grid h-8 w-8 place-items-center rounded-md text-gray-500 transition-colors hover:bg-gray-100 hover:text-blue-600 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-blue-400" :title="lazyStrings.HistoryManipulationModal__add_message_after()">
                         <PlusIcon tw-class="w-4.5 h-4.5" />
                       </button>
                     </div>
                   </div>
 
-                  <!-- Connector Line -->
-                  <div v-if="index < editableMessages.length - 1" tw-class="absolute left-[24.5px] top-[60px] bottom-[-32px] w-[2px] bg-gradient-to-b from-gray-200 via-gray-100 to-gray-200 dark:from-gray-700 dark:via-gray-800 dark:to-gray-700 -z-10 opacity-40"></div>
+
                 </div>
               </template>
             </draggable>
@@ -676,21 +566,23 @@ defineExpose({
         </div>
 
         <!-- Footer -->
-        <p v-if="saveError === 'chat_binding_changed'" data-testid="history-save-error" role="alert" tw-class="px-8 py-3 text-sm text-red-700 dark:text-red-300 bg-white dark:bg-gray-900 shrink-0">
-          {{ lazyStrings.HistoryManipulationModal__chat_changed_your_edits_are_kept() }}
+        <p v-if="saveError" data-testid="history-save-error" role="alert" tw-class="px-8 py-3 text-sm text-red-700 dark:text-red-300 bg-white dark:bg-gray-900 shrink-0">
+          {{ saveError === 'chat_binding_changed' ? lazyStrings.HistoryManipulationModal__chat_changed_your_edits_are_kept() :
+            saveError === 'system_prompt_failed' ? lazyStrings.HistoryManipulationModal__branch_saved_retry_system_prompt() :
+            lazyStrings.MessagePartsEditor__could_not_apply_the_edit_your_draft_is_kept() }}
         </p>
-        <div tw-class="px-8 py-6 border-t border-gray-100 dark:border-gray-800 flex items-center justify-end gap-5 bg-white dark:bg-gray-900 shrink-0">
-          <button @click="handleCancel" tw-class="px-6 py-2.5 text-[11px] font-bold text-gray-400 hover:text-gray-700 dark:hover:text-gray-200 transition-colors uppercase tracking-[0.15em]">
-            {{ lazyStrings.HistoryManipulationModal__discard() }}
+        <div tw-class="px-4 py-3 sm:px-6 border-t border-gray-100 dark:border-gray-800 flex items-center justify-end gap-3 bg-white dark:bg-gray-900 shrink-0">
+          <button @click="handleCancel" :disabled="isSaving" tw-class="inline-flex min-h-9 items-center gap-1.5 rounded-md px-3 py-2 text-sm font-medium text-gray-600 transition-colors hover:bg-gray-100 dark:text-gray-300 dark:hover:bg-gray-800">
+            <XIcon tw-class="h-3.5 w-3.5" aria-hidden="true" />{{ lazyStrings.HistoryManipulationModal__discard() }}
           </button>
           <button
             @click="handleSave"
             data-testid="history-apply-changes"
-            :disabled="editableMessages.length === 0 || isSaving"
-            tw-class="flex items-center gap-2.5 px-10 py-3.5 bg-blue-600 text-white rounded-2xl hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed transition-all shadow-xl shadow-blue-500/25 font-bold text-[11px] uppercase tracking-[0.15em] active:scale-95"
+            :disabled="(editableMessages.length === 0 && !systemPromptChanged) || isSaving || isDragging"
+            tw-class="flex min-h-9 items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
           >
             <SaveIcon tw-class="w-4 h-4" />
-            {{ lazyStrings.HistoryManipulationModal__apply_changes() }}
+            {{ historySaved ? lazyStrings.HistoryManipulationModal__retry_system_prompt() : lazyStrings.HistoryManipulationModal__apply_changes() }}
           </button>
         </div>
       </div>

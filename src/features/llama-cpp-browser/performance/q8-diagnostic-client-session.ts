@@ -107,7 +107,7 @@ export function createQ8DiagnosticClientSession({ worker, remote, disposeTranspo
         if (value.status === 'completed' && value.schemaAssetSha256 !== accepted.schemaAssetSha256) {
           throw new Error('Q8 diagnostic result asset identity mismatch');
         }
-        return value;
+        return { ...value, workerMode: 'dedicated' };
       } finally {
         clearTimeout(timer);
         signal?.removeEventListener('abort', abort);

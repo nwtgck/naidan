@@ -103,8 +103,8 @@ describe('Sidebar DND Improvements', () => {
     });
     (useSettings as any).mockReturnValue({
       settings: ref({ endpoint: { type: 'openai', url: '' } }),
-      availableModels: ref([]),
-      isFetchingModels: ref(false),
+      availableModelIds: ref([]),
+      isFetchingModelIds: ref(false),
     });
     (useLayout as any).mockReturnValue({
       isSidebarOpen: ref(true),

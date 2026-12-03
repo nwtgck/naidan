@@ -27,7 +27,7 @@ function createHarness() {
 
 beforeEach(() => {
   loadLmProvider.mockReset();
-  loadLmProvider.mockResolvedValue({ listModels: vi.fn().mockResolvedValue(['model-10', 'model-2']) });
+  loadLmProvider.mockResolvedValue({ listModelIds: vi.fn().mockResolvedValue(['model-10', 'model-2']) });
 });
 
 afterEach(() => {
@@ -44,7 +44,7 @@ describe('uncommitted connection model discovery', () => {
     expect(loadLmProvider).not.toHaveBeenCalled();
     await owner.selection.refresh();
     expect(loadLmProvider).toHaveBeenCalledExactlyOnceWith({ endpoint: { type: 'openai', url: 'https://example.invalid/v1', httpHeaders: [['Authorization', Secret.from({ value: 'Bearer secret' })]] }, fakeLmDebugModeStatus: 'disabled' });
-    expect(owner.selection.models.value).toEqual(['model-2', 'model-10']);
+    expect(owner.selection.modelIds.value).toEqual(['model-2', 'model-10']);
     expect(owner.selection.modelId.value).toBe('model-2');
     expect(owner.selection.state.value).toEqual({ status: 'ready' });
   });
@@ -58,7 +58,7 @@ describe('uncommitted connection model discovery', () => {
     await vi.advanceTimersByTimeAsync(1);
     await flushPromises();
     expect(loadLmProvider).toHaveBeenCalledOnce();
-    expect(owner.selection.models.value).toEqual(['model-2', 'model-10']);
+    expect(owner.selection.modelIds.value).toEqual(['model-2', 'model-10']);
   });
 
   it.each(['http://localhost.example.invalid', 'https://example.invalid/?localhost', 'http://localhost@example.invalid'])('does not discover lookalike loopback URLs automatically: %s', async url => {
@@ -73,7 +73,7 @@ describe('uncommitted connection model discovery', () => {
     using owner = createHarness();
     const first = Promise.withResolvers<string[]>();
     const firstList = vi.fn().mockReturnValue(first.promise);
-    loadLmProvider.mockResolvedValueOnce({ listModels: firstList });
+    loadLmProvider.mockResolvedValueOnce({ listModelIds: firstList });
     owner.url.value = 'https://first.invalid/v1';
     const pending = owner.selection.refresh();
     await flushPromises();
@@ -85,7 +85,7 @@ describe('uncommitted connection model discovery', () => {
     await owner.selection.refresh();
     first.resolve(['old']);
     await pending;
-    expect(owner.selection.models.value).toEqual(['model-2', 'model-10']);
+    expect(owner.selection.modelIds.value).toEqual(['model-2', 'model-10']);
     expect(loadLmProvider.mock.calls[1]?.[0].endpoint).toEqual({ type: 'ollama', url: 'https://second.invalid', httpHeaders: [['X-Key', Secret.from({ value: 'new' })]] });
   });
 
@@ -97,25 +97,25 @@ describe('uncommitted connection model discovery', () => {
     const pending = owner.selection.refresh();
     await flushPromises();
     owner.url.value = 'https://second.invalid';
-    const listModels = vi.fn();
-    provider.resolve({ listModels, chat: async function* () { } });
+    const listModelIds = vi.fn();
+    provider.resolve({ listModelIds, chat: async function* () { } });
     await pending;
-    expect(listModels).not.toHaveBeenCalled();
+    expect(listModelIds).not.toHaveBeenCalled();
   });
 
   it('aborts pending work when the presentation closes, and ignores its late response', async () => {
     using owner = createHarness();
     const result = Promise.withResolvers<string[]>();
-    const listModels = vi.fn().mockReturnValue(result.promise);
-    loadLmProvider.mockResolvedValue({ listModels });
+    const listModelIds = vi.fn().mockReturnValue(result.promise);
+    loadLmProvider.mockResolvedValue({ listModelIds });
     owner.url.value = 'https://example.invalid';
     const pending = owner.selection.refresh();
     await flushPromises();
     owner.active.value = false;
-    expect(listModels.mock.calls[0]?.[0].signal.aborted).toBe(true);
+    expect(listModelIds.mock.calls[0]?.[0].signal.aborted).toBe(true);
     result.resolve(['late']);
     await pending;
-    expect(owner.selection.models.value).toEqual([]);
+    expect(owner.selection.modelIds.value).toEqual([]);
     expect(owner.selection.state.value).toEqual({ status: 'idle' });
   });
 
@@ -124,7 +124,7 @@ describe('uncommitted connection model discovery', () => {
     owner.url.value = 'https://example.invalid';
     await owner.selection.refresh();
     owner.selection.modelId.value = 'model-10';
-    loadLmProvider.mockResolvedValueOnce({ listModels: vi.fn().mockRejectedValue(new Error('Authorization: secret')) });
+    loadLmProvider.mockResolvedValueOnce({ listModelIds: vi.fn().mockRejectedValue(new Error('Authorization: secret')) });
     await owner.selection.refresh();
     expect(owner.selection.state.value).toEqual({ status: 'failed', reason: 'request' });
     expect(owner.selection.modelId.value).toBe('model-10');
@@ -140,7 +140,7 @@ describe('uncommitted connection model discovery', () => {
     expect(owner.selection.state.value).toEqual({ status: 'failed', reason: 'invalid-url' });
     expect(loadLmProvider).not.toHaveBeenCalled();
     owner.url.value = 'https://example.invalid';
-    loadLmProvider.mockResolvedValue({ listModels: vi.fn().mockResolvedValue([]) });
+    loadLmProvider.mockResolvedValue({ listModelIds: vi.fn().mockResolvedValue([]) });
     await owner.selection.refresh();
     expect(owner.selection.modelId.value).toBeUndefined();
     owner.type.value = 'browser_provided_lm';

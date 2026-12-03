@@ -79,7 +79,7 @@ const modelListError = computed(() => {
     }
     }
   }
-  case 'ready': return modelList.models.value.length === 0 ? lazyStrings.BrowserConnectionSelection__no_models_returned() : undefined;
+  case 'ready': return modelList.modelIds.value.length === 0 ? lazyStrings.BrowserConnectionSelection__no_models_returned() : undefined;
   case 'idle':
   case 'loading': return undefined;
   default: {
@@ -139,7 +139,7 @@ const canSubmit = computed(() => {
   case 'openai':
   case 'ollama':
     return modelList.endpoint.value !== undefined && modelList.state.value.status !== 'loading'
-      && modelList.modelId.value !== undefined && modelList.models.value.includes(modelList.modelId.value);
+      && modelList.modelId.value !== undefined && modelList.modelIds.value.includes(modelList.modelId.value);
   default: {
     const exhaustive: never = kind;
     throw new Error(`Unhandled connection type: ${exhaustive}`);
@@ -351,7 +351,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
                   surface="settings"
                   popup-presentation="inline"
                   :model-value="modelList.modelId.value"
-                  :model-ids="modelList.models.value"
+                  :model-ids="modelList.modelIds.value"
                   :endpoint-type="endpoint"
                   :loading="modelList.state.value.status === 'loading'"
                   :disabled="disabled"

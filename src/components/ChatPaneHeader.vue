@@ -5,7 +5,7 @@ import {
   XIcon, GitForkIcon,
   ArrowUpIcon, Settings2Icon, DownloadIcon, MoreVerticalIcon, BugIcon, PencilIcon,
   FolderIcon, FolderInputIcon, ChevronRightIcon, HammerIcon, SearchIcon, ImageIcon,
-  PrinterIcon, LinkIcon, TerminalIcon, ListIcon, Trash2Icon,
+  PrinterIcon, LinkIcon, TerminalIcon, ListIcon, Trash2Icon, ChartPieIcon,
 } from 'lucide-vue-next';
 import type { MediaShelfVisibility } from '@/composables/useLayout';
 import ContextCompactMenuItem from './ContextCompactMenuItem.vue';
@@ -54,6 +54,7 @@ const emit = defineEmits<{
   (e: 'print'): void,
   (e: 'search-chat'): void,
   (e: 'open-history'): void,
+  (e: 'open-context-usage', opener: HTMLElement | undefined): void,
   (e: 'compact-context'): void,
   (e: 'export-chat'): void,
   (e: 'toggle-media-shelf'): void,
@@ -222,7 +223,7 @@ function emitDeleteChat() {
 }
 
 function emitMoreAction({ action }: {
-  action: ChatPaneHeaderMoreAction,
+  action: ChatPaneHeaderMoreAction | 'open_context_usage',
 }) {
   switch (action) {
   case 'print':
@@ -233,6 +234,9 @@ function emitMoreAction({ action }: {
     break;
   case 'open_history':
     emit('open-history');
+    break;
+  case 'open_context_usage':
+    emit('open-context-usage', moreTriggerRef.value ?? undefined);
     break;
   case 'compact_context':
     emit('compact-context');
@@ -502,6 +506,16 @@ defineExpose({
           >
             <HammerIcon tw-class="h-4 w-4 shrink-0 text-gray-400 group-hover:text-blue-600 dark:group-hover:text-blue-400" aria-hidden="true" />
             <span>{{ lazyStrings.ChatPaneHeader__super_edit() }}</span>
+          </button>
+          <button
+            type="button"
+            @click="emitMoreAction({ action: 'open_context_usage' })"
+            tw-class="group flex min-h-9 w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium leading-5 text-gray-700 transition-colors hover:bg-gray-100 hover:text-blue-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-400/40 dark:text-gray-200 dark:hover:bg-blue-400/10 dark:hover:text-blue-400"
+            data-testid="open-context-usage-button"
+          >
+            <ChartPieIcon aria-hidden="true" tw-class="h-4 w-4 shrink-0 text-gray-400 group-hover:text-blue-600 dark:group-hover:text-blue-400" />
+            <span>{{ lazyStrings.ContextUsageDialog__context_usage() }}</span>
+            <slot name="context-usage-summary" />
           </button>
           <ContextCompactMenuItem @compact="emitMoreAction({ action: 'compact_context' })" />
           <div tw-class="mx-3 my-1 h-px bg-gray-200/80 dark:bg-gray-700/60" role="separator" aria-orientation="horizontal" />

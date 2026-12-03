@@ -1,3 +1,4 @@
+import type { CGgmlBackend, CGgmlBackendSched, CGgmlCgraph, CGgmlTensor, CSizeT, NullablePtr, Ptr } from 'llama-cpp-browser-core/llama-cpp/api/functions';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
 import { checkModelGraphMemoryBudget } from './memory-budget';
 
@@ -6,7 +7,7 @@ import { checkModelGraphMemoryBudget } from './memory-budget';
  * next split; otherwise a measurement can lend temporary metadata to execution.
  * Only generated public ggml_tensor layout is used, never private scheduler
  * fields, external code or model-supplied memory addresses. */
-export async function preserveModelGraphMetadata({ core, graph }: { core: Core; graph: bigint }): Promise<() => void> {
+export async function preserveModelGraphMetadata({ core, graph }: { core: Core; graph: NullablePtr<CGgmlCgraph> }): Promise<() => void> {
   const nodes = await core.api.ggml_graph_nodes(graph);
   const count = await core.api.ggml_graph_n_nodes(graph);
   const nodeBytes = core.bytes({ pointer: nodes, length: count * core.pointerBytes }).slice();
@@ -40,10 +41,12 @@ export async function preserveModelGraphMetadata({ core, graph }: { core: Core; 
   };
 }
 
-export async function allocateModelGraph({ core, scheduler, graph, backends, writes, stateBytes, maximumBytes, contextTokens, batchTokens, signal }: {
-  core: Core; scheduler: bigint; graph: bigint; backends: readonly bigint[]; writes: readonly { tensor: bigint; backend: bigint }[];
+export async function allocateModelGraph({ core, scheduler, graph, backends, webGpuBackend, writes, stateBytes, maximumBytes, contextTokens, batchTokens, signal }: {
+  core: Core; scheduler: NullablePtr<CGgmlBackendSched>; graph: NullablePtr<CGgmlCgraph>;
+  backends: readonly NullablePtr<CGgmlBackend>[]; writes: readonly { tensor: NullablePtr<CGgmlTensor>; backend: NullablePtr<CGgmlBackend> }[];
+  webGpuBackend: NullablePtr<CGgmlBackend>;
   stateBytes: bigint; maximumBytes: number; contextTokens: number; batchTokens: number; signal: AbortSignal | undefined;
-}): Promise<void> {
+}): Promise<bigint> {
   const api = core.api;
   const restore = await preserveModelGraphMetadata({ core, graph });
   const sizes = core.alloc({ bytes: backends.length * core.pointerBytes });
@@ -51,7 +54,8 @@ export async function allocateModelGraph({ core, scheduler, graph, backends, wri
     signal?.throwIfAborted();
     // Existing GGML machinery accounts for views, aliases, lifetimes, shared
     // inputs, backend copies and buffer alignment without allocating payloads.
-    await api.ggml_backend_sched_reserve_size(scheduler, graph, sizes);
+    // GGML writes one size_t per backend into the target-width buffer above.
+    await api.ggml_backend_sched_reserve_size(scheduler, graph, sizes as bigint as Ptr<CSizeT>);
     const bytes = core.bytes({ pointer: sizes, length: backends.length * core.pointerBytes });
     const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const required = backends.map((_backend, index) => core.pointerBytes === 8
@@ -89,9 +93,13 @@ export async function allocateModelGraph({ core, scheduler, graph, backends, wri
     if (!await api.ggml_backend_sched_alloc_graph(scheduler, graph)) {
       throw new Error('Registered graph backend allocation failed');
     }
-    let allocatedBytes = 0n;
+    let allocatedBytes = 0n, webGpuBytes = 0n;
     for (const backend of backends) {
-      allocatedBytes += await api.ggml_backend_sched_get_buffer_size(scheduler, backend);
+      const size = await api.ggml_backend_sched_get_buffer_size(scheduler, backend);
+      allocatedBytes += size;
+      if (backend === webGpuBackend) {
+        webGpuBytes = size;
+      }
     }
     checkModelGraphMemoryBudget({ phase: 'graph', stateBytes, computeBytes: allocatedBytes, maximumBytes, contextTokens, batchTokens });
     for (const write of writes) {
@@ -99,6 +107,7 @@ export async function allocateModelGraph({ core, scheduler, graph, backends, wri
         throw new Error('Graph allocation changed the persistent state backend');
       }
     }
+    return webGpuBytes;
   } catch (error) {
     // No computation has started. Remove borrowed copy pointers before cleanup.
     restore();

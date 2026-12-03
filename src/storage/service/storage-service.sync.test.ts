@@ -9,6 +9,7 @@ import { toBinaryObjectId, toChatGroupId, toChatId, toVolumeId } from '@/01-mode
 import { DEFAULT_SETTINGS, type ChatMeta, type Hierarchy, type Settings } from '@/01-models/types';
 import { formatHuggingFaceModelId } from '@/01-models/llama-cpp-browser-model-id';
 import type { ChangeListener, StorageChangeEvent } from './synchronizer';
+import * as opfsDetection from '@/utils/opfs-detection';
 
 // We mock the synchronizer to track calls to withLock and notify
 const { mockWithLock, mockNotify, mockSubscribe, mockSynchronizers } = vi.hoisted(() => ({
@@ -74,6 +75,7 @@ const mockProvider = {
   loadSettings: vi.fn().mockResolvedValue(null),
   loadSettingsOrThrowOnError: vi.fn().mockResolvedValue(null),
   getFile: vi.fn().mockResolvedValue(null),
+  getBinaryObject: vi.fn().mockResolvedValue(null),
   hasAttachments: vi.fn().mockResolvedValue(false),
   loadHierarchy: vi.fn().mockResolvedValue({ items: [] }),
   saveHierarchy: vi.fn().mockResolvedValue(undefined),
@@ -157,6 +159,7 @@ describe('StorageService Synchronization Wrapper', () => {
     mockProvider.saveSettings.mockResolvedValue(undefined);
     mockProvider.clearAll.mockResolvedValue(undefined);
     mockProvider.saveFile.mockResolvedValue(undefined);
+    mockProvider.getBinaryObject.mockResolvedValue(null);
     mockProvider.init.mockResolvedValue(undefined);
     mockProvider.loadSettings.mockResolvedValue(null);
     mockProvider.loadSettingsOrThrowOnError.mockResolvedValue(null);
@@ -543,6 +546,8 @@ describe('StorageService Synchronization Wrapper', () => {
   });
 
   it('keeps binary deletion on its original provider while waiting for the metadata lock', async () => {
+    using _support = vi.spyOn(opfsDetection, 'checkOPFSSupport').mockResolvedValue(true);
+    await service.init({ type: 'opfs' });
     const ready = Promise.withResolvers<void>();
     mockWithLock.mockImplementationOnce(async ({ fn }: { fn: () => Promise<void> }) => {
       await ready.promise;
@@ -552,19 +557,90 @@ describe('StorageService Synchronization Wrapper', () => {
     const binaryObjectId = toBinaryObjectId({ raw: 'selected-image' });
     const deleting = service.deleteBinaryObject({ binaryObjectId });
     await service.init({ type: 'memory' });
+    const invalidate = vi.fn();
+    const displayed = service.beginBinaryObjectRead({ binaryObjectId, onInvalidate: invalidate });
     ready.resolve();
     await deleting;
-    expect(mockProvider.deleteBinaryObject).toHaveBeenCalledExactlyOnceWith({ binaryObjectId });
+    expect(mockProvider.deleteBinaryObject).toHaveBeenCalledExactlyOnceWith({ binaryObjectId, onBodyAbsent: expect.any(Function) });
     expect(memoryDelete).not.toHaveBeenCalled();
     expect(mockNotify).toHaveBeenCalledExactlyOnceWith({ event: expect.objectContaining({ type: 'binary_objects' }) });
+    expect(invalidate).not.toHaveBeenCalled();
+    expect(displayed.isCurrent()).toBe(true);
+    displayed.release();
     memoryDelete.mockRestore();
   });
 
   it('propagates a failed binary deletion without publishing success', async () => {
+    using _support = vi.spyOn(opfsDetection, 'checkOPFSSupport').mockResolvedValue(true);
+    await service.init({ type: 'opfs' });
     mockProvider.deleteBinaryObject.mockRejectedValueOnce(new Error('Cannot remove image'));
     await expect(service.deleteBinaryObject({ binaryObjectId: toBinaryObjectId({ raw: 'selected-image' }) })).rejects.toThrow('Cannot remove image');
     expect(mockNotify).not.toHaveBeenCalled();
     expect(mockAddErrorEvent).toHaveBeenCalled();
+  });
+
+  it('invalidates only the matching readers before a partial delete rejects', async () => {
+    using _support = vi.spyOn(opfsDetection, 'checkOPFSSupport').mockResolvedValue(true);
+    await service.init({ type: 'opfs' });
+    const binaryObjectId = toBinaryObjectId({ raw: 'body-removed' });
+    const notifyFirst = vi.fn(), notifySecond = vi.fn(), notifyOther = vi.fn();
+    const first = service.beginBinaryObjectRead({ binaryObjectId, onInvalidate: notifyFirst });
+    const second = service.beginBinaryObjectRead({ binaryObjectId, onInvalidate: notifySecond });
+    const other = service.beginBinaryObjectRead({ binaryObjectId: toBinaryObjectId({ raw: 'other' }), onInvalidate: notifyOther });
+    using _release = {
+      [Symbol.dispose]() {
+        first.release();
+        second.release();
+        other.release();
+      },
+    };
+    const pending = Promise.withResolvers<Blob>();
+    mockProvider.getFile.mockReturnValueOnce(pending.promise);
+    const reading = first.readFile();
+    mockProvider.deleteBinaryObject.mockImplementationOnce(async ({ onBodyAbsent }: { onBodyAbsent(): void }) => {
+      onBodyAbsent();
+      throw new Error('Could not update index');
+    });
+    await expect(service.deleteBinaryObject({ binaryObjectId })).rejects.toThrow('Could not update index');
+    for (const notify of [notifyFirst, notifySecond]) {
+      expect(notify).toHaveBeenCalledExactlyOnceWith({ reason: 'deleted' });
+    }
+    expect(notifyOther).not.toHaveBeenCalled();
+    expect(other.isCurrent()).toBe(true);
+    expect(mockProvider.getFile).toHaveBeenCalledTimes(1);
+    expect(mockNotify).toHaveBeenCalledExactlyOnceWith({
+      event: expect.objectContaining({
+        type: 'binary_objects',
+        deletion: { notificationId: expect.any(String), binaryObjectIds: ['body-removed'] },
+      }),
+    });
+    pending.resolve(new Blob(['the previous file']));
+    await expect(reading).resolves.toBeUndefined();
+  });
+
+  it('delivers OPFS notifications once and confines Memory deletion to the originating page', async () => {
+    using _support = vi.spyOn(opfsDetection, 'checkOPFSSupport').mockResolvedValue(true);
+    await service.init({ type: 'opfs' });
+    const binaryObjectId = toBinaryObjectId({ raw: 'shared-image' });
+    const event = { type: 'binary_objects', timestamp: 1, deletion: { notificationId: 'deletion', binaryObjectIds: ['shared-image'] } } satisfies StorageChangeEvent;
+    const first = vi.fn();
+    service.beginBinaryObjectRead({ binaryObjectId, onInvalidate: first });
+    receiveChange({ event });
+    expect(first).toHaveBeenCalledExactlyOnceWith({ reason: 'deleted' });
+    const second = vi.fn();
+    service.beginBinaryObjectRead({ binaryObjectId, onInvalidate: second });
+    receiveChange({ event });
+    expect(second).not.toHaveBeenCalled();
+    await service.init({ type: 'memory' });
+    expect(first).toHaveBeenLastCalledWith({ reason: 'provider-replaced' });
+    expect(second).toHaveBeenCalledExactlyOnceWith({ reason: 'provider-replaced' });
+    const memory = vi.fn();
+    service.beginBinaryObjectRead({ binaryObjectId, onInvalidate: memory });
+    receiveChange({ event: { ...event, deletion: { ...event.deletion, notificationId: 'from-another-tab' } } });
+    expect(memory).not.toHaveBeenCalled();
+    await service.deleteBinaryObject({ binaryObjectId });
+    expect(memory).toHaveBeenCalledExactlyOnceWith({ reason: 'deleted' });
+    expect(mockNotify).not.toHaveBeenCalled();
   });
 
   it('should wrap updateChatGroup with lock and notify after success', async () => {
@@ -893,6 +969,26 @@ describe('StorageService Synchronization Wrapper', () => {
     expect(updater).toHaveBeenCalled();
     expect(mockProvider.saveChatContent).toHaveBeenCalledWith({ id: 'c1', content });
     expect(mockNotify).toHaveBeenCalledWith({ event: expect.objectContaining({ type: 'chat_content', id: 'c1' }) });
+  });
+
+  it.each(['attachment', 'content'])('removes newly staged binaries after a failed %s write', async failingWrite => {
+    const id = toChatId({ raw: 'staged-attachments' });
+    const ids = ['new-first', 'new-second'].map(raw => toBinaryObjectId({ raw }));
+    const failure = new Error('storage write failed');
+    if (failingWrite === 'attachment') {
+      mockProvider.saveFile.mockResolvedValueOnce(undefined).mockRejectedValueOnce(failure);
+    } else {
+      mockProvider.saveChatContent.mockRejectedValueOnce(failure);
+    }
+    await expect(service.updateChatContent({
+      id,
+      write: service.createChatContentWrite({ id, content: undefined, binding: undefined }),
+      newAttachmentFiles: ids.map(binaryObjectId => ({ binaryObjectId, blob: new Blob(['new']), name: 'new.txt' })),
+      updater: () => ({ root: { items: [] }, currentLeafId: undefined }),
+    })).rejects.toThrow(failure);
+    expect(mockProvider.saveFile).toHaveBeenCalledTimes(2);
+    expect(mockProvider.deleteBinaryObject.mock.calls.map(([request]) => request.binaryObjectId)).toEqual(ids);
+    expect(mockNotify).not.toHaveBeenCalledWith({ event: expect.objectContaining({ type: 'chat_content' }) });
   });
 
   it('should wrap updateHierarchy with metadata lock and notify', async () => {

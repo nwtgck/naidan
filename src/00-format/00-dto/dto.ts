@@ -375,6 +375,8 @@ export const ToolCallDtoSchema = dtozod.object({
   type: dtozod.literal('function'),
   function: dtozod.object({
     name: dtozod.string(),
+    // Individual tool argument shapes may change between Naidan versions.
+    // History stores the original string independently of the current tool schema.
     arguments: dtozod.string(),
 
     experimental: optionalExperimentalFieldDtoSchema({ schema: ExperimentalToolCallFunctionDtoSchema }),

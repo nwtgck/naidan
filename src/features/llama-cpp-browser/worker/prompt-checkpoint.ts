@@ -1,6 +1,9 @@
 import type { TokenizedPromptPart } from './tokenize-chat-prompt';
+import { tryAllocNativeTokenBuffer } from './tokenize-prompt';
 import type { CheckpointObserver } from './checkpoint-performance';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaCharBuffer, LlamaContext, LlamaStateBuffer, LlamaVocabulary } from '@/features/llama-cpp-browser/runtime/native-handles';
+import { offsetNativeCharBuffer } from '@/features/llama-cpp-browser/runtime/native-utf8';
 import { logDiagnostic } from '@/features/llama-cpp-browser/debug-log';
 
 // Public llama.h ABI macro; unlike enums, it is absent from the generated schema.
@@ -13,7 +16,7 @@ type CheckpointCore = Pick<Core, 'pointerBytes' | 'tryAlloc' | 'bytes' | 'free'>
 };
 
 export type PromptCheckpoint = {
-  pointer: bigint,
+  pointer: LlamaStateBuffer,
   bytes: number,
   tokens: number[],
   positionMin: number,
@@ -29,7 +32,7 @@ export function disposePromptCheckpoint({ core, checkpoint }: { core: Pick<Core,
 /** Keep one host-side Wasm allocation, with no duplicate JavaScript state buffer.
  * ON_DEVICE copies outlive host blobs, so this path permits explicit disposal. */
 export async function capturePromptCheckpoint({ core, context, tokens, observer }: {
-  core: CheckpointCore, context: bigint, tokens: number[], observer?: CheckpointObserver,
+  core: CheckpointCore, context: LlamaContext, tokens: number[], observer?: CheckpointObserver,
 }): Promise<PromptCheckpoint | undefined> {
   try {
     const started = performance.now();
@@ -53,7 +56,8 @@ export async function capturePromptCheckpoint({ core, context, tokens, observer 
     }
     observer?.enter({ phase: 'capture-allocation' });
     const bytes = Number(size);
-    const pointer = core.tryAlloc({ bytes });
+    // Reserve exactly the size reported by the state serializer for this buffer.
+    const pointer = core.tryAlloc({ bytes }) as LlamaStateBuffer | undefined;
     if (pointer === undefined) {
       logDiagnostic({ diagnostic: { event: 'checkpoint-skipped', reason: 'checkpoint-allocation', bytes, tokens: tokens.length } });
       return undefined;
@@ -90,7 +94,7 @@ export async function capturePromptCheckpoint({ core, context, tokens, observer 
 /** Partial restore leaves ordinary attention in place; trim its old suffix only
  * after restoring the recurrent/SWA state for the same verified token prefix. */
 export async function restorePromptCheckpoint({ core, context, checkpoint, observer }: {
-  core: CheckpointCore, context: bigint, checkpoint: PromptCheckpoint, observer?: CheckpointObserver,
+  core: CheckpointCore, context: LlamaContext, checkpoint: PromptCheckpoint, observer?: CheckpointObserver,
 }): Promise<boolean> {
   try {
     const started = performance.now();
@@ -125,7 +129,7 @@ export async function restorePromptCheckpoint({ core, context, checkpoint, obser
 /** Prefer the native generation suffix boundary only when both text and actual
  * tokenization agree. Retain a final token for fresh logits in every case. */
 export async function promptCheckpointBoundary({ core, vocab, prompt, promptPointer, generationPrompt, tokens, parts, onTokenize }: {
-  core: CheckpointCore, vocab: bigint, prompt: string, promptPointer: bigint, generationPrompt: string, tokens: number[], parts: readonly TokenizedPromptPart[], onTokenize: () => void,
+  core: CheckpointCore, vocab: LlamaVocabulary, prompt: string, promptPointer: LlamaCharBuffer, generationPrompt: string, tokens: number[], parts: readonly TokenizedPromptPart[], onTokenize: () => void,
 }): Promise<number> {
   const fallback = Math.max(0, tokens.length - 1);
   if (!generationPrompt || !prompt.endsWith(generationPrompt)) {
@@ -152,10 +156,12 @@ export async function promptCheckpointBoundary({ core, vocab, prompt, promptPoin
   if (maximumCount < 1) {
     return fallback;
   }
-  const textPointer = promptPointer + BigInt(part.byteOffset);
+  const textPointer = offsetNativeCharBuffer({ pointer: promptPointer, byteOffset: part.byteOffset });
   const textLength = length - part.byteOffset;
+  const addSpecial = part.addSpecial ? 1 : 0;
+  const parseSpecial = part.parseSpecial ? 1 : 0;
   let capacity = Math.min(maximumCount, 65536);
-  let pointer = core.tryAlloc({ bytes: capacity * 4 });
+  let pointer = tryAllocNativeTokenBuffer({ core, capacity });
   if (pointer === undefined) {
     return fallback;
   }
@@ -164,20 +170,20 @@ export async function promptCheckpointBoundary({ core, vocab, prompt, promptPoin
     // view after it settles because tokenization can grow Wasm memory.
     core.bytes({ pointer, length: capacity * 4 });
     onTokenize();
-    let count = await core.api.llama_tokenize(vocab, textPointer, textLength, pointer, capacity, Number(part.addSpecial), Number(part.parseSpecial));
+    let count = await core.api.llama_tokenize(vocab, textPointer, textLength, pointer, capacity, addSpecial, parseSpecial);
     if (Number.isInteger(count) && count >= -2147483647 && count < -capacity && count >= -maximumCount) {
       const required = -count;
       const previous = pointer;
       pointer = undefined;
       core.free({ pointer: previous });
       capacity = required;
-      pointer = core.tryAlloc({ bytes: capacity * 4 });
+      pointer = tryAllocNativeTokenBuffer({ core, capacity });
       if (pointer === undefined) {
         return fallback;
       }
       core.bytes({ pointer, length: capacity * 4 });
       onTokenize();
-      count = await core.api.llama_tokenize(vocab, textPointer, textLength, pointer, capacity, Number(part.addSpecial), Number(part.parseSpecial));
+      count = await core.api.llama_tokenize(vocab, textPointer, textLength, pointer, capacity, addSpecial, parseSpecial);
       if (count !== required) {
         return fallback;
       }

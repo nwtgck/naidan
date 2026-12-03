@@ -76,10 +76,10 @@ describe('SettingsModal Design Specifications', () => {
 
     (useSettings as unknown as Mock).mockReturnValue({
       settings: ref<Settings>({ ...DEFAULT_SETTINGS, storageType: 'local', endpoint: { type: 'openai', url: '' } }),
-      availableModels: ref([]),
-      isFetchingModels: ref(false),
+      availableModelIds: ref([]),
+      isFetchingModelIds: ref(false),
       save: vi.fn(),
-      fetchModels: vi.fn().mockResolvedValue([]),
+      fetchModelIds: vi.fn().mockResolvedValue([]),
     });
     (useChatWhichExistsOnlyForLegacyTestsThatMustNotBeRemovedAndMustNeverBeUsedInProduction as unknown as Mock).mockReturnValue({
       deleteAllChats: vi.fn(),
@@ -125,10 +125,10 @@ describe('SettingsModal Design Specifications', () => {
         endpoint: { type: 'openai', url: '' },
         providerProfiles: [{ id: toProviderProfileId({ raw: '1' }), name: 'Profile-1', endpoint: { type: 'ollama', url: '...' } }],
       }),
-      availableModels: ref([]),
-      isFetchingModels: ref(false),
+      availableModelIds: ref([]),
+      isFetchingModelIds: ref(false),
       save: vi.fn(),
-      fetchModels: vi.fn().mockResolvedValue([]),
+      fetchModelIds: vi.fn().mockResolvedValue([]),
     });
 
     const wrapper = mount(SettingsModal, { props: { isOpen: true }, global: { plugins: [router] } });

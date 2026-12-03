@@ -4,6 +4,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { flushPromises, mount as baseMount } from '@vue/test-utils';
 import MessageItem from './MessageItem.vue';
+import type { MessageEditSubmission } from '@/composables/chat/chat-scoped/chat-history-flow';
 import MessageActions from './MessageActions.vue';
 import type { GenerationMetricsPresentation } from '@/01-models/generation-metrics';
 import type { MessageNode, UserMessageNode, AssistantMessageNode } from '@/01-models/types';
@@ -12,6 +13,7 @@ import { CheckIcon } from 'lucide-vue-next';
 import { nextTick, ref } from 'vue';
 import { useSettings } from '@/composables/useSettings';
 import { idToRaw, toAttachmentId, toBinaryObjectId, toMessageId, toChatId } from '@/01-models/ids';
+import { notifyBinaryObjectDeletion } from '@/storage/service/binary-object-reads.test-support';
 
 beforeEach(async () => {
   await ensureAllStringsForTest({ locale: 'en' });
@@ -26,6 +28,8 @@ const mount: any = (component: unknown, options?: Record<string, unknown>) => {
       ...normalizedOptions,
       props: {
         chatId: toChatId({ raw: 'chat-1' }),
+        beginEdit: () => undefined,
+        onEditDraft: ({ complete }: MessageEditSubmission) => complete({ outcome: 'saved' }),
         ...props,
       },
     });
@@ -38,13 +42,15 @@ vi.mock('../composables/useSettings', () => ({
   useSettings: vi.fn(),
 }));
 
-vi.mock('../storage/service', () => ({
-  storageService: {
-    subscribeLocalModelPromotions: vi.fn(() => () => {}),
-    getFile: vi.fn().mockResolvedValue(null),
-    getBinaryObject: vi.fn().mockResolvedValue(null),
-    subscribeToChanges: vi.fn().mockReturnValue(() => {}),
-  },
+vi.mock('../storage/service', async () => ({
+  storageService: (await import('@/storage/service/binary-object-reads.test-support')).withBinaryObjectReads({
+    storage: {
+      subscribeLocalModelPromotions: vi.fn(() => () => {}),
+      getFile: vi.fn().mockResolvedValue(null),
+      getBinaryObject: vi.fn().mockResolvedValue(null),
+      subscribeToChanges: vi.fn().mockReturnValue(() => {}),
+    },
+  }),
 }));
 
 describe('MessageItem Rendering', () => {
@@ -496,7 +502,7 @@ describe('MessageItem Keyboard Shortcuts', () => {
     await textarea.setValue('Changed content');
 
     // Trigger Escape
-    await textarea.trigger('keydown.esc');
+    await textarea.trigger('keydown', { key: 'Escape' });
 
     expect(wrapper.find('[data-testid="edit-mode"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="message-content"]').text()).toBe('Original content');
@@ -511,11 +517,12 @@ describe('MessageItem Keyboard Shortcuts', () => {
     await textarea.setValue('New branch content');
 
     // Trigger Ctrl+Enter
-    await textarea.trigger('keydown.enter', { ctrlKey: true });
+    await textarea.trigger('keydown', { key: 'Enter', ctrlKey: true });
 
-    // Should emit 'edit' event
-    expect(wrapper.emitted('edit')).toBeTruthy();
-    expect(wrapper.emitted('edit')?.[0]).toEqual(expect.arrayContaining([message.id, 'New branch content']));
+    expect(wrapper.emitted('edit-draft')?.[0]?.[0]).toMatchObject({
+      action: 'send',
+      message: { id: message.id, parts: [{ type: 'text', text: 'New branch content' }] },
+    });
     expect(wrapper.find('[data-testid="edit-mode"]').exists()).toBe(false);
   });
 
@@ -528,10 +535,12 @@ describe('MessageItem Keyboard Shortcuts', () => {
     await textarea.setValue('Meta content');
 
     // Trigger Cmd+Enter (metaKey)
-    await textarea.trigger('keydown.enter', { metaKey: true });
+    await textarea.trigger('keydown', { key: 'Enter', metaKey: true });
 
-    expect(wrapper.emitted('edit')).toBeTruthy();
-    expect(wrapper.emitted('edit')?.[0]).toEqual(expect.arrayContaining([message.id, 'Meta content']));
+    expect(wrapper.emitted('edit-draft')?.[0]?.[0]).toMatchObject({
+      action: 'send',
+      message: { id: message.id, parts: [{ type: 'text', text: 'Meta content' }] },
+    });
   });
 
   it('clears all content when Clear button is clicked', async () => {
@@ -619,6 +628,13 @@ describe('MessageItem Attachment Rendering', () => {
     const img = wrapper.find('img');
     expect(img.exists()).toBe(true);
     expect(storageService.getFile).toHaveBeenCalledWith({ binaryObjectId: 'binary-id-123' });
+    notifyBinaryObjectDeletion({ storage: storageService, binaryObjectId: toBinaryObjectId({ raw: 'binary-id-123' }) });
+    await flushPromises();
+    expect(wrapper.find('img').exists()).toBe(false);
+    expect(wrapper.text()).toContain('Image missing');
+    expect(URL.revokeObjectURL).toHaveBeenCalledExactlyOnceWith('mock-url');
+    expect(storageService.getFile).toHaveBeenCalledTimes(1);
+    wrapper.unmount();
   });
 
   it('renders a fallback for missing attachments', async () => {
@@ -790,8 +806,10 @@ describe('MessageItem Edit Labels', () => {
     // Trigger Save without changing setValue
     await wrapper.find('[data-testid="save-edit"]').trigger('click');
 
-    expect(wrapper.emitted('edit')).toBeTruthy();
-    expect(wrapper.emitted('edit')?.[0]).toEqual(expect.arrayContaining([message.id, 'Some content']));
+    expect(wrapper.emitted('edit-draft')?.[0]?.[0]).toMatchObject({
+      action: 'send',
+      message: { id: message.id, parts: [{ type: 'text', text: 'Some content' }] },
+    });
   });
 
   it('shows "Resend" button for user messages and emits edit event', async () => {
@@ -1022,7 +1040,7 @@ describe('MessageItem Abort Button', () => {
   });
 
   describe('MessageItem Edit Mode Auto-Expansion', () => {
-    it('should auto-expand tools panel when editing a message with non-default reasoning effort', async () => {
+    it('shows non-default effort on the collapsed control', async () => {
       const message = {
         id: toMessageId({ raw: 'msg-1' }),
         role: 'user',
@@ -1040,8 +1058,10 @@ describe('MessageItem Abort Button', () => {
       await nextTick();
       await nextTick(); // Second tick for watcher side-effects
 
-      // Verify that embedded tools are visible
-      expect(wrapper.find('[data-testid="embedded-experimental-tools"]').exists()).toBe(true);
+      const effort = wrapper.get('[data-testid="edit-effort"]');
+      expect(effort.text()).toContain('High');
+      expect(effort.attributes('aria-expanded')).toBe('false');
+      expect(wrapper.find('[data-testid="embedded-experimental-tools"]').exists()).toBe(false);
     });
 
     it('should NOT auto-expand tools panel when editing a message with default reasoning effort', async () => {

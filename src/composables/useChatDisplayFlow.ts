@@ -61,6 +61,57 @@ export type ChatFlowAtom = { key: string } & (
   | { type: 'tool_group', id: string, toolCalls: CombinedToolCall[], node: MessageNode, isFirstInTurn: boolean }
   | { type: 'waiting', node: MessageNode, isFirstInNode: boolean, isLastInNode: boolean, isFirstInTurn: boolean });
 
+export function calculateProcessSequenceStats({ items }: { items: readonly ChatFlowItem[] }): SequenceStats {
+  let thinkingSteps = 0;
+  const seenToolIds = new Set<ToolCallId>();
+  const toolNames: string[] = [];
+  items.forEach(item => {
+    const type = item.type;
+    switch (type) {
+    case 'message': {
+      const mode = item.mode;
+      switch (mode) {
+      case 'thinking':
+        thinkingSteps++;
+        break;
+      case 'tool_calls': {
+        (item.toolCalls ?? []).forEach(tc => {
+          if (!seenToolIds.has(tc.id)) {
+            seenToolIds.add(tc.id);
+            toolNames.push(tc.function.name);
+          }
+        });
+        break;
+      }
+      case 'content':
+      case 'waiting':
+        break;
+      default: {
+        const _ex: never = mode;
+        return _ex;
+      }
+      }
+      break;
+    }
+    case 'tool_group':
+      item.toolCalls.forEach(tc => {
+        if (!seenToolIds.has(tc.id)) {
+          seenToolIds.add(tc.id);
+          toolNames.push(tc.call.function.name);
+        }
+      });
+      break;
+    case 'process_sequence':
+      break;
+    default: {
+      const _ex: never = type;
+      return _ex;
+    }
+    }
+  });
+  return { thinkingSteps, toolCallCount: seenToolIds.size, toolNames: [...new Set(toolNames)], isCurrentlyThinking: false, isCurrentlyToolRunning: false, isWaiting: false };
+}
+
 export function useChatDisplayFlow({
   chat,
   isProcessing,
@@ -253,7 +304,7 @@ export function useChatDisplayFlow({
 
     const flush = function* (): Generator<ChatFlowItem> {
       if (buffer.length > 1) {
-        const stats = calculateStats({ items: buffer });
+        const stats = calculateProcessSequenceStats({ items: buffer });
         const first = buffer[0]!;
         const firstType = first.type;
         const id = (() => {
@@ -357,56 +408,7 @@ export function useChatDisplayFlow({
     }
   };
 
-  const calculateStats = ({ items }: { items: ChatFlowItem[] }): SequenceStats => {
-    let thinkingSteps = 0;
-    const seenToolIds = new Set<ToolCallId>();
-    const toolNames: string[] = [];
-    items.forEach(item => {
-      const type = item.type;
-      switch (type) {
-      case 'message': {
-        const mode = item.mode;
-        switch (mode) {
-        case 'thinking':
-          thinkingSteps++;
-          break;
-        case 'tool_calls': {
-          (item.toolCalls ?? []).forEach(tc => {
-            if (!seenToolIds.has(tc.id)) {
-              seenToolIds.add(tc.id);
-              toolNames.push(tc.function.name);
-            }
-          });
-          break;
-        }
-        case 'content':
-        case 'waiting':
-          break;
-        default: {
-          const _ex: never = mode;
-          return _ex;
-        }
-        }
-        break;
-      }
-      case 'tool_group':
-        item.toolCalls.forEach(tc => {
-          if (!seenToolIds.has(tc.id)) {
-            seenToolIds.add(tc.id);
-            toolNames.push(tc.call.function.name);
-          }
-        });
-        break;
-      case 'process_sequence':
-        break;
-      default: {
-        const _ex: never = type;
-        return _ex;
-      }
-      }
-    });
-    return { thinkingSteps, toolCallCount: seenToolIds.size, toolNames: [...new Set(toolNames)], isCurrentlyThinking: false, isCurrentlyToolRunning: false, isWaiting: false };
-  };
+
 
 
   const chatFlow = computed<ChatFlowItem[]>(() => {

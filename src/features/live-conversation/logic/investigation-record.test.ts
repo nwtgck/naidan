@@ -67,12 +67,13 @@ describe('UI-owned speech investigation', () => {
   it('keeps model loading once in a separate slot and gives every accepted trial a unique recorder ID', () => {
     const { record, modelFile, model, file } = fixture();
     const load = record.beginLoad({ task: 'recognition', modelId: 'selected', model, file: modelFile });
+    load.observer({ event: { kind: 'stage', stage: 'worker_transport', state: 'completed', durationMilliseconds: undefined, heapBytes: undefined, details: { workerKind: 'dedicated', isolated: true, fallbackReason: 'startup-failed' } } });
     load.observer({ event: { kind: 'stage', stage: 'runtime_integrity_verified', state: 'completed', durationMilliseconds: undefined, heapBytes: undefined, details: { wasmSha256: configuration.artifact.wasmSha256, schemaSha256: configuration.artifact.schemaSha256 } } });
     load.observer({ event: { kind: 'native_log', level: 'info', message: 'actual load detail' } });
     record.loaded({ context: load.context, model, file: modelFile });
     const loadSnapshot = record.snapshot()!;
     expect(loadSnapshot.status).toBe('completed');
-    expect(loadSnapshot.environment.runtime).toMatchObject({ value: { wasmVerification: 'verified' } });
+    expect(loadSnapshot.environment.runtime).toMatchObject({ value: { wasmVerification: 'verified', workerTransport: { kind: 'dedicated', isolated: true, fallbackReason: 'startup-failed' } } });
     const request = { task: 'recognition' as const, modelId: 'selected', modelFile, model, file, recording: false, language: 'ja', seed: undefined, maxSeconds: undefined, inputPacing: undefined, instructions: undefined };
     const binding = record.prepareRun(request);
     expect(binding.context.operationId).not.toBe(load.context.operationId);

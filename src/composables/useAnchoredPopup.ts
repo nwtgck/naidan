@@ -7,8 +7,8 @@ export function useAnchoredPopup({ anchor, preferredWidth, maxWidthPx, preferred
   anchor: Ref<HTMLElement | null>,
   preferredWidth: { unit: 'px' | 'rem', value: number },
   maxWidthPx: number | undefined,
-  preferredPlacement?: { direction: 'top' | 'bottom', minHeightPx: number },
-  horizontalAlignment?: MaybeRefOrGetter<'left' | 'center'>,
+  preferredPlacement?: { direction: 'top' | 'bottom', minHeightPx: MaybeRefOrGetter<number> },
+  horizontalAlignment?: MaybeRefOrGetter<'left' | 'center' | 'right'>,
   ownerDocument?: Document,
 }) {
   const view = ownerDocument.defaultView ?? window;
@@ -72,6 +72,9 @@ export function useAnchoredPopup({ anchor, preferredWidth, maxWidthPx, preferred
     const alignment = toValue(horizontalAlignment);
     let preferredLeft = bounds.left.value;
     switch (alignment) {
+    case 'right':
+      preferredLeft += bounds.width.value - width;
+      break;
     case 'center':
       preferredLeft += (bounds.width.value - width) / 2;
       break;
@@ -87,9 +90,9 @@ export function useAnchoredPopup({ anchor, preferredWidth, maxWidthPx, preferred
       opensAbove = spaceBelow < 320 && spaceAbove > spaceBelow;
     } else {
       switch (preferredPlacement.direction) {
-      case 'top': opensAbove = spaceAbove >= Math.min(preferredPlacement.minHeightPx, spaceBelow);
+      case 'top': opensAbove = spaceAbove >= Math.min(toValue(preferredPlacement.minHeightPx), spaceBelow);
         break;
-      case 'bottom': opensAbove = spaceBelow < Math.min(preferredPlacement.minHeightPx, spaceAbove);
+      case 'bottom': opensAbove = spaceBelow < Math.min(toValue(preferredPlacement.minHeightPx), spaceAbove);
         break;
       default: {
         const _ex: never = preferredPlacement.direction;

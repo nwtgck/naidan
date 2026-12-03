@@ -25,7 +25,7 @@ export class TransformersJsProvider implements LmProvider {
     });
   }
 
-  async listModels({ signal: _signal }: { signal: AbortSignal | undefined }): Promise<string[]> {
+  async listModelIds({ signal: _signal }: { signal: AbortSignal | undefined }): Promise<string[]> {
     return [];
   }
 }

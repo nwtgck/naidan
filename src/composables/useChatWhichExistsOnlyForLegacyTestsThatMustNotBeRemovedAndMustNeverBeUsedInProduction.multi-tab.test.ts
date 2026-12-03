@@ -97,14 +97,14 @@ vi.mock('../features/lm/openai', () => ({
           return { type: 'finished', next: 'user' };
         },
       })),
-      listModels: vi.fn().mockResolvedValue(['gpt-4']),
+      listModelIds: vi.fn().mockResolvedValue(['gpt-4']),
     };
   },
 }));
 
 vi.mock('../features/lm/ollama', () => ({
   OllamaProvider: function() {
-    return { chat: vi.fn(), listModels: vi.fn() };
+    return { chat: vi.fn(), listModelIds: vi.fn() };
   },
 }));
 

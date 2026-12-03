@@ -270,7 +270,7 @@ defineExpose({
                     :can-generate-image="false"
                     :is-processing="false"
                     :is-generating="false"
-                    :available-image-models="[]"
+                    :available-image-model-ids="[]"
                     :is-first-in-node="true"
                     :is-last-in-node="true"
                     :is-first-in-turn="true"

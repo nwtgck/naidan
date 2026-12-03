@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ModelCandidate } from '@/features/stable-diffusion-cpp-browser/logic/model-candidates';
 import type { Request } from '@/features/stable-diffusion-cpp-browser/types';
 import type { ImageClient } from '@/features/stable-diffusion-cpp-browser/worker/types';
+import { managedImageRequestSources } from '@/features/stable-diffusion-cpp-browser/worker/shared-model-source';
 import { createImageSessionKeys } from '@/features/stable-diffusion-cpp-browser/session-key';
 import { createReadOnlyResources } from './resources-hosted';
 import type { PeerImageInput } from './resources';
@@ -198,17 +199,24 @@ it('reuses model, component, shard and LoRA snapshots across fresh inventories a
   await resources.generateImage({ input, signal, onPreview: () => {}, onProgress: () => {} });
   input.parameters.seed = '43';
   input.parameters.prompt = 'second image';
-input.modelSelection.loras[0]!.strength = 0.75;
-await resources.generateImage({ input, signal, onPreview: () => {}, onProgress: () => {} });
-const first: Request = mocks.generate.mock.calls[0]![0].request, second: Request = mocks.generate.mock.calls[1]![0].request;
-expect(second.models[0]?.file).toBe(first.models[0]?.file);
-expect(second.models[1]?.file).toBe(first.models[1]?.file);
-expect(second.models[0]?.companions?.[0]?.file).toBe(first.models[0]?.companions?.[0]?.file);
-expect(second.loras[0]?.file).toBe(first.loras[0]?.file);
-expect(second.loras[0]?.strength).toBe(0.75);
-const sessions = createImageSessionKeys();
-expect(sessions.key({ request: second })).toBe(sessions.key({ request: first }));
-await resources.dispose();
+  input.modelSelection.loras[0]!.strength = 0.75;
+  await resources.generateImage({ input, signal, onPreview: () => {}, onProgress: () => {} });
+  const first: Request = mocks.generate.mock.calls[0]![0].request, second: Request = mocks.generate.mock.calls[1]![0].request;
+  expect(second.models[0]?.file).toBe(first.models[0]?.file);
+  expect(second.models[1]?.file).toBe(first.models[1]?.file);
+  expect(second.models[0]?.companions?.[0]?.file).toBe(first.models[0]?.companions?.[0]?.file);
+  expect(second.loras[0]?.file).toBe(first.loras[0]?.file);
+  expect(second.loras[0]?.strength).toBe(0.75);
+  expect(managedImageRequestSources({ request: second })).toEqual({
+    models: [
+      { primary: { kind: 'opfs', path: 'models/user/model/model.gguf', verifiedSha256: expect.stringMatching(/^[0-9a-f]{64}$/) }, companions: [{ kind: 'opfs', path: 'models/user/model/shard.gguf', verifiedSha256: expect.stringMatching(/^[0-9a-f]{64}$/) }] },
+      { primary: { kind: 'opfs', path: 'models/user/model/vae.gguf', verifiedSha256: expect.stringMatching(/^[0-9a-f]{64}$/) }, companions: [] },
+    ],
+    loras: [{ kind: 'opfs', path: 'models/user/model/lora.gguf', verifiedSha256: expect.stringMatching(/^[0-9a-f]{64}$/) }],
+  });
+  const sessions = createImageSessionKeys();
+  expect(sessions.key({ request: second })).toBe(sessions.key({ request: first }));
+  await resources.dispose();
 });
 
 it('a same-size same-time change in a non-primary shard invalidates the native session key', async () => {
@@ -227,6 +235,8 @@ it('a same-size same-time change in a non-primary shard invalidates the native s
   expect(second.models[0]?.companions?.[0]?.file).not.toBe(first.models[0]?.companions?.[0]?.file);
   const sessions = createImageSessionKeys();
   expect(sessions.key({ request: second })).not.toBe(sessions.key({ request: first }));
+  expect(sessions.key({ request: second, managedSources: managedImageRequestSources({ request: second }) }))
+    .not.toBe(sessions.key({ request: first, managedSources: managedImageRequestSources({ request: first }) }));
   await resources.dispose();
 });
 

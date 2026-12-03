@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  getImageGenerationModels,
+  filterImageGenerationModelIds,
   createImageRequestMarker,
   isImageRequest,
   parseImageRequest,
@@ -12,7 +12,7 @@ import {
 } from './image-generation';
 
 describe('image-generation utilities', () => {
-  describe('getImageGenerationModels', () => {
+  describe('filterImageGenerationModelIds', () => {
     it('should filter models starting with x/z-image-turbo:', () => {
       const models = [
         'llama3',
@@ -21,14 +21,14 @@ describe('image-generation utilities', () => {
         'x/z-image-turbo:v2',
         'mistral',
       ];
-      expect(getImageGenerationModels({ models })).toEqual([
+      expect(filterImageGenerationModelIds({ modelIds: models })).toEqual([
         'x/z-image-turbo:v1',
         'x/z-image-turbo:v2',
       ]);
     });
 
     it('should return empty array if no matches', () => {
-      expect(getImageGenerationModels({ models: ['llama3', 'gpt-4'] })).toEqual([]);
+      expect(filterImageGenerationModelIds({ modelIds: ['llama3', 'gpt-4'] })).toEqual([]);
     });
   });
 

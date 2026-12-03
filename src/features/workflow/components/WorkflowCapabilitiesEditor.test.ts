@@ -16,7 +16,7 @@ import WorkflowNumberInput from './WorkflowNumberInput.vue';
 import WorkflowDisclosure from './WorkflowDisclosure.vue';
 
 vi.mock('@/features/lm/providerFactory', () => ({ loadLmProvider: vi.fn() }));
-vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: ref({ experimental: undefined }), availableModels: ref([]), isFetchingModels: ref(false), fetchModels: vi.fn() }) }));
+vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: ref({ experimental: undefined }), availableModelIds: ref([]), isFetchingModelIds: ref(false), fetchModelIds: vi.fn() }) }));
 
 beforeEach(async () => {
   await ensureAllStringsForTest({ locale: 'en' });

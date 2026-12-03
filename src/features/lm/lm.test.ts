@@ -48,11 +48,11 @@ data: {"choices":[{"delta":{"content":"Hello"},"finish_reason":"stop"}]}
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/chat/completions'), expect.objectContaining({ headers: expect.arrayContaining(headers) }));
   });
 
-  it('should include custom headers in listModels request', async () => {
+  it('should include custom headers in listModelIds request', async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ data: [{ id: 'm1' }] }));
     const headers: [string, string][] = [['Authorization', 'Bearer secret']];
     const provider = new OpenAIProvider({ endpoint: 'http://localhost:8282/v1', headers: headers.map(([name, value]) => [name, Secret.from({ value })]), fetcher: fetchMock });
-    expect(await provider.listModels({ signal: undefined })).toEqual(['m1']);
+    expect(await provider.listModelIds({ signal: undefined })).toEqual(['m1']);
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/models'), expect.objectContaining({ headers }));
   });
 });
@@ -117,11 +117,11 @@ describe('OllamaProvider', () => {
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/chat'), expect.objectContaining({ headers: expect.arrayContaining(headers) }));
   });
 
-  it('should include custom headers in listModels request', async () => {
+  it('should include custom headers in listModelIds request', async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ models: [{ name: 'm1' }] }));
     const headers: [string, string][] = [['X-Header', 'val']];
     const provider = new OllamaProvider({ endpoint: 'http://localhost:11434', headers: headers.map(([name, value]) => [name, Secret.from({ value })]), fetcher: fetchMock });
-    expect(await provider.listModels({ signal: undefined })).toEqual(['m1']);
+    expect(await provider.listModelIds({ signal: undefined })).toEqual(['m1']);
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining('/api/tags'), expect.objectContaining({ headers }));
   });
 
@@ -129,7 +129,7 @@ describe('OllamaProvider', () => {
     vi.stubGlobal('location', { protocol: 'file:' });
     fetchMock.mockRejectedValueOnce(new Error('Failed to fetch'));
     const provider = new OllamaProvider({ endpoint: 'http://localhost:11434', fetcher: fetchMock });
-    await expect(provider.listModels({ signal: undefined })).rejects.toThrow(/OLLAMA_ORIGINS='\*' ollama serve/);
+    await expect(provider.listModelIds({ signal: undefined })).rejects.toThrow(/OLLAMA_ORIGINS='\*' ollama serve/);
     expect(errorCount.value).toBe(1);
     expect(events.value[0]?.message).toContain("OLLAMA_ORIGINS='*'");
     clearEvents();
@@ -138,7 +138,7 @@ describe('OllamaProvider', () => {
   it('should extract detailed error message from response JSON', async () => {
     fetchMock.mockResolvedValueOnce(Response.json({ error: 'Specific API Error Message' }, { status: 400, statusText: 'Bad Request' }));
     const provider = new OllamaProvider({ endpoint: 'http://localhost:11434', fetcher: fetchMock });
-    await expect(provider.listModels({ signal: undefined })).rejects.toThrow(/Failed to fetch models \(400\): Specific API Error Message/);
+    await expect(provider.listModelIds({ signal: undefined })).rejects.toThrow(/Failed to fetch models \(400\): Specific API Error Message/);
     expect(errorCount.value).toBe(1);
     expect(events.value[0]?.message).toContain('Specific API Error Message');
     clearEvents();

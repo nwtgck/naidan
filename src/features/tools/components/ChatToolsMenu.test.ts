@@ -32,8 +32,8 @@ describe('ChatToolsMenu', () => {
     selectedSteps: undefined,
     selectedSeed: undefined,
     selectedPersistAs: 'original' as const,
-    availableImageModels: ['model-1', 'model-2'],
-    selectedImageModel: 'model-1',
+    availableImageModelIds: ['model-1', 'model-2'],
+    selectedImageModelId: 'model-1',
   };
 
   let wrapper: VueWrapper<any>;
@@ -169,10 +169,10 @@ describe('ChatToolsMenu', () => {
   });
 
   it('selects an Ollama image model without closing the tools menu', async () => {
-    const selectedImageModel = 'x/z-image-turbo:latest';
+    const selectedImageModelId = 'x/z-image-turbo:latest';
     const otherImageModel = 'x/flux2-klein:latest';
     wrapper = mount(ChatToolsMenu, {
-      props: { ...defaultProps, isImageMode: true, selectedImageModel, availableImageModels: [selectedImageModel, otherImageModel] },
+      props: { ...defaultProps, isImageMode: true, selectedImageModelId, availableImageModelIds: [selectedImageModelId, otherImageModel] },
       attachTo: document.body,
     });
     const toolsButton = wrapper.get('[data-testid="chat-tools-button"]');
@@ -183,7 +183,7 @@ describe('ChatToolsMenu', () => {
     const page = new DOMWrapper(document.body);
     const menu = page.get('[data-testid="chat-tools-dropdown"]');
     const trigger = menu.get('[data-testid="model-selector-trigger"]');
-    expect(trigger.attributes('title')).toBe(selectedImageModel);
+    expect(trigger.attributes('title')).toBe(selectedImageModelId);
     const metadata = trigger.get('[data-testid="model-selector-trigger-metadata"]');
     expect(metadata.element.previousElementSibling?.textContent).toBe('z-image-turbo:latest');
     expect(metadata.text()).toBe('x');

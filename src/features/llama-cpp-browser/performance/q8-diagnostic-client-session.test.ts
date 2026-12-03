@@ -33,7 +33,7 @@ describe('dedicated Q8 diagnostic Worker lifetime', () => {
     test.worker.dispatchEvent(new MessageEvent('message', { data: { kind: 'naidan-q8-kernel-progress', progress } }));
     test.worker.dispatchEvent(new MessageEvent('message', { data: { kind: 'naidan-q8-kernel-progress', progress: { ...progress, shapeIndex: 999 } } }));
     test.pending.resolve(unavailable);
-    await expect(result).resolves.toEqual(unavailable);
+    await expect(result).resolves.toEqual({ ...unavailable, workerMode: 'dedicated' });
     expect(test.run).toHaveBeenCalledExactlyOnceWith({ request });
     expect(test.onProgress).toHaveBeenCalledExactlyOnceWith({ progress });
     expect(test.disposeTransport).toHaveBeenCalledOnce();
@@ -93,7 +93,7 @@ describe('dedicated Q8 diagnostic Worker lifetime', () => {
       benchmark: createQ8PairedBenchmarkWireFixture({ sameShader: true }),
     };
     test.pending.resolve(response);
-    await expect(pending).resolves.toEqual(response);
+    await expect(pending).resolves.toEqual({ ...response, workerMode: 'dedicated' });
     expect(test.disposeTransport).toHaveBeenCalledOnce();
   });
 

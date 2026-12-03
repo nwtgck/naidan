@@ -4,13 +4,14 @@ import { DEFAULT_SETTINGS, type Settings } from '@/01-models/types';
 import type { ChangeListener } from '@/storage/service/synchronizer';
 import type { storageService } from '@/storage/service';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
+import { TEST_ONLY as endpointModelIdsTest } from '@/features/lm/endpoint-model-ids';
 import { useSettings } from './useSettings';
 
 const mocks = vi.hoisted(() => ({
   stored: undefined as Settings | undefined,
   settingsListener: undefined as ChangeListener | undefined,
   modelListeners: new Set<() => void | Promise<void>>(),
-  listModels: vi.fn(async () => ['model']),
+  listModelIds: vi.fn(async () => ['model']),
   loadProvider: vi.fn(),
   prefetchProvider: vi.fn(),
   idleTasks: [] as (() => Promise<void>)[],
@@ -69,11 +70,12 @@ vi.mock('@/utils/idle-task', () => ({
 
 beforeEach(async () => {
   vi.clearAllMocks();
+  endpointModelIdsTest.reset();
   useSettings().TEST_ONLY.__testOnlyReset();
   await flushPromises();
   mocks.idleTasks.length = 0;
   mocks.stored = { ...DEFAULT_SETTINGS, storageType: 'local', endpoint: { type: 'openai', url: 'https://saved.example/v1' }, defaultModelId: 'saved-model' };
-  mocks.loadProvider.mockResolvedValue({ listModels: mocks.listModels });
+  mocks.loadProvider.mockResolvedValue({ listModelIds: mocks.listModelIds });
   localStorage.setItem('naidan:storage_type', 'local');
   await ensureAllStringsForTest({ locale: 'en' });
 });
@@ -108,7 +110,7 @@ describe('deferred automatic model refresh', () => {
     api.resumeModelRefresh();
     await flushPromises();
     expect(mocks.loadProvider).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ endpoint: { type: 'ollama', url: 'https://another.example' } }));
-    expect(mocks.listModels).toHaveBeenCalledOnce();
+    expect(mocks.listModelIds).toHaveBeenCalledOnce();
   });
 
   it('suppresses model-list subscriptions after synchronized browser-provider changes', async () => {
@@ -118,7 +120,7 @@ describe('deferred automatic model refresh', () => {
       mocks.stored = { ...mocks.stored!, endpoint: { type: endpointType } };
       await mocks.settingsListener!({ event: { type: 'settings', timestamp: 1 } });
       await flushPromises();
-      expect(mocks.modelListeners.size).toBe(1);
+      expect(mocks.modelListeners.size).toBe(endpointType === 'transformers_js' ? 1 : 0);
       for (const listener of mocks.modelListeners) {
         await listener();
       }
@@ -127,17 +129,17 @@ describe('deferred automatic model refresh', () => {
     expect(mocks.idleTasks).toHaveLength(0);
     api.resumeModelRefresh();
     await flushPromises();
-    expect(mocks.listModels).toHaveBeenCalledOnce();
+    expect(mocks.listModelIds).toHaveBeenCalledOnce();
     for (const listener of mocks.modelListeners) {
       await listener();
     }
-    expect(mocks.listModels).toHaveBeenCalledTimes(2);
+    expect(mocks.listModelIds).toHaveBeenCalledTimes(2);
   });
 
   it('allows an explicit connection request without releasing deferred global work', async () => {
     const api = useSettings();
     await api.init({ storageTypeOverride: undefined, dataZipBase64: undefined, modelRefresh: 'deferred' });
-    await api.fetchModels({ overrides: { type: 'openai', url: 'https://explicit.example/v1' } });
+    await api.fetchModelIds({ overrides: { type: 'openai', url: 'https://explicit.example/v1' } });
     expect(mocks.loadProvider).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ endpoint: { type: 'openai', url: 'https://explicit.example/v1' } }));
     await api.save({ patch: { endpoint: { type: 'openai', url: 'https://updated.example/v1' } }, modelRefresh: 'background' });
     expect(mocks.loadProvider).toHaveBeenCalledOnce();
@@ -148,18 +150,18 @@ describe('deferred automatic model refresh', () => {
     const api = useSettings();
     await api.init({ storageTypeOverride: undefined, dataZipBase64: undefined, modelRefresh: 'background' });
     await flushPromises();
-    expect(mocks.listModels).toHaveBeenCalledOnce();
+    expect(mocks.listModelIds).toHaveBeenCalledOnce();
     api.deferModelRefresh();
     for (const task of mocks.idleTasks.splice(0)) {
       await task();
     }
     expect(mocks.prefetchProvider).not.toHaveBeenCalled();
     await api.save({ patch: { endpoint: { type: 'openai', url: 'https://changed.example/v1' } }, modelRefresh: 'background' });
-    expect(mocks.listModels).toHaveBeenCalledOnce();
+    expect(mocks.listModelIds).toHaveBeenCalledOnce();
     api.resumeModelRefresh();
     api.resumeModelRefresh();
     await flushPromises();
-    expect(mocks.listModels).toHaveBeenCalledTimes(2);
+    expect(mocks.listModelIds).toHaveBeenCalledTimes(2);
     expect(mocks.loadProvider).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: { type: 'openai', url: 'https://changed.example/v1' } }));
   });
 
@@ -167,14 +169,14 @@ describe('deferred automatic model refresh', () => {
     const api = useSettings();
     await api.init({ storageTypeOverride: undefined, dataZipBase64: undefined, modelRefresh: 'background' });
     await flushPromises();
-    expect(mocks.listModels).toHaveBeenCalledOnce();
+    expect(mocks.listModelIds).toHaveBeenCalledOnce();
     api.deferModelRefresh();
     expect(await api.commitGlobalModelConnection({ endpoint: { type: 'openai', url: 'https://confirmed.example/v1' }, modelId: 'confirmed-model', isCurrent: () => true })).toBe('applied');
-    expect(mocks.listModels).toHaveBeenCalledOnce();
+    expect(mocks.listModelIds).toHaveBeenCalledOnce();
     api.resumeModelRefresh();
     api.resumeModelRefresh();
     await flushPromises();
-    expect(mocks.listModels).toHaveBeenCalledTimes(2);
+    expect(mocks.listModelIds).toHaveBeenCalledTimes(2);
     expect(mocks.loadProvider).toHaveBeenLastCalledWith(expect.objectContaining({ endpoint: { type: 'openai', url: 'https://confirmed.example/v1' } }));
   });
 
@@ -189,6 +191,6 @@ describe('deferred automatic model refresh', () => {
     api.resumeModelRefresh();
     api.resumeModelRefresh();
     await flushPromises();
-    expect(mocks.listModels).toHaveBeenCalledOnce();
+    expect(mocks.listModelIds).toHaveBeenCalledOnce();
   });
 });

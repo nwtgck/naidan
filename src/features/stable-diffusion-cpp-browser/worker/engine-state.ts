@@ -1,30 +1,33 @@
 import { imageEngineSnapshotSchema, type ImageEngineInspection } from '@/features/stable-diffusion-cpp-browser/engine-state';
 import { imageErrorContext } from '@/features/stable-diffusion-cpp-browser/diagnostics';
-import type { Core } from './core-types';
+import type { NativeRecordName } from 'stable-diffusion-cpp-browser-core/stable-diffusion-cpp/api/functions';
+import { optionalImageFunction, type Core, type ImageContext } from './core-types';
 
 /** The session owns an idle context throughout this call. No background sampling,
  * GPU synchronization or reads of tensor payloads are introduced. */
 export async function inspectImageEngine({ core, context, profile, source, modelVersion, fileReadCacheBytes }: {
-  core: Pick<Core, 'busy' | 'allocRecord' | 'recordSize' | 'getField' | 'constant' | 'free' | 'readUtf8'> & {
+  core: Pick<Core, 'busy' | 'schema' | 'allocRecord' | 'recordSize' | 'getField' | 'free' | 'readUtf8'> & {
     api: Pick<Core['api'], 'sd_ctx_get_runtime_info' | 'sd_ctx_get_memory_info' | 'sd_ctx_get_params'>,
     module: Pick<Core['module'], 'HEAPU8'>,
+    // eslint-disable-next-line local-rules-named-args/require-named-args -- Host constant lookup signature.
+    constant: (name: 'SD_TYPE_F32' | 'SD_TYPE_F16' | 'SD_TYPE_BF16') => number,
   },
-  context: bigint, profile: string, source: string, modelVersion: string, fileReadCacheBytes: number,
+  context: ImageContext, profile: string, source: string, modelVersion: string, fileReadCacheBytes: number,
 }): Promise<ImageEngineInspection> {
   if (core.busy) {
     return { status: 'unavailable', reason: 'busy' };
   }
-  const runtimeGetter = core.api.sd_ctx_get_runtime_info;
-  const memoryGetter = core.api.sd_ctx_get_memory_info;
-  const paramsGetter = core.api.sd_ctx_get_params;
+  const runtimeGetter = optionalImageFunction({ core, name: 'sd_ctx_get_runtime_info' });
+  const memoryGetter = optionalImageFunction({ core, name: 'sd_ctx_get_memory_info' });
+  const paramsGetter = optionalImageFunction({ core, name: 'sd_ctx_get_params' });
   if (!runtimeGetter || !memoryGetter || !paramsGetter) {
     return { status: 'unavailable', reason: 'unsupported' };
   }
-  const allocations: bigint[] = [];
+  const allocations: Parameters<Core['free']>[0][] = [];
   let poisoned = false;
   let result: ImageEngineInspection;
   try {
-    const allocate = ({ record }: { record: string }) => {
+    const allocate = <Name extends NativeRecordName>({ record }: { record: Name }) => {
       const pointer = core.allocRecord(record);
       allocations.push(pointer);
       return pointer;

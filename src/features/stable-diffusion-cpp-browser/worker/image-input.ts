@@ -6,8 +6,11 @@ export type InputImageMetadata = { role: 'initial' | 'reference', index: number,
 /** The original encoded files stay on the request. Decoded pixels only live for
  * this native call; no image identity or state enters the model session key. */
 export async function writeImageInputs({ core, params, inputs, keep, checkCancelled, onDecoded }: {
-  core: Pick<Core, 'pointerBytes' | 'alloc' | 'bytes' | 'setField' | 'fieldAddress' | 'recordSize'>, params: bigint, inputs: ImageInputs,
-  keep: ({ pointer }: { pointer: bigint }) => bigint,
+  core: Pick<Core, 'pointerBytes' | 'bytes' | 'setField' | 'fieldAddress' | 'recordSize'> & {
+    // eslint-disable-next-line local-rules-named-args/require-named-args -- Legacy host allocator can return the raw null sentinel.
+    alloc: (...args: Parameters<Core['alloc']>) => ReturnType<Core['alloc']> | 0n,
+  }, params: bigint, inputs: ImageInputs,
+  keep: ({ pointer }: { pointer: ReturnType<Core['alloc']> }) => void,
   checkCancelled: () => void,
   onDecoded: ({ metadata }: { metadata: InputImageMetadata }) => void,
 }): Promise<void> {

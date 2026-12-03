@@ -54,6 +54,8 @@ requires the matching loader's mandatory raw-Wasm/schema/ABI check; manifest_onl
 is a declaration. Neither proves operation success, model payload identity,
 executed transformed JS/helper bytes or GPU correctness. Model names/sizes are not
 payload hashes. An actually used GPU is never replaced by a newly probed adapter.
+The worker_transport event and runtime.workerTransport observation record the
+connected Worker type, isolation of the investigation, and any startup fallback.
 
 One recorder is active. The collection retains up to six trial snapshots and one
 independent load slot. See limits/capture for collection and per-record byte/count

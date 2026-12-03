@@ -6,9 +6,10 @@ import type { ProfileCapabilities, ProfileState } from '@/features/llama-cpp-bro
 import { prepareModelRemoval } from '@/features/llama-cpp-browser/runtime/model-store';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DOMWrapper, flushPromises, mount, type VueWrapper } from '@vue/test-utils';
-import { h } from 'vue';
+import { h, watch } from 'vue';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { llamaCppBrowserService } from '@/features/llama-cpp-browser';
+import { localModelInventoryPhase } from '@/features/llama-cpp-browser/composables/model-inventory';
 import LlamaCppBrowserManager from './LlamaCppBrowserManager.vue';
 import LlamaCppBrowserModelSuggestions from './LlamaCppBrowserModelSuggestions.vue';
 import { translationModelSuggestions } from '@/features/translation/model-catalog';
@@ -21,6 +22,7 @@ vi.mock('@/features/llama-cpp-browser/hugging-face/catalog', async importOrigina
 
 vi.mock('./LlamaCppBrowserLocalRepositorySaves.vue', () => ({ default: { template: '<div />' } }));
 
+const scanModels = vi.hoisted(() => vi.fn<({ signal }: { signal: AbortSignal | undefined }) => Promise<LocalModel[]>>());
 const notifications = vi.hoisted(() => ({
   capabilities: new Set<(event: { state: ProfileState }) => void>(),
   state: new Set<(event: { state: EngineState }) => void>(),
@@ -54,7 +56,6 @@ vi.mock('@/features/llama-cpp-browser', () => ({
         notifications.models.delete(listener);
       };
     }),
-    listModelEntries: vi.fn(async () => []),
     setOptions: vi.fn(),
     importModel: vi.fn(),
     importDirectory: vi.fn(),
@@ -66,7 +67,11 @@ vi.mock('@/features/llama-cpp-browser', () => ({
 }));
 vi.mock('@/features/llama-cpp-browser/model-files', async () => {
   const { llamaCppBrowserService } = await import('@/features/llama-cpp-browser');
-  return { llamaCppBrowserModelFiles: { ...llamaCppBrowserService, importLocalDirectory: notifications.importLocal, subscribeModelImports: () => () => {} } };
+  return {
+    captureModelFileStorage: () => () => true,
+    scanModelInventory: async ({ signal }: { signal: AbortSignal | undefined }) => ({ models: await scanModels({ signal }), issues: [] }),
+    llamaCppBrowserModelFiles: { ...llamaCppBrowserService, importLocalDirectory: notifications.importLocal, subscribeModelImports: () => () => {} },
+  };
 });
 vi.mock('@/features/llama-cpp-browser/hugging-face/storage', () => ({ listPendingDownloads: vi.fn(async () => []), installedSelection: vi.fn(async () => undefined), repositoryDirectories: vi.fn(async () => []) }));
 vi.mock('../runtime/model-store', () => ({ prepareModelRemoval: vi.fn(), prepareRepositoryRemoval: vi.fn() }));
@@ -123,7 +128,6 @@ beforeEach(async () => {
   vi.clearAllMocks();
   notifications.capabilities.clear();
   notifications.state.clear();
-  notifications.models.clear();
   vi.mocked(llamaCppBrowserService.getProfileState).mockReturnValue({ status: 'idle' });
   vi.mocked(llamaCppBrowserService.probeProfiles).mockImplementation(async () => {
     const capabilities: ProfileCapabilities = {
@@ -142,7 +146,7 @@ beforeEach(async () => {
   notifications.profiles.splice(0, notifications.profiles.length, 'auto', 'cpu-wasm32', 'webgpu-wasm32-jspi', 'webgpu-wasm32-asyncify', 'webgpu-wasm64-jspi');
   vi.mocked(llamaCppBrowserService.getOptions).mockReturnValue({ profile: 'auto' });
   vi.mocked(llamaCppBrowserService.getState).mockReturnValue({ status: 'idle' });
-  vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([]);
+  scanModels.mockReset().mockResolvedValue([]);
   vi.mocked(notifications.importLocal).mockResolvedValue(storedReceipt);
   vi.mocked(llamaCppBrowserService.removeModel).mockResolvedValue('deleted');
   vi.mocked(prepareModelRemoval).mockResolvedValue({ plan: modelRemovalPlan({ modelId: storedModel.modelId, files: [{ relativePath: 'local.gguf', size: 16384, lastModified: 1 }] }), sharedPlan: undefined, affectedVariants: 0 });
@@ -160,7 +164,7 @@ afterEach(async () => {
 
 describe('local GGUF manager', () => {
   it('supports feature-owned selection actions without exposing chat selection or changing defaults', async () => {
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([storedModel]);
+    scanModels.mockResolvedValue([storedModel]);
     const select = vi.fn();
     const wrapper = mount(LlamaCppBrowserManager, {
       props: { presentation: 'settings', suggestions: 'none' },
@@ -184,7 +188,7 @@ describe('local GGUF manager', () => {
 
   it('renders the translation catalog first and selects a saved model without a chat default action', async () => {
     const model: LocalModel = { modelId: 'hf.co/pfnet/plamo-3-translate-0.8b-GGUF:Q4_K_M', size: 573_000_000, importedAt: 1 };
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([model]);
+    scanModels.mockResolvedValue([model]);
     vi.mocked(repositoryDirectories).mockResolvedValue([localModelDirectory({ primaryRelativePath: 'plamo-3-translate-0.8b-Q4_K_M.gguf', projectorRelativePath: undefined })]);
     using network = vi.spyOn(globalThis, 'fetch');
     const wrapper = mount(LlamaCppBrowserManager, { props: { presentation: 'settings', catalogFirst: true, selectionAction: 'select', modelSuggestions: translationModelSuggestions } });
@@ -207,12 +211,12 @@ describe('local GGUF manager', () => {
   });
 
   it('discards a catalog selection if its refresh finishes after the feature is hidden', async () => {
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([storedModel]);
+    scanModels.mockResolvedValue([storedModel]);
     const wrapper = mount(LlamaCppBrowserManager, { props: { presentation: 'settings', catalogFirst: true, selectionAction: 'select', modelSuggestions: translationModelSuggestions } });
     wrappers.push(wrapper);
     await flushPromises();
     const pending = Promise.withResolvers<LocalModel[]>();
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockReturnValueOnce(pending.promise);
+    scanModels.mockReturnValueOnce(pending.promise);
     wrapper.findComponent(LlamaCppBrowserModelSuggestions).vm.$emit('select', storedModel);
     await flushPromises();
     await wrapper.setProps({ suspended: true });
@@ -247,17 +251,17 @@ describe('local GGUF manager', () => {
   });
 
   it('loads models with suspension omitted and leaves normal model operations enabled', async () => {
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([storedModel]);
+    scanModels.mockResolvedValue([storedModel]);
     const wrapper = render();
     await flushPromises();
-    expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledOnce();
+    expect(scanModels).toHaveBeenCalledOnce();
     expect(wrapper.get('[data-testid="llama-cpp-browser-model-list"]').text()).toContain(storedModel.modelId);
     expect(wrapper.get('[data-testid="llama-cpp-browser-refresh"]').attributes('disabled')).toBeUndefined();
     expect(wrapper.get('[data-testid="llama-cpp-browser-import"] fieldset').attributes('disabled')).toBeUndefined();
   });
 
   it('skips refresh triggers while suspended and reads the latest models when resumed', async () => {
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([storedModel]);
+    scanModels.mockResolvedValue([storedModel]);
     const wrapper = mount(LlamaCppBrowserManager, { props: { presentation: 'settings', suspended: true } });
     wrappers.push(wrapper);
     await flushPromises();
@@ -267,11 +271,11 @@ describe('local GGUF manager', () => {
     window.dispatchEvent(new Event('focus'));
     await wrapper.get('[data-testid="llama-cpp-browser-refresh"]').trigger('click');
     await flushPromises();
-    expect(llamaCppBrowserService.listModelEntries).not.toHaveBeenCalled();
+    expect(scanModels).not.toHaveBeenCalled();
 
     await wrapper.setProps({ suspended: false });
     await flushPromises();
-    expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledOnce();
+    expect(scanModels).toHaveBeenCalledOnce();
     expect(wrapper.emitted('modelsChanged')).toEqual([[[storedModel]]]);
 
     await wrapper.setProps({ suspended: true });
@@ -280,22 +284,22 @@ describe('local GGUF manager', () => {
     }
     window.dispatchEvent(new Event('focus'));
     await flushPromises();
-    expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledOnce();
+    expect(scanModels).toHaveBeenCalledOnce();
     expect(wrapper.get('[data-testid="llama-cpp-browser-model-list"]').text()).toContain(storedModel.modelId);
 
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([]);
+    scanModels.mockResolvedValue([]);
     await wrapper.setProps({ suspended: false });
     await flushPromises();
-    expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledTimes(2);
+    expect(scanModels).toHaveBeenCalledTimes(2);
     expect(wrapper.emitted('modelsChanged')?.at(-1)).toEqual([[]]);
   });
 
   it.each(['resolve', 'reject'] as const)('discards a suspended refresh that later %s without reporting a stale result or error', async settlement => {
     const read = Promise.withResolvers<LocalModel[]>();
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockReturnValueOnce(read.promise).mockResolvedValue([storedModel]);
+    scanModels.mockReturnValueOnce(read.promise).mockResolvedValue([storedModel]);
     const wrapper = render();
     await flushPromises();
-    const signal = vi.mocked(llamaCppBrowserService.listModelEntries).mock.calls[0]?.[0].signal;
+    const signal = scanModels.mock.calls[0]?.[0].signal;
     for (const listener of notifications.models) {
       listener();
     }
@@ -307,21 +311,21 @@ describe('local GGUF manager', () => {
       read.reject(new LlamaCppBrowserError({ code: 'storage-error' }));
     }
     await flushPromises();
-    expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledOnce();
+    expect(scanModels).toHaveBeenCalledOnce();
     expect(wrapper.emitted('modelsChanged')).toBeUndefined();
     expect(wrapper.find('[role="alert"]').exists()).toBe(false);
     await wrapper.setProps({ suspended: false });
     await flushPromises();
-    expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledTimes(2);
+    expect(scanModels).toHaveBeenCalledTimes(2);
     expect(wrapper.emitted('modelsChanged')).toEqual([[[storedModel]]]);
   });
 
   it('retains a resume request until an aborted refresh settles without overlapping reads', async () => {
     const read = Promise.withResolvers<LocalModel[]>();
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockReturnValueOnce(read.promise).mockResolvedValue([storedModel]);
+    scanModels.mockReturnValueOnce(read.promise).mockResolvedValue([storedModel]);
     const wrapper = render();
     await flushPromises();
-    const signal = vi.mocked(llamaCppBrowserService.listModelEntries).mock.calls[0]?.[0].signal;
+    const signal = scanModels.mock.calls[0]?.[0].signal;
     await wrapper.setProps({ suspended: true });
     expect(signal?.aborted).toBe(true);
     await wrapper.setProps({ suspended: false });
@@ -330,17 +334,17 @@ describe('local GGUF manager', () => {
     }
     window.dispatchEvent(new Event('focus'));
     await flushPromises();
-    expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledOnce();
+    expect(scanModels).toHaveBeenCalledOnce();
     read.resolve([]);
     await flushPromises();
-    expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledTimes(2);
+    expect(scanModels).toHaveBeenCalledTimes(2);
     expect(wrapper.emitted('modelsChanged')).toEqual([[[storedModel]]]);
-    expect(vi.mocked(llamaCppBrowserService.listModelEntries).mock.calls[1]?.[0].signal?.aborted).toBe(false);
+    expect(scanModels.mock.calls[1]?.[0].signal?.aborted).toBe(false);
   });
 
   it('does not restart an aborted refresh when unmounted before the pending resume', async () => {
     const read = Promise.withResolvers<LocalModel[]>();
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockReturnValueOnce(read.promise);
+    scanModels.mockReturnValueOnce(read.promise);
     const wrapper = render();
     await flushPromises();
     await wrapper.setProps({ suspended: true });
@@ -349,7 +353,7 @@ describe('local GGUF manager', () => {
     wrappers.splice(wrappers.indexOf(wrapper), 1);
     read.resolve([storedModel]);
     await flushPromises();
-    expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledOnce();
+    expect(scanModels).toHaveBeenCalledOnce();
     expect(wrapper.emitted('modelsChanged')).toBeUndefined();
   });
 
@@ -357,7 +361,7 @@ describe('local GGUF manager', () => {
     const wrapper = render();
     await flushPromises();
     const read = Promise.withResolvers<LocalModel[]>();
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockReturnValueOnce(read.promise).mockResolvedValue([storedModel]);
+    scanModels.mockReturnValueOnce(read.promise).mockResolvedValue([storedModel]);
     wrapper.findComponent({ name: 'LlamaCppBrowserHuggingFaceManager' }).vm.$emit('modelReady', storedModel);
     await flushPromises();
     await wrapper.setProps({ suspended: true });
@@ -383,7 +387,7 @@ describe('local GGUF manager', () => {
       modelId: 'host/MyModels2/owner/repo:model',
       source: { kind: 'host', directoryId: 'root-b', directoryName: 'MyModels2', repository: 'owner/repo', primaryRelativePath: 'model.gguf' },
     };
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([storedModel, first, second]);
+    scanModels.mockResolvedValue([storedModel, first, second]);
     const wrapper = render();
     await flushPromises();
     const list = wrapper.get('[data-testid="llama-cpp-browser-model-list"]');
@@ -416,7 +420,7 @@ describe('local GGUF manager', () => {
         primaryRelativePath: path,
       },
     }));
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue(models);
+    scanModels.mockResolvedValue(models);
     const wrapper = render();
     await flushPromises();
     const list = wrapper.get('[data-testid="llama-cpp-browser-model-list"]');
@@ -441,7 +445,7 @@ describe('local GGUF manager', () => {
 
   it('filters imported names without changing the underlying list and shares default-model confirmation', async () => {
     const second = { ...storedModel, modelId: 'user/Qwen-Q8_0-GGUF' };
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([storedModel, second]);
+    scanModels.mockResolvedValue([storedModel, second]);
     const applyDefaultModel = vi.fn(async () => 'applied' as const);
     const wrapper = mount(LlamaCppBrowserManager, { props: { presentation: 'settings', defaultModel: { endpoint: { type: 'ollama', url: 'http://localhost:11434' }, modelId: 'old' }, applyDefaultModel }, global: { stubs: { Teleport: true } } });
     wrappers.push(wrapper);
@@ -463,13 +467,13 @@ describe('local GGUF manager', () => {
   it('rejects a renamed model selection rather than following its previous identity', async () => {
     const selected = { ...storedModel, modelId: 'host/OldFolder/owner/repo:Q4' };
     const available = { ...selected, modelId: 'host/MyModels1/owner/repo:Q4' };
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([selected]);
+    scanModels.mockResolvedValue([selected]);
     const applyDefaultModel = vi.fn(async () => 'applied' as const);
     const wrapper = mount(LlamaCppBrowserManager, { props: { presentation: 'settings', defaultModel: { endpoint: { type: 'ollama', url: 'http://localhost:11434' }, modelId: 'old' }, applyDefaultModel }, global: { stubs: { Teleport: true } } });
     wrappers.push(wrapper);
     await flushPromises();
     await wrapper.get('[data-testid="llama-cpp-browser-model-list"] [data-testid="llama-default-model-action"]').trigger('click');
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([available]);
+    scanModels.mockResolvedValue([available]);
     await wrapper.get('[data-testid="llama-default-confirm"]').trigger('click');
     await flushPromises();
     expect(applyDefaultModel).not.toHaveBeenCalled();
@@ -545,7 +549,7 @@ describe('local GGUF manager', () => {
     await select.setValue('webgpu-wasm32-jspi');
     expect(llamaCppBrowserService.setOptions).toHaveBeenLastCalledWith({ options: { profile: 'webgpu-wasm32-jspi' } });
     expect(wrapper.get('fieldset').attributes('disabled')).toBeUndefined();
-    expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledOnce();
+    expect(scanModels).toHaveBeenCalledOnce();
     expect(llamaCppBrowserService.setOptions).toHaveBeenCalledOnce();
   });
 
@@ -553,7 +557,7 @@ describe('local GGUF manager', () => {
     const wrapper = render();
     await flushPromises();
     const target = { ...storedModel, modelId: 'hf.co/owner/repo:Q8_0' };
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([storedModel, target]);
+    scanModels.mockResolvedValue([storedModel, target]);
     wrapper.findComponent({ name: 'LlamaCppBrowserHuggingFaceManager' }).vm.$emit('modelReady', target);
     await flushPromises();
     expect(wrapper.emitted('modelsChanged')?.at(-1)).toEqual([[storedModel, target]]);
@@ -564,7 +568,7 @@ describe('local GGUF manager', () => {
     const wrapper = render();
     await flushPromises();
     const refreshed = Promise.withResolvers<LocalModel[]>();
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockReturnValue(refreshed.promise);
+    scanModels.mockReturnValue(refreshed.promise);
     const child = wrapper.findComponent({ name: 'LlamaCppBrowserHuggingFaceManager' });
     child.vm.$emit('modelReady', storedModel);
     await flushPromises();
@@ -602,7 +606,7 @@ describe('local GGUF manager', () => {
     expect(wrapper.find('[data-testid="llama-cpp-browser-profile"]').exists()).toBe(true);
     const file = new File(['fixture'], 'local.gguf');
     await wrapper.get('[data-testid="llama-cpp-browser-drop-zone"]').trigger('drop', { dataTransfer: { files: [file], types: ['Files'] } });
-    expect(llamaCppBrowserService.listModelEntries).not.toHaveBeenCalled();
+    expect(scanModels).not.toHaveBeenCalled();
     expect(notifications.importLocal).not.toHaveBeenCalled();
   });
 
@@ -618,18 +622,20 @@ describe('local GGUF manager', () => {
   });
 
   it('reads the persisted model list again on every mount', async () => {
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([storedModel]);
+    scanModels.mockResolvedValue([storedModel]);
     const first = render();
     await flushPromises();
     expect(first.get('[data-testid="llama-cpp-browser-model-list"]').text()).toContain(storedModel.modelId);
+    const mountedListeners = notifications.models.size;
     first.unmount();
     wrappers.splice(wrappers.indexOf(first), 1);
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([{ ...storedModel, modelId: 'user/AfterReload-GGUF' }]);
+    expect(notifications.models.size).toBe(mountedListeners - 1);
+    scanModels.mockResolvedValue([{ ...storedModel, modelId: 'user/AfterReload-GGUF' }]);
     const second = render();
     await flushPromises();
     expect(second.get('[data-testid="llama-cpp-browser-model-list"]').text()).toContain('user/AfterReload-GGUF');
-    expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledTimes(2);
-    expect(notifications.models.size).toBe(1);
+    expect(scanModels).toHaveBeenCalledTimes(2);
+    expect(notifications.models.size).toBe(mountedListeners);
   });
 
   it('imports file input selections and resets the native input', async () => {
@@ -638,7 +644,7 @@ describe('local GGUF manager', () => {
     const file = new File(['fixture'], 'input.GGUF');
     const input = wrapper.get<HTMLInputElement>('[data-testid="llama-cpp-browser-file"]');
     Object.defineProperty(input.element, 'files', { configurable: true, value: [file] });
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([storedModel]);
+    scanModels.mockResolvedValue([storedModel]);
     await input.trigger('change');
     await flushPromises();
     expect(notifications.importLocal).toHaveBeenCalledTimes(1);
@@ -651,7 +657,7 @@ describe('local GGUF manager', () => {
     const wrapper = render();
     await flushPromises();
     const listing = Promise.withResolvers<LocalModel[]>();
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockReturnValueOnce(listing.promise).mockResolvedValue([storedModel]);
+    scanModels.mockReturnValueOnce(listing.promise).mockResolvedValue([storedModel]);
     window.dispatchEvent(new Event('focus'));
     await flushPromises();
     expect(wrapper.find('[data-testid="llama-cpp-browser-list-loading"]').exists()).toBe(true);
@@ -668,7 +674,7 @@ describe('local GGUF manager', () => {
     expect(vi.mocked(notifications.importLocal).mock.calls[0]?.[0].directory.files[0]?.file).toBe(transfer.files[0]);
     listing.resolve([]);
     await flushPromises();
-    expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledTimes(3);
+    expect(scanModels).toHaveBeenCalledTimes(3);
     expect(wrapper.get('[data-testid="llama-cpp-browser-model-list"]').text()).toContain(storedModel.modelId);
     expect(wrapper.find('[data-testid="llama-cpp-browser-cancel"]').exists()).toBe(false);
     expect(wrapper.find('[role="alert"]').exists()).toBe(false);
@@ -676,7 +682,7 @@ describe('local GGUF manager', () => {
 
   it('accepts a drop before the initial local listing has finished', async () => {
     const listing = Promise.withResolvers<LocalModel[]>();
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockReturnValueOnce(listing.promise).mockResolvedValue([storedModel]);
+    scanModels.mockReturnValueOnce(listing.promise).mockResolvedValue([storedModel]);
     const wrapper = render();
     await flushPromises();
     await wrapper.get('[data-testid="llama-cpp-browser-drop-zone"]').trigger('drop', {
@@ -693,7 +699,7 @@ describe('local GGUF manager', () => {
     const wrapper = render();
     await flushPromises();
     const listing = Promise.withResolvers<LocalModel[]>();
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockReturnValueOnce(listing.promise).mockResolvedValue([storedModel]);
+    scanModels.mockReturnValueOnce(listing.promise).mockResolvedValue([storedModel]);
     window.dispatchEvent(new Event('focus'));
     await flushPromises();
     const file = new File(['fixture'], 'weights.gguf');
@@ -730,7 +736,7 @@ describe('local GGUF manager', () => {
     drop.protect();
     expect(event.defaultPrevented).toBe(true);
     const listing = Promise.withResolvers<LocalModel[]>();
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockReturnValueOnce(listing.promise).mockResolvedValue([storedModel]);
+    scanModels.mockReturnValueOnce(listing.promise).mockResolvedValue([storedModel]);
     window.dispatchEvent(new Event('focus'));
     await flushPromises();
     drop.read.resolve(file);
@@ -777,7 +783,7 @@ describe('local GGUF manager', () => {
     items.splice(0);
     await flushPromises();
     const listing = Promise.withResolvers<LocalModel[]>();
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockReturnValueOnce(listing.promise).mockResolvedValue([storedModel]);
+    scanModels.mockReturnValueOnce(listing.promise).mockResolvedValue([storedModel]);
     window.dispatchEvent(new Event('focus'));
     await flushPromises();
     read.resolve(file);
@@ -844,7 +850,7 @@ describe('local GGUF manager', () => {
       expect(wrapper.find('[role="alert"]').exists()).toBe(false);
       expect(wrapper.get('[data-testid="llama-cpp-browser-choose-files"]').element.matches(':disabled')).toBe(false);
     } else {
-      expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledOnce();
+      expect(scanModels).toHaveBeenCalledOnce();
     }
   });
 
@@ -905,7 +911,7 @@ describe('local GGUF manager', () => {
     finishFirst?.();
     await flushPromises();
     expect(vi.mocked(notifications.importLocal).mock.calls.flatMap(([input]) => input.directory.files.map(entry => entry.file))).toEqual(files);
-    expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledTimes(2);
+    expect(scanModels).toHaveBeenCalledTimes(2);
   });
 
   it('cancels a repository registration containing multiple selected files', async () => {
@@ -946,7 +952,7 @@ describe('local GGUF manager', () => {
     const wrapper = render();
     await flushPromises();
     vi.mocked(notifications.importLocal).mockResolvedValueOnce(storedReceipt).mockRejectedValueOnce(new LlamaCppBrowserError({ code: 'storage-error' }));
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([storedModel]);
+    scanModels.mockResolvedValue([storedModel]);
     for (const name of ['first.gguf', 'second.gguf']) {
       await wrapper.get('[data-testid="llama-cpp-browser-drop-zone"]').trigger('drop', {
         dataTransfer: { files: [new File(['fixture'], name)], types: ['Files'] },
@@ -960,24 +966,25 @@ describe('local GGUF manager', () => {
   it('refreshes OPFS listing when the model service reports a change', async () => {
     const wrapper = render();
     await flushPromises();
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([storedModel]);
+    scanModels.mockResolvedValue([storedModel]);
     for (const listener of notifications.models) {
       listener();
     }
     await flushPromises();
     expect(wrapper.get('[data-testid="llama-cpp-browser-model-list"]').text()).toContain(storedModel.modelId);
+    const mountedListeners = notifications.models.size;
     wrapper.unmount();
     wrappers.splice(wrappers.indexOf(wrapper), 1);
-    expect(notifications.models.size).toBe(0);
+    expect(notifications.models.size).toBe(mountedListeners - 1);
   });
 
   it('aborts its in-flight refresh when the manager is unmounted', async () => {
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockImplementation(async ({ signal }) => new Promise((_resolve, reject) => {
+    scanModels.mockImplementation(async ({ signal }) => new Promise((_resolve, reject) => {
       signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
     }));
     const wrapper = render();
     await flushPromises();
-    const signal = vi.mocked(llamaCppBrowserService.listModelEntries).mock.calls[0]?.[0].signal;
+    const signal = scanModels.mock.calls[0]?.[0].signal;
     expect(signal?.aborted).toBe(false);
     wrapper.unmount();
     wrappers.splice(wrappers.indexOf(wrapper), 1);
@@ -986,7 +993,7 @@ describe('local GGUF manager', () => {
 
   it('repeats an in-flight OPFS refresh when the model list changes before it completes', async () => {
     let finishRead: ((models: LocalModel[]) => void) | undefined;
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockImplementationOnce(() => new Promise(resolve => {
+    scanModels.mockImplementationOnce(() => new Promise(resolve => {
       finishRead = resolve;
     })).mockResolvedValue([storedModel]);
     const wrapper = render();
@@ -997,27 +1004,32 @@ describe('local GGUF manager', () => {
     }
     finishRead?.([]);
     await flushPromises();
-    expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledTimes(2);
+    expect(scanModels).toHaveBeenCalledTimes(2);
     expect(wrapper.get('[data-testid="llama-cpp-browser-model-list"]').text()).toContain(storedModel.modelId);
   });
 
   it('does not lose a list change queued as the previous refresh settles', async () => {
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockImplementationOnce(() => Promise.resolve([]).then(found => {
-      queueMicrotask(() => queueMicrotask(() => {
+    const read = Promise.withResolvers<LocalModel[]>();
+    scanModels.mockReturnValueOnce(read.promise).mockResolvedValue([storedModel]);
+    const wrapper = render();
+    await flushPromises();
+    expect(localModelInventoryPhase.value).toBe('refreshing');
+    using _notification = {
+      [Symbol.dispose]: watch(localModelInventoryPhase, phase => {
+        expect(phase).toBe('ready');
         for (const listener of notifications.models) {
           listener();
         }
-      }));
-      return found;
-    })).mockResolvedValue([storedModel]);
-    const wrapper = render();
+      }, { flush: 'sync', once: true }),
+    };
+    read.resolve([]);
     await flushPromises();
-    expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledTimes(2);
+    expect(scanModels).toHaveBeenCalledTimes(2);
     expect(wrapper.get('[data-testid="llama-cpp-browser-model-list"]').text()).toContain(storedModel.modelId);
   });
 
   it('clears an old listing error after a successful manual refresh', async () => {
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockRejectedValueOnce(new LlamaCppBrowserError({ code: 'storage-error' })).mockResolvedValue([storedModel]);
+    scanModels.mockRejectedValueOnce(new LlamaCppBrowserError({ code: 'storage-error' })).mockResolvedValue([storedModel]);
     const wrapper = render();
     await flushPromises();
     expect(wrapper.get('[role="alert"]').text()).toContain('storage-error');
@@ -1028,7 +1040,7 @@ describe('local GGUF manager', () => {
   });
 
   it('allows deletion while inference is active and previews the confirmed files and explains stale plans without raw errors', async () => {
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([storedModel]);
+    scanModels.mockResolvedValue([storedModel]);
     vi.mocked(llamaCppBrowserService.removeModel).mockResolvedValueOnce('changed');
     vi.mocked(llamaCppBrowserService.getState).mockReturnValue({ status: 'working', progress: { phase: 'generating', completed: 1, total: 0 } });
     const wrapper = render();
@@ -1041,11 +1053,11 @@ describe('local GGUF manager', () => {
     await flushPromises();
     expect(llamaCppBrowserService.removeModel).toHaveBeenCalledWith({ plan: modelRemovalPlan({ modelId: storedModel.modelId, files: [{ relativePath: 'local.gguf', size: 16384, lastModified: 1 }] }), signal: expect.any(AbortSignal) });
     expect(wrapper.get('[data-testid="llama-removal-changed"]').text()).toContain('Deletion stopped because the files changed');
-    expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledTimes(2);
+    expect(scanModels).toHaveBeenCalledTimes(2);
   });
 
   it('does not delete after confirmation if the manager has been unmounted', async () => {
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([storedModel]);
+    scanModels.mockResolvedValue([storedModel]);
     const wrapper = render();
     await flushPromises();
     await wrapper.get(`[data-testid="llama-imported-model-details-toggle-${storedModel.modelId}"]`).trigger('click');
@@ -1134,7 +1146,7 @@ describe('local-model chat group action', () => {
   }
 
   it('keeps the original default-only controls for callers without the Settings action', async () => {
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([storedModel]);
+    scanModels.mockResolvedValue([storedModel]);
     const wrapper = render();
     await flushPromises();
     expect(wrapper.find('[data-testid="llama-model-split-action"]').exists()).toBe(false);
@@ -1142,7 +1154,7 @@ describe('local-model chat group action', () => {
   });
 
   it('routes catalog and imported actions through the same guarded creation request', async () => {
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([catalogModel, storedModel]);
+    scanModels.mockResolvedValue([catalogModel, storedModel]);
     const request = Promise.withResolvers<void>();
     const createChatGroup = vi.fn().mockReturnValue(request.promise);
     const wrapper = renderWithAction({ createChatGroup });
@@ -1159,7 +1171,7 @@ describe('local-model chat group action', () => {
     const importedActions = imported.findAll('[data-testid="llama-model-action-main"]');
     expect(importedActions.map(action => action.attributes('aria-busy'))).toEqual(['true', 'false']);
     expect(importedActions.every(action => action.element.matches(':disabled'))).toBe(true);
-    expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledOnce();
+    expect(scanModels).toHaveBeenCalledOnce();
     request.reject(new Error('creation failed'));
     await flushPromises();
     expect(wrapper.get('[data-testid="llama-cpp-browser-create-chat-group-error"]').text()).toContain('Could not create or open the chat group');
@@ -1169,7 +1181,7 @@ describe('local-model chat group action', () => {
   });
 
   it('retains the existing confirmation dialog when the catalog split action is set to default', async () => {
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([catalogModel]);
+    scanModels.mockResolvedValue([catalogModel]);
     const createChatGroup = vi.fn().mockResolvedValue(undefined);
     const applyDefaultModel = vi.fn().mockResolvedValue('applied');
     const wrapper = renderWithAction({ createChatGroup });
@@ -1198,7 +1210,7 @@ describe('local-model chat group action', () => {
   });
 
   it('keeps deletion in collapsible details and opens them without extra fetching or selecting a model', async () => {
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([storedModel]);
+    scanModels.mockResolvedValue([storedModel]);
     const wrapper = render();
     await flushPromises();
     const details = wrapper.get(`[data-testid="llama-imported-model-details-${storedModel.modelId}"]`);
@@ -1216,7 +1228,7 @@ describe('local-model chat group action', () => {
     expect(details.attributes('aria-hidden')).toBe('false');
     expect(details.attributes('inert')).toBeUndefined();
     expect(summary.attributes('aria-expanded')).toBe('true');
-    expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledOnce();
+    expect(scanModels).toHaveBeenCalledOnce();
     expect(prepareModelRemoval).not.toHaveBeenCalled();
     expect(wrapper.emitted('modelSelected')).toBeUndefined();
     await summary.trigger('click');
@@ -1232,7 +1244,7 @@ describe('local-model chat group action', () => {
       importedAt: 1,
       source: { kind: 'host', directoryId: 'root-a', directoryName: 'MyModels1', repository: 'alice/Model-GGUF', primaryRelativePath: 'Q4_K_M/model.gguf' },
     };
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([linked]);
+    scanModels.mockResolvedValue([linked]);
     const wrapper = render();
     await flushPromises();
     await wrapper.get(`[data-testid="llama-imported-model-details-toggle-${linked.modelId}"]`).trigger('click');
@@ -1245,12 +1257,12 @@ describe('local-model chat group action', () => {
     expect(details.get('[data-testid="llama-imported-model-detail-repository"]').text()).toBe('alice/Model-GGUF');
     expect(details.get('[data-testid="llama-imported-model-detail-file"]').text()).toBe('Q4_K_M/model.gguf');
     expect(details.text()).not.toContain('root-a');
-    expect(llamaCppBrowserService.listModelEntries).toHaveBeenCalledOnce();
+    expect(scanModels).toHaveBeenCalledOnce();
     expect(notifications.importLocal).not.toHaveBeenCalled();
   });
 
   it('passes the row model and cancellation signal, blocks repeated clicks and disables mutations while creating', async () => {
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([storedModel, { ...storedModel, modelId: 'user/OtherModel' }]);
+    scanModels.mockResolvedValue([storedModel, { ...storedModel, modelId: 'user/OtherModel' }]);
     const request = Promise.withResolvers<void>();
     const createChatGroup = vi.fn().mockReturnValue(request.promise);
     const wrapper = renderWithAction({ createChatGroup });
@@ -1275,7 +1287,7 @@ describe('local-model chat group action', () => {
   });
 
   it('shows a localized failure and allows another attempt without exposing raw errors', async () => {
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([storedModel]);
+    scanModels.mockResolvedValue([storedModel]);
     const createChatGroup = vi.fn().mockRejectedValueOnce(new Error('private-path')).mockResolvedValue(undefined);
     const wrapper = renderWithAction({ createChatGroup });
     await flushPromises();
@@ -1290,7 +1302,7 @@ describe('local-model chat group action', () => {
   });
 
   it.each(['suspend', 'unmount'])('aborts the request and suppresses its late failure when invalidated (%s)', async reason => {
-    vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([storedModel]);
+    scanModels.mockResolvedValue([storedModel]);
     const request = Promise.withResolvers<void>();
     const createChatGroup = vi.fn().mockReturnValue(request.promise);
     const wrapper = renderWithAction({ createChatGroup });
@@ -1315,7 +1327,7 @@ describe('local-model chat group action', () => {
 
 it('removes temporary model entries without a file deletion plan or confirmation', async () => {
   const model = { modelId: 'temp/local-GGUF', size: 32, importedAt: 123 };
-  vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([model]);
+  scanModels.mockResolvedValue([model]);
   const wrapper = render();
   await flushPromises();
   expect(wrapper.get('[data-testid="llama-temporary-model-badge"]').text()).toBe('Temporary');
@@ -1327,7 +1339,7 @@ it('removes temporary model entries without a file deletion plan or confirmation
 });
 
 it('lets a translation owner tab the existing library without unmounting drafts or changing chat settings', async () => {
-  vi.mocked(llamaCppBrowserService.listModelEntries).mockResolvedValue([storedModel]);
+  scanModels.mockResolvedValue([storedModel]);
   const host = document.createElement('div');
   document.body.append(host);
   using _host = {

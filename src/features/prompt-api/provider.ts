@@ -86,7 +86,7 @@ export class PromptApiProvider implements LmProvider {
     });
   }
 
-  async listModels({ signal }: { signal: AbortSignal | undefined }): Promise<string[]> {
+  async listModelIds({ signal }: { signal: AbortSignal | undefined }): Promise<string[]> {
     signal?.throwIfAborted();
     return [BROWSER_PROVIDED_LM_MODEL_ID];
   }

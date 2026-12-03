@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, watch, onBeforeUnmount, inject } from 'vue';
 import { workflowModelReviewKey } from '@/features/workflow/composables/model-review';
+import { fetchEndpointModelIds, readCachedEndpointModelIds, type ModelIdRequestMode } from '@/features/lm/endpoint-model-ids';
 import type { WorkflowModelConfiguration } from '@/01-models/workflow';
 import type { Endpoint } from '@/01-models/types';
 import { cloneEndpoint, areEndpointsEqual } from '@/01-models/endpoint';
@@ -26,7 +27,7 @@ function changeConnection({ target }: { target: WorkflowModelConfiguration }): v
   }
 }
 
-const models = ref<string[]>([]), loading = ref(false), failed = ref(false);
+const modelIds = ref<string[]>([]), loading = ref(false), failed = ref(false);
 const selectorRevision = ref(0);
 const usesSavedModels = computed(() => {
   const type = props.value.endpoint.type;
@@ -36,7 +37,7 @@ const usesSavedModels = computed(() => {
   default: throw new Error(String(type satisfies never));
   }
 });
-const modelOptions = computed<ModelSelectorItem[]>(() => models.value.map(id => ({
+const modelOptions = computed<ModelSelectorItem[]>(() => modelIds.value.map(id => ({
   id,
   label: id,
   description: undefined,
@@ -57,7 +58,7 @@ watch(() => cloneEndpoint({ endpoint: props.value.endpoint }), (endpoint, previo
   }
   controller?.abort();
   controller = undefined;
-  models.value = [];
+  modelIds.value = [];
   loading.value = false;
   failed.value = false;
   selectorRevision.value++;
@@ -93,7 +94,15 @@ function endpointType({ type }: { type: string }): void {
   changeConnection({ target: { ...props.value, endpoint, modelId: '' } });
 }
 
-async function refresh(): Promise<void> {
+watch(() => settings.value.experimental?.fakeLm ?? 'disabled', () => {
+  controller?.abort();
+  controller = undefined;
+  modelIds.value = [];
+  loading.value = false;
+  failed.value = false;
+}, { flush: 'sync' });
+
+async function requestModelIds({ mode }: { mode: ModelIdRequestMode }): Promise<void> {
   if (props.disabled) {
     return;
   }
@@ -107,17 +116,14 @@ async function refresh(): Promise<void> {
   try {
     // Candidate discovery only happens after an explicit selector/open/refresh
     // interaction, never merely by rendering an imported connection.
-    const { loadLmProvider } = await import('@/features/lm/providerFactory');
-    if (!current()) {
-      return;
+    const fakeLmDebugModeStatus = settings.value.experimental?.fakeLm ?? 'disabled';
+    const known = readCachedEndpointModelIds({ endpoint, fakeLmDebugModeStatus });
+    if (known !== undefined) {
+      modelIds.value = naturalSort({ values: [...new Set(known.filter(id => id.trim()))] });
     }
-    const provider = await loadLmProvider({ endpoint, fakeLmDebugModeStatus: settings.value.experimental?.fakeLm ?? 'disabled' });
-    if (!current()) {
-      return;
-    }
-    const found = await provider.listModels({ signal: request.signal });
-    if (current()) {
-      models.value = naturalSort({ values: [...new Set(found.filter(id => id.trim()))] });
+    const foundModelIds = await fetchEndpointModelIds({ endpoint, fakeLmDebugModeStatus, mode, signal: request.signal });
+    if (current() && fakeLmDebugModeStatus === (settings.value.experimental?.fakeLm ?? 'disabled')) {
+      modelIds.value = naturalSort({ values: [...new Set(foundModelIds.filter(id => id.trim()))] });
     }
   } catch {
     if (current()) {
@@ -132,8 +138,8 @@ async function refresh(): Promise<void> {
 }
 
 function opened({ open }: { open: boolean }): void {
-  if (open && !models.value.length && !loading.value && !failed.value) {
-    void refresh();
+  if (open && !loading.value) {
+    void requestModelIds({ mode: 'ensure' });
   }
 }
 
@@ -176,7 +182,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
       :disabled="disabled"
       @update:model-value="setId({ modelId: $event })"
       @update:open="opened({ open: $event })"
-      @refresh="refresh"
+      @refresh="requestModelIds({ mode: 'reload' })"
     />
     <input data-testid="workflow-model-id" :value="value.modelId" :disabled="disabled" @input="typeId({ modelId: workflowInputText({ event: $event }) })" @change="confirmId({ modelId: workflowInputText({ event: $event }) })" :placeholder="lazyStrings.workflow__model_id()" :aria-label="lazyStrings.workflow__model_id()" spellcheck="false" tw-class="w-full min-w-0 rounded-xl border border-gray-200/80 dark:border-gray-700/70 bg-gray-50/60 dark:bg-gray-800/40 px-3 py-2 text-xs font-mono outline-none focus:ring-2 focus:ring-blue-500/40 transition-colors disabled:opacity-45" />
     <p v-if="failed" role="status" tw-class="text-xs text-amber-700 dark:text-amber-300">{{ lazyStrings.workflow__model_candidates_failed() }}</p>

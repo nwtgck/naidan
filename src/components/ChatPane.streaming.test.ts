@@ -63,7 +63,7 @@ vi.mock('../features/lm/openai', () => ({
       });
     }
 
-    async listModels() {
+    async listModelIds() {
       return ['gpt-4'];
     }
   },
@@ -73,7 +73,7 @@ vi.mock('../features/lm/ollama', () => ({
   OllamaProvider: class {
     constructor() {}
 
-    async listModels() {
+    async listModelIds() {
       return [];
     }
   },

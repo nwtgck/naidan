@@ -28,9 +28,9 @@ vi.mock('@/composables/chat/ui/useChatPaneState', () => ({
 }));
 vi.mock('@/composables/chat/useChatModels', () => ({
   useChatModels: () => ({
-    availableModels: ref([]),
-    fetchingModels: computed(() => false),
-    fetchForChat: vi.fn(async () => []),
+    availableModelIds: ref([]),
+    fetchingModelIds: computed(() => false),
+    fetchModelIdsForChat: vi.fn(async () => []),
   }),
 }));
 

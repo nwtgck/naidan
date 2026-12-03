@@ -7,11 +7,13 @@ import HistoryManipulationModal from './HistoryManipulationModal.vue';
 import { useCurrentChatState } from '@/composables/chat/ui/useCurrentChatState';
 import { ChatContentBindingChangedError, storageService } from '@/storage/service';
 import { computed, nextTick, ref } from 'vue';
-import { commitFullHistoryManipulationForChat } from '@/composables/chat/chat-scoped/chat-history-flow';
+import { commitFullHistoryManipulationForChat, type HistoryEditResult } from '@/composables/chat/chat-scoped/chat-history-flow';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import type { Attachment, Chat, MessageNode } from '@/01-models/types';
 import { EMPTY_LM_PARAMETERS } from '@/01-models/types';
 import { cloneLmParameters } from '@/utils/lm-parameters';
+import { notifyBinaryObjectDeletion } from '@/storage/service/binary-object-reads.test-support';
+import { resolveChatSettings } from '@/logic/chat-settings-resolver';
 const { mockSetActiveFocusArea, mockCaptureWrite } = vi.hoisted(() => ({
   mockCaptureWrite: vi.fn(),
   mockSetActiveFocusArea: vi.fn(),
@@ -31,6 +33,10 @@ vi.mock('../composables/chat/chat-scoped/chat-history-flow', () => ({
   commitFullHistoryManipulationForChat: vi.fn(),
 }));
 vi.mock('@/composables/chat/chat-scoped/chat-model-binding-operations', () => ({ captureChatContentWrite: mockCaptureWrite }));
+vi.mock('@/storage/service', async importOriginal => ({
+  ...await importOriginal<typeof import('@/storage/service')>(),
+  storageService: (await import('@/storage/service/binary-object-reads.test-support')).withBinaryObjectReads({ storage: { getFile: vi.fn() } }),
+}));
 // Mock useLayout
 vi.mock('../composables/useLayout', () => ({
   useLayout: () => ({
@@ -62,11 +68,13 @@ describe('HistoryManipulationModal', () => {
   const mockInheritedSettings = ref({
     systemPromptMessages: ['Inherited Prompt'],
   });
+  const mockResolvedSettings = ref<ReturnType<typeof resolveChatSettings> | null>(null);
 
   beforeEach(async () => {
     await ensureAllStringsForTest({ locale: 'en' });
     vi.clearAllMocks();
     mockCommit.mockReset();
+    mockCommit.mockResolvedValue('saved');
     mockCaptureWrite.mockImplementation(({ chat }: { chat: Chat }) => createChatContentWrite({ id: chat.id, content: chat, binding: { groupId: undefined, endpoint: { type: 'llama_cpp_browser' }, modelId: chat.modelId ?? 'test-model', endpointSource: 'global', modelSource: chat.modelId === undefined ? 'global' : 'chat' }, isCurrent: () => true }));
     URL.createObjectURL = vi.fn(() => 'blob:history-preview');
     URL.revokeObjectURL = vi.fn();
@@ -75,7 +83,7 @@ describe('HistoryManipulationModal', () => {
       currentChat: computed(() => mockCurrentChat.value),
       currentChatGroup: computed(() => null),
       activeMessages: computed(() => mockActiveMessages.value),
-      resolvedSettings: computed(() => null),
+      resolvedSettings: computed(() => mockResolvedSettings.value),
       inheritedSettings: computed(() => mockInheritedSettings.value as any),
       chatGroups: computed(() => []),
       sidebarItems: computed(() => []),
@@ -89,6 +97,7 @@ describe('HistoryManipulationModal', () => {
       messageFixture({ id: '2', role: 'assistant', content: 'Msg 2', attachments: undefined }),
     ];
     mockCurrentChat.value = chatFixture();
+    mockResolvedSettings.value = null;
   });
 
   const mountModal = async () => {
@@ -189,7 +198,6 @@ describe('HistoryManipulationModal', () => {
     // Simulate drag start
     await draggable.vm.$emit('start');
     await nextTick();
-    // In new UI, we use :class="['space-y-6', isDragging ? 'pb-40' : 'pb-8']"
     expect(wrapper.find('.pb-40').exists()).toBe(true);
     // Simulate reordering: swap Msg 1 and Msg 2
     const currentList = draggable.props('modelValue');
@@ -204,6 +212,84 @@ describe('HistoryManipulationModal', () => {
     await draggable.vm.$emit('end');
     await nextTick();
     expect(wrapper.find('.pb-40').exists()).toBe(false);
+  });
+
+  it('uses the same editing column for every history row', async () => {
+    const wrapper = await mountModal();
+    const rows = wrapper.findAll('[data-testid="history-edit-row"]');
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.classes()).toContain('grid-cols-[2.5rem_minmax(0,1fr)_2rem]');
+      expect(row.get('[data-testid="history-parts"]').element.parentElement?.classList.contains('w-full')).toBe(true);
+    }
+  });
+
+  it('keeps inherited LM parameters when changing only the thinking effort', async () => {
+    mockActiveMessages.value[1]!.lmParameters = undefined;
+    mockResolvedSettings.value = resolveChatSettings({
+      chat: mockCurrentChat.value!,
+      groups: [],
+      globalSettings: { endpoint: { type: 'llama_cpp_browser' }, lmParameters: { ...EMPTY_LM_PARAMETERS, temperature: 0.3, stop: ['END'], reasoning: { effort: 'medium' } } },
+    });
+    const wrapper = await mountModal();
+    await wrapper.findAll('[data-testid="edit-effort"]')[1]!.trigger('click');
+    document.body.querySelector<HTMLButtonElement>('[data-testid="reasoning-effort-high"]')!.click();
+    await wrapper.get('[data-testid="history-apply-changes"]').trigger('click');
+    expect(mockCommit.mock.calls[0]![0].messages[1].lmParameters).toMatchObject({ temperature: 0.3, stop: ['END'], reasoning: { effort: 'high' } });
+  });
+
+  it('finishes a pointer-only drop and preserves the last order', async () => {
+    const wrapper = await mountModal();
+    const sortable = wrapper.getComponent({ name: 'draggable' });
+    const release = vi.fn();
+    document.addEventListener('mouseup', release);
+    using _listener = {
+      [Symbol.dispose]() {
+        document.removeEventListener('mouseup', release);
+      },
+    };
+
+    await sortable.vm.$emit('start');
+    expect(wrapper.get('[data-testid="history-apply-changes"]').attributes('disabled')).toBeDefined();
+    const [first, second] = sortable.props('modelValue');
+    await sortable.vm.$emit('update:modelValue', [second, first]);
+    document.dispatchEvent(new Event('pointerup'));
+    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+    await nextTick();
+    expect(wrapper.find('.pb-40').exists()).toBe(false);
+    await wrapper.get('[data-testid="history-apply-changes"]').trigger('click');
+    expect(mockCommit.mock.calls[0]![0].messages.map((entry: MessageNode) => entry.id)).toEqual([second.message.id, first.message.id]);
+  });
+
+  it('releases the drag handle even if the window loses focus before Sortable starts', async () => {
+    const wrapper = await mountModal();
+    const release = vi.fn();
+    document.addEventListener('mouseup', release);
+    using _listener = {
+      [Symbol.dispose]() {
+        document.removeEventListener('mouseup', release);
+      },
+    };
+
+    await wrapper.get('[data-testid="history-drag-handle"]').trigger('mousedown', { button: 0 });
+    expect(wrapper.find('.pb-40').exists()).toBe(false);
+    window.dispatchEvent(new Event('blur'));
+    expect(release).toHaveBeenCalledOnce();
+    window.dispatchEvent(new Event('blur'));
+    expect(release).toHaveBeenCalledOnce();
+  });
+
+  it.each(['blur', 'touchcancel'])('restores pre-drag order on %s', async event => {
+    const wrapper = await mountModal();
+    const sortable = wrapper.getComponent({ name: 'draggable' });
+    await sortable.vm.$emit('start');
+    const [first, second] = sortable.props('modelValue');
+    await sortable.vm.$emit('update:modelValue', [second, first]);
+    const target = event === 'blur' ? window : document;
+    target.dispatchEvent(new Event(event));
+    await nextTick();
+    expect(wrapper.find('.pb-40').exists()).toBe(false);
+    expect(sortable.props('modelValue')).toEqual([first, second]);
   });
 
   it('preserves new order when committing changes after drag-and-drop reordering', async () => {
@@ -225,6 +311,7 @@ describe('HistoryManipulationModal', () => {
         expect.objectContaining({ parts: [expect.objectContaining({ type: "text", text: 'Msg 1' })] }),
       ],
       systemPrompt: undefined,
+      systemPromptChange: 'preserve',
     });
   });
 
@@ -243,6 +330,7 @@ describe('HistoryManipulationModal', () => {
         expect.objectContaining({ parts: [expect.objectContaining({ type: "text", text: 'Msg 2' })] }),
       ],
       systemPrompt: undefined,
+      systemPromptChange: 'preserve',
     });
     expect(wrapper.emitted().close).toBeTruthy();
   });
@@ -267,6 +355,7 @@ describe('HistoryManipulationModal', () => {
         expect.objectContaining({ parts: [expect.objectContaining({ type: "text", text: 'Msg 2' })] }),
       ],
       systemPrompt: { behavior: 'override', content: 'New System Prompt' },
+      systemPromptChange: 'replace',
     });
   });
 
@@ -285,6 +374,7 @@ describe('HistoryManipulationModal', () => {
         expect.objectContaining({ parts: [expect.objectContaining({ type: "text", text: 'Msg 2' })] }),
       ],
       systemPrompt: { behavior: 'override', content: null },
+      systemPromptChange: 'replace',
     });
   });
 
@@ -304,6 +394,7 @@ describe('HistoryManipulationModal', () => {
         expect.objectContaining({ parts: [expect.objectContaining({ type: "text", text: 'Msg 2' })] }),
       ],
       systemPrompt: undefined,
+      systemPromptChange: 'replace',
     });
   });
 
@@ -348,10 +439,10 @@ describe('HistoryManipulationModal', () => {
   });
 
   it('does not publish a binding conflict from an older editing session into a reopened dialog', async () => {
-    const pending = Promise.withResolvers<void>();
+    const pending = Promise.withResolvers<HistoryEditResult>();
     using cleanup = {
       [Symbol.dispose]() {
-        pending.resolve();
+        pending.resolve('saved');
       },
     };
     void cleanup;
@@ -367,21 +458,19 @@ describe('HistoryManipulationModal', () => {
     expect(wrapper.find('[inert]').exists()).toBe(false);
   });
 
-  it('keeps non-binding save failures on the existing Vue error path', async () => {
+  it('shows a non-binding save failure and keeps the draft', async () => {
     const failure = new Error('content storage failure');
-    const errorHandler = vi.fn();
+    using log = vi.spyOn(console, 'error').mockImplementation(() => {});
     mockCommit.mockRejectedValueOnce(failure);
     const wrapper = mount(HistoryManipulationModal, {
       props: { isOpen: false },
-      global: { config: { errorHandler } },
     });
     wrappers.push(wrapper);
     await wrapper.setProps({ isOpen: true });
     await wrapper.get('[data-testid="history-apply-changes"]').trigger('click');
     await flushPromises();
-    expect(errorHandler).toHaveBeenCalledOnce();
-    expect(errorHandler.mock.calls[0]![0]).toBe(failure);
-    expect(wrapper.find('[data-testid="history-save-error"]').exists()).toBe(false);
+    expect(log).toHaveBeenCalledWith('Unable to save edited history:', failure);
+    expect(wrapper.get('[data-testid="history-save-error"]').text()).toContain('Your draft is kept.');
     expect(wrapper.emitted('close')).toBeUndefined();
     expect(wrapper.get('[data-testid="history-apply-changes"]').attributes('disabled')).toBeUndefined();
   });
@@ -451,6 +540,10 @@ describe('HistoryManipulationModal', () => {
     const wrapper = await mountModal();
     expect(wrapper.find('img').exists()).toBe(true);
     expect(wrapper.find('img').attributes('src')).toBe('blob:test-persisted');
+    notifyBinaryObjectDeletion({ storage: storageService, binaryObjectId: mockAtt.binaryObjectId });
+    await nextTick();
+    expect(wrapper.find('img').exists()).toBe(false);
+    expect(mockGetFile).toHaveBeenCalledTimes(1);
   });
 
   it('can add attachments via file input', async () => {
@@ -477,7 +570,7 @@ describe('HistoryManipulationModal', () => {
     global.URL.revokeObjectURL = mockRevokeObjectURL;
     const wrapper = await mountModal();
     expect(wrapper.find('img').exists()).toBe(true);
-    const removeAttButton = wrapper.find('.group\\/att button');
+    const removeAttButton = wrapper.get('[data-testid="remove-history-attachment"]');
     await removeAttButton.trigger('click');
     await nextTick();
     expect(wrapper.find('img').exists()).toBe(false);
@@ -524,11 +617,12 @@ describe('HistoryManipulationModal', () => {
     expect(wrapper.findAll('[data-testid="role-label"]').map(label => label.text())).toEqual(['User', 'Assistant', 'Tool']);
     expect(wrapper.findAll('[data-testid="history-parts"]')).toHaveLength(3);
     const callElement = wrapper.get('[data-testid="history-part-tool_call"]');
-    expect(callElement.text()).toContain('tool_call');
+    expect(callElement.text()).toContain('Tool call');
+    expect(callElement.get('textarea').element.value).toBe('{ "x": 1 }');
     const roleButtons = wrapper.findAll('button[title="Switch Role"]');
     expect(roleButtons[1]!.attributes('disabled')).toBeDefined();
     expect(roleButtons[2]!.attributes('disabled')).toBeDefined();
-    expect(wrapper.findAll('button[title="Copy Message"]')[1]!.attributes('disabled')).toBeDefined();
+    expect(wrapper.findAll('button[title="Copy Message"]')[1]!.attributes('disabled')).toBeUndefined();
     await wrapper.findAll('button').find(button => button.text().includes('Apply Changes'))!.trigger('click');
     expect(mockCommit.mock.calls[0]![0].messages).toEqual(original);
     expect(mockActiveMessages.value.map(message => copyMessageWithoutReplies({ message }))).toEqual(original);
@@ -598,17 +692,32 @@ describe('HistoryManipulationModal', () => {
     expect(message.parts).toHaveLength(4);
   });
 
-  it('saves to the chat whose draft was opened rather than the newly selected chat', async () => {
+  it('keeps the original draft after switching to a different chat', async () => {
     const wrapper = await mountModal();
     mockCurrentChat.value = { ...chatFixture(), id: toChatId({ raw: 'other-chat' }) };
     await wrapper.findAll('button').find(button => button.text().includes('Apply Changes'))!.trigger('click');
-    expect(mockCommit.mock.calls[0]![0].chatId).toEqual(toChatId({ raw: 'chat-1' }));
+    expect(mockCommit).not.toHaveBeenCalled();
+    expect(wrapper.get('[data-testid="history-save-error"]').text()).toContain('The chat changed');
+    expect(wrapper.findAll('[data-testid="edit-textarea"]')).toHaveLength(2);
+  });
+
+  it('retries only the system prompt after the branch has been saved', async () => {
+    mockCommit.mockResolvedValueOnce('saved_without_system_prompt');
+    const wrapper = await mountModal();
+    await wrapper.findAll('button').find(button => button.text().toLowerCase() === 'clear')!.trigger('click');
+    await wrapper.get('[data-testid="history-apply-changes"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="history-save-error"]').text()).toContain('The branch was saved.');
+    expect(mockCommit.mock.calls[0]![0].messages).toHaveLength(2);
+    await wrapper.get('[data-testid="history-apply-changes"]').trigger('click');
+    expect(mockCommit.mock.calls[1]![0]).toMatchObject({ messages: [], systemPromptChange: 'replace' });
+    expect(wrapper.emitted('close')).toHaveLength(1);
   });
 
   it('does not close a reopened dialog when an earlier save settles', async () => {
     let finish!: () => void;
-    mockCommit.mockImplementationOnce(() => new Promise<void>(resolve => {
-      finish = resolve;
+    mockCommit.mockImplementationOnce(() => new Promise<HistoryEditResult>(resolve => {
+      finish = () => resolve('saved');
     }));
     const wrapper = await mountModal();
     await wrapper.findAll('button').find(button => button.text().includes('Apply Changes'))!.trigger('click');

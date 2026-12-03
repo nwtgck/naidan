@@ -1,6 +1,8 @@
 import ts from "typescript";
 
 const DEFAULT_ANALYSIS_BUDGET = 5_000;
+const PROJECT_WRAP_NAMES = new Set(["wrapWorkerRemote", "openSharedWorkerConnection"]);
+const PROJECT_EXPOSE_NAMES = new Set(["exposeWorkerRemote", "acceptSharedWorkerConnection"]);
 
 function getTypeName(type, checker) {
   return checker.typeToString(type, undefined, ts.TypeFormatFlags.NoTruncation);
@@ -436,8 +438,8 @@ function resolvedCallDeclarationName({ tsCall, checker }) {
     if (signatures.length > 0 && signatures.every(signature => {
       const declaration = signature.declaration;
       return declaration && ts.isFunctionDeclaration(declaration) && declaration.name
-        && declaration.name.text !== "wrapWorkerRemote"
-        && declaration.name.text !== "exposeWorkerRemote";
+        && !PROJECT_WRAP_NAMES.has(declaration.name.text)
+        && !PROJECT_EXPOSE_NAMES.has(declaration.name.text);
     })) {
       return undefined;
     }
@@ -501,10 +503,9 @@ export const rule = {
           return;
         }
         const resolvedCalleeName = resolvedCallDeclarationName({ tsCall, checker });
-        const isProjectWrap = resolvedCalleeName === "wrapWorkerRemote"
-          || (node.callee.type === "Identifier" && node.callee.name === "wrapWorkerRemote");
-        const isProjectExpose = resolvedCalleeName === "exposeWorkerRemote"
-          || (node.callee.type === "Identifier" && node.callee.name === "exposeWorkerRemote");
+        const calleeName = node.callee.type === "Identifier" ? node.callee.name : undefined;
+        const isProjectWrap = PROJECT_WRAP_NAMES.has(resolvedCalleeName) || PROJECT_WRAP_NAMES.has(calleeName);
+        const isProjectExpose = PROJECT_EXPOSE_NAMES.has(resolvedCalleeName) || PROJECT_EXPOSE_NAMES.has(calleeName);
         const isComlinkMember = node.callee.type === "MemberExpression"
           && !node.callee.computed
           && node.callee.object.type === "Identifier"
@@ -513,6 +514,15 @@ export const rule = {
         const isComlinkWrap = isComlinkMember && node.callee.property.name === "wrap";
         const isComlinkExpose = isComlinkMember && node.callee.property.name === "expose";
         if (!isProjectWrap && !isProjectExpose && !isComlinkWrap && !isComlinkExpose) {
+          return;
+        }
+
+        // Shared connection wrappers take options, so the first argument does
+        // not describe the feature API that crosses the port.
+        if (!tsCall.typeArguments?.[0] && (resolvedCalleeName === "openSharedWorkerConnection"
+          || resolvedCalleeName === "acceptSharedWorkerConnection"
+          || calleeName === "openSharedWorkerConnection" || calleeName === "acceptSharedWorkerConnection")) {
+          context.report({ node, messageId: "invalidApi", data: { path: "<api>", reason: "explicit-worker-api-contract-required" } });
           return;
         }
 
@@ -617,6 +627,7 @@ export default {
     'local-rules-worker-api/validate-worker-api': ['error', {
       genericBridgeFileSuffixes: [
         '/src/utils/worker-transport.ts',
+        '/src/utils/shared-worker-connection.ts',
         '/src/features/file-protocol-standalone/worker/standalone-worker-session.ts',
         '/src/features/file-protocol-standalone/debug/verification/worker-probe.ts',
       ],

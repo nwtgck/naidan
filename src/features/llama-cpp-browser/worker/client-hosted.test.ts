@@ -1,10 +1,11 @@
 vi.mock('../model-graph/request-settings', () => ({ readModelGraphRequestSettings: vi.fn(async () => []) }));
 import { installHandleCloneProbe } from '@/utils/worker-capability-probe.test-support';
-import { TEST_ONLY as capabilityTest } from '@/utils/worker-transport';
+import { TEST_ONLY as capabilityTest, wrapWorkerRemote } from '@/utils/worker-transport';
 import { MockFileSystemDirectoryHandle } from '@/features/wesh/mocks/InMemoryFileSystem';
 import type { DeletionPlan } from '@/features/llama-cpp-browser/runtime/deletion-plan';
 import { resolvedModelFixture } from './test-utils/resolved-model.test-support';
 import { Blob as NodeBlob } from 'node:buffer';
+import { webcrypto } from 'node:crypto';
 import { temporaryModels } from '@/features/llama-cpp-browser/runtime/temporary-model-store';
 import { directoryForModelFile } from '@/features/llama-cpp-browser/runtime/model-directory-input';
 import { memoryDiagnosticsHistories, TEST_ONLY as memoryHistoryTest } from '@/features/llama-cpp-browser/memory-diagnostics-store';
@@ -16,12 +17,18 @@ import type { Progress } from '@/features/llama-cpp-browser/types';
 import { readDiagnostics } from '@/features/llama-cpp-browser/test-utils/diagnostics.test-support';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
-import type { AcceptedGenerateInput, AcceptedAudioInput } from './types';
+import type { AcceptedGenerateInput, AcceptedAudioInput, LlamaCppWorkerApi } from './types';
 import { visionAdmission } from '@/features/llama-cpp-browser/performance/vision.test-support';
 import { performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
 import type { Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import { createLlamaCppWorkerClient } from './client-hosted';
-const transport = vi.hoisted(() => ({ remote: { release: vi.fn(), prepareVision: vi.fn(), prepareModel: vi.fn(), requestAudioPreview: vi.fn(async () => {}), finishAudioGeneration: vi.fn(), generateAudio: vi.fn(), probeProfiles: vi.fn(), listModelEntries: vi.fn(), importModel: vi.fn(), importDirectory: vi.fn(), removeModel: vi.fn(), generate: vi.fn(), cancelGeneration: vi.fn() }, release: vi.fn() }));
+import { createLlamaCppWorkerSessionClient } from './client-session';
+const transport = vi.hoisted(() => ({ remote: { configureResidency: vi.fn(async () => {}), release: vi.fn(), releaseLoadedModel: vi.fn(), prepareVision: vi.fn(), prepareModel: vi.fn(), requestAudioPreview: vi.fn(async () => {}), finishAudioGeneration: vi.fn(), generateAudio: vi.fn(), probeProfiles: vi.fn(), listModelEntries: vi.fn(), importModel: vi.fn(), importDirectory: vi.fn(), removeModel: vi.fn(), generate: vi.fn(), cancelGeneration: vi.fn(), interruptLive: vi.fn() }, release: vi.fn() }));
+const openSharedConnection = vi.hoisted(() => vi.fn());
+vi.mock('@/utils/shared-worker-connection', async importOriginal => ({
+  ...await importOriginal<typeof import('@/utils/shared-worker-connection')>(),
+  openSharedWorkerConnection: openSharedConnection,
+}));
 vi.mock('@/utils/worker-transport', async importOriginal => ({
   ...await importOriginal<typeof import('@/utils/worker-transport')>(),
   wrapWorkerRemote: () => transport.remote,
@@ -76,7 +83,154 @@ async function waitForCall({ received }: { received: () => boolean }): Promise<v
   expect(received()).toBe(true);
 }
 
+function connectedMixedClient() {
+  vi.stubGlobal('SharedWorker', class {});
+  vi.stubGlobal('crypto', webcrypto);
+  const endpoint = new EventTarget();
+  const lifetime = new AbortController();
+  const result = { content: '', reasoningContent: '', toolCalls: [], finishReason: 'stop' };
+  const remote = {
+    probeSnapshot: vi.fn(async () => ({
+      capabilities: { recommended: 'cpu-wasm32', profiles: [{ profile: 'cpu-wasm32', status: 'available' }] },
+      busy: false,
+      models: { loadedModelCount: 1, modelIds: ['user/shared-model'] },
+      activity: { loadingModelIds: [], runningModelIds: [] },
+    })),
+    generate: vi.fn(async () => result),
+    live: vi.fn<LlamaCppWorkerApi['live']>(),
+    releaseLoadedModel: vi.fn(() => new Promise(() => {})),
+  };
+  openSharedConnection.mockResolvedValueOnce({
+    endpoint,
+    remote,
+    connectionId: '00000000-0000-4000-8000-000000000001',
+    signal: lifetime.signal,
+    close: () => lifetime.abort(),
+    call: ({ operation }: { operation(input: { remote: typeof remote }): Promise<unknown> }) => operation({ remote }),
+  });
+  return {
+    client: createLlamaCppWorkerClient({ route: { type: 'shared', modelId: undefined, residency: 'multiple', fileAccess: 'snapshot-opfs' } }),
+    endpoint,
+    remote,
+    result,
+  };
+}
+
+describe('Shared route with a Dedicated fallback', () => {
+  it('stops only the matching Shared live session without invalidating queued Shared inference', async () => {
+    const { client, endpoint, remote, result } = connectedMixedClient();
+    await using _cleanup = {
+      async [Symbol.asyncDispose]() {
+        await client.dispose();
+      },
+    };
+    const sessionId = 'current-session';
+    const onSharedStop = vi.fn();
+    const accepted = client.captureSharedRuntimeStop?.();
+    const finish = client.bindInvocationScope?.({ sharedStopSignal: accepted, onSharedStop });
+    const { modelId, resolvedModel } = generationInput();
+    remote.live.mockResolvedValueOnce({ type: 'opened', sessionId, inputSampleRate: 16000, outputSampleRate: 24000, vision: 'unavailable', contextTokens: 1024 });
+    await client.live({
+      request: { type: 'open', sessionId, prepare: { modelId, resolvedModel, debug: 'off', options: { profile: 'cpu-wasm32' } }, instructions: '', tools: [] },
+      onEvent: async () => {},
+      onProgress: () => {},
+      signal: undefined,
+    });
+    endpoint.dispatchEvent(new MessageEvent('message', { data: { kind: 'naidan-llama-cpp-live-stop', sessionId: 'expired-session' } }));
+    expect(onSharedStop).not.toHaveBeenCalled();
+    endpoint.dispatchEvent(new MessageEvent('message', { data: { kind: 'naidan-llama-cpp-live-stop', sessionId } }));
+    expect(onSharedStop).toHaveBeenCalledOnce();
+    finish?.();
+
+    const finishQueued = client.bindInvocationScope?.({ sharedStopSignal: accepted, onSharedStop });
+    const request = { ...generationInput(), options: { profile: 'cpu-wasm32' as const } };
+    await expect(client.generate({ request, onEvent: () => {}, onProgress: () => {}, signal: undefined })).resolves.toEqual(result);
+    expect(onSharedStop).toHaveBeenCalledOnce();
+    finishQueued?.();
+  });
+
+  it('stops only Shared scopes, including queued work that later selects Shared', async () => {
+    const { client, endpoint, remote, result } = connectedMixedClient();
+    const native = Promise.withResolvers<typeof result>();
+    await using _cleanup = {
+      async [Symbol.asyncDispose]() {
+        native.resolve(result);
+        await client.dispose();
+      },
+    };
+    const acceptedBeforeStop = client.captureSharedRuntimeStop?.();
+    const onSharedStop = vi.fn();
+    const fallback = { ...generationInput(), options: { profile: 'webgpu-wasm64-jspi' as const } };
+    const run = ({ request }: { request: AcceptedGenerateInput }) => client.generate({ request, onEvent: () => {}, onProgress: () => {}, signal: undefined });
+    const finish = client.bindInvocationScope?.({ sharedStopSignal: acceptedBeforeStop, onSharedStop });
+    transport.remote.generate.mockReturnValueOnce(native.promise).mockResolvedValue(result);
+    const dedicated = run({ request: fallback });
+    await vi.waitFor(() => expect(transport.remote.generate).toHaveBeenCalledOnce());
+    endpoint.dispatchEvent(new MessageEvent('message', { data: { kind: 'naidan-llama-cpp-runtime-stop' } }));
+    expect(onSharedStop).not.toHaveBeenCalled();
+    native.resolve(result);
+    await expect(dedicated).resolves.toEqual(result);
+    finish?.();
+
+    const finishQueuedFallback = client.bindInvocationScope?.({ sharedStopSignal: acceptedBeforeStop, onSharedStop });
+    await expect(run({ request: fallback })).resolves.toEqual(result);
+    expect(onSharedStop).not.toHaveBeenCalled();
+    finishQueuedFallback?.();
+
+    const sharedRequest = { ...generationInput(), options: { profile: 'cpu-wasm32' as const } };
+    const finishQueuedShared = client.bindInvocationScope?.({ sharedStopSignal: acceptedBeforeStop, onSharedStop });
+    await expect(run({ request: sharedRequest })).rejects.toThrow('aborted');
+    expect(remote.generate).not.toHaveBeenCalled();
+    expect(onSharedStop).toHaveBeenCalledOnce();
+    finishQueuedShared?.();
+
+    const finishShared = client.bindInvocationScope?.({ sharedStopSignal: client.captureSharedRuntimeStop?.(), onSharedStop });
+    await expect(run({ request: sharedRequest })).resolves.toEqual(result);
+    endpoint.dispatchEvent(new MessageEvent('message', { data: { kind: 'naidan-llama-cpp-runtime-stop' } }));
+    expect(onSharedStop).toHaveBeenCalledTimes(2);
+    finishShared?.();
+  });
+
+  it('releases a Dedicated-only resident without calling its unresponsive Shared peer', async () => {
+    const { client, remote, result } = connectedMixedClient();
+    await using _cleanup = {
+      async [Symbol.asyncDispose]() {
+        await client.dispose();
+      },
+    };
+    transport.remote.generate.mockResolvedValueOnce(result);
+    await client.generate({ request: { ...generationInput(), options: { profile: 'webgpu-wasm64-jspi' } }, onEvent: () => {}, onProgress: () => {}, signal: undefined });
+    TestWorker.instances[0]!.dispatchEvent(new MessageEvent('message', {
+      data: { kind: 'naidan-llama-cpp-loaded-models', models: { loadedModelCount: 1, modelIds: ['user/local'] } },
+    }));
+    transport.remote.releaseLoadedModel.mockResolvedValueOnce('released');
+    await expect(client.releaseSharedLoadedModel?.({ modelId: 'user/local' })).resolves.toBe('idle');
+    await expect(client.releaseLoadedModel?.({ modelId: 'user/local' })).resolves.toBe('released');
+    expect(remote.releaseLoadedModel).not.toHaveBeenCalled();
+    expect(transport.remote.releaseLoadedModel).toHaveBeenCalledExactlyOnceWith({ modelId: 'user/local', sourceScopeId: undefined, expiresAt: expect.any(Number) });
+  });
+});
+
 describe('hosted Worker lifetime', () => {
+  it('rejects a pending live interruption when its shared port closes', async () => {
+    const worker = new TestWorker() as unknown as Worker;
+    const lifetime = new AbortController();
+    const reply = Promise.withResolvers<void>();
+    transport.remote.interruptLive.mockReturnValueOnce(reply.promise);
+    const client = createLlamaCppWorkerSessionClient({
+      worker,
+      remote: wrapWorkerRemote<LlamaCppWorkerApi>({ endpoint: worker }),
+      disposeTransport: () => {},
+      getAssetBaseURL: () => undefined,
+      transportSignal: lifetime.signal,
+    });
+    const interrupted = client.interruptLive({ sessionId: 'live-session', turnId: 'turn' });
+    const failed = expect(interrupted).rejects.toThrow('llama.cpp browser: worker-failed');
+    lifetime.abort();
+    await failed;
+    expect(transport.remote.interruptLive).toHaveBeenCalledOnce();
+  });
+
   it('passively receives memory checkpoints without calling the worker API', () => {
     const client = createLlamaCppWorkerClient();
     const worker = TestWorker.instances[0]!;

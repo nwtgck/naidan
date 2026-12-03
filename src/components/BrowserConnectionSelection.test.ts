@@ -29,7 +29,7 @@ vi.mock('@/features/prompt-api/runtime', async () => {
   return { promptApiRuntimeState: mocks.runtimeState, preparePromptApi: mocks.prepare };
 });
 vi.mock('@/composables/useSettings', () => ({
-  useSettings: () => ({ settings: { value: { experimental: { fakeLm: 'disabled' } } }, availableModels: { value: ['global-only'] }, isFetchingModels: { value: false }, fetchModels: mocks.globalFetch }),
+  useSettings: () => ({ settings: { value: { experimental: { fakeLm: 'disabled' } } }, availableModelIds: { value: ['global-only'] }, isFetchingModelIds: { value: false }, fetchModelIds: mocks.globalFetch }),
 }));
 vi.mock('@/composables/useCspMessageHintsOnly', () => ({
   useCspMessageHintsOnly: ({ target }: { target: Readonly<Ref<CspHintTarget | undefined>> }) => {
@@ -43,7 +43,7 @@ vi.mock('@/composables/useCspMessageHintsOnly', () => ({
 enableAutoUnmount(afterEach);
 
 beforeEach(async () => {
-  mocks.loadLmProvider.mockReset().mockResolvedValue({ listModels: vi.fn().mockResolvedValue(['model-b', 'model-a']) });
+  mocks.loadLmProvider.mockReset().mockResolvedValue({ listModelIds: vi.fn().mockResolvedValue(['model-b', 'model-a']) });
   mocks.globalFetch.mockReset();
   mocks.getLanguageModel.mockReset().mockReturnValue({});
   mocks.availability.mockReset().mockResolvedValue('available');
@@ -61,6 +61,12 @@ function renderConnection({ initialEndpoint, applySelection }: {
   applySelection: ({ endpoint, modelId }: { endpoint: HttpEndpoint | BrowserProvidedLmEndpoint, modelId: string }) => Promise<void>,
 }) {
   return mount(BrowserConnectionSelection, { attachTo: document.body, props: { initialEndpoint, active: true, applySelection }, global: { stubs: { LanguageSelector: true } } });
+}
+
+async function settleModelDiscovery() {
+  // The first request loads the model-list module before calling the provider.
+  await vi.dynamicImportSettled();
+  await flushPromises();
 }
 
 describe('browser model connection selection', () => {
@@ -132,14 +138,14 @@ describe('browser model connection selection', () => {
     const wrapper = renderConnection({ initialEndpoint: 'openai', applySelection: apply });
     await wrapper.get('#model-connection-url').setValue('https://example.invalid/v1/');
     await wrapper.get('[data-testid="connection-fetch-models"]').trigger('click');
-    await flushPromises();
+    await settleModelDiscovery();
     const trigger = wrapper.get('#model-connection-model');
     expect(trigger.text()).toBe('model-a');
     await trigger.trigger('click');
     const popup = wrapper.get('[data-testid="model-selector-dropdown"]');
     expect(popup.findAll('[data-testid="model-selector-option"]').map(option => option.attributes('title'))).toEqual(['model-a', 'model-b']);
     await popup.get('[data-testid="model-selector-refresh"]').trigger('click');
-    await flushPromises();
+    await settleModelDiscovery();
     expect(mocks.loadLmProvider).toHaveBeenCalledTimes(2);
     expect(mocks.loadLmProvider).toHaveBeenLastCalledWith({ endpoint: { type: 'openai', url: 'https://example.invalid/v1', httpHeaders: undefined }, fakeLmDebugModeStatus: 'disabled' });
     const filter = popup.get('[data-testid="model-selector-filter"]');
@@ -157,8 +163,8 @@ describe('browser model connection selection', () => {
   });
 
   it('shows only the error supplement after a request failure and restores the URL-adjacent hint for other states', async () => {
-    const listModels = vi.fn().mockRejectedValue(new Error('provider failed'));
-    mocks.loadLmProvider.mockResolvedValue({ listModels });
+    const listModelIds = vi.fn().mockRejectedValue(new Error('provider failed'));
+    mocks.loadLmProvider.mockResolvedValue({ listModelIds });
     const apply = vi.fn().mockResolvedValue(undefined);
     const wrapper = mount(BrowserConnectionSelection, {
       attachTo: document.body,
@@ -183,25 +189,25 @@ describe('browser model connection selection', () => {
     expect(urlInput.parentElement?.nextElementSibling).toBe(wrapper.get('[data-testid="connection-csp-probe"]').element);
 
     await wrapper.get('[data-testid="connection-fetch-models"]').trigger('click');
-    await flushPromises();
+    await settleModelDiscovery();
     expect(wrapper.find('[data-testid="connection-model-list-error"]').exists()).toBe(true);
     expect(wrapper.findAll('[data-testid="connection-csp-probe"]').map(hint => hint.attributes('data-presentation'))).toEqual(['error']);
     expect(wrapper.get('[data-testid="connection-csp-probe"]').attributes('data-activity')).toBe('model-list');
     expect(wrapper.get('[data-testid="connection-model-list-error"]').element.nextElementSibling).toBe(wrapper.get('[data-testid="connection-csp-probe"]').element);
-    expect(listModels).toHaveBeenCalledTimes(1);
+    expect(listModelIds).toHaveBeenCalledTimes(1);
 
-    listModels.mockResolvedValue([]);
+    listModelIds.mockResolvedValue([]);
     await wrapper.get('[data-testid="connection-fetch-models"]').trigger('click');
-    await flushPromises();
+    await settleModelDiscovery();
     expect(wrapper.find('[data-testid="connection-model-list-error"]').exists()).toBe(true);
     expect(wrapper.findAll('[data-testid="connection-csp-probe"]').map(hint => hint.attributes('data-presentation'))).toEqual(['compact']);
     expect(wrapper.get('#model-connection-url').element).toBe(urlInput);
 
     await wrapper.get('#model-connection-url').setValue('not a valid URL');
     await wrapper.get('[data-testid="connection-fetch-models"]').trigger('click');
-    await flushPromises();
+    await settleModelDiscovery();
     expect(wrapper.findAll('[data-testid="connection-csp-probe"]').map(hint => hint.attributes('data-presentation'))).toEqual(['compact']);
-    expect(listModels).toHaveBeenCalledTimes(2);
+    expect(listModelIds).toHaveBeenCalledTimes(2);
     expect(mocks.globalFetch).not.toHaveBeenCalled();
     expect(apply).not.toHaveBeenCalled();
   });
@@ -255,7 +261,7 @@ describe('browser model connection selection', () => {
     await wrapper.get('[data-testid="connection-api-key-disclosure"]').trigger('click');
     await wrapper.get('#model-connection-key').setValue('secret');
     await wrapper.get('[data-testid="connection-fetch-models"]').trigger('click');
-    await flushPromises();
+    await settleModelDiscovery();
     await wrapper.get('[data-testid="connection-submit"]').trigger('click');
     expect(wrapper.get('[data-testid="model-connection-back"]').attributes('disabled')).toBeDefined();
     expect(wrapper.get<HTMLButtonElement>('#model-connection-model').element.disabled).toBe(true);

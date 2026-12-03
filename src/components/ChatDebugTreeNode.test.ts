@@ -6,7 +6,7 @@ import type { MessageNode, UserMessageNode } from '@/01-models/types';
 import { toAttachmentId, toBinaryObjectId, toMessageId, toToolCallId } from '@/01-models/ids';
 
 const { getFile } = vi.hoisted(() => ({ getFile: vi.fn() }));
-vi.mock('@/storage/service', () => ({ storageService: { getFile } }));
+vi.mock('@/storage/service', async () => ({ storageService: (await import('@/storage/service/binary-object-reads.test-support')).withBinaryObjectReads({ storage: { getFile } }) }));
 vi.mock('@/composables/useGlobalEvents', () => ({ useGlobalEvents: () => ({ addErrorEvent: vi.fn() }) }));
 const wrappers: ReturnType<typeof mount>[] = [];
 
