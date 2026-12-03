@@ -1,20 +1,22 @@
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { MtmdAudioGenerator } from '@/features/llama-cpp-browser/runtime/native-handles';
+import type { CBool, CChar, CFloat, CInt, CPointer, CQualified, CULong, NullablePtr, PointerArgument, Ptr } from 'llama-cpp-browser-core/llama-cpp/api/functions';
 import type { NativeChat } from '@/features/llama-cpp-browser/runtime/chat-bindings';
 import type { LiveAnswer, LiveCommand, LiveEventHandler } from '@/features/llama-cpp-browser/live-types';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
 import { createAudioCooperator } from './audio-cooperate';
 import { readAudioScalar } from './audio-memory';
-import { createChatSampler } from './chat-sampler';
+import { createChatSampler, type LlamaSampler } from './chat-sampler';
 import { createTokenRenderer } from './token-renderer';
 import { createLiveAllocations, type LiveNative } from './live-memory';
 import { createChatOutput } from './output-stream';
 
 type Prepared = ReturnType<NativeChat['prepare']>;
 
-async function createLiveSampler({ core, native, helper, prepared }: { core: Core, native: LiveNative, helper: bigint, prepared: Prepared }) {
+async function createLiveSampler({ core, native, helper, prepared }: { core: Core, native: LiveNative, helper: MtmdAudioGenerator, prepared: Prepared }) {
   const allocations = createLiveAllocations({ core });
-  let chain = 0n;
-  let child = 0n;
+  let chain: LlamaSampler | 0n = 0n;
+  let child: LlamaSampler | 0n = 0n;
   try {
     const params = allocations.record({ name: 'llama_sampler_chain_params' });
     await core.api.llama_sampler_chain_default_params(params);
@@ -22,8 +24,8 @@ async function createLiveSampler({ core, native, helper, prepared }: { core: Cor
     if (!chain) {
       throw new Error('Cannot create live sampler');
     }
-    const countOut = allocations.alloc({ bytes: core.pointerBytes });
-    const bias = await core.api.mtmd_helper_gen_audio_get_logit_bias(helper, countOut);
+    const countOut: bigint = allocations.alloc({ bytes: core.pointerBytes });
+    const bias = await core.api.mtmd_helper_gen_audio_get_logit_bias(helper, countOut as Ptr<CULong>);
     const count = Number(readAudioScalar({ core, pointer: countOut, kind: 'size' }));
     if (!Number.isSafeInteger(count) || count < 0 || count > 1024 || (count > 0 && !bias)) {
       throw new Error('Invalid live logit bias');
@@ -76,7 +78,7 @@ export async function generateLiveAnswer({ native, prepared, prompt, turnId, out
   const allocations = createLiveAllocations({ core });
   const renderer = createTokenRenderer({ core, vocab, cacheMode: 'bounded' });
   const cooperate = createAudioCooperator({ signal });
-  let helper = 0n;
+  let helper: MtmdAudioGenerator | 0n = 0n;
   let sampler: Awaited<ReturnType<typeof createLiveSampler>> | undefined;
   const reply = createChatOutput({ stops: [] });
   let visible = '';
@@ -85,6 +87,9 @@ export async function generateLiveAnswer({ native, prepared, prompt, turnId, out
   try {
     if (!native.position) {
       throw new Error('A live answer must continue an input turn');
+    }
+    if (context === 0n) {
+      throw new Error('The live session has no native context');
     }
     await api.llama_set_embeddings(context, 1);
     helper = await api.mtmd_helper_gen_audio_init(context, projector);
@@ -140,21 +145,22 @@ export async function generateLiveAnswer({ native, prepared, prompt, turnId, out
     if (!Number.isSafeInteger(dimension) || dimension < 1 || dimension > 32768) {
       throw new Error('Invalid hidden-state dimension');
     }
-    const hidden = allocations.alloc({ bytes: dimension * 4 });
-    const copyHidden = ({ source }: { source: bigint }) => {
+    const hiddenBytes = dimension * Float32Array.BYTES_PER_ELEMENT;
+    const hidden: bigint = allocations.alloc({ bytes: hiddenBytes });
+    const copyHidden = ({ source }: { source: PointerArgument<CQualified<CFloat, 'const'>> }) => {
       if (!source) {
         throw new Error('Missing live hidden state');
       }
-      core.bytes({ pointer: hidden, length: dimension * 4 }).set(core.bytes({ pointer: source, length: dimension * 4 }));
+      core.bytes({ pointer: hidden, length: hiddenBytes }).set(core.bytes({ pointer: source, length: hiddenBytes }));
     };
     copyHidden({ source: await api.llama_get_embeddings_ith(context, -1) });
-    const hiddenOut = allocations.alloc({ bytes: core.pointerBytes });
-    const stopOut = allocations.alloc({ bytes: 1 });
-    const rateOut = allocations.alloc({ bytes: 4 });
-    const dataOut = allocations.alloc({ bytes: core.pointerBytes });
-    const lengthOut = allocations.alloc({ bytes: core.pointerBytes });
+    const hiddenOut: bigint = allocations.alloc({ bytes: core.pointerBytes });
+    const stopOut: bigint = allocations.alloc({ bytes: 1 });
+    const rateOut: bigint = allocations.alloc({ bytes: Int32Array.BYTES_PER_ELEMENT });
+    const dataOut: bigint = allocations.alloc({ bytes: core.pointerBytes });
+    const lengthOut: bigint = allocations.alloc({ bytes: core.pointerBytes });
     const readAudio = async () => {
-      if (await api.mtmd_helper_gen_audio_get_output(helper, rateOut, dataOut, lengthOut, 0n) !== 0) {
+      if (await api.mtmd_helper_gen_audio_get_output(helper, rateOut as Ptr<CInt>, dataOut as Ptr<CPointer<CQualified<CChar, 'const'>>>, lengthOut as Ptr<CULong>, 0n) !== 0) {
         throw new Error('Cannot read live audio');
       }
       const length = Number(readAudioScalar({ core, pointer: lengthOut, kind: 'size' }));
@@ -190,11 +196,11 @@ export async function generateLiveAnswer({ native, prepared, prompt, turnId, out
         ? await sampler.sample({ context }) : core.constant({ name: 'LLAMA_TOKEN_NULL' });
       core.bytes({ pointer: stopOut, length: 1 }).fill(0);
       core.bytes({ pointer: hiddenOut, length: core.pointerBytes }).fill(0);
-      if (await api.mtmd_helper_gen_audio_step_gen(helper, token, hidden, hiddenOut, stopOut) !== 0) {
+      if (await api.mtmd_helper_gen_audio_step_gen(helper, token, hidden as Ptr<CFloat>, hiddenOut as Ptr<CPointer<CQualified<CFloat, 'const'>>>, stopOut as Ptr<CBool>) !== 0) {
         throw new LlamaCppBrowserError({ code: 'runtime-error' });
       }
       const stop = readAudioScalar({ core, pointer: stopOut, kind: 'bool' }) !== 0n;
-      const nextHidden = readAudioScalar({ core, pointer: hiddenOut, kind: 'pointer' });
+      const nextHidden = readAudioScalar({ core, pointer: hiddenOut, kind: 'pointer' }) as NullablePtr<CQualified<CFloat, 'const'>>;
       if (nextHidden) {
         copyHidden({ source: nextHidden });
       } else if (!stop) {

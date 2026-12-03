@@ -31,8 +31,9 @@ describe('native call adaptation', () => {
   it('selects a Q2 expert from a real metadata-only GGUF using the installed Wasm ABI', async () => {
     const { api, module } = core;
     const params = core.allocRecord({ name: 'ggml_init_params' });
-    const allocations = [params];
-    let context = 0n, gguf = 0n;
+    const allocations: bigint[] = [params];
+    let context: Awaited<ReturnType<Core['api']['ggml_init']>> = 0n;
+    let gguf: Awaited<ReturnType<Core['api']['gguf_init_empty']>> = 0n;
     const path = '/indexed-q2-metadata.gguf';
     await using _cleanup = {
       async [Symbol.asyncDispose]() {
@@ -65,6 +66,9 @@ describe('native call adaptation', () => {
     expect(await api.gguf_write_to_file(gguf, file, 1)).toBeTruthy();
     expect(module.FS.readFile(path).byteLength).toBeLessThan(1024);
     const buft = await api.ggml_backend_dev_buffer_type(await api.ggml_backend_dev_get(0n));
+    if (buft === 0n) {
+      throw new Error('Expected a CPU backend buffer type');
+    }
     // The CPU core exercises the real GGUF ABI. Supply the device limits
     // of a WebGPU placement that would accept this metadata.
     const limits = {
@@ -288,7 +292,8 @@ describe('native call adaptation', () => {
     const params = core.allocRecord({ name: 'ggml_init_params' });
     core.setField({ name: 'ggml_init_params', pointer: params, field: 'mem_size', value: 1024n * 1024n });
     core.setField({ name: 'ggml_init_params', pointer: params, field: 'no_alloc', value: 1 });
-    let context = 0n, buffer = 0n;
+    let context: Awaited<ReturnType<Core['api']['ggml_init']>> = 0n;
+    let buffer: Awaited<ReturnType<Core['api']['ggml_backend_alloc_ctx_tensors_from_buft']>> = 0n;
     await using _cleanupResource = {
       async [Symbol.asyncDispose]() {
         if (buffer) {

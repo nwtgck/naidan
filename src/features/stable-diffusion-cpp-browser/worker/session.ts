@@ -2,8 +2,8 @@ import type { ImageGenerationSampling } from '@/01-models/image-generation-histo
 import type { NativePerformanceSignal } from './run-performance';
 import { imageErrorContext, type ImageDiagnosticInput, type createImageTrace } from '@/features/stable-diffusion-cpp-browser/diagnostics';
 import { cancelControlSchema, previewControlSchema, type CancelControl, type CancelledResult, type PreviewControl, type Request, type Progress, type ModelSlot } from '@/features/stable-diffusion-cpp-browser/types';
-import type { Core, HostHelpers } from './core-types';
-import { nativePointer } from './native-pointer';
+import { optionalImageFunction, type Core, type HostHelpers, type ImageContext, type NativeApi } from './core-types';
+import { allocImageResultSlot, fromCallbackPointer, nativePointer, readImageResultSlot } from './native-pointer';
 import { createModelFileSource, createModelFileReadCache, MODEL_FILE_CACHE_BYTES, MODEL_FILE_PAGE_BYTES, type SyncBlobReader } from './gguf-file';
 import { validateModelMounts } from './model-mounts';
 import { assertBf16ConversionFitsMemory } from './bf16-conversion-memory';
@@ -20,6 +20,21 @@ type Run = { request: Request, onProgress: ({ event }: { event: Progress }) => v
   onLog: ({ message, level }: { message: string, level?: number }) => void,
   onDiagnostic?: Emit, onPerformance?: ({ signal }: { signal: NativePerformanceSignal }) => void, onPreview?: ({ capture }: { capture: PreviewPixels }) => void };
 const pathFields = { model: 'model_path', diffusion: 'diffusion_model_path', vae: 'vae_path', clipL: 'clip_l_path', clipG: 'clip_g_path', t5: 't5xxl_path', lm: 'llm_path' } satisfies Record<ModelSlot, string>;
+
+type ImageCallbacks = {
+  log: Parameters<NativeApi['sd_set_log_callback']>[0],
+  progress: Parameters<NativeApi['sd_set_progress_callback']>[0],
+  preview: Parameters<NativeApi['sd_set_preview_callback']>[0],
+  generation: Parameters<NativeApi['sd_set_generation_progress_callback']>[1],
+};
+type RawPointer = number | bigint;
+type CallbackArguments = {
+  log: [level: number, message: RawPointer, data: RawPointer],
+  progress: [step: number, steps: number, time: number, data: RawPointer],
+  preview: [step: number, count: number, image: RawPointer, noisy: number, data: RawPointer],
+  generation: [progress: RawPointer, data: RawPointer],
+};
+const callbackSignatures = { log: 'vipp', progress: 'viifp', preview: 'viipip', generation: 'vpp' } as const;
 
 function totalModelBytes({ request }: { request: Request }): number {
   return request.models.reduce((total, model) => total + model.file.size + (model.companions ?? []).reduce((sum, companion) => sum + companion.file.size, 0), 0)
@@ -77,34 +92,52 @@ export function createImageGenerationSession({ core, helpers, reader, onModelLoa
   if (core.pointerBytes !== 4 && core.pointerBytes !== 8) {
     throw new Error('Unsupported native pointer width');
   }
-  const allocations: bigint[] = [], callbacks: (number | bigint)[] = [], mounts: { remove(): void }[] = [];
+  const allocations: Parameters<Core['free']>[0][] = [], callbacks: (number | bigint)[] = [], mounts: { remove(): void }[] = [];
   const fileReadCache = createModelFileReadCache({ pageBytes: MODEL_FILE_PAGE_BYTES, capacityBytes: MODEL_FILE_CACHE_BYTES });
   const reportFinalReads: (() => void)[] = [];
   const loraPaths: string[] = [];
-  let context = 0n, modelVersion = 'Unknown', sessionId: string | undefined;
+  let context: ImageContext = 0n;
+  let previewCallback: ImageCallbacks['preview'] = 0n, generationCallback: ImageCallbacks['generation'] = 0n;
+  let modelVersion = 'Unknown', sessionId: string | undefined;
   let poisoned = false, closed = false, failed = false;
   let inspection: Promise<ImageEngineInspection> | undefined;
   let artifact: Request['artifact'] | undefined;
   let nativeCall: 'sd_browser_bf16_retention_version' | 'new_sd_ctx' | 'generate_image' | 'sd_sample_method_name' | 'sd_scheduler_name' | undefined;
   let nativePhase: 'model' | 'sampling' | 'decoding' = 'model';
   let active: (Run & { latest: PreviewControl, preview?: ReturnType<typeof createNativePreviewControl>, capturedStep: number, samplingSteps: number | undefined, samplingPass: number | undefined, cancelRequested: boolean }) | undefined;
-  const keep = ({ pointer }: { pointer: bigint }) => {
+  const keep = <Pointer extends Parameters<Core['free']>[0]>({ pointer }: { pointer: Pointer }): Pointer => {
     allocations.push(pointer);
     return pointer;
   };
   const text = ({ value }: { value: string }) => keep({ pointer: core.utf8(value) });
-  async function samplingName({ functionName, id }: { functionName: 'sd_sample_method_name' | 'sd_scheduler_name', id: number }): Promise<{ name?: string }> {
-    const getter = core.api[functionName];
+  async function samplingName<Id extends number>({ functionName, id, getter }: {
+    functionName: 'sd_sample_method_name' | 'sd_scheduler_name', id: Id,
+    // eslint-disable-next-line local-rules-named-args/require-named-args -- Generated naming getters take a single C enum value.
+    getter: ((id: NoInfer<Id>) => ReturnType<NonNullable<NativeApi['sd_sample_method_name']>>) | undefined,
+  }): Promise<{ name?: string }> {
     if (!getter) {
       return {};
     }
     nativeCall = functionName;
     const pointer = await getter(id);
+    nativeCall = undefined;
     // Names are borrowed static strings. Copy a bounded value now; never free
     // their pointer or map an unlisted native method into an editor enum.
-    const name = pointer === 0n ? undefined : core.readUtf8(pointer, 129) ?? undefined;
-    nativeCall = undefined;
-    return name && name.length <= 128 ? { name } : {};
+    try {
+      const name = pointer === 0n ? undefined : core.readUtf8(pointer, 129) ?? undefined;
+      return name && name.length <= 128 ? { name } : {};
+    } catch {
+      return {};
+    }
+  }
+  function registerCallback<Kind extends keyof ImageCallbacks>({ kind, callback }: {
+    // eslint-disable-next-line local-rules-named-args/require-named-args -- Raw C callback arguments follow the Emscripten table signature.
+    kind: Kind, callback: (...args: CallbackArguments[Kind]) => void,
+  }): ImageCallbacks[Kind] {
+    // The ABI 3 callback signature supplies the scalar widths to this raw table.
+    const index = core.module.addFunction(callback as Parameters<Core['module']['addFunction']>[0], callbackSignatures[kind]);
+    callbacks.push(index);
+    return BigInt(index) as ImageCallbacks[Kind];
   }
 
   const emit: Emit = ({ ...event }): void => {
@@ -133,101 +166,117 @@ export function createImageGenerationSession({ core, helpers, reader, onModelLoa
     }
     }
   }
+  /* eslint-disable local-rules-named-args/require-named-args -- Callbacks implement the positional Emscripten ABI. */
   async function installCallbacks(): Promise<void> {
     if (callbacks.length) {
       return;
     }
-    callbacks.push(core.module.addFunction((...args) => {
-      try {
-        if (args[1] !== undefined) {
-          log({ message: core.readUtf8(BigInt(args[1]), 8192) ?? '', level: Number(args[0]) });
-        }
-      } catch { /* borrowed diagnostics */ }
-    }, 'vipp'));
-    callbacks.push(core.module.addFunction((...args) => {
-      // Sampling has context-local events. Legacy VAE tiles must not become denoising steps.
-      if (nativeCall === 'generate_image' && nativePhase === 'sampling') {
-        return;
-      }
-      const step = Number(args[0]), steps = Number(args[1]);
-      if (Number.isInteger(step) && Number.isInteger(steps) && step >= 0 && steps >= 0) {
-        notify({ event: { phase: nativePhase, step, steps } });
-      }
-    }, 'viifp'));
-    callbacks.push(core.module.addFunction((...args) => {
-      const operation = active, snapshot = operation?.preview?.snapshot();
-      if (!operation || operation.samplingSteps === undefined || operation.cancelRequested || !snapshot?.settings.enabled || !operation.onPreview) {
-        return;
-      }
-      const rawStep = Number(args[0]), step = Math.abs(rawStep), count = Number(args[1]), pointer = BigInt(args[2] ?? 0);
-      // Negative intermediate evaluations are not completed user-visible steps.
-      if (!Number.isInteger(step) || step < snapshot.settings.startStep || step > operation.samplingSteps || (rawStep < 0 && step !== operation.samplingSteps) || step <= operation.capturedStep || count !== 1 || !pointer || Number(args[3]) !== 0) {
-        return;
-      }
-      try {
-        const image = copyNativeImage({ core, pointer });
-        operation.capturedStep = step;
-        operation.onPreview({ capture: { image, step, steps: operation.samplingSteps, revision: snapshot.revision, maxEdge: snapshot.settings.maxEdge, mode: snapshot.settings.mode } });
-      } catch (error) {
-        emit({ event: 'native', stage: 'generation', message: 'Preview frame could not be copied; final generation continues', fields: { ...imageErrorContext({ error }) } });
-      }
-    }, 'viipip'));
-    callbacks.push(core.module.addFunction((...args) => {
-      const operation = active;
-      if (!operation || operation.cancelRequested || nativeCall !== 'generate_image') {
-        return;
-      }
-      try {
-        const pointer = BigInt(args[0] ?? 0);
-        if (!pointer) {
-          return;
-        }
-        const stage = core.readUtf8(BigInt(core.getField('sd_generation_progress_t', pointer, 'stage')), 128);
-        if (stage === 'vae_decode') {
-          if (operation.samplingPass !== undefined && nativePhase !== 'decoding') {
-            nativePhase = 'decoding';
-            notify({ event: { phase: 'decoding', step: 0, steps: 0 } });
-            emit({ event: 'start', stage: 'decoding', message: 'Decoding image latents', fields: {} });
+    const logCallback = registerCallback({
+      kind: 'log',
+      callback: (level, message) => {
+        try {
+          if (message !== undefined) {
+            const pointer = fromCallbackPointer({ pointer: message, pointerBytes: core.pointerBytes });
+            log({ message: core.readUtf8(pointer, 8192) ?? '', level: Number(level) });
           }
+        } catch { /* borrowed diagnostics */ }
+      },
+    });
+    const progressCallback = registerCallback({
+      kind: 'progress',
+      callback: (rawStep, rawSteps) => {
+      // Sampling has context-local events. Legacy VAE tiles must not become denoising steps.
+        if (nativeCall === 'generate_image' && nativePhase === 'sampling') {
           return;
         }
-        if (stage !== 'sampling' || nativePhase !== 'sampling'
-          || core.readUtf8(BigInt(core.getField('sd_generation_progress_t', pointer, 'unit')), 32) !== 'steps') {
+        const step = Number(rawStep), steps = Number(rawSteps);
+        if (Number.isInteger(step) && Number.isInteger(steps) && step >= 0 && steps >= 0) {
+          notify({ event: { phase: nativePhase, step, steps } });
+        }
+      },
+    });
+    previewCallback = registerCallback({
+      kind: 'preview',
+      callback: (rawStepValue, imageCount, imagePointer, noisy) => {
+        const operation = active, snapshot = operation?.preview?.snapshot();
+        if (!operation || operation.samplingSteps === undefined || operation.cancelRequested || !snapshot?.settings.enabled || !operation.onPreview) {
           return;
         }
-        const completed = core.getField('sd_generation_progress_t', pointer, 'completed');
-        const total = core.getField('sd_generation_progress_t', pointer, 'total');
-        const pass = Number(core.getField('sd_generation_progress_t', pointer, 'sample_pass'));
-        if (typeof completed !== 'bigint' || typeof total !== 'bigint' || completed < 0n || total < 1n
-          || completed > total || total > BigInt(operation.request.parameters.steps)
-          || !Number.isSafeInteger(pass) || pass < 1) {
+        const rawStep = Number(rawStepValue), step = Math.abs(rawStep), count = Number(imageCount);
+        // Negative intermediate evaluations are not completed user-visible steps.
+        if (!Number.isInteger(step) || step < snapshot.settings.startStep || step > operation.samplingSteps || (rawStep < 0 && step !== operation.samplingSteps) || step <= operation.capturedStep || count !== 1 || !imagePointer || Number(noisy) !== 0) {
           return;
         }
-        if (operation.samplingPass === undefined) {
-          if (completed !== 0n) {
+        try {
+          const pointer = fromCallbackPointer({ pointer: imagePointer, pointerBytes: core.pointerBytes });
+          const image = copyNativeImage({ core, pointer });
+          operation.capturedStep = step;
+          operation.onPreview({ capture: { image, step, steps: operation.samplingSteps, revision: snapshot.revision, maxEdge: snapshot.settings.maxEdge, mode: snapshot.settings.mode } });
+        } catch (error) {
+          emit({ event: 'native', stage: 'generation', message: 'Preview frame could not be copied; final generation continues', fields: { ...imageErrorContext({ error }) } });
+        }
+      },
+    });
+    generationCallback = registerCallback({
+      kind: 'generation',
+      callback: (progressPointer) => {
+        const operation = active;
+        if (!operation || operation.cancelRequested || nativeCall !== 'generate_image') {
+          return;
+        }
+        try {
+          const pointer = fromCallbackPointer({ pointer: progressPointer ?? 0, pointerBytes: core.pointerBytes });
+          if (!pointer) {
             return;
           }
-          operation.samplingPass = pass;
-          operation.samplingSteps = Number(total);
-        }
-        if (operation.samplingPass !== pass || operation.samplingSteps !== Number(total)) {
-          return;
-        }
-        const step = Number(completed), steps = Number(total);
-        try {
-          operation.onPerformance?.({ signal: { kind: 'sampling-progress', step, steps } });
-        } catch { /* measurement only */ }
-        operation.preview?.observeStep({ step });
-        notify({ event: { phase: 'sampling', step, steps } });
-      } catch { /* borrowed progress must never throw through native code */ }
-    }, 'vpp'));
-    await core.api.sd_set_log_callback(BigInt(callbacks[0]!), 0n);
-    await core.api.sd_set_progress_callback(BigInt(callbacks[1]!), 0n);
+          const stage = core.readUtf8(BigInt(core.getField('sd_generation_progress_t', pointer, 'stage')), 128);
+          if (stage === 'vae_decode') {
+            if (operation.samplingPass !== undefined && nativePhase !== 'decoding') {
+              nativePhase = 'decoding';
+              notify({ event: { phase: 'decoding', step: 0, steps: 0 } });
+              emit({ event: 'start', stage: 'decoding', message: 'Decoding image latents', fields: {} });
+            }
+            return;
+          }
+          if (stage !== 'sampling' || nativePhase !== 'sampling'
+          || core.readUtf8(BigInt(core.getField('sd_generation_progress_t', pointer, 'unit')), 32) !== 'steps') {
+            return;
+          }
+          const completed = core.getField('sd_generation_progress_t', pointer, 'completed');
+          const total = core.getField('sd_generation_progress_t', pointer, 'total');
+          const pass = Number(core.getField('sd_generation_progress_t', pointer, 'sample_pass'));
+          if (typeof completed !== 'bigint' || typeof total !== 'bigint' || completed < 0n || total < 1n
+          || completed > total || total > BigInt(operation.request.parameters.steps)
+          || !Number.isSafeInteger(pass) || pass < 1) {
+            return;
+          }
+          if (operation.samplingPass === undefined) {
+            if (completed !== 0n) {
+              return;
+            }
+            operation.samplingPass = pass;
+            operation.samplingSteps = Number(total);
+          }
+          if (operation.samplingPass !== pass || operation.samplingSteps !== Number(total)) {
+            return;
+          }
+          const step = Number(completed), steps = Number(total);
+          try {
+            operation.onPerformance?.({ signal: { kind: 'sampling-progress', step, steps } });
+          } catch { /* measurement only */ }
+          operation.preview?.observeStep({ step });
+          notify({ event: { phase: 'sampling', step, steps } });
+        } catch { /* borrowed progress must never throw through native code */ }
+      },
+    });
+    await core.api.sd_set_log_callback(logCallback, 0n);
+    await core.api.sd_set_progress_callback(progressCallback, 0n);
   }
+  /* eslint-enable local-rules-named-args/require-named-args */
   async function initialize({ request }: { request: Request }): Promise<void> {
     let bf16RetentionVersion = 0;
     if (request.artifact.bf16WeightRetention === true) {
-      const getter = core.api.sd_browser_bf16_retention_version;
+      const getter = optionalImageFunction({ core, name: 'sd_browser_bf16_retention_version' });
       if (typeof getter !== 'function') {
         throw new Error('The installed image runtime advertises BF16 weight retention but its native version API is missing. Update the image runtime before generating.');
       }
@@ -527,13 +576,13 @@ export function createImageGenerationSession({ core, helpers, reader, onModelLoa
       active = undefined;
       throw new Error('Image session was released while inspecting its state');
     }
-    const runAllocations: bigint[] = [];
-    const keep = ({ pointer }: { pointer: bigint }) => {
+    const runAllocations: Parameters<Core['free']>[0][] = [];
+    const keep = <Pointer extends Parameters<Core['free']>[0]>({ pointer }: { pointer: Pointer }): Pointer => {
       runAllocations.push(pointer);
       return pointer;
     };
     const text = ({ value }: { value: string }) => keep({ pointer: core.utf8(value) });
-    let generationResult = 0n;
+    let generationResult: ReturnType<typeof readImageResultSlot> = 0n;
     let result: (ImagePixels & { modelVersion: string, uniformOutput: boolean, sampling?: ImageGenerationSampling }) | CancelledResult | undefined;
     let failure: { error: unknown } | undefined;
     try {
@@ -550,7 +599,7 @@ export function createImageGenerationSession({ core, helpers, reader, onModelLoa
         throw new Error(String(exhaustive));
       }
       }
-      active.preview = createNativePreviewControl({ core, callback: callbacks[2]!, runId: request.runId, initial: request.preview });
+      active.preview = createNativePreviewControl({ core, callback: previewCallback, runId: request.runId, initial: request.preview });
       if (active.latest.revision) {
         active.preview.update({ control: active.latest });
       }
@@ -641,8 +690,8 @@ export function createImageGenerationSession({ core, helpers, reader, onModelLoa
         throw new Error('The selected sampling method or scheduler is unavailable');
       }
       const sampling: ImageGenerationSampling = {
-        sampler: { id: sampleMethod, ...await samplingName({ functionName: 'sd_sample_method_name', id: sampleMethod }) },
-        scheduler: { id: sampleScheduler, ...await samplingName({ functionName: 'sd_scheduler_name', id: sampleScheduler }) },
+        sampler: { id: sampleMethod, ...await samplingName({ functionName: 'sd_sample_method_name', id: sampleMethod, getter: optionalImageFunction({ core, name: 'sd_sample_method_name' }) }) },
+        scheduler: { id: sampleScheduler, ...await samplingName({ functionName: 'sd_scheduler_name', id: sampleScheduler, getter: optionalImageFunction({ core, name: 'sd_scheduler_name' }) }) },
       };
       core.setField('sd_sample_params_t', sample, 'sample_method', sampleMethod);
       core.setField('sd_sample_params_t', sample, 'scheduler', sampleScheduler);
@@ -659,13 +708,13 @@ export function createImageGenerationSession({ core, helpers, reader, onModelLoa
         emit({ event: 'native', stage: 'decoding', message: 'Bounded Qwen VAE tiles; output dimensions and sampling unchanged', fields: { requestedTile: vaeTileSize, effectiveTile, width, height } });
       }
       core.setField('sd_tiling_params_t', tiling, 'target_overlap', 0.25);
-      const resultOut = keep({ pointer: core.alloc(core.pointerBytes) });
+      const resultOut = keep({ pointer: allocImageResultSlot({ core }) });
       core.bytes(resultOut, core.pointerBytes).fill(0);
       nativePhase = 'sampling';
       notify({ event: { phase: 'sampling', step: 0, steps } });
       emit({ event: 'start', stage: 'generation', message: 'generate_image includes text encoding, denoising and VAE decoding', fields: { width, height, steps, guidance, sampler: sampleMethod, scheduler: sampleScheduler, vaeTiling, flashAttention } });
       await active!.preview!.start();
-      await core.api.sd_set_generation_progress_callback(context, BigInt(callbacks[3]!), 0n);
+      await core.api.sd_set_generation_progress_callback(context, generationCallback, 0n);
       if (active.cancelRequested) {
         throw cancelledRun;
       }
@@ -677,9 +726,7 @@ export function createImageGenerationSession({ core, helpers, reader, onModelLoa
       nativeCall = undefined;
       emit({ event: 'complete', stage: 'generation', message: undefined, fields: { generated, wasmBytes: core.module.HEAPU8?.byteLength ?? 0 } });
       // Recreate views after every native call: Wasm memory may have grown.
-      const pointers = core.bytes(resultOut, core.pointerBytes);
-      const pointerView = new DataView(pointers.buffer, pointers.byteOffset, pointers.byteLength);
-      generationResult = core.pointerBytes === 8 ? pointerView.getBigUint64(0, true) : BigInt(pointerView.getUint32(0, true));
+      generationResult = readImageResultSlot({ core, slot: resultOut });
       if (active.cancelRequested) {
         throw cancelledRun;
       }

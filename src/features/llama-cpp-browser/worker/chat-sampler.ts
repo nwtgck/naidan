@@ -1,15 +1,19 @@
 import { logDiagnostic, logFailure, type DiagnosticStage } from '@/features/llama-cpp-browser/debug-log';
 import type { ChatParams } from '@/features/llama-cpp-browser/runtime/chat-bindings';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaContext, LlamaVocabulary } from '@/features/llama-cpp-browser/runtime/native-handles';
+import { allocNativeCharBuffer } from '@/features/llama-cpp-browser/runtime/native-utf8';
 import { createGrammarSampler, preservedTokenIds, tokenizeChatText } from './native-chat';
 
+export type LlamaSampler = Exclude<Awaited<ReturnType<Core['api']['llama_sampler_chain_init']>>, 0n>;
+
 /** Own the sampling chain and native grammar/reasoning state for one generation. */
-export async function createChatSampler({ core, vocab, chain, params }: { core: Core, vocab: bigint, chain: bigint, params: ChatParams }) {
+export async function createChatSampler({ core, vocab, chain, params }: { core: Core, vocab: LlamaVocabulary, chain: LlamaSampler, params: ChatParams }) {
   const api = core.api;
   const native = core.module;
-  let grammar = 0n;
-  let budget = 0n;
-  let outer = 0n;
+  let grammar: LlamaSampler | 0n = 0n;
+  let budget: LlamaSampler | 0n = 0n;
+  let outer: LlamaSampler | 0n = 0n;
   let grammarAttached = false;
   let chainAttached = false;
   const dispose = async (): Promise<void> => {
@@ -44,7 +48,7 @@ export async function createChatSampler({ core, vocab, chain, params }: { core: 
     const prefix = await tokenizeChatText({ core, vocab, text: params.generation_prompt });
     // Match upstream common sampling: ignore a tokenizer-added leading space.
     if (prefix.length && params.generation_prompt && !/^\s/.test(params.generation_prompt)) {
-      const piece = core.alloc({ bytes: 16 });
+      const piece = allocNativeCharBuffer({ core, bytes: 16 });
       try {
         const length = await api.llama_token_to_piece(vocab, prefix[0]!, piece, 16, 0, 1);
         if (length > 0 && /^\s/.test(new TextDecoder().decode(core.bytes({ pointer: piece, length: Math.min(length, 16) })))) {
@@ -84,7 +88,8 @@ export async function createChatSampler({ core, vocab, chain, params }: { core: 
             }
           }
         }
-        budget = native.common_reasoning_budget_init(vocab, starts, stops, forced, 2147483647, native.common_reasoning_budget_state.REASONING_BUDGET_IDLE);
+        // The Embind constructor returns its sampler address as a scalar.
+        budget = native.common_reasoning_budget_init(vocab, starts, stops, forced, 2147483647, native.common_reasoning_budget_state.REASONING_BUDGET_IDLE) as LlamaSampler | 0n;
         if (!budget) {
           throw new Error('Native reasoning state initialization failed');
         }
@@ -131,7 +136,7 @@ export async function createChatSampler({ core, vocab, chain, params }: { core: 
     return {
       dispose,
       preservedTokens,
-      async sample({ context }: { context: bigint }): Promise<number> {
+      async sample({ context }: { context: LlamaContext }): Promise<number> {
         let stage: DiagnosticStage = 'reasoning-state';
         try {
           const apply = grammarShouldApply();
@@ -176,7 +181,7 @@ export async function createChatSampler({ core, vocab, chain, params }: { core: 
         }
       },
       // Separate leaf keeps the existing llama_context sampling hot path unchanged.
-      async sampleFromLogits({ sample }: { sample: ({ sampler }: { sampler: bigint }) => number }): Promise<number> {
+      async sampleFromLogits({ sample }: { sample: ({ sampler }: { sampler: LlamaSampler }) => number }): Promise<number> {
         let stage: DiagnosticStage = 'reasoning-state';
         try {
           const apply = grammarShouldApply();
@@ -227,7 +232,7 @@ export async function createChatSampler({ core, vocab, chain, params }: { core: 
   }
 }
 
-export function copyReasoningEndMatch({ core, budget }: { core: Core, budget: bigint }) {
+export function copyReasoningEndMatch({ core, budget }: { core: Core, budget: LlamaSampler }) {
   core.assertIdle();
   const copy = core.module.common_reasoning_budget_get_end_match_copy;
   if (!copy) {

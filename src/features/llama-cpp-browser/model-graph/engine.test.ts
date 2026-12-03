@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { createCore, type Core } from '@/features/llama-cpp-browser/runtime/core';
 import { createPositionSensitiveGguf } from '@/features/llama-cpp-browser/worker/test-utils/synthetic-gguf.test-support';
+import { allocNativeTokenBuffer } from '@/features/llama-cpp-browser/worker/tokenize-prompt';
 import { createModelGraphEngine } from './engine';
 import { combineModelGraphGgufs, inspectModelGraphGguf, copyModelGraphVocabularyMetadata } from './gguf';
 import { graphFixture, llamaGraphFixture } from './fixtures.test-support';
@@ -75,7 +76,7 @@ describe('registered graph real CPU Wasm execution', () => {
         await core.api.llama_free(context);
       },
     };
-    const tokenPointer = core.alloc({ bytes: 64 * 4 }), batch = core.allocRecord({ name: 'llama_batch' });
+    const tokenPointer = allocNativeTokenBuffer({ core, capacity: 64 }), batch = core.allocRecord({ name: 'llama_batch' });
     using _batch = {
       [Symbol.dispose]() {
         core.free({ pointer: tokenPointer });

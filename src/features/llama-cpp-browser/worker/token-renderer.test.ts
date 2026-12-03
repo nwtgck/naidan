@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
 import { createTokenRenderer, TEST_ONLY } from './token-renderer';
+import type { LlamaAllocation, LlamaVocabulary } from '@/features/llama-cpp-browser/runtime/native-handles';
 
 function fixture({ cacheMode }: { cacheMode: 'bounded' | 'disabled' }) {
   let pointer = 10n;
@@ -10,7 +11,7 @@ function fixture({ cacheMode }: { cacheMode: 'bounded' | 'disabled' }) {
     alloc: vi.fn(({ bytes }: { bytes: number | bigint }) => {
       const result = pointer++;
       allocations.set(result, new Uint8Array(Number(bytes)));
-      return result;
+      return result as LlamaAllocation;
     }),
     free: vi.fn(({ pointer }: { pointer: bigint }) => {
       if (!allocations.delete(pointer)) {
@@ -25,7 +26,7 @@ function fixture({ cacheMode }: { cacheMode: 'bounded' | 'disabled' }) {
       return bytes.subarray(0, Number(length));
     }),
     api: {
-      llama_vocab_is_eog: vi.fn(async (_vocab: bigint, token: number): Promise<number> => token === 0 ? 1 : 0),
+      llama_vocab_is_eog: vi.fn(async (_vocab: bigint, token: number): Promise<0 | 1> => token === 0 ? 1 : 0),
       llama_token_to_piece: vi.fn(async (_vocab: bigint, token: number, pointer: bigint, length: number, _lstrip: number, special: number): Promise<number> => {
         const bytes = pieces.get(token) ?? new TextEncoder().encode(special ? `<${token}>` : String(token));
         if (length < bytes.length) {
@@ -36,7 +37,7 @@ function fixture({ cacheMode }: { cacheMode: 'bounded' | 'disabled' }) {
       }),
     },
   };
-  return { core, pieces, allocations, renderer: createTokenRenderer({ core, vocab: 5n, cacheMode }) };
+  return { core, pieces, allocations, renderer: createTokenRenderer({ core, vocab: 5n as LlamaVocabulary, cacheMode }) };
 }
 
 describe('bounded request-local token rendering', () => {
@@ -227,7 +228,8 @@ describe('bounded request-local token rendering', () => {
 
   it.each([NaN, Infinity, -1, 2, 0.5])('rejects invalid end-of-generation result %s', async end => {
     const { renderer, core } = fixture({ cacheMode: 'bounded' });
-    core.api.llama_vocab_is_eog.mockResolvedValueOnce(end);
+    // The generated contract rejects this value statically; simulate a bad native result.
+    core.api.llama_vocab_is_eog.mockResolvedValueOnce(end as 0 | 1);
     await expect(renderer.render({ token: 1, special: false })).rejects.toThrow('runtime-error');
     expect(core.api.llama_token_to_piece).not.toHaveBeenCalled();
     renderer.dispose();
@@ -267,7 +269,7 @@ describe('bounded request-local token rendering', () => {
 
   it.each(['eog', 'piece'] as const)('rejects overlapping access and waits for a pending %s call before freeing', async kind => {
     const { renderer, core, allocations } = fixture({ cacheMode: 'bounded' });
-    const pending = Promise.withResolvers<number>();
+    const pending = Promise.withResolvers<0 | 1>();
     switch (kind) {
     case 'eog': core.api.llama_vocab_is_eog.mockReturnValueOnce(pending.promise);
       break;

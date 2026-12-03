@@ -1,5 +1,6 @@
 import type { Core } from 'speech-cpp-browser-core/speech-cpp/host';
-import { readSpeechPointer } from '@/features/speech-cpp-browser/worker/native-memory';
+import { allocateSpeechPointerSlot, readSpeechErrorString, speechAllocationAddress, type SpeechAllocation, type SpeechLoadParamsHandle, type SpeechModelHandle, type SpeechModelInfoHandle, type SpeechRequestHandle } from '@/features/speech-cpp-browser/worker/native-memory';
+import { registerSpeechCallback } from '@/features/speech-cpp-browser/worker/native-callback';
 import { SpeechRuntimeError, speechError, speechFailure, type SpeechLoadProgress } from '@/features/speech-cpp-browser/types';
 import { createSpeechFileSource } from '@/features/speech-cpp-browser/worker/model-file';
 import { createSpeechReadCoverage } from '@/features/speech-cpp-browser/worker/load-progress';
@@ -40,14 +41,12 @@ export async function openNativeSpeechRecognitionModel({ file, signal, core, hel
       onProgress({ progress: readBytes === file.size ? { stage: 'preparing_model' } : { stage: 'reading_model', readBytes, totalBytes: file.size } });
     },
   });
-  const mounted = helpers.mountReadOnlyFile(core, '/recognition-model.gguf', { size: source.size, read: (destination, offset) => source.read({ destination, offset }) }, { maxChunkBytes: 4 * 1024 * 1024 });
   const sync = helpers.createAbiCaller({ module: core.module, schema: core.schema, suspension: 'jspi', gate: undefined });
-  const out = core.alloc(core.pointerBytes), path = core.utf8(mounted.path), device = core.utf8('gpu');
-  let model = 0n, params = 0n, metadata = 0n, request = 0n;
+  const mounted = helpers.mountReadOnlyFile(core, '/recognition-model.gguf', { size: source.size, read: (destination, offset) => source.read({ destination, offset }) }, { maxChunkBytes: 4 * 1024 * 1024 });
+  let loadOutput: ReturnType<typeof allocateSpeechPointerSlot> | undefined;
+  let path: ReturnType<Core['utf8']> | 0n = 0n, device: ReturnType<Core['utf8']> | 0n = 0n;
+  let model: SpeechModelHandle = 0n, params: SpeechLoadParamsHandle = 0n, metadata: SpeechModelInfoHandle = 0n, request: SpeechRequestHandle = 0n;
   let released = false, cancelled = false;
-  function pointer(): bigint {
-    return readSpeechPointer({ core, address: out });
-  }
   function check({ status }: { status: number }): void {
     if (status === core.constant('SPEECH_OK')) {
       return;
@@ -55,34 +54,37 @@ export async function openNativeSpeechRecognitionModel({ file, signal, core, hel
     // Capture native error immediately; cleanup calls may replace it.
     const message = sync.callSync({ name: 'speech_last_error', args: [] });
     const input = sync.callSync({ name: 'speech_last_error_option', args: [] });
-    throw new SpeechRuntimeError({ details: { code: 'runtime_failed', message: typeof message === 'bigint' ? core.readUtf8(message) ?? `Speech status ${status}` : `Speech status ${status}`, nativeStatus: status, nativeInput: typeof input === 'bigint' ? core.readUtf8(input) ?? undefined : undefined } });
+    throw new SpeechRuntimeError({ details: { code: 'runtime_failed', message: readSpeechErrorString({ core, value: message }) ?? `Speech status ${status}`, nativeStatus: status, nativeInput: readSpeechErrorString({ core, value: input }) ?? undefined } });
   }
   const languages: string[] = [];
   let languageSelection: 'supported' | 'unsupported' = 'unsupported';
   let finishLoading: ReturnType<NonNullable<typeof loadingObservation>['stage']> | undefined;
   try {
+    const out = loadOutput = allocateSpeechPointerSlot({ core });
+    path = core.utf8(mounted.path);
+    device = core.utf8('gpu');
     if (loadingObservation !== undefined) {
       await loadingObservation.open();
     }
-    core.bytes(out, core.pointerBytes).fill(0);
-    check({ status: await core.api.speech_load_params_new(out) });
-    params = pointer();
+    const paramsSlot = out.prepare({ kind: 'loadParams' });
+    check({ status: await core.api.speech_load_params_new(paramsSlot.address) });
+    params = paramsSlot.read();
     check({ status: await core.api.speech_load_params_set_device(params, device) });
     check({ status: await core.api.speech_load_params_set_threads(params, 1) });
     check({ status: await core.api.speech_load_params_set_warmup(params, 0) });
     signal.throwIfAborted();
-    core.bytes(out, core.pointerBytes).fill(0);
+    const modelSlot = out.prepare({ kind: 'model' });
     finishLoading = loadingObservation?.stage({ name: 'speech_model_load' });
-    const status = await core.api.speech_model_load(path, params, out);
-    model = pointer();
+    const status = await core.api.speech_model_load(path, params, modelSlot.address);
+    model = modelSlot.read();
     check({ status });
     finishLoading?.({ state: 'completed' });
     signal.throwIfAborted();
     onProgress({ progress: { stage: 'checking_loaded_model' } });
     // Snapshot the loaded model's metadata instead of reparsing its GGUF first.
-    core.bytes(out, core.pointerBytes).fill(0);
-    const infoStatus = await core.api.speech_model_get_info(model, out);
-    metadata = pointer();
+    const infoSlot = out.prepare({ kind: 'modelInfo' });
+    const infoStatus = await core.api.speech_model_get_info(model, infoSlot.address);
+    metadata = infoSlot.read();
     check({ status: infoStatus });
     signal.throwIfAborted();
     if (await core.api.speech_model_info_task(metadata) !== core.constant('SPEECH_TASK_RECOGNITION') || await core.api.speech_model_info_sample_rate(metadata) !== candidate.info.sampleRate) {
@@ -124,9 +126,13 @@ export async function openNativeSpeechRecognitionModel({ file, signal, core, hel
     if (params !== 0n) {
       await core.api.speech_load_params_free(params);
     }
-    core.free(device);
-    core.free(path);
-    core.free(out);
+    if (device !== 0n) {
+      core.free(device);
+    }
+    if (path !== 0n) {
+      core.free(path);
+    }
+    loadOutput?.free();
     if (loadingObservation !== undefined) {
       await loadingObservation.close();
     }
@@ -152,24 +158,25 @@ export async function openNativeSpeechRecognitionModel({ file, signal, core, hel
         throw speechError({ code: 'invalid_state', message: 'The recognition model does not support that language selection' });
       }
       cancelled = false;
-      const output = core.alloc(core.pointerBytes);
+      const output = allocateSpeechPointerSlot({ core });
       const observation = createNativeSpeechObservation({ core, observer: investigation, modelBytes: file.size, now: () => performance.now() });
       let finishTranscribing: ReturnType<NonNullable<typeof observation>['stage']> | undefined;
-      let input = 0n, callback: number | bigint | undefined;
+      let input: SpeechAllocation | 0n = 0n, callback: ReturnType<typeof registerSpeechCallback<'progress'>> | undefined;
       try {
         if (observation !== undefined) {
           await observation.open();
           await observation.loadedModel({ model });
           await observation.devices();
         }
-        core.bytes(output, core.pointerBytes).fill(0);
-        check({ status: await core.api.speech_request_new(model, output) });
-        request = readSpeechPointer({ core, address: output });
+        const requestSlot = output.prepare({ kind: 'request' });
+        check({ status: await core.api.speech_request_new(model, requestSlot.address) });
+        request = requestSlot.read();
         input = core.alloc(samples.byteLength);
         core.bytes(input, samples.byteLength).set(new Uint8Array(samples.buffer, samples.byteOffset, samples.byteLength));
         // set_audio owns a native copy. Free staging immediately after it
         // returns; the actual input rate is never relabelled as the model rate.
-        check({ status: await core.api.speech_request_set_audio(request, input, BigInt(samples.length), sampleRate) });
+        const samplesPointer = speechAllocationAddress<Parameters<Core['api']['speech_request_set_audio']>[1]>({ allocation: input, byteOffset: 0n });
+        check({ status: await core.api.speech_request_set_audio(request, samplesPointer, BigInt(samples.length), sampleRate) });
         core.free(input);
         input = 0n;
         if (language !== undefined) {
@@ -181,18 +188,23 @@ export async function openNativeSpeechRecognitionModel({ file, signal, core, hel
           }
         }
         let previous = -1;
-        callback = core.module.addFunction(done => {
-          if (cancelled) {
-            return 1;
-          }
-          if (typeof done === 'number' && Number.isFinite(done) && done >= 0 && done <= 1 && (done - previous >= 0.01 || done === 1)) {
-            previous = done;
-            observation?.emit({ event: { kind: 'progress', stage: 'speech_transcribe', value: done, total: 1, unit: 'fraction', provenance: 'observed', details: undefined } });
-            onProgress({ progress: done });
-          }
-          return 0;
-        }, core.pointerBytes === 4 ? 'idi' : 'idj');
-        check({ status: await core.api.speech_request_set_progress(request, BigInt(callback), 0n) });
+        callback = registerSpeechCallback({
+          core,
+          kind: 'progress',
+          // eslint-disable-next-line local-rules-named-args/require-named-args -- The native speech_progress_callback uses positional Wasm arguments.
+          callback: done => {
+            if (cancelled) {
+              return 1;
+            }
+            if (typeof done === 'number' && Number.isFinite(done) && done >= 0 && done <= 1 && (done - previous >= 0.01 || done === 1)) {
+              previous = done;
+              observation?.emit({ event: { kind: 'progress', stage: 'speech_transcribe', value: done, total: 1, unit: 'fraction', provenance: 'observed', details: undefined } });
+              onProgress({ progress: done });
+            }
+            return 0;
+          },
+        });
+        check({ status: await core.api.speech_request_set_progress(request, callback.pointer, 0n) });
         if (cancelled) {
           sync.callSync({ name: 'speech_request_cancel', args: [request] });
         }
@@ -249,11 +261,9 @@ export async function openNativeSpeechRecognitionModel({ file, signal, core, hel
           request = 0n;
           await core.api.speech_request_free(previous);
         }
-        if (callback !== undefined) {
-          core.module.removeFunction(callback);
-        }
+        callback?.remove();
         core.free(input);
-        core.free(output);
+        output.free();
         if (observation !== undefined) {
           await observation.close();
         }

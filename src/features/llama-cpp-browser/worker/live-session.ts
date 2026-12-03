@@ -9,6 +9,8 @@ import { evaluateLiveParts, decodeLiveRows } from './live-input';
 import { generateLiveAnswer } from './live-output';
 import { setWorkerModelActivity } from './model-activity';
 import type { WorkerResolvedModel } from './model-transport-schema';
+import type { MtmdAudioStream } from '@/features/llama-cpp-browser/runtime/native-handles';
+import type { CFloat, Ptr } from 'llama-cpp-browser-core/llama-cpp/api/functions';
 
 type Turn = {
   id: string, phase: 'input' | 'responding' | 'tools' | 'complete',
@@ -20,7 +22,7 @@ type Session = {
   id: string, native: LiveNative, info: LiveInfo, template: LiveTemplate,
   resolvedModel: WorkerResolvedModel,
   render: ReturnType<typeof createLiveTemplateRenderer>,
-  footer: string, turns: number, usedToolIds: Set<string>, stream: bigint, turn: Turn | undefined, discardedTurnId: string | undefined,
+  footer: string, turns: number, usedToolIds: Set<string>, stream: MtmdAudioStream | 0n, turn: Turn | undefined, discardedTurnId: string | undefined,
 };
 
 /** Exactly one owner in the ordinary Worker. Public API admission serializes
@@ -306,9 +308,9 @@ export function createLiveSessionController() {
                 throw new Error('Cannot open live audio stream');
               }
             }
-            const pointer = allocations.alloc({ bytes: command.pcm.byteLength });
+            const pointer: bigint = allocations.alloc({ bytes: command.pcm.byteLength });
             core.bytes({ pointer, length: command.pcm.byteLength }).set(new Uint8Array(command.pcm.buffer, command.pcm.byteOffset, command.pcm.byteLength));
-            if (await core.api.mtmd_audio_stream_push(current.stream, pointer, BigInt(command.pcm.length)) !== 0) {
+            if (await core.api.mtmd_audio_stream_push(current.stream, pointer as Ptr<CFloat>, BigInt(command.pcm.length)) !== 0) {
               throw new Error('Live audio stream is closed');
             }
             await drain({ current, signal });
@@ -359,14 +361,14 @@ export function createLiveSessionController() {
                 if (!temporary.stream) {
                   throw new Error('Cannot open transcription audio stream');
                 }
-                const pointer = allocations.alloc({ bytes: 32000 * 4 });
+                const pointer: bigint = allocations.alloc({ bytes: 32000 * Float32Array.BYTES_PER_ELEMENT });
                 for (const pcm of turn.audio!) {
                   signal?.throwIfAborted();
                   if (interrupted) {
                     throw new Error('Live transcription interrupted');
                   }
                   core.bytes({ pointer, length: pcm.byteLength }).set(new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength));
-                  if (await core.api.mtmd_audio_stream_push(temporary.stream, pointer, BigInt(pcm.length)) !== 0) {
+                  if (await core.api.mtmd_audio_stream_push(temporary.stream, pointer as Ptr<CFloat>, BigInt(pcm.length)) !== 0) {
                     throw new Error('Cannot encode transcription audio');
                   }
                   await drain({ current: temporary, signal });

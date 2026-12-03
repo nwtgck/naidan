@@ -1,9 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import { copyNativeUtf8 } from './native-utf8';
+import type { LlamaAllocation } from './native-handles';
 
 function fixture() {
   let heap: Uint8Array = new Uint8Array(128).fill(0xaa);
-  const pointer = 16n;
+  const pointer = 16n as LlamaAllocation;
   const alloc = vi.fn(({ bytes: _bytes }: { bytes: number | bigint }) => pointer);
   const free = vi.fn((_args: { pointer: bigint }) => {});
   const bytes = vi.fn(({ pointer, length }: { pointer: bigint, length: number | bigint }) => {

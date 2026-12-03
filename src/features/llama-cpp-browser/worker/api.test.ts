@@ -9,6 +9,7 @@ import type { generateAudio } from './audio-generation';
 import type { prepareAudioSession, prepareSession, readNativeModelMemory } from './session';
 import { modelReleaseAdmissionMs, runtimeControlNow, type WorkerPrepareCall } from './types';
 import type { WorkerAudioCall } from './types';
+import type { LlamaContext, LlamaModel, MtmdContext } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { readDiagnostics } from '@/features/llama-cpp-browser/test-utils/diagnostics.test-support';
 import { performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
 import { logDiagnostic, logNativeDiagnostic, logOperation } from '@/features/llama-cpp-browser/debug-log';
@@ -936,13 +937,13 @@ describe('audio RPC ownership', () => {
     calls.prepareAudio.mockResolvedValueOnce({
       core: native.core,
       census: undefined,
-      model: 10n,
+      model: 10n as LlamaModel,
       modelAllocation: { runtimeId: 'audio-runtime', allocationId: 'audio-model' },
-      context: 20n,
+      context: 20n as LlamaContext,
       sequenceRemoval: undefined,
       slidingWindow: 0,
       cache: { tokens: [], validity: 'invalid', checkpoint: undefined, initialMemoryState: 'unknown' },
-      projector: 30n,
+      projector: 30n as MtmdContext,
       projectorStorage: undefined,
       chatMetadata: undefined,
       preparation: { projector: 'reused', releasedTextContext: false },

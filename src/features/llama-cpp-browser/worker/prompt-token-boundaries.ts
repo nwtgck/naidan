@@ -1,4 +1,6 @@
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaCharBuffer, LlamaVocabulary } from '@/features/llama-cpp-browser/runtime/native-handles';
+import { offsetNativeCharBuffer, tryAllocNativeCharBuffer } from '@/features/llama-cpp-browser/runtime/native-utf8';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
 import type { EncodedPromptPart, TokenizedPromptPart } from './tokenize-chat-prompt';
 import { speculativeTokens, tryTokenizePrompt } from './tokenize-prompt';
@@ -27,7 +29,7 @@ function matchesBytes({ piece, source, offset, end }: { piece: Uint8Array, sourc
 /** Candidates may reduce the final token count; byte fidelity and special-token
  * checks still decide whether coalescing is safe after native tokenization. */
 export async function findPromptTokenBoundaryCandidates({ core, vocab, prompt, parts }: {
-  core: PromptBoundaryCore, vocab: bigint, prompt: bigint,
+  core: PromptBoundaryCore, vocab: LlamaVocabulary, prompt: LlamaCharBuffer,
   parts: readonly EncodedPromptPart[],
 }): Promise<ReadonlySet<number>> {
   const joinedBoundaries = new Set<number>();
@@ -53,7 +55,7 @@ export async function findPromptTokenBoundaryCandidates({ core, vocab, prompt, p
  * Join only byte-exact ordinary runs; retain the original result whenever the
  * vocabulary strips/normalizes bytes or joining would recognize another special. */
 export async function coalescePromptTokenBoundaries({ core, vocab, prompt, tokens, parts, joinedBoundaries, contextTokens, onTokenize }: {
-  core: PromptBoundaryCore, vocab: bigint, prompt: bigint, tokens: number[], parts: readonly TokenizedPromptPart[],
+  core: PromptBoundaryCore, vocab: LlamaVocabulary, prompt: LlamaCharBuffer, tokens: number[], parts: readonly TokenizedPromptPart[],
   joinedBoundaries: ReadonlySet<number>, contextTokens: number, onTokenize: () => void,
 }): Promise<{ tokens: number[], parts: TokenizedPromptPart[] } | undefined> {
   if (!joinedBoundaries.size) {
@@ -68,7 +70,7 @@ export async function coalescePromptTokenBoundaries({ core, vocab, prompt, token
     | core.constant({ name: 'LLAMA_TOKEN_ATTR_LSTRIP' }) | core.constant({ name: 'LLAMA_TOKEN_ATTR_RSTRIP' });
   const cache = new Map<number, Piece>();
   let cachedBytes = 0;
-  let scratch: bigint | undefined;
+  let scratch: LlamaCharBuffer | undefined;
   let capacity = 256;
   const readPiece = async ({ token }: { token: number }): Promise<Piece | undefined> => {
     const previous = cache.get(token);
@@ -83,7 +85,7 @@ export async function coalescePromptTokenBoundaries({ core, vocab, prompt, token
       return undefined;
     }
     if (scratch === undefined) {
-      scratch = core.tryAlloc({ bytes: capacity });
+      scratch = tryAllocNativeCharBuffer({ core, bytes: capacity });
       if (scratch === undefined) {
         return undefined;
       }
@@ -101,7 +103,7 @@ export async function coalescePromptTokenBoundaries({ core, vocab, prompt, token
       scratch = undefined;
       core.free({ pointer: previousScratch });
       capacity = required;
-      scratch = core.tryAlloc({ bytes: capacity });
+      scratch = tryAllocNativeCharBuffer({ core, bytes: capacity });
       if (scratch === undefined) {
         return undefined;
       }
@@ -211,7 +213,7 @@ export async function coalescePromptTokenBoundaries({ core, vocab, prompt, token
         const result = await tryTokenizePrompt({
           core,
           vocab,
-          prompt: prompt + BigInt(run.byteOffset),
+          prompt: offsetNativeCharBuffer({ pointer: prompt, byteOffset: run.byteOffset }),
           promptBytes: run.byteLength,
           contextTokens: runContextTokens,
           addSpecial: false,

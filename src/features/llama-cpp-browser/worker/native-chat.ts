@@ -1,25 +1,28 @@
 import { copyNativeUtf8 } from '@/features/llama-cpp-browser/runtime/native-utf8';
 import type { ChatParams } from '@/features/llama-cpp-browser/runtime/chat-bindings';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaCharBuffer, LlamaModel, LlamaTokenBuffer, LlamaVocabulary } from '@/features/llama-cpp-browser/runtime/native-handles';
 import type { GenerateInput } from '@/features/llama-cpp-browser/types';
+import { allocNativeTokenBuffer, tryAllocNativeTokenBuffer } from './tokenize-prompt';
+
+type GrammarSampler = Awaited<ReturnType<Core['api']['llama_sampler_init_grammar']>>;
+type GrammarPatternArray = Exclude<Parameters<Core['api']['llama_sampler_init_grammar_lazy_patterns']>[3], 0n>;
+type ChatTokenizerCore = Pick<Core, 'alloc' | 'tryAlloc' | 'bytes' | 'free'> & {
+  api: Pick<Core['api'], 'llama_tokenize'>,
+};
 
 /** Native handles and their width-specific consumers stay inside one bound module. */
-export function prepareChat({ core, model, request }: { core: Core, model: bigint, request: Pick<GenerateInput, 'messages' | 'tools' | 'reasoningEffort' | 'chatTemplateKwargs'> }) {
+export function prepareChat({ core, model, request }: { core: Core, model: LlamaModel, request: Pick<GenerateInput, 'messages' | 'tools' | 'reasoningEffort' | 'chatTemplateKwargs'> }) {
   return core.chat.prepare({ assertIdle: core.assertIdle, model, request });
 }
 
 /** Translate native grammar triggers to the low-level sampler ABI. */
-export async function createGrammarSampler({ core, vocab, params, preservedTokens }: { core: Core, vocab: bigint, params: ChatParams, preservedTokens: ReadonlySet<number> }): Promise<bigint> {
+export async function createGrammarSampler({ core, vocab, params, preservedTokens }: { core: Core, vocab: LlamaVocabulary, params: ChatParams, preservedTokens: ReadonlySet<number> }): Promise<GrammarSampler> {
   if (!params.grammar) {
     return 0n;
   }
   const allocations: bigint[] = [];
-  const alloc = ({ bytes }: { bytes: number }): bigint => {
-    const pointer = core.alloc({ bytes });
-    allocations.push(pointer);
-    return pointer;
-  };
-  const string = ({ text }: { text: string }): bigint => {
+  const string = ({ text }: { text: string }): LlamaCharBuffer => {
     const pointer = core.utf8({ text });
     allocations.push(pointer);
     return pointer;
@@ -73,7 +76,11 @@ export async function createGrammarSampler({ core, vocab, params, preservedToken
       triggers.delete();
     }
     const patternPointers = patterns.map(text => string({ text }));
-    const patternArray = patterns.length ? alloc({ bytes: patterns.length * core.pointerBytes }) : 0n;
+    // Populate one native-width string pointer per slot before the sampler uses it.
+    const patternArray: bigint = patterns.length ? core.alloc({ bytes: patterns.length * core.pointerBytes }) : 0n;
+    if (patternArray !== 0n) {
+      allocations.push(patternArray);
+    }
     for (const [index, pointer] of patternPointers.entries()) {
       const bytes = core.bytes({ pointer: patternArray + BigInt(index * core.pointerBytes), length: core.pointerBytes });
       const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -83,12 +90,15 @@ export async function createGrammarSampler({ core, vocab, params, preservedToken
         view.setUint32(0, Number(pointer), true);
       }
     }
-    const tokenArray = tokens.length ? alloc({ bytes: tokens.length * 4 }) : 0n;
+    const tokenArray = tokens.length ? allocNativeTokenBuffer({ core, capacity: tokens.length }) : 0n;
+    if (tokenArray !== 0n) {
+      allocations.push(tokenArray);
+    }
     for (const [index, token] of tokens.entries()) {
       const bytes = core.bytes({ pointer: tokenArray + BigInt(index * 4), length: 4 });
       new DataView(bytes.buffer, bytes.byteOffset, 4).setInt32(0, token, true);
     }
-    return await core.api.llama_sampler_init_grammar_lazy_patterns(vocab, grammar, root, patternArray, BigInt(patterns.length), tokenArray, BigInt(tokens.length));
+    return await core.api.llama_sampler_init_grammar_lazy_patterns(vocab, grammar, root, patternArray as GrammarPatternArray | 0n, BigInt(patterns.length), tokenArray, BigInt(tokens.length));
   } finally {
     for (const pointer of allocations.reverse()) {
       core.free({ pointer });
@@ -99,12 +109,12 @@ export async function createGrammarSampler({ core, vocab, params, preservedToken
 const maximumChatTokenSpeculation = 65536;
 const maximumNativeTokenCount = 2147483647;
 
-export async function tokenizeChatText({ core, vocab, text }: { core: Core, vocab: bigint, text: string }): Promise<number[]> {
+export async function tokenizeChatText({ core, vocab, text }: { core: ChatTokenizerCore, vocab: LlamaVocabulary, text: string }): Promise<number[]> {
   const api = core.api;
   if (!text) {
     return [];
   }
-  let pointer: bigint;
+  let pointer: LlamaCharBuffer;
   let length: number;
   {
     const data = new TextEncoder().encode(text);
@@ -115,7 +125,7 @@ export async function tokenizeChatText({ core, vocab, text }: { core: Core, voca
     pointer = copyNativeUtf8({ core, data });
   }
   let capacity = Math.min(Math.max(1, length), maximumChatTokenSpeculation);
-  let tokens: bigint | undefined;
+  let tokens: LlamaTokenBuffer | undefined;
   const tokenize = async (): Promise<number> => {
     const count = await api.llama_tokenize(vocab, pointer, length, tokens ?? 0n, tokens === undefined ? 0 : capacity, 0, 1);
     if (!Number.isInteger(count) || count < -2147483648 || count > maximumNativeTokenCount || count === -2147483648) {
@@ -125,7 +135,7 @@ export async function tokenizeChatText({ core, vocab, text }: { core: Core, voca
   };
   try {
     // The text is already owned, so even an allocation trap must unwind here.
-    tokens = core.tryAlloc({ bytes: capacity * 4 });
+    tokens = tryAllocNativeTokenBuffer({ core, capacity });
     let count = await tokenize();
     if (count === 0) {
       return [];
@@ -141,7 +151,7 @@ export async function tokenizeChatText({ core, vocab, text }: { core: Core, voca
         core.free({ pointer: previous });
       }
       capacity = required;
-      tokens = core.tryAlloc({ bytes: capacity * 4 });
+      tokens = tryAllocNativeTokenBuffer({ core, capacity });
       if (tokens === undefined) {
         throw new Error('Native prefix token allocation failed');
       }
@@ -167,7 +177,7 @@ export async function tokenizeChatText({ core, vocab, text }: { core: Core, voca
   }
 }
 
-export async function preservedTokenIds({ core, vocab, params }: { core: Core, vocab: bigint, params: ChatParams }): Promise<Set<number>> {
+export async function preservedTokenIds({ core, vocab, params }: { core: ChatTokenizerCore, vocab: LlamaVocabulary, params: ChatParams }): Promise<Set<number>> {
   const nativeTokens = params.preserved_tokens;
   let texts: string[];
   try {

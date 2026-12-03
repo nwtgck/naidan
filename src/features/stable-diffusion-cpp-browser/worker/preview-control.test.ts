@@ -1,12 +1,18 @@
 import { expect, it, vi } from 'vitest';
 import { createNativePreviewControl } from './preview-control';
 import { defaultPreviewSettings, type PreviewControl } from '@/features/stable-diffusion-cpp-browser/types';
-import type { Core } from './core-types';
+
+type PreviewControlInput = Parameters<typeof createNativePreviewControl>[0];
 
 function fixture() {
   const set = vi.fn(async (..._args: unknown[]): Promise<void> => undefined), raw = vi.fn();
-  const core = { api: { sd_set_preview_callback: set }, module: { _sd_set_preview_callback: raw }, pointerBytes: 8, constant: (name: string) => ({ PREVIEW_PROJ: 1, PREVIEW_VAE: 3 })[name as 'PREVIEW_PROJ' | 'PREVIEW_VAE'] } as unknown as Core;
-  const control = createNativePreviewControl({ core, callback: 123, runId: 4, initial: { ...defaultPreviewSettings } });
+  const core: PreviewControlInput['core'] = {
+    api: { sd_set_preview_callback: set },
+    module: { _sd_set_preview_callback: raw },
+    pointerBytes: 8,
+    constant: name => ({ PREVIEW_PROJ: 1, PREVIEW_VAE: 3 })[name] as ReturnType<PreviewControlInput['core']['constant']>,
+  };
+  const control = createNativePreviewControl({ core, callback: 123n as PreviewControlInput['callback'], runId: 4, initial: { ...defaultPreviewSettings } });
   const message = ({ revision, enabled, startStep = 1 }: { revision: number, enabled: boolean, startStep?: number }): PreviewControl => ({ type: 'naidan-image-preview-control-v1', runId: 4, revision, settings: { ...defaultPreviewSettings, enabled, startStep, interval: 1 } });
   return { control, core, set, raw, message };
 }
@@ -63,7 +69,7 @@ it('accepts configuration changes before startup and reconciles the await handof
 
 it('waits until the configured step threshold before enabling previews', async () => {
   const h = fixture();
-  const c = createNativePreviewControl({ core: h.core, callback: 99n, runId: 1, initial: { ...defaultPreviewSettings, enabled: true, startStep: 4, interval: 7 } });
+  const c = createNativePreviewControl({ core: h.core, callback: 99n as PreviewControlInput['callback'], runId: 1, initial: { ...defaultPreviewSettings, enabled: true, startStep: 4, interval: 7 } });
   await c.start();
   expect(h.set).toHaveBeenLastCalledWith(99n, 3, 7, 0, 0, 0n);
   c.observeStep({ step: 2 });
@@ -84,7 +90,7 @@ it('fails explicitly rather than re-entering the generic API if the reviewed sca
 
 it('allows an enabled step-one preview before the first completion callback', async () => {
   const h = fixture();
-  const c = createNativePreviewControl({ core: h.core, callback: 99n, runId: 1, initial: { ...defaultPreviewSettings, enabled: true, interval: 1 } });
+  const c = createNativePreviewControl({ core: h.core, callback: 99n as PreviewControlInput['callback'], runId: 1, initial: { ...defaultPreviewSettings, enabled: true, interval: 1 } });
   await c.start();
   expect(h.set).toHaveBeenCalledExactlyOnceWith(99n, 3, 1, 1, 0, 0n);
 });

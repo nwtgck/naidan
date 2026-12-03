@@ -19,7 +19,7 @@ it.each([4, 8] as const)('reads %s-byte metadata handles and log pointers withou
   expect(native.addFunction.mock.calls[0]![1]).toBe(pointerBytes === 4 ? 'viii' : 'vijj');
   native.heap.set(new TextEncoder().encode('native message\0'), 60000);
   native.addFunction.mock.calls[0]![0](1, pointerBytes === 4 ? 60000 : 60000n, pointerBytes === 4 ? 0 : 0n);
-  await observation.loadedModel({ model: 30n });
+  await observation.loadedModel({ model: native.modelPointer });
   await observation.devices();
   await observation.close();
   expect(events).toContainEqual({ kind: 'native_log_batch', lines: [{ level: 'info', text: 'native message' }], dropped: 0 });
@@ -148,9 +148,9 @@ it('preserves native and ggml warnings/errors after diagnostics while ordinary l
 it('preserves model-info JSON and uint64 values while marking unreported device memory and ASR seed honestly', async () => {
   const native = observedNativeFixture({ pointerBytes: 8 }), events: SpeechInvestigationEvent[] = [];
   const observation = createNativeSpeechObservation({ core: native.core, observer: ({ event }) => events.push(event), modelBytes: 100, now: () => 10 })!;
-  await observation.loadedModel({ model: 30n });
+  await observation.loadedModel({ model: native.modelPointer });
   await observation.devices();
-  await observation.result({ result: 50n, nativeStatus: 0 });
+  await observation.result({ result: native.resultPointer, nativeStatus: 0 });
   await observation.close();
   expect(events).toContainEqual(expect.objectContaining({ kind: 'model_info', rawJson: native.strings.get(500n), weightBytes: { status: 'observed', value: '1234567890123456789', source: 'speech_model_info_weight_bytes' } }));
   expect(events).toContainEqual({ kind: 'devices', devices: [{ name: 'WebGPU0', description: 'Runtime GPU', kind: 'gpu', totalBytes: { status: 'unknown', reason: expect.any(String) }, freeBytes: { status: 'unknown', reason: expect.any(String) } }] });

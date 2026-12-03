@@ -3,6 +3,7 @@ import type { Core } from './core';
 import type { LowLevelFunctions } from 'llama-cpp-browser-core/llama-cpp/api/functions';
 import type { VisionBf16Storage, VisionBf16StorageObservation } from './vision-bf16-storage-schema';
 import type { VisionBf16Diagnostics } from './vision-bf16-diagnostics';
+import type { LlamaCharBuffer, LlamaModel, LlamaRecordAllocation, MtmdContext } from './native-handles';
 
 // The public mtmd-vision-bf16.h contract. Parameter records remain pointer-lowered
 // by the record bridge; no raw calls or hard-coded record offsets here.
@@ -95,7 +96,7 @@ type ClassifierInput = Parameters<VisionBf16Diagnostics['classify']>[0];
 /** Fixed optional API only, using Core.api's existing native suspension guard. */
 export async function prepareVisionBf16Loader({ core, preference, readMetadata, signal }: { core: {
   api: Pick<LowLevelFunctions, 'mtmd_init_from_file' | 'mtmd_vision_bf16_storage_version' | 'mtmd_init_from_file_with_vision_bf16_storage' | 'mtmd_context_vision_bf16_storage'>,
-  constant: Core['constant'], hasFunction: Core['hasFunction'],
+  constant: ({ name }: { name: (typeof constants)[number] }) => number, hasFunction: Core['hasFunction'],
   visionBf16Diagnostics?: VisionBf16Diagnostics | undefined,
 }, preference: VisionBf16Storage | undefined, readMetadata: (() => Promise<ClassifierInput | undefined>) | undefined, signal: AbortSignal | undefined }) {
   let capability = await loadVisionBf16Capability();
@@ -184,8 +185,8 @@ export async function prepareVisionBf16Loader({ core, preference, readMetadata, 
       return Object.freeze({ ...observed });
     },
     async initialize({ path, model, params, onProjector }: {
-      path: bigint, model: bigint, params: bigint, onProjector: Parameters<VisionBf16Diagnostics['initialize']>[0]['onProjector'],
-    }): Promise<bigint> {
+      path: LlamaCharBuffer, model: LlamaModel, params: LlamaRecordAllocation<'mtmd_context_params'>, onProjector: Parameters<VisionBf16Diagnostics['initialize']>[0]['onProjector'],
+    }): Promise<MtmdContext | 0n> {
       requireAvailable();
       signal?.throwIfAborted();
       switch (observed.capability) {
@@ -195,7 +196,7 @@ export async function prepareVisionBf16Loader({ core, preference, readMetadata, 
           throw new Error('Checked vision storage initializer is unavailable');
         }
         {
-          let pointer: bigint;
+          let pointer: MtmdContext | 0n;
           if (diagnostics) {
             const result = await diagnostics.initialize({ path, model, params, mode, onProjector });
             observed.loadReport = result.report;
@@ -232,7 +233,7 @@ export async function prepareVisionBf16Loader({ core, preference, readMetadata, 
       }
       }
     },
-    async confirm({ pointer }: { pointer: bigint }): Promise<void> {
+    async confirm({ pointer }: { pointer: MtmdContext | 0n }): Promise<void> {
       requireAvailable();
       if (pointer === 0n) {
         throw new Error('Cannot query an absent projector');

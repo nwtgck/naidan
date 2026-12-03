@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { LlamaAllocation, LlamaContext, LlamaMemory, LlamaStateBuffer } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { captureLiveCheckpoint, restoreLiveCheckpoint, freeLiveCheckpoint } from './live-memory';
 
 function fixture() {
@@ -15,8 +16,8 @@ function fixture() {
       return 32n;
     }),
   };
-  const core = { api, alloc: vi.fn(() => 100n), bytes: vi.fn(() => new Uint8Array(32)), free: vi.fn() };
-  const native = { core, context: 2n, memory: 3n, position: 4 };
+  const core = { api, alloc: vi.fn(() => 100n as LlamaAllocation), bytes: vi.fn(() => new Uint8Array(32)), free: vi.fn() };
+  const native = { core, context: 2n as LlamaContext, memory: 3n as LlamaMemory, position: 4 };
   return { core, api, native };
 }
 
@@ -64,7 +65,7 @@ describe('live full recurrent-state checkpoints', () => {
 
   it('fails closed when restored recurrent positions disagree', async () => {
     const { native, api } = fixture();
-    const checkpoint = { pointer: 100n, bytes: 32n, position: 8 };
+    const checkpoint = { pointer: 100n as LlamaStateBuffer, bytes: 32n, position: 8 };
     await expect(restoreLiveCheckpoint({ native, checkpoint })).rejects.toThrow('position');
     expect(api.llama_memory_clear).toHaveBeenCalledOnce();
   });

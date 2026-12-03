@@ -1,25 +1,27 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from 'vitest';
-import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaContext, LlamaRecordAllocation } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { nativeGraphCountersSchema } from '@/features/llama-cpp-browser/performance/native-graph-counters-schema';
 import { createNativeGraphCounters } from './native-graph-counters';
+
+type GraphCounterCore = Parameters<typeof createNativeGraphCounters>[0]['core'];
 
 function fixture() {
   const bytes = new Uint8Array(32);
   const view = new DataView(bytes.buffer);
   const fields: Record<string, number> = { n_reused: 4, n_reallocs_same: 12, n_reallocs_diff: 24 };
-  const allocRecord = vi.fn(() => 4n);
+  const allocRecord = vi.fn(() => 4n as LlamaRecordAllocation<'llama_perf_context_data'>);
   const free = vi.fn();
   const read = vi.fn(async () => {});
-  const fieldLayout = vi.fn(({ field }: { field: string }) => ({ offset: BigInt(fields[field]!), kind: 'signed', size: 4 }));
+  const fieldLayout = vi.fn<GraphCounterCore['fieldLayout']>(({ field }) => ({ offset: BigInt(fields[field]!), kind: 'signed', size: 4 }));
   const core = {
     allocRecord,
     free,
     fieldLayout,
     api: { llama_perf_context: read },
-    bytes: ({ pointer, length }: { pointer: bigint, length: number }) => bytes.subarray(Number(pointer - 4n), Number(pointer - 4n) + length),
-  } as unknown as Core;
-  const observer = createNativeGraphCounters({ core, context: 0x10000001n });
+    bytes: ({ pointer, length }) => bytes.subarray(Number(pointer - 4n), Number(pointer - 4n) + Number(length)),
+  } satisfies GraphCounterCore;
+  const observer = createNativeGraphCounters({ core, context: 0x10000001n as LlamaContext });
   return {
     observer,
     read,

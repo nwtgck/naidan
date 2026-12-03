@@ -4,23 +4,30 @@ import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
-import { attachCore, mountReadOnlyFile, schema, type Core } from 'stable-diffusion-cpp-browser-core/stable-diffusion-cpp/host';
+import * as installedHelpers from 'stable-diffusion-cpp-browser-core/stable-diffusion-cpp/host';
 import createNativeModule from 'stable-diffusion-cpp-browser-core/stable-diffusion-cpp/profiles/webgpu-wasm32-asyncify/test/core.mjs';
 import { createModelFileReadCache, createModelFileSource, type SyncBlobReader } from './gguf-file';
-import { assertImageRuntimeContract } from '@/features/stable-diffusion-cpp-browser/runtime-contract';
-import type { Core as ConsumerCore, CoreModule as ConsumerModule, NativeApi } from './core-types';
+import { TEST_ONLY as CORE_LOADER } from './core-loader';
+import type { Core, HostHelpers, NativeApi } from './core-types';
+import { allocImageResultSlot } from './native-pointer';
 
 // Exercises the installed ABI and real CPU arithmetic with self-authored native
 // tensors. It does not create model contexts, generate images or run GPU kernels.
 let native: Awaited<ReturnType<typeof createNativeModule>>;
 let core: Core;
 let imageApi: NativeApi;
+let helpers: HostHelpers;
 const nativeDiagnostics: string[] = [];
-const bf16WeightRetention = z.object({ capabilities: z.object({ bf16WeightRetention: z.boolean().optional() }) }).parse(JSON.parse(readFileSync(path.resolve('node_modules/stable-diffusion-cpp-browser-core/runtimes/stable-diffusion-cpp-browser-core/manifest.json'), 'utf8'))).capabilities.bf16WeightRetention === true;
+const root = path.resolve('node_modules/stable-diffusion-cpp-browser-core/runtimes/stable-diffusion-cpp-browser-core');
+const { schemaSha256, capabilities } = z.object({
+  schemaSha256: z.string(),
+  capabilities: z.object({ bf16WeightRetention: z.boolean().optional() }),
+}).parse(JSON.parse(readFileSync(path.join(root, 'manifest.json'), 'utf8')));
+const bf16WeightRetention = capabilities.bf16WeightRetention === true;
 
 beforeAll(async () => {
-  assertImageRuntimeContract({ schema, bf16WeightRetention });
-  const root = path.resolve('node_modules/stable-diffusion-cpp-browser-core/runtimes/stable-diffusion-cpp-browser-core');
+  // Use the worker's verified ABI-3 boundary, including its runtime checks for raw values.
+  helpers = CORE_LOADER.checkedCoreHelpers({ value: installedHelpers, schemaSha256, bf16WeightRetention });
   const folder = path.join(root, 'profiles/webgpu-wasm32-asyncify/test');
   native = await createNativeModule({
     wasmBinary: await readFile(path.join(folder, 'core.wasm')),
@@ -31,11 +38,8 @@ beforeAll(async () => {
       }
     },
   });
-  core = attachCore(native, schema, { suspension: 'asyncify' });
-  const consumerModule: ConsumerModule = native;
-  const consumerCore: ConsumerCore = core;
-  expect(consumerModule).toBe(native);
-  expect(consumerCore.module).toBe(native);
+  core = helpers.attachCore(native, helpers.schema, { suspension: 'asyncify' });
+  expect(core.module).toBe(native);
   imageApi = core.api;
   expect(native._bicore_abi_version()).toBe(3);
   expect(core.pointerBytes).toBe(4);
@@ -60,7 +64,7 @@ describe('installed image core contracts on CPU', () => {
 
   it('resets failed generation outputs and accepts null result owners through the real bridge', async () => {
     const params = core.allocRecord('sd_img_gen_params_t');
-    const resultOut = core.alloc(core.pointerBytes);
+    const resultOut = allocImageResultSlot({ core });
     using _cleanup = {
       [Symbol.dispose]() {
         core.free(resultOut);
@@ -273,7 +277,7 @@ describe('installed image core contracts on CPU', () => {
     const source = createModelFileSource({ file, reader, cache });
     const path = '/native-contract/synthetic.safetensors';
     {
-      const mounted = mountReadOnlyFile(core, path, source, { maxChunkBytes: 16 * 1024 });
+      const mounted = helpers.mountReadOnlyFile(core, path, source, { maxChunkBytes: 16 * 1024 });
       const filename = core.utf8(path);
       using _cleanup = {
         [Symbol.dispose]() {
@@ -298,7 +302,7 @@ describe('installed image core contracts on CPU', () => {
     }
     expect(cache.retainedBytes()).toBe(0);
     // Reusing the same path checks that the previous filesystem entry was removed.
-    const remounted = mountReadOnlyFile(core, path, source, { maxChunkBytes: 16 * 1024 });
+    const remounted = helpers.mountReadOnlyFile(core, path, source, { maxChunkBytes: 16 * 1024 });
     using _remount = {
       [Symbol.dispose]() {
         remounted.remove();

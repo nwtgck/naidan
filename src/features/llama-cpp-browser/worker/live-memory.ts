@@ -1,10 +1,11 @@
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaAllocation, LlamaCharBuffer, LlamaContext, LlamaMemory, LlamaModel, LlamaRecordAllocation, LlamaStateBuffer, LlamaVocabulary, MtmdContext } from '@/features/llama-cpp-browser/runtime/native-handles';
 
-export type LiveNative = { core: Core, model: bigint, context: bigint, projector: bigint, vocab: bigint, memory: bigint, capacity: number, position: number };
+export type LiveNative = { core: Core, model: LlamaModel, context: LlamaContext | 0n, projector: MtmdContext, vocab: LlamaVocabulary, memory: LlamaMemory, capacity: number, position: number };
 type CheckpointHost = Pick<LiveNative, 'context' | 'memory' | 'position'> & {
   core: Pick<Core, 'alloc' | 'bytes' | 'free'> & { api: Pick<Core['api'], 'llama_memory_seq_pos_max' | 'llama_memory_clear' | 'llama_state_seq_get_size' | 'llama_state_seq_get_data' | 'llama_state_seq_set_data'> },
 };
-export type LiveCheckpoint = { pointer: bigint, bytes: bigint, position: number };
+export type LiveCheckpoint = { pointer: LlamaStateBuffer | 0n, bytes: bigint, position: number };
 
 /** A full public state snapshot includes attention, recurrent and sliding-window
  * state. Partial KV trimming alone is not a rollback for these models. */
@@ -21,7 +22,8 @@ export async function captureLiveCheckpoint({ native }: { native: CheckpointHost
   if (bytes <= 0n || bytes > 512n * 1024n * 1024n) {
     throw new Error('Live checkpoint exceeds the 512 MiB session limit');
   }
-  const pointer = core.alloc({ bytes });
+  const allocation: bigint = core.alloc({ bytes });
+  const pointer = allocation as LlamaStateBuffer;
   try {
     core.bytes({ pointer, length: bytes });
     if (await core.api.llama_state_seq_get_data(context, pointer, bytes, 0) !== bytes) {
@@ -56,18 +58,18 @@ export function freeLiveCheckpoint({ native, checkpoint }: { native: CheckpointH
 export function createLiveAllocations({ core }: { core: Core }) {
   const allocations: bigint[] = [];
   return {
-    alloc({ bytes }: { bytes: number }): bigint {
+    alloc({ bytes }: { bytes: number }): LlamaAllocation {
       const pointer = core.alloc({ bytes });
       allocations.push(pointer);
       core.bytes({ pointer, length: bytes }).fill(0);
       return pointer;
     },
-    record({ name }: { name: string }): bigint {
+    record<Name extends string>({ name }: { name: Name }): LlamaRecordAllocation<Name> {
       const pointer = core.allocRecord({ name });
       allocations.push(pointer);
       return pointer;
     },
-    text({ text }: { text: string }): bigint {
+    text({ text }: { text: string }): LlamaCharBuffer {
       const pointer = core.utf8({ text });
       allocations.push(pointer);
       return pointer;

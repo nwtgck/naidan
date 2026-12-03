@@ -137,6 +137,9 @@ describe.skipIf(!available)('installed model graph extension, without native-bou
       },
     };
     const sampler = await core.api.llama_sampler_init_greedy();
+    if (!sampler) {
+      throw new Error('Native greedy sampler allocation failed');
+    }
     await using _sampler = {
       async [Symbol.asyncDispose]() {
         await core.api.llama_sampler_free(sampler);

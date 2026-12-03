@@ -2,11 +2,17 @@ import type { Core } from '@/features/llama-cpp-browser/runtime/core';
 import type { Q8KernelDiagnosticAdapter, Q8KernelDiagnosticResult, Q8KernelDiagnosticVariant } from '@/features/llama-cpp-browser/runtime/q8-kernel-diagnostic';
 import { createGpuProfileFixture } from '@/features/llama-cpp-browser/runtime/gpu-profiler.test-support';
 
+type GgmlResult<Name extends keyof Core['api']> = Awaited<ReturnType<Core['api'][Name]>>;
+type Tensor = GgmlResult<'ggml_new_tensor_2d'>;
+
 export function createBenchmarkFixture({ base }: { base: Core }) {
-  const contexts = new Set<bigint>(), buffers = new Set<bigint>(), backends = new Set<bigint>(), allocations = new Set<bigint>();
+  const contexts = new Set<GgmlResult<'ggml_init'>>();
+  const buffers = new Set<GgmlResult<'ggml_backend_alloc_ctx_tensors'>>();
+  const backends = new Set<GgmlResult<'ggml_backend_cpu_init'>>();
+  const allocations = new Set<bigint>();
   const events: string[] = [];
   const tensors = new Map<bigint, { k: number, m: number }>();
-  const operations = new Map<bigint, { weights: bigint, vector: bigint }>();
+  const operations = new Map<bigint, { dst: Tensor, weights: Tensor, vector: Tensor }>();
   const gpu = createGpuProfileFixture();
   const state: {
     unsupported: Set<Q8KernelDiagnosticVariant>, delay: Promise<void> | undefined, fail: boolean, corrupt: boolean,
@@ -24,10 +30,10 @@ export function createBenchmarkFixture({ base }: { base: Core }) {
     allocations.delete(pointer);
     base.free({ pointer });
   };
-  const core = {
+  const core: Core = {
     ...base,
     alloc: ({ bytes }: { bytes: number | bigint }) => own({ bytes: Number(bytes) }),
-    allocRecord: ({ name }: { name: string }) => {
+    allocRecord<Name extends string>({ name }: { name: Name }) {
       const pointer = base.allocRecord({ name });
       allocations.add(pointer);
       return pointer;
@@ -41,45 +47,45 @@ export function createBenchmarkFixture({ base }: { base: Core }) {
     api: {
       ...base.api,
 
-      async ggml_backend_init_by_name(_name: bigint, _params: bigint) {
+      async ggml_backend_init_by_name() {
         events.push('backend-init');
         const pointer = await base.api.ggml_backend_cpu_init();
         backends.add(pointer);
         return pointer;
       },
 
-      async ggml_init(params: bigint) {
+      async ggml_init(params) {
         const pointer = await base.api.ggml_init(params);
         contexts.add(pointer);
         events.push('context-init');
         return pointer;
       },
 
-      async ggml_new_tensor_2d(context: bigint, type: number, k: bigint, m: bigint) {
+      async ggml_new_tensor_2d(context, type, k, m) {
         const tensor = await base.api.ggml_new_tensor_2d(context, type, k, m);
         tensors.set(tensor, { k: Number(k), m: Number(m) });
         return tensor;
       },
 
-      async ggml_mul_mat(context: bigint, weights: bigint, vector: bigint) {
+      async ggml_mul_mat(context, weights, vector) {
         const dst = await base.api.ggml_mul_mat(context, weights, vector);
-        operations.set(dst, { weights, vector });
+        operations.set(dst, { dst, weights, vector });
         return dst;
       },
 
-      async ggml_backend_alloc_ctx_tensors(context: bigint, backend: bigint) {
+      async ggml_backend_alloc_ctx_tensors(context, backend) {
         const buffer = await base.api.ggml_backend_alloc_ctx_tensors(context, backend);
         buffers.add(buffer);
         events.push('buffer-init');
         return buffer;
       },
 
-      async ggml_backend_tensor_set(tensor: bigint, pointer: bigint, offset: bigint, length: bigint) {
+      async ggml_backend_tensor_set(tensor, pointer, offset, length) {
         events.push('upload');
         await base.api.ggml_backend_tensor_set(tensor, pointer, offset, length);
       },
 
-      async ggml_backend_tensor_get_async(_backend: bigint, tensor: bigint, pointer: bigint, offset: bigint, length: bigint) {
+      async ggml_backend_tensor_get_async(_backend, tensor, pointer, offset, length) {
         events.push('readback');
         state.onReadback?.();
         if (state.readbackDelay) {
@@ -88,7 +94,7 @@ export function createBenchmarkFixture({ base }: { base: Core }) {
         await base.api.ggml_backend_tensor_get(tensor, pointer, offset, length);
       },
 
-      async ggml_backend_buffer_free(pointer: bigint) {
+      async ggml_backend_buffer_free(pointer) {
         events.push('free-buffer');
         if (state.cleanupTrap) {
           throw new Error('cleanup trap');
@@ -97,19 +103,19 @@ export function createBenchmarkFixture({ base }: { base: Core }) {
         await base.api.ggml_backend_buffer_free(pointer);
       },
 
-      async ggml_free(pointer: bigint) {
+      async ggml_free(pointer) {
         events.push('free-context');
         contexts.delete(pointer);
         await base.api.ggml_free(pointer);
       },
 
-      async ggml_backend_free(pointer: bigint) {
+      async ggml_backend_free(pointer) {
         events.push('free-backend');
         backends.delete(pointer);
         await base.api.ggml_backend_free(pointer);
       },
     },
-  } satisfies Core;
+  };
   const diagnostic: Q8KernelDiagnosticAdapter = {
     async run({ backend, dst, variant, phase, repetitions }) {
       events.push(`run-${phase}-${repetitions}`);
@@ -143,7 +149,7 @@ export function createBenchmarkFixture({ base }: { base: Core }) {
         nativeWallMs: 0.5,
       };
       if (phase === 'execute' && !unsupported) {
-        const { weights, vector } = operations.get(dst)!;
+        const { dst: resultTensor, weights, vector } = operations.get(dst)!;
         const { k, m } = tensors.get(weights)!;
         const weightLength = Number(await base.api.ggml_nbytes(weights));
         const transfer = base.alloc({ bytes: Math.max(weightLength, k * 4, m * 4) });
@@ -169,7 +175,7 @@ export function createBenchmarkFixture({ base }: { base: Core }) {
             result[0] = result[0]! ^ 1;
           }
           base.bytes({ pointer: transfer, length: result.length }).set(result);
-          await base.api.ggml_backend_tensor_set(dst, transfer, 0n, BigInt(result.length));
+          await base.api.ggml_backend_tensor_set(resultTensor, transfer, 0n, BigInt(result.length));
         } finally {
           base.free({ pointer: transfer });
         }

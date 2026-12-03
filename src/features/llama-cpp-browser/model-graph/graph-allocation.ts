@@ -1,3 +1,4 @@
+import type { CGgmlBackend, CGgmlBackendSched, CGgmlCgraph, CGgmlTensor, CSizeT, NullablePtr, Ptr } from 'llama-cpp-browser-core/llama-cpp/api/functions';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
 import { checkModelGraphMemoryBudget } from './memory-budget';
 
@@ -6,7 +7,7 @@ import { checkModelGraphMemoryBudget } from './memory-budget';
  * next split; otherwise a measurement can lend temporary metadata to execution.
  * Only generated public ggml_tensor layout is used, never private scheduler
  * fields, external code or model-supplied memory addresses. */
-export async function preserveModelGraphMetadata({ core, graph }: { core: Core; graph: bigint }): Promise<() => void> {
+export async function preserveModelGraphMetadata({ core, graph }: { core: Core; graph: NullablePtr<CGgmlCgraph> }): Promise<() => void> {
   const nodes = await core.api.ggml_graph_nodes(graph);
   const count = await core.api.ggml_graph_n_nodes(graph);
   const nodeBytes = core.bytes({ pointer: nodes, length: count * core.pointerBytes }).slice();
@@ -41,8 +42,9 @@ export async function preserveModelGraphMetadata({ core, graph }: { core: Core; 
 }
 
 export async function allocateModelGraph({ core, scheduler, graph, backends, webGpuBackend, writes, stateBytes, maximumBytes, contextTokens, batchTokens, signal }: {
-  core: Core; scheduler: bigint; graph: bigint; backends: readonly bigint[]; writes: readonly { tensor: bigint; backend: bigint }[];
-  webGpuBackend: bigint;
+  core: Core; scheduler: NullablePtr<CGgmlBackendSched>; graph: NullablePtr<CGgmlCgraph>;
+  backends: readonly NullablePtr<CGgmlBackend>[]; writes: readonly { tensor: NullablePtr<CGgmlTensor>; backend: NullablePtr<CGgmlBackend> }[];
+  webGpuBackend: NullablePtr<CGgmlBackend>;
   stateBytes: bigint; maximumBytes: number; contextTokens: number; batchTokens: number; signal: AbortSignal | undefined;
 }): Promise<bigint> {
   const api = core.api;
@@ -52,7 +54,8 @@ export async function allocateModelGraph({ core, scheduler, graph, backends, web
     signal?.throwIfAborted();
     // Existing GGML machinery accounts for views, aliases, lifetimes, shared
     // inputs, backend copies and buffer alignment without allocating payloads.
-    await api.ggml_backend_sched_reserve_size(scheduler, graph, sizes);
+    // GGML writes one size_t per backend into the target-width buffer above.
+    await api.ggml_backend_sched_reserve_size(scheduler, graph, sizes as bigint as Ptr<CSizeT>);
     const bytes = core.bytes({ pointer: sizes, length: backends.length * core.pointerBytes });
     const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const required = backends.map((_backend, index) => core.pointerBytes === 8

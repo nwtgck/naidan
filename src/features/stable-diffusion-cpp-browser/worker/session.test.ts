@@ -1,11 +1,19 @@
 import { expect, it, vi } from 'vitest';
+import installedSchema from 'stable-diffusion-cpp-browser-core/stable-diffusion-cpp/api/schema.mjs';
 import { runImageGeneration, createImageGenerationSession, effectiveVaeTile, nativeVaeTile } from './session';
-import type { Core, CoreModule, HostHelpers, NativeApi } from './core-types';
+import type { Core, CoreModule, HostHelpers, ImageContext, NativeApi } from './core-types';
 import { ggufHeaderFixture, requestFixture as baseRequestFixture } from '@/features/stable-diffusion-cpp-browser/test-fixtures';
 import { fixtureReader, ggufFixture, sparseFile, zImageTensors } from '@/features/stable-diffusion-cpp-browser/test-utils/weights.test-support';
 import { minimaxH3ImageTensors, minimaxH3PrunedTextTensors } from '@/features/stable-diffusion-cpp-browser/test-utils/minimax-h3-weights.test-support';
 import { imageLoraRequests } from '@/features/stable-diffusion-cpp-browser/lora-form';
 import type { ImageEngineInspection } from '@/features/stable-diffusion-cpp-browser/engine-state';
+
+type ModelName = Awaited<ReturnType<NativeApi['sd_get_model_version_name']>>;
+type GenerationStatus = Awaited<ReturnType<NativeApi['generate_image']>>;
+type SampleMethod = Awaited<ReturnType<NativeApi['sd_get_default_sample_method']>>;
+type Scheduler = Awaited<ReturnType<NativeApi['sd_get_default_scheduler']>>;
+const contextAddress = 200000n as Exclude<ImageContext, 0n>;
+const modelNameAddress = 1n as ModelName;
 
 function requestFixture() {
   const request = baseRequestFixture();
@@ -81,20 +89,20 @@ function harness({ pointerBytes, outcome, channels }: {
     }),
     new_sd_ctx: vi.fn(async () => {
       callbacks.get(registrations.progress)?.(901, 901, 0.125, 0);
-      return outcome === 'load-failure' ? 0n : 200000n;
+      return outcome === 'load-failure' ? 0n : contextAddress;
     }),
     free_sd_ctx: vi.fn(async () => {
       events.push('free-context');
     }),
-    sd_ctx_supports_image_generation: vi.fn(async () => 1),
+    sd_ctx_supports_image_generation: vi.fn(async () => 1 as const),
     sd_get_model_version_name: vi.fn(async () => {
       strings.set(1n, 'Z-Image');
-      return 1n;
+      return modelNameAddress;
     }),
-    sd_get_default_sample_method: vi.fn(async () => 2),
-    sd_get_default_scheduler: vi.fn(async () => 3),
-    str_to_sample_method: vi.fn(async () => 4),
-    str_to_scheduler: vi.fn(async () => 5),
+    sd_get_default_sample_method: vi.fn(async () => 2 as SampleMethod),
+    sd_get_default_scheduler: vi.fn(async () => 3 as Scheduler),
+    str_to_sample_method: vi.fn(async () => 4 as SampleMethod),
+    str_to_scheduler: vi.fn(async () => 5 as Scheduler),
     sd_set_log_callback: vi.fn(async pointer => {
       registrations.log = Number(pointer);
       if (!pointer) {
@@ -112,8 +120,7 @@ function harness({ pointerBytes, outcome, channels }: {
       registrations.preview = Number(args[0]);
       previewWrites.push(args);
     }),
-    sd_list_devices: vi.fn(async () => 0n),
-    generate_image: vi.fn(async (_ctx: bigint, params: bigint, resultOut: bigint) => {
+    generate_image: vi.fn(async (_ctx: bigint, params: bigint, resultOut: bigint): Promise<GenerationStatus> => {
       if (outcome === 'trap') {
         throw new Error('mocked Wasm trap');
       }
@@ -153,19 +160,20 @@ function harness({ pointerBytes, outcome, channels }: {
   const core: Core = {
     module,
     api,
+    schema: { functions: installedSchema.functions },
     pointerBytes,
     busy: false,
-    constant: vi.fn(name => name === 'SD_TYPE_F32' ? 0 : name === 'SD_TYPE_F16' ? 1 : name === 'SD_TYPE_BF16' ? 30 : name === 'SD_CANCEL_ALL' ? 0 : name === 'SD_CANCEL_RESET' ? 2 : name === 'PREVIEW_PROJ' ? 1 : name === 'PREVIEW_VAE' ? 3 : name === 'PREVIEW_NONE' ? 0 : 100),
-    alloc: vi.fn(bytes => allocate({ bytes })),
+    constant: ((name: Parameters<Core['constant']>[0]) => name === 'SD_TYPE_F32' ? 0 : name === 'SD_TYPE_F16' ? 1 : name === 'SD_TYPE_BF16' ? 30 : name === 'SD_CANCEL_ALL' ? 0 : name === 'SD_CANCEL_RESET' ? 2 : name === 'PREVIEW_PROJ' ? 1 : name === 'PREVIEW_VAE' ? 3 : name === 'PREVIEW_NONE' ? 0 : 100) as Core['constant'],
+    alloc: vi.fn(bytes => allocate({ bytes }) as ReturnType<Core['alloc']>),
     free: vi.fn(() => {
       events.push('free-allocation');
     }),
     recordSize: vi.fn(() => 1024),
-    allocRecord: vi.fn(name => {
+    allocRecord: vi.fn((name: Parameters<Core['allocRecord']>[0]) => {
       const pointer = allocate({ bytes: 1024 });
       recordPointers.set(name, pointer);
-      return pointer;
-    }),
+      return pointer as ReturnType<Core['allocRecord']>;
+    }) as Core['allocRecord'],
     fieldAddress: vi.fn((name, pointer, field) => {
       const key = name + ':' + pointer + ':' + field;
       const nested = recordPointers.get(key);
@@ -185,7 +193,7 @@ function harness({ pointerBytes, outcome, channels }: {
     utf8: vi.fn(text => {
       const pointer = allocate({ bytes: text.length * 4 + 1 });
       strings.set(pointer, text);
-      return pointer;
+      return pointer as ReturnType<Core['utf8']>;
     }),
     readUtf8: vi.fn(pointer => strings.get(pointer) ?? null),
   };
@@ -212,14 +220,14 @@ function enableSnapshotGetters({ h }: { h: ReturnType<typeof harness> }) {
   h.api.sd_ctx_get_runtime_info = vi.fn(async (_context: bigint, pointer: bigint) => {
     h.fields.set(`sd_runtime_info_t:${pointer}:version`, 1);
     h.fields.set(`sd_runtime_info_t:${pointer}:struct_size`, 1024);
-    return 1;
+    return 1 as const;
   });
   h.api.sd_ctx_get_memory_info = vi.fn(async (_context: bigint, pointer: bigint) => {
     h.fields.set(`sd_memory_info_t:${pointer}:version`, 1);
     h.fields.set(`sd_memory_info_t:${pointer}:struct_size`, 1024);
-    return 1;
+    return 1 as const;
   });
-  h.api.sd_ctx_get_params = vi.fn(async () => 1);
+  h.api.sd_ctx_get_params = vi.fn(async () => 1 as const);
 }
 
 it('observes only an idle loaded session, never native callbacks, closed sessions or an unobserved run', async () => {
@@ -639,7 +647,7 @@ it.each([
 ] as const)('converts the persisted latent tile for $modelVersion into native image pixels', async ({ modelVersion, requested, policy, pixels }) => {
   const h = harness({ pointerBytes: 8, outcome: 'success', channels: 3 });
   h.strings.set(1n, modelVersion);
-  vi.mocked(h.api.sd_get_model_version_name).mockResolvedValue(1n);
+  vi.mocked(h.api.sd_get_model_version_name).mockResolvedValue(modelNameAddress);
   const request = requestFixture();
   request.parameters.vaeTileSize = requested;
   request.parameters.qwenVaePolicy = policy;
@@ -742,7 +750,7 @@ it.each(['other-primary', 'unused-bf16', 'other-slot'] as const)('avoids a BF16 
 it('rejects excessive H3 references before decoding or allocating per-image native inputs', async () => {
   const h = harness({ pointerBytes: 8, outcome: 'success', channels: 3 });
   h.strings.set(1n, 'MiniMax-H3-Image');
-  vi.mocked(h.api.sd_get_model_version_name).mockResolvedValue(1n);
+  vi.mocked(h.api.sd_get_model_version_name).mockResolvedValue(modelNameAddress);
   const request = requestFixture();
   request.imageInputs.referenceImages = Array.from({ length: 17 }, () => new File(['pixels'], 'input.png', { type: 'image/png' }));
   await expect(runImageGeneration({ ...h, request, onProgress: vi.fn(), onLog: vi.fn() })).rejects.toThrow('16');
@@ -1005,7 +1013,7 @@ it.each([4, 8] as const)('retains one context and mounts across different prompt
 
 it('rejects simultaneous generation/cleanup and cannot reuse a poisoned context', async () => {
   const h = harness({ pointerBytes: 8, outcome: 'success', channels: 3 });
-  const pending = Promise.withResolvers<number>(), started = Promise.withResolvers<void>();
+  const pending = Promise.withResolvers<GenerationStatus>(), started = Promise.withResolvers<void>();
   vi.mocked(h.api.generate_image).mockImplementationOnce(() => {
     started.resolve();
     return pending.promise;
@@ -1034,9 +1042,14 @@ it.each([4, 8] as const)('turns previews ON/OFF during native generation using o
   vi.mocked(h.api.generate_image).mockImplementationOnce(async (...args) => {
     const result = await original(...args);
     const previewPointer = h.registrations.preview;
+    const imagePointer = pointerBytes === 4 ? 0xf0000042n : 0xf000000000000042n;
+    const rawImagePointer = pointerBytes === 4 ? Number(BigInt.asIntN(32, imagePointer)) : BigInt.asIntN(64, imagePointer);
+    for (const name of ['width', 'height', 'channel', 'data']) {
+      h.fields.set(`sd_image_t:${imagePointer}:${name}`, h.fields.get(`sd_image_t:300000:${name}`)!);
+    }
     const updates = (revision: number, enabled: boolean) => ({ type: 'naidan-image-preview-control-v1' as const, runId: 5, revision, settings: { ...request.preview, enabled } });
     expect(session.updatePreview({ control: updates(1, true) })).toBe(true);
-    h.callbacks.get(previewPointer)?.(1, 1, 300000n, 0, 0n);
+    h.callbacks.get(previewPointer)?.(1, 1, rawImagePointer, 0, 0n);
     expect(onPreview).toHaveBeenCalledTimes(1);
     expect(session.updatePreview({ control: updates(2, false) })).toBe(true);
     h.callbacks.get(previewPointer)?.(2, 1, 300000n, 0, 0n);
@@ -1150,7 +1163,7 @@ it.each([4, 8] as const)('cooperatively cancels native sampling, cleans run memo
   request.runId = 8;
   request.sessionId = 'one';
   request.debug = 'on';
-  const entered = Promise.withResolvers<void>(), native = Promise.withResolvers<number>();
+  const entered = Promise.withResolvers<void>(), native = Promise.withResolvers<GenerationStatus>();
   vi.mocked(h.api.generate_image).mockImplementationOnce(() => {
     entered.resolve();
     return native.promise;
@@ -1178,7 +1191,7 @@ it.each([4, 8] as const)('cooperatively cancels native sampling, cleans run memo
 
 it('waits for initialization to return and keeps the context when cancelled while loading', async () => {
   const h = harness({ pointerBytes: 8, outcome: 'success', channels: 3 });
-  const entered = Promise.withResolvers<void>(), load = Promise.withResolvers<bigint>();
+  const entered = Promise.withResolvers<void>(), load = Promise.withResolvers<ImageContext>();
   vi.mocked(h.api.new_sd_ctx).mockImplementationOnce(() => {
     entered.resolve();
     return load.promise;
@@ -1191,7 +1204,7 @@ it('waits for initialization to return and keeps the context when cancelled whil
   session.cancel({ control: { type: 'naidan-image-cancel-v1', runId: 1 } });
   expect(h.core.module._sd_cancel_generation).not.toHaveBeenCalled();
   expect(h.api.sd_set_graph_diagnostics).toHaveBeenCalledExactlyOnceWith(1);
-  load.resolve(200000n);
+  load.resolve(contextAddress);
   expect(await task).toEqual({ cancelled: true, modelResident: true });
   expect(vi.mocked(h.api.sd_set_graph_diagnostics).mock.calls).toEqual([[1], [0]]);
   expect(h.api.generate_image).not.toHaveBeenCalled();
@@ -1203,7 +1216,7 @@ it('waits for initialization to return and keeps the context when cancelled whil
 it('does not confuse a trap after a cancel request with successful cancellation', async () => {
   const h = harness({ pointerBytes: 8, outcome: 'success', channels: 3 }), session = createImageGenerationSession(h), request = requestFixture();
   request.runId = 1;
-  const entered = Promise.withResolvers<void>(), native = Promise.withResolvers<number>();
+  const entered = Promise.withResolvers<void>(), native = Promise.withResolvers<GenerationStatus>();
   vi.mocked(h.api.generate_image).mockImplementationOnce(() => {
     entered.resolve();
     return native.promise;
@@ -1228,7 +1241,7 @@ it('emits zero per-run file traffic for a retained generation without re-reading
   vi.mocked(h.api.new_sd_ctx).mockImplementationOnce(async () => {
     const source = vi.mocked(h.helpers.mountReadOnlyFile).mock.calls[0]![2];
     source.read(new Uint8Array(12), 0);
-    return 200000n;
+    return contextAddress;
   });
   const onDiagnostic = vi.fn(), options = { request, onDiagnostic, onProgress: vi.fn(), onLog: vi.fn() };
   await session.generate({ run: options });
@@ -1328,7 +1341,7 @@ it.each(([4, 8] as const).flatMap(pointerBytes => (['decode', 'allocation', 'can
   let rgbAllocations = 0;
   using _allocation = vi.spyOn(h.core, 'alloc').mockImplementation(bytes => {
     if (Number(bytes) === 6 && ++rgbAllocations === 3 && outcome === 'allocation') {
-      return 0n;
+      throw new Error('Could not allocate input image pixels');
     }
     const pointer = allocate(bytes);
     if (Number(bytes) === 6 || Number(bytes) === h.core.recordSize('sd_image_t') * 2) {
@@ -1428,7 +1441,7 @@ it.each([4, 8] as const)('clears stale image inputs when the allocator recycles 
     },
   };
   const allocate = vi.mocked(h.core.allocRecord).getMockImplementation()!;
-  let recycled: bigint | undefined;
+  let recycled: ReturnType<Core['allocRecord']> | undefined;
   using _records = vi.spyOn(h.core, 'allocRecord').mockImplementation(name => {
     if (name === 'sd_img_gen_params_t' && recycled !== undefined) {
       return recycled;
@@ -1575,7 +1588,7 @@ it.each(['projection', 'vae'] as const)('excludes input VAE tile progress and fi
 
 it.each([4, 8] as const)('copies native sampling names and ids at pointer width %s without changing requested auto', async pointerBytes => {
   const h = harness({ pointerBytes, outcome: 'success', channels: 3 }), request = requestFixture();
-  const samplerName = 700000n, schedulerName = 700100n;
+  const samplerName = 700000n as ModelName, schedulerName = 700100n as ModelName;
   h.strings.set(samplerName, 'native-sampler-outside-editor');
   h.strings.set(schedulerName, 'flux');
   h.api.sd_sample_method_name = vi.fn(async () => samplerName);
@@ -1592,20 +1605,35 @@ it.each([4, 8] as const)('copies native sampling names and ids at pointer width 
   expect(h.core.free).not.toHaveBeenCalledWith(schedulerName);
 });
 
-it('records native sampling ids without requiring optional name getters', async () => {
+it('records native sampling ids when generated naming wrappers lack native exports', async () => {
   const h = harness({ pointerBytes: 4, outcome: 'success', channels: 3 });
+  h.core.schema = { functions: h.core.schema.functions.filter(({ name }) => name !== 'sd_sample_method_name' && name !== 'sd_scheduler_name') };
+  h.api.sd_sample_method_name = vi.fn(async () => {
+    throw new Error('Unknown native function: sd_sample_method_name');
+  });
+  h.api.sd_scheduler_name = vi.fn(async () => {
+    throw new Error('Unknown native function: sd_scheduler_name');
+  });
   const result = await runImageGeneration({ ...h, request: requestFixture(), onProgress: vi.fn(), onLog: vi.fn() });
   expect(result.sampling).toEqual({ sampler: { id: 2 }, scheduler: { id: 3 } });
+  expect(h.api.sd_sample_method_name).not.toHaveBeenCalled();
+  expect(h.api.sd_scheduler_name).not.toHaveBeenCalled();
 });
 
 it('observes fresh native sampling values on every retained-context run', async () => {
   const h = harness({ pointerBytes: 4, outcome: 'success', channels: 3 });
   const session = createImageGenerationSession(h), request = requestFixture();
-  h.api.sd_sample_method_name = vi.fn(async id => h.core.utf8('native-' + id));
-  h.api.sd_scheduler_name = vi.fn(async id => h.core.utf8('schedule-' + id));
+  h.api.sd_sample_method_name = vi.fn(async id => {
+    const address: bigint = h.core.utf8('native-' + id);
+    return address as ModelName;
+  });
+  h.api.sd_scheduler_name = vi.fn(async id => {
+    const address: bigint = h.core.utf8('schedule-' + id);
+    return address as ModelName;
+  });
   const first = await session.generate({ run: { request, onProgress: vi.fn(), onLog: vi.fn() } });
-  vi.mocked(h.api.sd_get_default_sample_method).mockResolvedValueOnce(6);
-  vi.mocked(h.api.sd_get_default_scheduler).mockResolvedValueOnce(7);
+  vi.mocked(h.api.sd_get_default_sample_method).mockResolvedValueOnce(6 as SampleMethod);
+  vi.mocked(h.api.sd_get_default_scheduler).mockResolvedValueOnce(7 as Scheduler);
   const second = await session.generate({ run: { request, onProgress: vi.fn(), onLog: vi.fn() } });
   expect(first).toHaveProperty('sampling.sampler.name', 'native-2');
   expect(second).toHaveProperty('sampling.sampler.name', 'native-6');
@@ -1618,9 +1646,30 @@ it('observes fresh native sampling values on every retained-context run', async 
 it.each(['', 'x'.repeat(129)])('omits an invalid native sampling name without inventing a UI enum', async name => {
   const h = harness({ pointerBytes: 4, outcome: 'success', channels: 3 });
   h.strings.set(700000n, name);
-  h.api.sd_sample_method_name = vi.fn(async () => 700000n);
+  h.api.sd_sample_method_name = vi.fn(async () => 700000n as ModelName);
   const result = await runImageGeneration({ ...h, request: requestFixture(), onProgress: vi.fn(), onLog: vi.fn() });
   expect(result.sampling?.sampler).toEqual({ id: 2 });
+});
+
+it('omits an unreadable borrowed name without losing the resident context', async () => {
+  const h = harness({ pointerBytes: 4, outcome: 'success', channels: 3 });
+  const session = createImageGenerationSession(h), request = requestFixture();
+  const nameAddress = 700000n as ModelName;
+  h.api.sd_sample_method_name = vi.fn(async () => nameAddress);
+  const readUtf8 = vi.mocked(h.core.readUtf8).getMockImplementation()!;
+  vi.mocked(h.core.readUtf8).mockImplementation((pointer, maximum) => {
+    if (pointer === nameAddress) {
+      throw new RangeError('Unterminated native naming string');
+    }
+    return readUtf8(pointer, maximum);
+  });
+  const first = await session.generate({ run: { request, onProgress: vi.fn(), onLog: vi.fn() } });
+  const second = await session.generate({ run: { request: { ...request, runId: request.runId + 1 }, onProgress: vi.fn(), onLog: vi.fn() } });
+  expect(first).toHaveProperty('sampling.sampler', { id: 2 });
+  expect(second).toHaveProperty('sampling.sampler', { id: 2 });
+  expect(h.api.new_sd_ctx).toHaveBeenCalledOnce();
+  expect(h.core.free).not.toHaveBeenCalledWith(nameAddress);
+  await session.close();
 });
 
 it.each([

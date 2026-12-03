@@ -2,11 +2,18 @@ import { describe, expect, it, vi } from 'vitest';
 import { encodeChatPrompt, tokenizeChatPrompt } from './tokenize-chat-prompt';
 import { coalescePromptTokenBoundaries } from './prompt-token-boundaries';
 import type { ChatPromptPart } from '@/features/llama-cpp-browser/runtime/chat-bindings';
+import type { LlamaAllocation, LlamaCharBuffer, LlamaConstant, LlamaVocabulary } from '@/features/llama-cpp-browser/runtime/native-handles';
+
+const vocab = 1n as LlamaVocabulary;
+
+type PromptApi = Parameters<typeof tokenizeChatPrompt>[0]['core']['api'];
+type VocabularyType = Awaited<ReturnType<PromptApi['llama_vocab_type']>>;
+type TokenAttribute = Awaited<ReturnType<PromptApi['llama_vocab_get_attr']>>;
 
 function fixture({ parts }: { parts: ChatPromptPart[] }) {
   const encoded = encodeChatPrompt({ parts });
   const memory = new Uint8Array(8 * 1024 * 1024);
-  const prompt = 16n;
+  const prompt = 16n as LlamaCharBuffer;
   memory.set(encoded.data, Number(prompt));
   let next = Math.ceil((encoded.data.length + 64) / 16) * 16;
   const allocations = new Map<bigint, number>();
@@ -30,12 +37,12 @@ function fixture({ parts }: { parts: ChatPromptPart[] }) {
     return pointer;
   });
   const core = {
-    constant: ({ name }: { name: string }): number => {
+    constant: <Name extends string>({ name }: { name: Name }): LlamaConstant<Name> => {
       const value = constants[name];
       if (value === undefined) {
         throw new Error(`Unknown native constant: ${name}`);
       }
-      return value;
+      return value as LlamaConstant<Name>;
     },
     tryAlloc,
     alloc: ({ bytes }: { bytes: number | bigint }) => {
@@ -43,7 +50,7 @@ function fixture({ parts }: { parts: ChatPromptPart[] }) {
       if (pointer === undefined) {
         throw new Error('allocation failed');
       }
-      return pointer;
+      return pointer as LlamaAllocation;
     },
     free: vi.fn(({ pointer }: { pointer: bigint }) => {
       if (!allocations.delete(pointer)) {
@@ -59,8 +66,8 @@ function fixture({ parts }: { parts: ChatPromptPart[] }) {
       return memory.subarray(Number(pointer), Number(pointer) + Number(length));
     }),
     api: {
-      llama_vocab_type: vi.fn(async (_vocab: bigint) => policy.vocabType),
-      llama_vocab_get_attr: vi.fn(async (_vocab: bigint, token: number) => token <= 3 ? 8 | policy.specialAttrs : token === 696 ? 16 | policy.specialAttrs : 4 | policy.ordinaryAttrs),
+      llama_vocab_type: vi.fn(async (_vocab: bigint) => policy.vocabType as VocabularyType),
+      llama_vocab_get_attr: vi.fn(async (_vocab: bigint, token: number) => (token <= 3 ? 8 | policy.specialAttrs : token === 696 ? 16 | policy.specialAttrs : 4 | policy.ordinaryAttrs) as TokenAttribute),
       llama_token_to_piece: vi.fn(async (_vocab: bigint, token: number, destination: bigint, capacity: number, lstrip: number, special: number) => {
         let bytes: Uint8Array;
         switch (token) {
@@ -88,9 +95,9 @@ function fixture({ parts }: { parts: ChatPromptPart[] }) {
         memory.set(bytes, Number(destination));
         return bytes.length;
       }),
-      llama_vocab_get_add_bos: vi.fn(async () => Number(policy.bos)),
-      llama_vocab_get_add_eos: vi.fn(async () => Number(policy.eos)),
-      llama_vocab_get_add_sep: vi.fn(async () => Number(policy.sep)),
+      llama_vocab_get_add_bos: vi.fn(async (): Promise<0 | 1> => policy.bos ? 1 : 0),
+      llama_vocab_get_add_eos: vi.fn(async (): Promise<0 | 1> => policy.eos ? 1 : 0),
+      llama_vocab_get_add_sep: vi.fn(async (): Promise<0 | 1> => policy.sep ? 1 : 0),
       llama_vocab_bos: vi.fn(async () => 1),
       llama_vocab_eos: vi.fn(async () => 2),
       llama_vocab_sep: vi.fn(async () => 3),
@@ -145,7 +152,7 @@ function fixture({ parts }: { parts: ChatPromptPart[] }) {
     policy,
     onTokenize,
     run({ contextTokens }: { contextTokens: number }) {
-      return tokenizeChatPrompt({ core, vocab: 1n, prompt, parts: encoded.parts, contextTokens, onTokenize });
+      return tokenizeChatPrompt({ core, vocab, prompt, parts: encoded.parts, contextTokens, onTokenize });
     },
     [Symbol.dispose]() {
       for (const pointer of allocations.keys()) {
@@ -272,7 +279,7 @@ describe('segmented native chat prompt tokenization', () => {
 
   it('rejects discontinuous byte spans before calling native code', async () => {
     using f = fixture({ parts });
-    await expect(tokenizeChatPrompt({ core: f.core, vocab: 1n, prompt: f.prompt, parts: [{ byteOffset: 1, byteLength: 3, isInput: false }], contextTokens: 32, onTokenize: f.onTokenize })).rejects.toThrow('runtime-error');
+    await expect(tokenizeChatPrompt({ core: f.core, vocab, prompt: f.prompt, parts: [{ byteOffset: 1, byteLength: 3, isInput: false }], contextTokens: 32, onTokenize: f.onTokenize })).rejects.toThrow('runtime-error');
     expect(f.core.api.llama_tokenize).not.toHaveBeenCalled();
   });
 
@@ -355,7 +362,7 @@ describe('segmented native chat prompt tokenization', () => {
     const tokens = [1, 107, 42, 20, ...Array.from(valueBytes, byte => byte + 10), 2];
     const result = await coalescePromptTokenBoundaries({
       core: f.core,
-      vocab: 1n,
+      vocab,
       prompt: f.prompt,
       tokens,
       contextTokens: 128,

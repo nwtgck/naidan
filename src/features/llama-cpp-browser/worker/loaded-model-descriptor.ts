@@ -1,9 +1,15 @@
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaCharBuffer, LlamaModel } from '@/features/llama-cpp-browser/runtime/native-handles';
+import { allocNativeCharBuffer } from '@/features/llama-cpp-browser/runtime/native-utf8';
 import { loadedModelDescriptorSchema, type LoadedModelDescriptor } from '@/features/llama-cpp-browser/loaded-model-descriptor';
+
+type DescriptorApi = Pick<Core['api'], 'llama_model_ftype' | 'llama_model_n_ctx_train' | 'llama_model_n_embd'
+  | 'llama_model_n_layer' | 'llama_model_n_head' | 'llama_model_n_head_kv' | 'llama_model_n_swa'
+  | 'llama_model_n_params' | 'llama_model_size' | 'llama_model_meta_val_str'>;
 
 /** Read once per resident model, lazily for measurement. Failures stay absent:
  * diagnostics must not break inference or guess attributes from a filename. */
-export async function readLoadedModelDescriptor({ core, model }: { core: Pick<Core, 'api' | 'utf8' | 'alloc' | 'bytes' | 'free'>, model: bigint }): Promise<LoadedModelDescriptor> {
+export async function readLoadedModelDescriptor({ core, model }: { core: Pick<Core, 'utf8' | 'alloc' | 'bytes' | 'free'> & { api: DescriptorApi }, model: LlamaModel }): Promise<LoadedModelDescriptor> {
   const descriptor: LoadedModelDescriptor = { source: 'loaded-model-native-api' };
   const fields = {
     fileType: () => core.api.llama_model_ftype(model),
@@ -31,11 +37,11 @@ export async function readLoadedModelDescriptor({ core, model }: { core: Pick<Co
       }
     } catch { /* Keep other successfully observed fields. */ }
   }
-  let name: bigint | undefined;
-  let buffer: bigint | undefined;
+  let name: LlamaCharBuffer | undefined;
+  let buffer: LlamaCharBuffer | undefined;
   try {
     name = core.utf8({ text: 'general.architecture' });
-    buffer = core.alloc({ bytes: 65 });
+    buffer = allocNativeCharBuffer({ core, bytes: 65 });
     const length = await core.api.llama_model_meta_val_str(model, name, buffer, 65n);
     if (Number.isSafeInteger(length) && length > 0 && length <= 64) {
       const value = new TextDecoder('utf-8', { fatal: true }).decode(core.bytes({ pointer: buffer, length }));

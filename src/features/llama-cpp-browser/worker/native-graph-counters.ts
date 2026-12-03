@@ -1,15 +1,22 @@
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaContext, LlamaRecordAllocation } from '@/features/llama-cpp-browser/runtime/native-handles';
 import type { NativeGraphCounters } from '@/features/llama-cpp-browser/performance/native-graph-counters-schema';
+
+type PerfContextData = LlamaRecordAllocation<'llama_perf_context_data'>;
+type GraphCounterCore = Pick<Core, 'bytes' | 'fieldLayout' | 'free'> & {
+  allocRecord: ({ name }: { name: 'llama_perf_context_data' }) => PerfContextData,
+  api: Pick<Core['api'], 'llama_perf_context'>,
+};
 
 /** Read existing upstream counters at request boundaries, only in measurement.
  * No perf reset, no no_perf change, no callback or synchronization request.
  * Reallocation counters are lifetime values and exclude backend-assignment
  * changes; they are not allocations, graph builds or physical residency. */
-export function createNativeGraphCounters({ core, context }: { core: Core, context: bigint }) {
+export function createNativeGraphCounters({ core, context }: { core: GraphCounterCore, context: LlamaContext }) {
   const state: NativeGraphCounters = { method: 'llama-perf-context', errors: 0 };
   return {
     async capture({ point }: { point: 'before' | 'after' }): Promise<void> {
-      let pointer = 0n;
+      let pointer: PerfContextData | 0n = 0n;
       try {
         pointer = core.allocRecord({ name: 'llama_perf_context_data' });
         await core.api.llama_perf_context(pointer, context);

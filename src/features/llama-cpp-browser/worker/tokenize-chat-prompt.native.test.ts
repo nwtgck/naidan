@@ -5,6 +5,8 @@ import path from 'node:path';
 import createNativeModule from 'llama-cpp-browser-core/llama-cpp/profiles/cpu-wasm32/test/core.mjs';
 import { attachCore } from '@/features/llama-cpp-browser/runtime/core';
 import type { ChatPromptPart } from '@/features/llama-cpp-browser/runtime/chat-bindings';
+import type { LlamaVocabulary } from '@/features/llama-cpp-browser/runtime/native-handles';
+import { allocNativeCharBuffer } from '@/features/llama-cpp-browser/runtime/native-utf8';
 import { createByteBpeMetadataGguf } from './test-utils/synthetic-gguf.test-support';
 import { encodeChatPrompt, tokenizeChatPrompt } from './tokenize-chat-prompt';
 import { tokenizePrompt } from './tokenize-prompt';
@@ -18,8 +20,8 @@ JOIN\u0020
 NEXT`;
   const longUserDefined = '<fixture:' + '日'.repeat(100) + '>';
   let core: ReturnType<typeof attachCore>;
-  let model = 0n;
-  let vocab = 0n;
+  let model: Awaited<ReturnType<typeof core.api.llama_model_load_from_file>> = 0n;
+  let vocab: LlamaVocabulary;
 
   beforeAll(async () => {
     const folder = path.resolve('node_modules/llama-cpp-browser-core/runtimes/llama-cpp-browser-core/profiles/cpu-wasm32/test');
@@ -44,7 +46,11 @@ NEXT`;
     core.setField({ name: 'llama_model_params', pointer: params, field: 'n_gpu_layers', value: 0 });
     model = await core.api.llama_model_load_from_file(source, params);
     expect(model).not.toBe(0n);
-    vocab = await core.api.llama_model_get_vocab(model);
+    const nativeVocabulary = await core.api.llama_model_get_vocab(model);
+    if (nativeVocabulary === 0n) {
+      throw new Error('Synthetic model did not expose a vocabulary');
+    }
+    vocab = nativeVocabulary;
     expect(await core.api.llama_vocab_type(vocab)).toBe(core.constant({ name: 'LLAMA_VOCAB_TYPE_BPE' }));
     expect(await core.api.llama_vocab_n_tokens(vocab)).toBe(263);
   });
@@ -92,7 +98,7 @@ NEXT`;
 
   async function preparedPrompt({ parts, contextTokens }: { parts: ChatPromptPart[], contextTokens: number }) {
     const encoded = encodeChatPrompt({ parts });
-    const prompt = core.alloc({ bytes: Math.max(1, encoded.data.length) });
+    const prompt = allocNativeCharBuffer({ core, bytes: Math.max(1, encoded.data.length) });
     core.bytes({ pointer: prompt, length: encoded.data.length }).set(encoded.data);
     let transferred = false;
     try {

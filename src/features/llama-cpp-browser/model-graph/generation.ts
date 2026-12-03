@@ -2,7 +2,7 @@ import { classifyFailure, logDiagnostic, type Diagnostic } from '@/features/llam
 import { copyNativeUtf8 } from '@/features/llama-cpp-browser/runtime/native-utf8';
 import { LlamaCppBrowserError, errorCode, gpuProfilingProfile, type GenerationCallback, type GenerationResult, type Progress } from '@/features/llama-cpp-browser/types';
 import type { WorkerGenerateInput } from '@/features/llama-cpp-browser/worker/types';
-import { createChatSampler } from '@/features/llama-cpp-browser/worker/chat-sampler';
+import { createChatSampler, type LlamaSampler } from '@/features/llama-cpp-browser/worker/chat-sampler';
 import { createGenerationPerformance } from '@/features/llama-cpp-browser/worker/generation-performance';
 import { createGenerationSpeedTracker } from '@/features/llama-cpp-browser/worker/generation-speed';
 import { createGenerationYieldPacing } from '@/features/llama-cpp-browser/worker/generation-yield-pacing';
@@ -54,7 +54,7 @@ export async function generateWithRegisteredGraph({ request, signal, onEvent, on
   let sampler: Awaited<ReturnType<typeof createChatSampler>> | undefined;
   let workspace: ReturnType<typeof boundary.createSamplerWorkspace> | undefined;
   let renderer: ReturnType<typeof createTokenRenderer> | undefined;
-  let chain = 0n;
+  let chain: LlamaSampler | 0n = 0n;
   const allocations: bigint[] = [];
   const check = (): void => {
     signal?.throwIfAborted();
@@ -119,7 +119,7 @@ export async function generateWithRegisteredGraph({ request, signal, onEvent, on
     if (!chain) {
       throw new Error('Registered graph sampler allocation failed');
     }
-    const add = async ({ child }: { child: bigint }): Promise<void> => {
+    const add = async ({ child }: { child: LlamaSampler | 0n }): Promise<void> => {
       if (!child) {
         throw new Error('Registered graph sampling operation is unavailable');
       }

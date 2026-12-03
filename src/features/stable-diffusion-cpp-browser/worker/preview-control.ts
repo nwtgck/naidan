@@ -2,10 +2,17 @@ import { previewControlSchema, type PreviewControl, type PreviewSettings } from 
 import type { Core } from './core-types';
 import { nativePointer } from './native-pointer';
 
+type PreviewSetter = Core['api']['sd_set_preview_callback'];
+
 /** The pinned sampler snapshots mode/callback at entry but reads flags and
  * interval per step. Never null that callback while a run may turn preview ON. */
 export function createNativePreviewControl({ core, callback, runId, initial }: {
-  core: Core, callback: number | bigint, runId: number, initial: PreviewSettings,
+  core: Pick<Core, 'pointerBytes'> & {
+    api: Pick<Core['api'], 'sd_set_preview_callback'>, module: Pick<Core['module'], '_sd_set_preview_callback'>,
+    // eslint-disable-next-line local-rules-named-args/require-named-args -- Host constant lookup signature.
+    constant: (name: 'PREVIEW_PROJ' | 'PREVIEW_VAE') => Parameters<PreviewSetter>[1],
+  },
+  callback: Parameters<PreviewSetter>[0], runId: number, initial: PreviewSettings,
 }) {
   let settings = { ...initial }, revision = 0, running = false, closed = false, nextStep = 1;
   const mode = (() => {
@@ -21,7 +28,7 @@ export function createNativePreviewControl({ core, callback, runId, initial }: {
   function enabledFor({ target, step }: { target: PreviewSettings, step: number }): boolean {
     return target.enabled && step >= target.startStep;
   }
-  const args = () => [BigInt(callback), mode, settings.interval, Number(enabledFor({ target: settings, step: nextStep })), 0, 0n] as const;
+  const args = (): Parameters<PreviewSetter> => [callback, mode, settings.interval, enabledFor({ target: settings, step: nextStep }) ? 1 : 0, 0, 0n];
   function writeLive(): void {
     const set = core.module._sd_set_preview_callback;
     if (!set) {

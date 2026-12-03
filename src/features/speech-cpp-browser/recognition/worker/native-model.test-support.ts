@@ -1,7 +1,13 @@
 import { vi } from 'vitest';
 import { schema, type Core } from 'speech-cpp-browser-core/speech-cpp/host';
+import type { SpeechModelHandle, SpeechResultHandle } from '@/features/speech-cpp-browser/worker/native-memory';
 
 type Helpers = typeof import('speech-cpp-browser-core/speech-cpp/host');
+type NativeReturn<Value> = Value extends number ? number : Value extends bigint ? bigint : Value;
+type NativeFixtureApi = {
+  // eslint-disable-next-line local-rules-named-args/require-named-args -- Preserves the generated C API's positional arguments and models scalar returns at the native test boundary.
+  [Name in keyof Core['api']]?: (...args: Parameters<Core['api'][Name]>) => Promise<NativeReturn<Awaited<ReturnType<Core['api'][Name]>>>>;
+};
 
 /** A small in-memory native boundary double, typed against the installed SDK.
  * Unexpected calls fail instead of simulating unrelated SDK behavior. */
@@ -30,7 +36,8 @@ export function nativeRecognitionFixture({ pointerBytes }: { pointerBytes: 4 | 8
     }
     }
   }
-  const api: Partial<Core['api']> = {
+  const modelPointer = 30n as SpeechModelHandle, resultPointer = 50n as SpeechResultHandle;
+  const api: NativeFixtureApi = {
     speech_model_get_info: vi.fn(async (_model, output) => {
       calls.push('get_info');
       writePointer({ output, value: 10n });
@@ -57,7 +64,7 @@ export function nativeRecognitionFixture({ pointerBytes }: { pointerBytes: 4 | 8
     speech_load_params_set_warmup: vi.fn(async () => 0),
     speech_model_load: vi.fn(async (_path, _params, output) => {
       calls.push('load_model');
-      writePointer({ output, value: 30n });
+      writePointer({ output, value: modelPointer });
       return 0;
     }),
     speech_model_free: vi.fn(async () => {
@@ -77,7 +84,7 @@ export function nativeRecognitionFixture({ pointerBytes }: { pointerBytes: 4 | 8
       calls.push('transcribe');
       return 0;
     }),
-    speech_request_result: vi.fn(async () => 50n),
+    speech_request_result: vi.fn(async () => resultPointer),
     speech_result_stop: vi.fn(async () => 0),
     speech_result_text: vi.fn(async () => 100n),
     speech_result_language_count: vi.fn(async () => 1n),
@@ -93,8 +100,8 @@ export function nativeRecognitionFixture({ pointerBytes }: { pointerBytes: 4 | 8
   strings.set(400n, 'audio');
   const addFunction = vi.fn<Core['module']['addFunction']>(() => 123n), removeFunction = vi.fn<Core['module']['removeFunction']>();
   const constantValues = (schema as Core['schema']).constantValues;
-  // Only the native module/API are mocked; their types come from generated SDK
-  // declarations. Proxy guards make an accidental extra call a test failure.
+  // The mock uses the installed declarations for arguments and the original
+  // number/bigint transport for results. Proxy guards reject unmocked calls.
   const core = new Proxy({
     schema,
     pointerBytes,
@@ -143,7 +150,7 @@ export function nativeRecognitionFixture({ pointerBytes }: { pointerBytes: 4 | 8
   const sync = vi.fn<ReturnType<Helpers['createAbiCaller']>['callSync']>(({ name }) => name === 'speech_last_error' ? 300n : name === 'speech_last_error_option' ? 400n : undefined);
   const remove = vi.fn<ReturnType<Helpers['mountReadOnlyFile']>['remove']>();
   const helpers = { mountReadOnlyFile: vi.fn(() => ({ path: '/model.gguf', remove })), createAbiCaller: vi.fn(() => ({ callSync: sync })) } as unknown as Helpers;
-  return { core, helpers, api, calls, freed, strings, heap, sync, addFunction, removeFunction, remove, writePointer };
+  return { core, helpers, api, calls, freed, strings, heap, sync, addFunction, removeFunction, remove, writePointer, modelPointer, resultPointer };
 }
 
 export const TEST_ONLY = {

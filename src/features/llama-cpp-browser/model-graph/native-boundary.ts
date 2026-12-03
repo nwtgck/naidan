@@ -1,4 +1,6 @@
+import type { CLlamaSampler, Ptr } from 'llama-cpp-browser-core/llama-cpp/api/functions';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaRecordAllocation, LlamaVocabulary } from '@/features/llama-cpp-browser/runtime/native-handles';
 
 export function bindModelGraphBoundary({ core }: { core: Core }) {
   core.assertIdle();
@@ -68,7 +70,10 @@ export function bindModelGraphBoundary({ core }: { core: Core }) {
       if (metadata.length < 24 || metadata.length > 129 * 1024 * 1024) {
         throw new Error('Invalid vocabulary metadata length');
       }
-      let data = 0n, params = 0n, gguf = 0n, owner = 0n;
+      let data: ReturnType<Core['alloc']> | 0n = 0n;
+      let owner = 0n;
+      let params: LlamaRecordAllocation<'gguf_init_params'> | 0n = 0n;
+      let gguf: Awaited<ReturnType<Core['api']['gguf_init_from_buffer']>> = 0n;
       try {
         data = core.alloc({ bytes: metadata.length });
         params = core.allocRecord({ name: 'gguf_init_params' });
@@ -81,7 +86,8 @@ export function bindModelGraphBoundary({ core }: { core: Core }) {
         }
         core.assertIdle();
         owner = owned({ pointer: native._lcb_model_graph_vocab_new(gguf) });
-        const vocab = owned({ pointer: native._lcb_model_graph_vocab_get(owner) });
+        // The versioned extension transports the borrowed llama_vocab* as uint64_t.
+        const vocab = owned({ pointer: native._lcb_model_graph_vocab_get(owner) }) as LlamaVocabulary;
         let closed = false;
         return {
           owner,
@@ -127,7 +133,7 @@ export function bindModelGraphBoundary({ core }: { core: Core }) {
       const workspace = owned({ pointer: native._lcb_model_graph_sampler_workspace_new(vocabularySize) });
       let closed = false;
       return {
-        sample({ sampler, logits }: { sampler: bigint, logits: bigint }): number {
+        sample({ sampler, logits }: { sampler: Ptr<CLlamaSampler>, logits: ReturnType<Core['alloc']> }): number {
           core.assertIdle();
           if (closed || !sampler || !logits) {
             throw new Error('Invalid registered graph sampler state');

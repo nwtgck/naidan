@@ -11,6 +11,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { attachCore, createCore, type Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaCharBuffer, LlamaContext, LlamaTokenBuffer, MtmdBitmap } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { generate } from './generation';
 import * as checkpointPerformanceModule from './checkpoint-performance';
 import * as generationPerformanceModule from './generation-performance';
@@ -20,7 +21,7 @@ import * as deliveryDecodeModule from './delivery-decode';
 import * as yieldModule from './generation-yield-pacing';
 import * as renderingModule from './token-renderer';
 import * as prefillOutputsModule from './prefill-outputs';
-import { tokenizePrompt } from './tokenize-prompt';
+import { allocNativeTokenBuffer, tokenizePrompt } from './tokenize-prompt';
 import { createInputSensitiveByteBpeGguf, createInputSensitiveGguf, createPositionSensitiveGguf, createSyntheticGguf } from './test-utils/synthetic-gguf.test-support';
 import { createTinyByteBpeLfm2Gguf, createTinyLfm2Gguf } from './test-utils/tiny-lfm2-gguf.test-support';
 import type { WorkerGenerateInput } from './types';
@@ -302,11 +303,14 @@ describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
     const req = request({ messages: [{ role: 'user', content: 'fixture' }] });
     const { core, model, context } = await prepareSession({ request: req, signal: undefined, onProgress: () => {} });
     const vocab = await core.api.llama_model_get_vocab(model);
+    if (vocab === 0n) {
+      throw new Error('Expected native vocabulary');
+    }
     const contextTokens = await core.api.llama_n_ctx(context);
     const prompt = core.utf8({ text });
     const promptBytes = new TextEncoder().encode(text).length;
     // eslint-disable-next-line prefer-const -- Cleanup is registered before initialization and must also handle a throwing initializer.
-    let reference: bigint | undefined;
+    let reference: LlamaTokenBuffer | undefined;
     // eslint-disable-next-line prefer-const -- Cleanup is registered before initialization and must also handle a throwing initializer.
     let candidate: bigint | undefined;
     using _cleanupResource = {
@@ -323,7 +327,7 @@ describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
     const required = -(await core.api.llama_tokenize(vocab, prompt, promptBytes, 0n, 0, 1, 1));
     expect(required).toBeGreaterThan(0);
     expect(required).toBeLessThan(contextTokens);
-    reference = core.alloc({ bytes: required * 4 });
+    reference = allocNativeTokenBuffer({ core, capacity: required });
     expect(await core.api.llama_tokenize(vocab, prompt, promptBytes, reference, required, 1, 1)).toBe(required);
     const bytes = core.bytes({ pointer: reference, length: required * 4 });
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -1518,7 +1522,7 @@ user:Q ;assistant: R
       const span = core.bytes({ pointer: paths, length: core.pointerBytes });
       const view = new DataView(span.buffer, span.byteOffset, span.byteLength);
       const path = core.pointerBytes === 8 ? view.getBigUint64(0, true) : BigInt(view.getUint32(0, true));
-      return core.api.llama_model_load_from_file(path, params);
+      return core.api.llama_model_load_from_file(path as LlamaCharBuffer, params);
     });
     core.expertStorageRecovery = { initialize, reload, loadWithOutputLimit: undefined };
     const freeModel = vi.spyOn(core.api, 'llama_model_free');
@@ -1614,9 +1618,10 @@ describe('native image boundaries', () => {
     const core = host.core;
     const data = core.alloc({ bytes: 3 });
     core.bytes({ pointer: data, length: 3 }).set([10, 20, 30]);
-    let bitmap = 0n;
+    let bitmap: MtmdBitmap | 0n = 0n;
     try {
-      bitmap = await core.api.mtmd_bitmap_init(1, 1, data);
+      const pixels: bigint = data;
+      bitmap = await core.api.mtmd_bitmap_init(1, 1, pixels as Parameters<Core['api']['mtmd_bitmap_init']>[2]);
     } finally {
       core.free({ pointer: data });
     }
@@ -1656,8 +1661,8 @@ describe('native image boundaries', () => {
     const trace = createProjectorTrace({ core });
     const params = core.allocRecord({ name: 'llama_context_params' });
     const batch = core.allocRecord({ name: 'llama_batch' });
-    const token = core.alloc({ bytes: 4 });
-    let context = 0n;
+    const token = allocNativeTokenBuffer({ core, capacity: 1 });
+    let context: LlamaContext | 0n = 0n;
     await using _cleanupResource = {
       async [Symbol.asyncDispose]() {
         if (context !== 0n) {
@@ -4618,7 +4623,8 @@ describe('measurement contracts with supplied native Wasm', () => {
       const scores = new Float32Array(bytes.buffer, bytes.byteOffset, count);
       scores.fill(1);
       scores.set([NaN, Infinity, -Infinity, -Infinity, -3, 2, 4]);
-      using logits = vi.spyOn(core.api, 'llama_get_logits_ith').mockResolvedValue(pointer);
+      const logitsAddress = pointer as Awaited<ReturnType<typeof core.api.llama_get_logits_ith>>;
+      using logits = vi.spyOn(core.api, 'llama_get_logits_ith').mockResolvedValue(logitsAddress);
       const ordinary = await generate({ request: req, ...input });
       const reports: Diagnostic[] = [];
       const onSummary = ({ diagnostic }: { diagnostic: Diagnostic }) => {

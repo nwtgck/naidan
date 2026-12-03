@@ -6,6 +6,7 @@ import type { MemoryDiagnostic } from '@/features/llama-cpp-browser/memory-diagn
 import * as readOnlyModule from '@/features/llama-cpp-browser/runtime/read-only-file';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import type { LlamaContext, LlamaModel, LlamaStateBuffer, MtmdContext } from '@/features/llama-cpp-browser/runtime/native-handles';
 import type { ModelDirectory, StoredModelFile } from '@/features/llama-cpp-browser/runtime/model-directory';
 import type { loadProjector, loadProjectorForBackend } from './projector';
 import { workerGenerateCallSchema, type WorkerGenerateInput } from './types';
@@ -28,6 +29,13 @@ function request({ debug }: { debug: 'off' | 'on' }): WorkerGenerateInput {
   return { debug, modelId: 'Model', resolvedModel: { modelId: 'Model', location: { kind: 'opfs-user', rootName: 'Model' }, directory: host.directory! }, messages: [{ role: 'user', content: 'hello' }], temperature: 0, topP: 1, maxTokens: 1, presencePenalty: 0, frequencyPenalty: 0, stop: [], options: { profile: 'cpu-wasm32' }, assetBaseURL: 'https://example.invalid/' };
 }
 
+// The fake allocator and native getters share these synthetic addresses.
+const firstModel = 10n as LlamaModel;
+const secondModel = 12n as LlamaModel;
+const thirdModel = 14n as LlamaModel;
+const firstContext = 20n as LlamaContext;
+const secondContext = 22n as LlamaContext;
+const checkpointAddress = 999n as LlamaStateBuffer;
 const releases: ReturnType<typeof vi.fn>[] = [];
 
 beforeEach(() => {
@@ -38,10 +46,10 @@ beforeEach(() => {
   host.core = {
     api: {
       llama_model_default_params: vi.fn(async () => {}),
-      llama_model_load_from_file: vi.fn(async () => 10n),
+      llama_model_load_from_file: vi.fn(async () => firstModel),
       llama_context_default_params: vi.fn(async () => {}),
       llama_model_n_ctx_train: vi.fn(async () => 64),
-      llama_init_from_model: vi.fn(async () => 20n),
+      llama_init_from_model: vi.fn(async () => firstContext),
       llama_n_batch: vi.fn(async () => 512),
       llama_n_ctx: vi.fn(async () => 64),
       llama_model_get_vocab: vi.fn(async () => 11n),
@@ -87,7 +95,7 @@ beforeEach(() => {
   host.load.mockImplementation(async ({ debug }) => {
     const release = vi.fn(async () => {});
     releases.push(release);
-    return { pointer: BigInt(30 + releases.length), debug, release, purpose: 'chat', visionStorage: { preference: 'default', selectedMode: 'legacy-expand', capability: 'absent', status: 'initialized', evidence: 'requested-policy-only', reason: 'default-legacy-api-absent' } };
+    return { pointer: BigInt(30 + releases.length) as Awaited<ReturnType<typeof loadProjector>>['pointer'], debug, release, purpose: 'chat', visionStorage: { preference: 'default', selectedMode: 'legacy-expand', capability: 'absent', status: 'initialized', evidence: 'requested-policy-only', reason: 'default-legacy-api-absent' } };
   });
 });
 
@@ -204,8 +212,8 @@ describe('multiple native resident models', () => {
   it('reuses A after B and keeps identical relative paths in distinct mount directories', async () => {
     const core = host.core!;
     const loads = vi.mocked(core.api.llama_model_load_from_file);
-    loads.mockResolvedValueOnce(10n).mockResolvedValueOnce(12n);
-    vi.mocked(core.api.llama_init_from_model).mockResolvedValueOnce(20n).mockResolvedValueOnce(22n);
+    loads.mockResolvedValueOnce(firstModel).mockResolvedValueOnce(secondModel);
+    vi.mocked(core.api.llama_init_from_model).mockResolvedValueOnce(firstContext).mockResolvedValueOnce(secondContext);
     using mounts = vi.spyOn(readOnlyModule, 'mountReadOnlyFile');
     const a = await prepare({ modelId: 'A' });
     a.cache.tokens.push(27);
@@ -232,7 +240,7 @@ describe('multiple native resident models', () => {
   it('retains temporary selections per source through replacement and disconnect', async () => {
     const core = host.core!;
     const loads = vi.mocked(core.api.llama_model_load_from_file);
-    loads.mockResolvedValueOnce(10n).mockResolvedValueOnce(12n).mockResolvedValueOnce(14n);
+    loads.mockResolvedValueOnce(firstModel).mockResolvedValueOnce(secondModel).mockResolvedValueOnce(thirdModel);
     const firstSourceScopeId = '00000000-0000-4000-8000-000000000001';
     const secondSourceScopeId = '00000000-0000-4000-8000-000000000002';
     const observerSourceScopeId = '00000000-0000-4000-8000-000000000003';
@@ -314,7 +322,7 @@ describe('multiple native resident models', () => {
 
   it('releases one named resident without retiring unrelated model or heap state', async () => {
     const core = host.core!;
-    vi.mocked(core.api.llama_model_load_from_file).mockResolvedValueOnce(10n).mockResolvedValueOnce(12n);
+    vi.mocked(core.api.llama_model_load_from_file).mockResolvedValueOnce(firstModel).mockResolvedValueOnce(secondModel);
     const first = await prepare({ modelId: 'A' });
     const target = await prepare({ modelId: 'B' });
     await expect(releaseNativeLoadedModel({ modelId: 'B', sourceScopeId: undefined })).resolves.toBe(true);
@@ -364,7 +372,7 @@ describe('multiple native resident models', () => {
     const core = host.core!;
     await prepare({ modelId: 'A' });
     const loads = vi.mocked(core.api.llama_model_load_from_file);
-    loads.mockResolvedValueOnce(12n);
+    loads.mockResolvedValueOnce(secondModel);
     vi.mocked(core.api.llama_init_from_model).mockRejectedValueOnce(new WebAssembly.RuntimeError('native trap'));
     await expect(prepare({ modelId: 'B' })).rejects.toThrow('native trap');
     expect(vi.mocked(core.api.llama_model_free).mock.calls).toEqual([[12n], [10n]]);
@@ -376,7 +384,7 @@ describe('multiple native resident models', () => {
   it('retires media resources without discarding another model or its context', async () => {
     const core = host.core!;
     const a = await prepare({ modelId: 'A' });
-    vi.mocked(core.api.llama_model_load_from_file).mockResolvedValueOnce(12n);
+    vi.mocked(core.api.llama_model_load_from_file).mockResolvedValueOnce(secondModel);
     await prepareAudioSession({ request: inputFor({ modelId: 'B' }), contextTokens: 64, audioBackend: 'cpu', onProgress: () => {}, signal: undefined });
     await releaseMediaSession();
     expect(core.api.llama_model_free).toHaveBeenCalledExactlyOnceWith(12n);
@@ -388,9 +396,11 @@ describe('bounded output storage for WebGPU chat', () => {
   it.each([1, 2])('loads %i model shards with the physical microbatch limit and reuses an OOM recovery', async count => {
     using profile = vi.spyOn(profileModule, 'resolveRuntimeProfile').mockResolvedValue('webgpu-wasm64-jspi');
     const core = host.core!;
-    const loadWithOutputLimit = vi.fn(async () => 10n);
-    const reload = vi.fn(async () => 30n);
-    core.expertStorageRecovery = { loadWithOutputLimit, reload, initialize: vi.fn(async () => ({ context: 0n, retry: true })) };
+    const recoveredModel = 30n as LlamaModel;
+    const loadWithOutputLimit = vi.fn(async () => firstModel);
+    const reload = vi.fn(async () => recoveredModel);
+    const initialize = vi.fn<NonNullable<Core['expertStorageRecovery']>['initialize']>().mockResolvedValue({ context: 0n, retry: true });
+    core.expertStorageRecovery = { loadWithOutputLimit, reload, initialize };
     const modelFile = host.directory!.files[0]!;
     host.directory!.files = Array.from({ length: count }, (_, index) => ({ ...modelFile, relativePath: `shard-${index}.gguf` }));
 
@@ -398,7 +408,7 @@ describe('bounded output storage for WebGPU chat', () => {
     const first = await prepareGenerationSession(args);
     const second = await prepareGenerationSession(args);
     expect(profile).toHaveBeenCalledOnce();
-    expect(first.model).toBe(30n);
+    expect(first.model).toBe(recoveredModel);
     expect(second.model).toBe(first.model);
     expect(core.api.llama_model_load_from_file).not.toHaveBeenCalled();
     expect(loadWithOutputLimit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ count, maximumOutputColumns: 128 }));
@@ -417,9 +427,9 @@ describe('bounded output storage for WebGPU chat', () => {
 
 describe('Q2 placement measurement sessions', () => {
   it('leaves ordinary requests alone, inspects both arms, and reloads on a policy change', async () => {
-    const device = { buft: 30n, maxAllocation: 268435456n, limits: undefined };
+    const device = { buft: 30n as Awaited<ReturnType<typeof q2PlacementModule.resolveQ2BaselineBuffer>>, maxAllocation: 268435456n, limits: undefined };
     using lookup = vi.spyOn(q2PlacementModule, 'resolveQ2PlacementDevice').mockResolvedValue(device);
-    using baseline = vi.spyOn(q2PlacementModule, 'resolveQ2BaselineBuffer').mockResolvedValue(31n);
+    using baseline = vi.spyOn(q2PlacementModule, 'resolveQ2BaselineBuffer').mockResolvedValue(31n as Awaited<ReturnType<typeof q2PlacementModule.resolveQ2BaselineBuffer>>);
     using inspect = vi.spyOn(q2PlacementModule, 'inspectQ2Placement').mockResolvedValue(['blk.1.ffn_down_exps.weight']);
     using overrides = vi.spyOn(q2PlacementModule, 'setQ2PlacementOverrides').mockImplementation(() => {});
     using mount = vi.spyOn(readOnlyModule, 'mountReadOnlyFile').mockImplementation(({ path }) => ({ path, remove: () => {} }));
@@ -491,7 +501,7 @@ describe('resident projector debug changes', () => {
       expect(source!.read({ destination: tail, offset: 65536 })).toBe(1024);
       expect(body.every(value => value === 31)).toBe(true);
       expect(tail.every(value => value === 47)).toBe(true);
-      return 10n;
+      return firstModel;
     });
     await prepareSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
     expect(readWithTail).toHaveBeenCalledOnce();
@@ -580,7 +590,7 @@ describe('resident projector debug changes', () => {
     if (!core) {
       throw new Error('Expected native fixture');
     }
-    vi.mocked(core.api.llama_init_from_model).mockResolvedValueOnce(0n).mockResolvedValueOnce(20n);
+    vi.mocked(core.api.llama_init_from_model).mockResolvedValueOnce(0n).mockResolvedValueOnce(firstContext);
     const session = await prepareSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
     expect(session.contextTokens).toBe(64);
     expect(session.prefillBatchTokens).toBe(128);
@@ -660,7 +670,7 @@ describe('resident projector debug changes', () => {
 
   it.each(['release', 'cancel'] as const)('disposes an owned host checkpoint exactly once on %s', async operation => {
     const session = await prepareSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
-    session.cache.checkpoint = { pointer: 999n, bytes: 64, tokens: [1], positionMin: 0, positionMax: 0 };
+    session.cache.checkpoint = { pointer: checkpointAddress, bytes: 64, tokens: [1], positionMin: 0, positionMax: 0 };
     const free = vi.spyOn(session.core, 'free');
     if (operation === 'release') {
       await releaseSession({ releaseRuntime: false });
@@ -941,9 +951,9 @@ expect(host.load).not.toHaveBeenCalled();
     first.cache.tokens = [7];
     first.cache.validity = 'valid';
     first.cache.initialMemoryState = 'unknown';
-    first.cache.checkpoint = { pointer: 999n, bytes: 64, tokens: [7], positionMin: 0, positionMax: 0 };
+    first.cache.checkpoint = { pointer: checkpointAddress, bytes: 64, tokens: [7], positionMin: 0, positionMax: 0 };
     const free = vi.spyOn(first.core, 'free');
-    vi.mocked(first.core.api.llama_init_from_model).mockResolvedValueOnce(22n);
+    vi.mocked(first.core.api.llama_init_from_model).mockResolvedValueOnce(secondContext);
     const originalLoad = host.load.getMockImplementation()!;
     host.load.mockImplementationOnce(async args => {
       expect(first.core.api.llama_free).toHaveBeenCalledExactlyOnceWith(first.context);
@@ -1058,7 +1068,7 @@ expect(first.core.api.llama_free).not.toHaveBeenCalled();
   it('retains batch and context fallback after allocating the first deferred projector', async () => {
     const first = await prepareGenerationSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
     vi.mocked(first.core.api.llama_model_n_ctx_train).mockResolvedValue(32768);
-    vi.mocked(first.core.api.llama_init_from_model).mockResolvedValueOnce(0n).mockResolvedValueOnce(0n).mockResolvedValueOnce(22n);
+    vi.mocked(first.core.api.llama_init_from_model).mockResolvedValueOnce(0n).mockResolvedValueOnce(0n).mockResolvedValueOnce(secondContext);
     const set = vi.mocked(first.core.setField);
     set.mockClear();
     const next = await prepareSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
@@ -1141,7 +1151,7 @@ describe('model read-window ownership', () => {
       vi.spyOn(cache, 'wrap');
       return cache;
     });
-    core.api.llama_model_load_from_splits = vi.fn(async () => 10n);
+    core.api.llama_model_load_from_splits = vi.fn(async () => firstModel);
     core.bytes = ({ length }) => new Uint8Array(Number(length)).fill(1);
     host.directory!.files = Array.from({ length: 4 }, (_, i) => ({ ...host.directory!.files[0]!, relativePath: `model-${i}.gguf` }));
     host.directory!.files = host.directory!.files.filter(entry => entry.relativePath !== 'mmproj.gguf');
@@ -1171,8 +1181,8 @@ describe('model read-window ownership', () => {
         createSyncAccessHandle: async () => ({ getSize: () => 1024, read: ({ length }: Uint8Array) => length, close }),
       } as unknown as FileSystemFileHandle,
     }];
-    let complete: (value: bigint) => void = () => {};
-    vi.mocked(core.api.llama_model_load_from_file).mockImplementationOnce(() => new Promise<bigint>(resolve => {
+    let complete: (value: LlamaModel) => void = () => {};
+    vi.mocked(core.api.llama_model_load_from_file).mockImplementationOnce(() => new Promise<LlamaModel>(resolve => {
       complete = resolve;
     }));
     const controller = new AbortController();
@@ -1182,7 +1192,7 @@ describe('model read-window ownership', () => {
     controller.abort();
     expect(close).not.toHaveBeenCalled();
     expect(caches[0]!.dispose).not.toHaveBeenCalled();
-    complete(10n);
+    complete(firstModel);
     await rejected;
     expect(core.api.llama_model_free).toHaveBeenCalledWith(10n);
     expect(close).toHaveBeenCalledOnce();
@@ -1196,7 +1206,7 @@ describe('cancelled model acquisition and complete shard cleanup', () => {
   function shards() {
     const core = host.core!;
     core.bytes = ({ length }) => new Uint8Array(Number(length)).fill(1);
-    core.api.llama_model_load_from_splits = vi.fn(async () => 10n);
+    core.api.llama_model_load_from_splits = vi.fn(async () => firstModel);
     const events: string[] = [];
     const resources = Array.from({ length: 3 }, (_, index) => {
       const close = vi.fn(() => {
@@ -1302,7 +1312,7 @@ describe('cancelled model acquisition and complete shard cleanup', () => {
     const controller = new AbortController();
     vi.mocked(core.api.llama_model_load_from_splits).mockImplementationOnce(async () => {
       controller.abort();
-      return 10n;
+      return firstModel;
     });
     await expect(prepareGenerationSession({ request: request({ debug: 'off' }), signal: controller.signal, onProgress: () => {} })).rejects.toThrow('aborted');
     expect(core.api.llama_model_free).toHaveBeenCalledExactlyOnceWith(10n);
@@ -1567,7 +1577,7 @@ function swaMeasurementFixture({ defaultFull, slidingWindowTokens }: { defaultFu
   });
   vi.mocked(core.api.llama_init_from_model).mockImplementation(async (_model, pointer) => {
     seen.push(fields.get(pointer)![0]!);
-    return BigInt(19 + seen.length);
+    return BigInt(19 + seen.length) as LlamaContext;
   });
   vi.mocked(core.setField).mockImplementation(({ name, pointer, field, value }) => {
     if (name === 'llama_context_params' && field === 'swa_full') {
@@ -1615,7 +1625,7 @@ describe('SWA cache measurements', () => {
     expect(full.slidingWindow).toBe(0);
     full.cache.tokens = [1];
     full.cache.validity = 'valid';
-    full.cache.checkpoint = { pointer: 999n, bytes: 64, tokens: [1], positionMin: 0, positionMax: 0 };
+    full.cache.checkpoint = { pointer: checkpointAddress, bytes: 64, tokens: [1], positionMin: 0, positionMax: 0 };
     using free = vi.spyOn(core, 'free');
 
     const compact = await prepare({ measurement: { sequence: 'fresh', swaCacheMode: 'compact' } });
@@ -1657,7 +1667,7 @@ describe('SWA cache measurements', () => {
     const { core, prepare } = swaMeasurementFixture({ defaultFull: true, slidingWindowTokens });
     const first = await prepare({ measurement: undefined });
     first.cache.validity = 'valid';
-    first.cache.checkpoint = { pointer: 999n, bytes: 64, tokens: [1], positionMin: 0, positionMax: 0 };
+    first.cache.checkpoint = { pointer: checkpointAddress, bytes: 64, tokens: [1], positionMin: 0, positionMax: 0 };
     using free = vi.spyOn(core, 'free');
     for (const swaCacheMode of ['full', 'compact'] as const) {
       await expect(prepare({ measurement: { sequence: 'fresh', swaCacheMode } })).rejects.toThrow('unsupported-input');
@@ -1746,7 +1756,7 @@ describe('chat context target changes without weight reload', () => {
     const first = await prepare({ contextTokens: 65536 });
     first.cache.tokens = [1, 2, 3];
     first.cache.validity = 'valid';
-    first.cache.checkpoint = { pointer: 999n, bytes: 64, tokens: [1], positionMin: 0, positionMax: 0 };
+    first.cache.checkpoint = { pointer: checkpointAddress, bytes: 64, tokens: [1], positionMin: 0, positionMax: 0 };
     const free = vi.spyOn(core, 'free');
     const second = await prepare({ contextTokens: 131072 });
     expect(second.contextTokens).toBe(131072);
@@ -1774,7 +1784,7 @@ describe('chat context target changes without weight reload', () => {
 
   it('remembers the request after native allocation fallback instead of retrying on every generation', async () => {
     const { core, prepare, targets } = configurableContextFixture();
-    vi.mocked(core.api.llama_init_from_model).mockResolvedValueOnce(0n).mockResolvedValueOnce(0n).mockResolvedValueOnce(20n);
+    vi.mocked(core.api.llama_init_from_model).mockResolvedValueOnce(0n).mockResolvedValueOnce(0n).mockResolvedValueOnce(firstContext);
     expect((await prepare({ contextTokens: 65536 })).contextTokens).toBe(32768);
     await prepare({ contextTokens: 65536 });
     expect(targets()).toEqual([65536, 65536, 32768]);
@@ -1903,7 +1913,7 @@ describe('immutable vision storage identity', () => {
       const release = vi.fn(async () => {});
       releases.push(release);
       const selectedMode = visionBf16Storage ?? autoMode;
-      return { pointer: BigInt(100 + releases.length), debug, release, purpose: 'chat', visionStorage: { preference: visionBf16Storage ?? 'default', selectedMode, contextRequestedMode: selectedMode, capability: 'available', status: 'initialized', apiVersion: 1, evidence: 'requested-policy-only', reason: visionBf16Storage === undefined ? autoMode === 'legacy-expand' ? 'auto-retention-refused' : 'auto-review' : 'explicit' } };
+      return { pointer: BigInt(100 + releases.length) as MtmdContext, debug, release, purpose: 'chat', visionStorage: { preference: visionBf16Storage ?? 'default', selectedMode, contextRequestedMode: selectedMode, capability: 'available', status: 'initialized', apiVersion: 1, evidence: 'requested-policy-only', reason: visionBf16Storage === undefined ? autoMode === 'legacy-expand' ? 'auto-retention-refused' : 'auto-review' : 'explicit' } };
     });
   }
 

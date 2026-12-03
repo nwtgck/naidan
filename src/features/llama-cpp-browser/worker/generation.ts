@@ -7,6 +7,7 @@ import { sampleMemoryDiagnostics } from '@/features/llama-cpp-browser/runtime/me
 import { setWorkerModelActivity } from './model-activity';
 import { createCheckpointPerformance } from './checkpoint-performance';
 import { copyNativeUtf8 } from '@/features/llama-cpp-browser/runtime/native-utf8';
+import type { LlamaCharBuffer, LlamaTokenBuffer } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { createDeliveryDecode } from './delivery-decode';
 import { createGenerationYieldPacing } from './generation-yield-pacing';
 import { createPrefillOutputs } from './prefill-outputs';
@@ -15,6 +16,7 @@ import { createOutputPacing } from './output-pacing';
 import { createPrefillYieldPacing } from './prefill-yield-pacing';
 import { createGenerationPerformance } from './generation-performance';
 import { encodeChatPrompt, tokenizeChatPrompt, type EncodedPromptPart, type TokenizedPromptPart } from './tokenize-chat-prompt';
+import { allocNativeTokenBuffer } from './tokenize-prompt';
 import { prepareMultimodal } from './multimodal';
 import { errorCode, LlamaCppBrowserError, usesWebGpu, type GenerationResult, type GenerationCallback, type Progress } from '@/features/llama-cpp-browser/types';
 import { classifyFailure, logDiagnostic, logFailure, type Diagnostic, type DiagnosticStage } from '@/features/llama-cpp-browser/debug-log';
@@ -22,7 +24,7 @@ import type { WorkerGenerateInput } from './types';
 import { createChatOutput } from './output-stream';
 import { prepareGenerationSession } from './session';
 import { prepareChat } from './native-chat';
-import { createChatSampler } from './chat-sampler';
+import { createChatSampler, type LlamaSampler } from './chat-sampler';
 import { capturePromptCheckpoint, disposePromptCheckpoint, promptCheckpointBoundary, restorePromptCheckpoint } from './prompt-checkpoint';
 
 /** Cancellation describes the actual error, not merely a concurrently set
@@ -215,14 +217,14 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
   let tokenRenderer: ReturnType<typeof createTokenRenderer> | undefined;
   let prefillOutputs: ReturnType<typeof createPrefillOutputs> | undefined;
   const allocations: bigint[] = [];
-  let sampler = 0n;
+  let sampler: LlamaSampler | 0n = 0n;
   let abortCallback: number | bigint | undefined;
   const alloc = ({ bytes }: { bytes: number | bigint }): bigint => {
     const p = core.alloc({ bytes: bytes });
     allocations.push(p);
     return p;
   };
-  const record = ({ name }: { name: string }): bigint => {
+  const record = <Name extends string>({ name }: { name: Name }) => {
     const p = core.allocRecord({ name: name });
     allocations.push(p);
     return p;
@@ -299,7 +301,8 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     progress({ phase: 'prefill', completed: 0, total: 0 });
     logDiagnostic({ diagnostic: { event: 'prefill-start' } });
     abortCallback = core.module.addFunction(() => signal?.aborted ? 1 : 0, core.pointerBytes === 8 ? 'ij' : 'ii');
-    await api.llama_set_abort_callback(context, BigInt(abortCallback), 0n);
+    const abortCallbackPointer = BigInt(abortCallback) as Parameters<typeof api.llama_set_abort_callback>[1];
+    await api.llama_set_abort_callback(context, abortCallbackPointer, 0n);
     setStage({ value: 'template' });
     chat = prepareChat({ core, model, request });
     measurements.counters.input = chat.images.length ? 'multimodal' : 'text';
@@ -307,7 +310,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     const promptText = chat.prompt;
     let promptParts: EncodedPromptPart[];
     let tokenizedParts: TokenizedPromptPart[] = [];
-    let promptPointer = 0n;
+    let promptPointer: LlamaCharBuffer | undefined;
     {
       // Use the same bytes for the limit, tokenizer length, and native string.
       // Keep the host buffer out of the asynchronous generation lifetime.
@@ -321,15 +324,16 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     }
     measurements.counters.contextTokens = capacity;
     let promptTokens: number[];
-    let tokens: bigint;
-    if (chat.images.length) {
+    let tokens: LlamaTokenBuffer;
+    if (promptPointer === undefined) {
       // Image identity and native positions are not represented by a token prefix.
       cache.validity = 'invalid';
       cache.tokens = [];
       discardCheckpoint();
       multimodal = await prepareMultimodal({ core, projector, prompt: chat.promptParts, images: chat.images });
       promptTokens = multimodal.textTokens;
-      tokens = alloc({ bytes: Math.max(4, promptTokens.length * 4) });
+      tokens = allocNativeTokenBuffer({ core, capacity: Math.max(1, promptTokens.length) });
+      allocations.push(tokens);
       const bytes = core.bytes({ pointer: tokens, length: promptTokens.length * 4 });
       const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
       promptTokens.forEach((token, index) => view.setInt32(index * 4, token, true));
@@ -518,7 +522,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       }
     }
     let checkpointBoundary: number | undefined;
-    if (checkpointEnabled && (!cache.checkpoint || restoredCheckpoint)) {
+    if (promptPointer !== undefined && checkpointEnabled && (!cache.checkpoint || restoredCheckpoint)) {
       setStage({ value: 'cache-checkpoint' });
       checkpointObservation?.enter({ phase: 'boundary-tokenize' });
       let boundary: number;
@@ -585,7 +589,8 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         setStage({ value: 'prefill-decode' });
         const boundaryLimit = checkpointBoundary !== undefined && offset < checkpointBoundary ? checkpointBoundary - offset : tokenCount - offset;
         const count = Math.min(prefillBatchTokens, tokenCount - offset, boundaryLimit);
-        await api.llama_batch_get_one(batch, tokens + BigInt(offset * 4), count);
+        const first = (tokens + BigInt(offset * 4)) as LlamaTokenBuffer;
+        await api.llama_batch_get_one(batch, first, count);
       prefillOutputs!.configure({ batch, count, final: offset + count === tokenCount });
       const status = await api.llama_decode(context, batch);
       sampleMemoryDiagnostics({ core, checkpoint: 'decode' });
@@ -625,7 +630,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     if (sampler === 0n) {
       throw new LlamaCppBrowserError({ code: 'runtime-error' });
     }
-    const addSampler = async ({ child }: { child: bigint }): Promise<void> => {
+    const addSampler = async ({ child }: { child: LlamaSampler | 0n }): Promise<void> => {
       if (child === 0n) {
         throw new LlamaCppBrowserError({ code: 'runtime-error' });
       }
@@ -788,7 +793,8 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     let finishReason: GenerationResult['finishReason'] = 'length';
     const renderer = tokenRenderer = createTokenRenderer({ core, vocab, cacheMode: 'bounded' });
     measurements.counters.tokenRendering = renderer.counters;
-    const nextToken = alloc({ bytes: 4 });
+    const nextToken = allocNativeTokenBuffer({ core, capacity: 1 });
+    allocations.push(nextToken);
     flushPartial = async () => {
       if (deliveryFailed) {
         return;
