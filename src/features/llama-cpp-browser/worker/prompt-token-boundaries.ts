@@ -1,7 +1,7 @@
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
 import type { EncodedPromptPart, TokenizedPromptPart } from './tokenize-chat-prompt';
-import { tryTokenizePrompt } from './tokenize-prompt';
+import { speculativeTokens, tryTokenizePrompt } from './tokenize-prompt';
 
 const maximumPieceBytes = 1024 * 1024;
 const maximumCachedBytes = 256 * 1024;
@@ -171,12 +171,41 @@ export async function coalescePromptTokenBoundaries({ core, vocab, prompt, token
     }
     const canonicalTokens = tokens.slice(0, first.tokenOffset);
     const canonicalParts: TokenizedPromptPart[] = [];
+    let partIndex = 0;
     for (const run of runs) {
+      while (partIndex < parts.length && parts[partIndex]!.byteOffset + parts[partIndex]!.byteLength <= run.byteOffset) {
+        partIndex++;
+      }
       const tokenOffset = canonicalTokens.length;
       switch (run.kind) {
       case 'special': canonicalTokens.push(run.token);
         break;
       case 'ordinary': {
+        // Reuse only a whole input segment tokenized with these exact flags.
+        // Its pieces were already checked against the source and confirmed
+        // ordinary above; a run crossing any joined boundary cannot match it.
+        const part = parts[partIndex];
+        const unchanged = part?.byteOffset === run.byteOffset && part.byteLength === run.byteLength
+          && !part.addSpecial && !part.parseSpecial ? part : undefined;
+        const runContextTokens = Math.max(contextTokens, run.byteLength + 9);
+        const allocationCapacity = Math.max(1, Math.min(runContextTokens - 1, speculativeTokens, run.byteLength + 8));
+        if (unchanged && unchanged.tokenCount <= allocationCapacity) {
+          // Preserve the optional allocation failure fallback used by the
+          // normal canonical pass, including native range validation.
+          const pointer = core.tryAlloc({ bytes: allocationCapacity * 4 });
+          if (pointer === undefined) {
+            return undefined;
+          }
+          try {
+            core.bytes({ pointer, length: allocationCapacity * 4 });
+          } finally {
+            core.free({ pointer });
+          }
+          for (let index = unchanged.tokenOffset; index < unchanged.tokenOffset + unchanged.tokenCount; index++) {
+            canonicalTokens.push(tokens[index]!);
+          }
+          break;
+        }
         // Byte-level BPE has at most one ordinary token per source byte. Allow
         // the optional pass to finish before checking the actual context budget.
         const result = await tryTokenizePrompt({
@@ -184,7 +213,7 @@ export async function coalescePromptTokenBoundaries({ core, vocab, prompt, token
           vocab,
           prompt: prompt + BigInt(run.byteOffset),
           promptBytes: run.byteLength,
-          contextTokens: Math.max(contextTokens, run.byteLength + 9),
+          contextTokens: runContextTokens,
           addSpecial: false,
           parseSpecial: false,
           onTokenize,

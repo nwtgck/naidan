@@ -86,12 +86,14 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
   const expertStorageRecovery = (() => {
     const initialize = 'llama_init_from_model_with_allocation_status';
     const reload = 'llama_model_load_without_optional_expert_storage';
+    const loadWithOutputLimit = 'llama_model_load_with_output_limit';
     const retryStatus = 'LLAMA_CONTEXT_INIT_RETRY_WITHOUT_OPTIONAL_EXPERT_STORAGE';
     const terminalStatus = 'LLAMA_CONTEXT_INIT_WEBGPU_ALLOCATION_FAILED';
-    if (![initialize, reload].every(name => {
+    const hasExport = ({ name }: { name: string }) => {
       const entry = schema.functions.find(fn => fn.name === name);
-      return entry && typeof Reflect.get(module, entry.export) === 'function';
-    }) || ![retryStatus, terminalStatus].every(name => schema.constants.includes(name))) {
+      return entry !== undefined && typeof Reflect.get(module, entry.export) === 'function';
+    };
+    if (!hasExport({ name: initialize }) || !hasExport({ name: reload }) || ![retryStatus, terminalStatus].every(name => schema.constants.includes(name))) {
       return undefined;
     }
     const retry = constant({ name: retryStatus });
@@ -115,6 +117,10 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
       reload({ paths, count, params }: { paths: bigint, count: number, params: bigint }) {
         return calls.invoker.bigint({ name: reload, args: [paths, BigInt(count), params] });
       },
+      loadWithOutputLimit: hasExport({ name: loadWithOutputLimit })
+        ? ({ paths, count, params, maximumOutputColumns }: { paths: bigint, count: number, params: bigint, maximumOutputColumns: number }) =>
+          calls.invoker.bigint({ name: loadWithOutputLimit, args: [paths, BigInt(count), params, maximumOutputColumns] })
+        : undefined,
     };
   })();
   // ABI metadata belongs to this module instance. Never retain heap views or

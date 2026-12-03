@@ -30,10 +30,10 @@ const coreId = path.join(repo, 'node_modules/llama-cpp-browser-core/runtimes/lla
 const binaryId = '\0virtual:file-protocol-standalone/binary/llama-cpp-browser';
 const core32Id = path.join(repo, 'node_modules/llama-cpp-browser-core/runtimes/llama-cpp-browser-core/profiles/webgpu-wasm32-jspi/browser/core.mjs');
 const binary32Id = '\0virtual:file-protocol-standalone/binary/llama-cpp-browser-wasm32-jspi';
-// The reviewed llama.cpp 338fce artifact uses 1,614,708 Brotli bytes on wasm64
-// and 1,576,336 on wasm32. Keep a fixed 2 MB budget for both profiles with
+// The reviewed BiCore 83209d46 artifact uses 2,060,019 Brotli bytes on wasm64
+// and 2,006,383 on wasm32. Keep a fixed 2.2 MB budget for both profiles with
 // headroom for upstream updates.
-const maxCompressedWasmBytes = 2_000_000;
+const maxCompressedWasmBytes = 2_200_000;
 
 function closure({ entry, chunks, dynamic }: { entry: Rollup.OutputChunk, chunks: Rollup.OutputChunk[], dynamic: boolean }): Set<string> {
   const found = new Set<string>();

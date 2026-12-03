@@ -4,7 +4,7 @@ import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
 
 // Speculate at most 256 KiB, independently of the model's context size. This
 // bounds the common-case allocation without assuming a bytes/token ratio.
-const speculativeTokens = 65536;
+export const speculativeTokens = 65536;
 const maximumNativeCount = 2147483647;
 
 type TokenizeCore = Pick<Core, 'tryAlloc' | 'bytes' | 'free'> & {
