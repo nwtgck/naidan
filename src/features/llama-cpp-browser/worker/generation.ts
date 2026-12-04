@@ -843,6 +843,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       now: () => performance.now(),
     });
     measurements.counters.generationYield = generationYield.counters;
+    let generationBatchReady = false;
     const decodeToken = async ({ token }: { token: number }): Promise<void> => {
       // A synchronous delivery failure/cancellation can be known before the
       // pair helper observes its nested promise. Do not start work then.
@@ -855,7 +856,16 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       }
       const tokenBytes = core.bytes({ pointer: nextToken, length: 4 });
       new DataView(tokenBytes.buffer, tokenBytes.byteOffset, 4).setInt32(0, token, true);
-      await api.llama_batch_get_one(batch, nextToken, 1);
+      // The bridge passes the header by value. After prefill, the pointers and
+      // count stay fixed. Initialize only when there is a token to decode.
+      if (!generationBatchReady) {
+        await api.llama_batch_get_one(batch, nextToken, 1);
+      } else if (deliveryDecodeActive) {
+        // Preserve the ABI invoker's await and the caller's await so a delivery
+        // failure already queued during the pair is seen before native decode.
+        await Promise.resolve();
+        await Promise.resolve();
+      }
       checkCancelled();
       if (deliveryFailed) {
         return;
@@ -863,8 +873,11 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       if (position !== undefined) {
         const bytes = core.bytes({ pointer: position, length: 4 });
         new DataView(bytes.buffer, bytes.byteOffset, 4).setInt32(0, nextPosition, true);
-        core.setField({ name: 'llama_batch', pointer: batch, field: 'pos', value: position });
+        if (!generationBatchReady) {
+          core.setField({ name: 'llama_batch', pointer: batch, field: 'pos', value: position });
+        }
       }
+      generationBatchReady = true;
       const status = await api.llama_decode(context, batch);
       sampleMemoryDiagnostics({ core, checkpoint: 'decode' });
       if (status === 0) {

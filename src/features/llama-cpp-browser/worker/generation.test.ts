@@ -168,6 +168,23 @@ async function readNativeLogits(): Promise<number[]> {
   return Array.from({ length: count }, (_, index) => view.getFloat32(index * 4, true));
 }
 
+function captureNativeDecodeTokens({ core, batches }: { core: Core, batches: number[][] }) {
+  const { offset: countOffset } = core.fieldLayout({ name: 'llama_batch', field: 'n_tokens' });
+  const { offset: tokenOffset } = core.fieldLayout({ name: 'llama_batch', field: 'token' });
+  const recordSize = core.recordSize({ name: 'llama_batch' });
+  const decode = core.api.llama_decode;
+  return vi.spyOn(core.api, 'llama_decode').mockImplementation(async (context, batch) => {
+    const header = core.bytes({ pointer: batch, length: recordSize });
+    const fields = new DataView(header.buffer, header.byteOffset, header.byteLength);
+    const count = fields.getInt32(Number(countOffset), true);
+    const pointer = core.pointerBytes === 8 ? fields.getBigUint64(Number(tokenOffset), true) : BigInt(fields.getUint32(Number(tokenOffset), true));
+    const bytes = core.bytes({ pointer, length: count * 4 });
+    const tokens = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    batches.push(Array.from({ length: count }, (_, index) => tokens.getInt32(index * 4, true)));
+    return decode(context, batch);
+  });
+}
+
 describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
   it('loads a chat-template GGUF, prefills, generates and closes the reader without logging content', async () => {
     host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
@@ -848,7 +865,7 @@ describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
     };
     const warm = await generate({ request: next, signal: undefined, onEvent: () => {}, onProgress: () => {} });
     expect(clear).not.toHaveBeenCalled();
-    expect(batch.mock.calls.map(call => call[2])).toEqual([7, 1, 1, 1, 1]);
+    expect(batch.mock.calls.map(call => call[2])).toEqual([7, 1]);
     const warmAccepted = accept.mock.calls.map(call => call[1]);
     expect(readDiagnostics({ calls: debug.mock.calls })).toContainEqual(expect.objectContaining({ event: 'cache-reuse', reusedTokens: frontier + 1, evaluatedTokens: 7, reason: 'prefix-match' }));
     const warmPosition = await sequencePosition();
@@ -859,7 +876,7 @@ describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
     const cold = await generate({ request: next, signal: undefined, onEvent: () => {}, onProgress: () => {} });
     expectSameGenerationResult({ actual: cold, expected: warm });
     expect(await sequencePosition()).toBe(warmPosition);
-    expect(batch.mock.calls.map(call => call[2])).toEqual([frontier + 8, 1, 1, 1, 1]);
+    expect(batch.mock.calls.map(call => call[2])).toEqual([frontier + 8, 1]);
     expect(accept.mock.calls.map(call => call[1])).toEqual(warmAccepted);
   }, 30000);
 
@@ -1275,21 +1292,11 @@ user:Q ;assistant: R
     // are derived from the explicit prompt, not from native tokenizer output.
     const expectedTokens = [1, ...Array.from(new TextEncoder().encode(expectedPrompt.replaceAll(' ', '▁')), byte => byte + 3)];
     const batches: number[][] = [];
-    const nativeBatch = core.api.llama_batch_get_one;
-    const batch = vi.spyOn(core.api, 'llama_batch_get_one').mockImplementation(async (...args) => {
-      const count = Number(args[2]);
-      const bytes = core.bytes({ pointer: BigInt(args[1]!), length: count * 4 });
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      batches.push(Array.from({ length: count }, (_, index) => view.getInt32(index * 4, true)));
-      return nativeBatch(...args);
-    });
-    const decode = vi.spyOn(core.api, 'llama_decode');
+    using decode = captureNativeDecodeTokens({ core, batches });
     const clear = vi.spyOn(core.api, 'llama_memory_clear');
     const debug = vi.spyOn(console, 'log').mockImplementation(() => {});
     using _cleanupResource = {
       [Symbol.dispose]() {
-        batch.mockRestore();
-        decode.mockRestore();
         clear.mockRestore();
         debug.mockRestore();
       },
@@ -1783,13 +1790,7 @@ describe('native tool history and BPE cache contracts', () => {
     const parts = chat.promptParts.map(part => ({ ...part }));
     chat.dispose();
     const batches: number[][] = [];
-    const nativeBatch = core.api.llama_batch_get_one;
-    const batch = vi.spyOn(core.api, 'llama_batch_get_one').mockImplementation(async (destination, pointer, count) => {
-      const bytes = core.bytes({ pointer, length: count * 4 });
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      batches.push(Array.from({ length: count }, (_, index) => view.getInt32(index * 4, true)));
-      return nativeBatch(destination, pointer, count);
-    });
+    using _decode = captureNativeDecodeTokens({ core, batches });
     const clear = vi.spyOn(core.api, 'llama_memory_clear');
     const remove = vi.spyOn(core.api, 'llama_memory_seq_rm');
     const capture = vi.spyOn(core.api, 'llama_state_seq_get_data_ext');
@@ -1805,7 +1806,6 @@ describe('native tool history and BPE cache contracts', () => {
     });
     using _cleanup = {
       [Symbol.dispose]() {
-        batch.mockRestore();
         clear.mockRestore();
         remove.mockRestore();
         capture.mockRestore();
@@ -4270,6 +4270,41 @@ describe('bounded delivery/decode overlap through the native generation loop', (
     const report = diagnosticSchema.parse(readDiagnostics({ calls: vi.mocked(console.log).mock.calls }).find(item => item.event === 'generation-performance')).performance!;
     expect(report.decodedTokens).toBe(0);
     expect(report.deliveryDecode!.pairedSteps).toBe(0);
+  }, 30000);
+
+  it('does not start another decode when the second paired delivery rejects after two continuations', async () => {
+    const req = workload();
+    const { core, cache } = await prepareSession({ request: req, signal: undefined, onProgress: () => {} });
+    using sample = vi.spyOn(core.api, 'llama_sampler_sample');
+    const decode = core.api.llama_decode;
+    let generationDecodes = 0;
+    using _observe = vi.spyOn(core.api, 'llama_decode').mockImplementation(async (...args) => {
+      if (sample.mock.calls.length) {
+        generationDecodes++;
+      }
+      return decode(...args);
+    });
+    let deliveries = 0;
+    let decodesBeforeFailure = 0;
+    await expect(generate({
+      request: req,
+      signal: undefined,
+      onProgress: () => {},
+      async onEvent({ event }) {
+        if (event.type !== 'text' || ++deliveries !== 2) {
+          return;
+        }
+        decodesBeforeFailure = generationDecodes;
+        await Promise.resolve();
+        await Promise.resolve();
+        throw new Error('controlled delayed delivery failure');
+      },
+    })).rejects.toThrow('controlled delayed delivery failure');
+    expect(deliveries).toBe(2);
+    expect(decodesBeforeFailure).toBeGreaterThan(0);
+    expect(generationDecodes).toBe(decodesBeforeFailure);
+    expect(sample).toHaveBeenCalledTimes(generationDecodes + 1);
+    expect(cache.validity).toBe('invalid');
   }, 30000);
 
   it('does not pair tool-enabled generation even if the helper is configured for overlap', async () => {
