@@ -923,14 +923,12 @@ describe('Diagnostics page URL contract', () => {
     wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
     await flushPromises();
     await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
-    await vi.waitFor(() => expect(wrapper!.find('[data-testid="llama-performance-download"]').exists()).toBe(true));
     let signal: AbortSignal | undefined;
     mocks.download.mockImplementationOnce((args: { signal: AbortSignal }) => {
       signal = args.signal;
       return new Promise<void>((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }));
     });
-    await wrapper.get('[data-testid="llama-performance-download"]').trigger('click');
-    await flushPromises();
+    await saveManually();
     expect(signal?.aborted).toBe(false);
     wrapper.unmount();
     wrapper = undefined;
