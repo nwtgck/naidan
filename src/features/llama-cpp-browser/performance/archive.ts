@@ -10,10 +10,11 @@ import { swaCacheProtocol } from './swa-cache';
 import { gpuProfileMemoryCheckpoints, performanceContextUsage, wasmCapacityMaxObserved } from './observations';
 import { observeLongContext } from './long-context';
 
-function archiveReadme({ protocol, q2Placement, longContext }: {
+function archiveReadme({ protocol, q2Placement, longContext, hasPromptLookup }: {
   protocol: PerformanceSnapshot['plan']['protocol'],
   q2Placement: PerformanceSnapshot['plan']['settings']['q2Placement'],
   longContext: PerformanceSnapshot['plan']['settings']['longContext'],
+  hasPromptLookup: boolean,
 }): string {
   const combined = protocol === combinedProtocol;
   const swaCache = protocol === swaCacheProtocol;
@@ -179,6 +180,15 @@ kv_base_cells and kv_swa_cells record native allocation attempts. Match each to
 its context-ready event by contextAttempt. Check both arm errors and the effective
 context size, SWA window, microbatch, and Flash Attention setting before drawing
 comparisons. GPU buffer requests do not measure peak physical GPU memory.
+
+` : ''}${hasPromptLookup ? `Qwen4 prompt lookup uses a separate pair of fresh text steps in plan.json.
+The ordinary baseline runs first. Verification allocates a context with rollback
+slots and serializes delivery with decode. Compare both outputs and finish reasons
+in outputs/<id>.json, and check context capacity, runtime segment and exclusions.
+The verify attempt in trials.jsonl reports summary.performance.promptLookup.
+Require enabled=true and batches>0 for evidence of batched verification. The
+proposed, accepted and discarded counters count draft tokens only. The repeated
+input favors matching history. It estimates performance for that workload.
 
 ` : ''}GPU-profile attempts, including their ordinary-looking generation rates, are
 instrumented and excluded from summary.json and findings.json. summary.csv keeps
@@ -698,6 +708,7 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
           protocol: snapshot.plan.protocol,
           q2Placement: snapshot.plan.settings.q2Placement,
           longContext: snapshot.plan.settings.longContext,
+          hasPromptLookup: snapshot.plan.steps.some(step => step.promptLookup !== undefined),
         }),
       });
       await add({

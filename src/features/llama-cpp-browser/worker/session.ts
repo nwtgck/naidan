@@ -25,6 +25,7 @@ import { disposePromptCheckpoint, type PromptCheckpoint } from './prompt-checkpo
 import { prefillBatchTokens, prefillMicroBatchTokens } from './prefill-config';
 import { inspectQ2Placement, resolveQ2BaselineBuffer, resolveQ2PlacementDevice, setQ2PlacementOverrides } from './q2-placement';
 import { createMemoryAllocationIdentity } from './memory-identity';
+import { promptLookupCandidates } from './prompt-lookup-verification';
 import type { BrowserInferenceAllocationIdentity, BrowserInferenceWebGpuBufferCapacity } from '@/01-models/browser-inference-resources';
 
 export type PromptCache = { tokens: number[], validity: 'valid' | 'invalid', checkpoint: PromptCheckpoint | undefined,
@@ -34,12 +35,12 @@ export type PromptCache = { tokens: number[], validity: 'valid' | 'invalid', che
 };
 
 type SwaCacheMode = NonNullable<WorkerGenerateInput['measurement']>['swaCacheMode'];
-type ResidentChatMetadata = { requestedContextTokens: number, vocab: LlamaVocabulary, contextTokens: number, memory: LlamaMemory, nativeRollbackTokens: number, prefillBatchTokens: number };
+type ResidentChatMetadata = { requestedContextTokens: number, vocab: LlamaVocabulary, contextTokens: number, memory: LlamaMemory, nativeRollbackTokens: number, prefillBatchTokens: number, promptLookup?: true };
 type RetainedModelReads = {
   shardOrdinal: number,
   counters: Readonly<ReturnType<typeof createModelReadCache>['counters']>,
 };
-type ResidentModel = { modelAllocation: BrowserInferenceAllocationIdentity, releaseFiles: (() => void) | undefined, retainedModelReads?: RetainedModelReads, descriptor?: LoadedModelDescriptor, census?: ReturnType<typeof createBackendCensus>, model: LlamaModel, context: LlamaContext | 0n, sequenceRemoval: SequenceRemoval | undefined, slidingWindow: number, cache: PromptCache, modelId: string, sourceId: string | undefined, files: ModelFile[], projector: ResidentProjector | undefined, chatMetadata: ResidentChatMetadata | undefined, contextProjector: 'absent' | 'present' | undefined, contextSwaCacheMode: SwaCacheMode, q2Placement: NonNullable<WorkerGenerateInput['measurement']>['q2Placement'], outputColumnLimit: number | undefined };
+type ResidentModel = { modelAllocation: BrowserInferenceAllocationIdentity, releaseFiles: (() => void) | undefined, retainedModelReads?: RetainedModelReads, descriptor?: LoadedModelDescriptor, census?: ReturnType<typeof createBackendCensus>, model: LlamaModel, context: LlamaContext | 0n, sequenceRemoval: SequenceRemoval | undefined, slidingWindow: number, cache: PromptCache, modelId: string, sourceId: string | undefined, files: ModelFile[], projector: ResidentProjector | undefined, chatMetadata: ResidentChatMetadata | undefined, contextProjector: 'absent' | 'present' | undefined, contextSwaCacheMode: SwaCacheMode, contextPromptLookup?: boolean | undefined, q2Placement: NonNullable<WorkerGenerateInput['measurement']>['q2Placement'], outputColumnLimit: number | undefined };
 type ResidentSlot = { resident: ResidentModel | undefined, mountDirectory: string | undefined, sourceScopeId: string | undefined };
 type ResidencyMode = 'single' | 'multiple';
 let runtime: { core: Core, profile: LlamaCppProfile, requestedProfile: RuntimeOptions['profile'], assetBaseURL: string | undefined } | undefined;
@@ -495,6 +496,7 @@ async function releaseResidentContext({ core, current }: { core: Core, current: 
   current.chatMetadata = undefined;
   current.contextProjector = undefined;
   current.contextSwaCacheMode = undefined;
+  current.contextPromptLookup = undefined;
   current.sequenceRemoval = undefined;
   current.slidingWindow = 0;
   current.cache.checkpoint = undefined;
@@ -515,7 +517,7 @@ async function releaseResidentContext({ core, current }: { core: Core, current: 
   }
 }
 
-function optionalContextField({ core, field }: { core: Core, field: 'n_outputs_max' | 'n_seq_max' | 'qsa_compact_pool' }): ReturnType<Core['fieldLayout']> | undefined {
+function optionalContextField({ core, field }: { core: Core, field: 'n_outputs_max' | 'n_seq_max' | 'n_rs_seq' | 'qsa_compact_pool' }): ReturnType<Core['fieldLayout']> | undefined {
   try {
     return core.fieldLayout({ name: 'llama_context_params', field });
   } catch {
@@ -523,7 +525,7 @@ function optionalContextField({ core, field }: { core: Core, field: 'n_outputs_m
   }
 }
 
-function readContextUint32({ core, params, field }: { core: Core, params: LlamaRecordAllocation<'llama_context_params'>, field: 'n_outputs_max' | 'n_seq_max' }): number | undefined {
+function readContextUint32({ core, params, field }: { core: Core, params: LlamaRecordAllocation<'llama_context_params'>, field: 'n_outputs_max' | 'n_seq_max' | 'n_rs_seq' }): number | undefined {
   const layout = optionalContextField({ core, field });
   if (layout?.kind !== 'unsigned' || layout.size !== 4) {
     return undefined;
@@ -1102,8 +1104,11 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     }
   }
   const wantsCensus = request.measurement?.observation === 'placement';
+  const wantsPromptLookup = request.measurement?.promptLookup !== undefined && purpose.kind === 'chat'
+    && purpose.projector === 'defer' && current.descriptor?.architecture === 'qwen4exp'
+    && request.measurement.observation === undefined && q2Placement === undefined && swaCacheMode === undefined;
   const changedContext = purpose.kind === 'chat' && (current.chatMetadata?.requestedContextTokens !== requestedChatContext
-    || current.contextSwaCacheMode !== swaCacheMode);
+    || current.contextSwaCacheMode !== swaCacheMode || Boolean(current.contextPromptLookup) !== wantsPromptLookup);
   if (current.context !== 0n && (Boolean(current.census) !== wantsCensus || changedContext)) {
     // A diagnostic callback belongs to a context, not to all future requests.
     // Keep the loaded model when the context size, SWA mode, or callback changes.
@@ -1258,6 +1263,13 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
       // logits row per decode. Keep the full token microbatch for prefill.
       let defaultOutputs: number | undefined;
       let verifiedMemory: LlamaMemory | undefined;
+      const promptLookup = wantsPromptLookup && readContextUint32({ core, params: cp, field: 'n_seq_max' }) === 1
+        && readContextUint32({ core, params: cp, field: 'n_outputs_max' }) !== undefined
+        && readContextUint32({ core, params: cp, field: 'n_rs_seq' }) !== undefined;
+      if (promptLookup) {
+        core.setField({ name: 'llama_context_params', pointer: cp, field: 'n_rs_seq', value: promptLookupCandidates });
+        core.setField({ name: 'llama_context_params', pointer: cp, field: 'n_outputs_max', value: promptLookupCandidates + 1 });
+      }
       const textOnlyContext = purpose.kind === 'chat' && !current.projector
         && request.measurement?.observation !== 'vision';
       if (textOnlyContext && (purpose.projector === 'defer' || !directory.projectorFile)) {
@@ -1268,7 +1280,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
           core.setField({ name: 'llama_context_params', pointer: cp, field: 'qsa_compact_pool', value: 1 });
         }
       }
-      if (textOnlyContext && purpose.projector === 'defer' && usesWebGpu({ profile })
+      if (!promptLookup && textOnlyContext && purpose.projector === 'defer' && usesWebGpu({ profile })
         && readContextUint32({ core, params: cp, field: 'n_seq_max' }) === 1) {
         const outputs = readContextUint32({ core, params: cp, field: 'n_outputs_max' });
         if (outputs !== undefined && outputs !== 1) {
@@ -1330,6 +1342,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
           sampleMemoryDiagnostics({ core, checkpoint: 'context-ready' });
           current.contextProjector = current.projector ? 'present' : 'absent';
           current.contextSwaCacheMode = swaCacheMode;
+          current.contextPromptLookup = wantsPromptLookup;
           break;
         }
         // Preserve context capacity before sacrificing it for a performance-only
@@ -1377,7 +1390,9 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         if (vocab === 0n || !Number.isSafeInteger(nativeRollbackTokens) || nativeRollbackTokens < 0) {
           throw new LlamaCppBrowserError({ code: 'runtime-error' });
         }
-        current.chatMetadata = { requestedContextTokens: requestedChatContext!, vocab, contextTokens, memory, nativeRollbackTokens, prefillBatchTokens: Math.min(configuredPrefillBatchTokens, nativeBatchTokens) };
+        const canVerify = promptLookup && memory !== 0n && current.sequenceRemoval === 'bounded' && current.slidingWindow === 0
+          && nativeRollbackTokens >= promptLookupCandidates && nativeBatchTokens > promptLookupCandidates;
+        current.chatMetadata = { requestedContextTokens: requestedChatContext!, vocab, contextTokens, memory, nativeRollbackTokens, prefillBatchTokens: Math.min(configuredPrefillBatchTokens, nativeBatchTokens), ...(canVerify && { promptLookup: true }) };
         // The probe's finally block completed both clear and synchronize. Do
         // not infer this from sequence-removal support or an empty token list.
         current.cache.initialMemoryState = memory === 0n ? 'unknown' : 'probe-cleared';

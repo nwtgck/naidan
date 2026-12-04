@@ -347,10 +347,21 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                           notify();
                           // The first publish may already request interruption.
                           local.signal.throwIfAborted();
+                          const promptLookup = (() => {
+                            switch (step.promptLookup) {
+                            case 'verify': return 'verify' as const;
+                            case 'baseline': case undefined: return undefined;
+                            default: {
+                              const exhaustive: never = step.promptLookup;
+                              throw new Error(String(exhaustive));
+                            }
+                            }
+                          })();
                           trial.output = await scope.generate({
                             input,
                             ...(q2Placement === undefined ? {} : { q2Placement }),
                             ...(swaCacheMode === undefined ? {} : { swaCacheMode }),
+                            ...(promptLookup === undefined ? {} : { promptLookup }),
                             sequence: step.sequence,
                             observation,
                             onVisionAdmission: ({ admission }) => {

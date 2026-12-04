@@ -174,6 +174,13 @@ export const diagnosticSchema = z.object({
     }).strict()).max(64).optional(),
     sampledTokens: z.number().int().nonnegative(),
     decodedTokens: z.number().int().nonnegative(),
+    promptLookup: z.strictObject({
+      enabled: z.boolean(),
+      batches: z.number().int().nonnegative(),
+      proposed: z.number().int().nonnegative(),
+      accepted: z.number().int().nonnegative(),
+      discarded: z.number().int().nonnegative(),
+    }).optional(),
     prefillDecodedTokens: z.number().int().nonnegative(),
     prefillDecodeCalls: z.number().int().nonnegative(),
     prefillBatches: prefillBatchTraceSchema.optional(),

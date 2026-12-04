@@ -8,6 +8,7 @@ import { generateInputSchema, generationResultSchema, gpuProfilingProfile, model
 import { toolCallPrompt, toolCallTokenLimit, toolContinuationTokenLimit, toolResult } from './tool-continuation';
 import { swaCacheLanes, swaCacheProtocol, swaCacheSteps } from './swa-cache';
 import { longContextFixture } from './text-prompts';
+import { promptLookupOutputLimit, promptLookupWorkload } from './prompt-lookup';
 
 export const maximumExecutionIntervals = 8192;
 
@@ -68,6 +69,7 @@ export const stepSchema = z.object({
   prompt: z.string(),
   promptFixture: z.literal(longContextFixture.id).optional(),
   vision: visionTrialSchema.optional(),
+  promptLookup: z.enum(['baseline', 'verify']).optional(),
 }).strict();
 export const planSchema = z.object({
   version: z.literal(1),
@@ -205,8 +207,9 @@ export const planSchema = z.object({
       ...(toolLanes.includes(lane) ? ['tool-call', 'tool-continuation'].map(scenario => ({ modelIndex, lane, scenario, position: 'workload', repetition: 0, image: false })) : []),
       ...imageOrder.map(step => ({ ...step, modelIndex, lane, image: true })),
     ]));
-    const inOrder = expected.length === plan.steps.length && expected.every((value, index) => {
-      const step = plan.steps[index];
+    const ordinary = plan.steps.filter(step => step.promptLookup === undefined);
+    const inOrder = expected.length === ordinary.length && expected.every((value, index) => {
+      const step = ordinary[index];
       return step && step.modelIndex === value.modelIndex && step.lane === value.lane && step.scenario === value.scenario
         && step.position === value.position && step.repetition === value.repetition && (step.vision !== undefined) === value.image;
     });
@@ -216,8 +219,46 @@ export const planSchema = z.object({
   }
   const seen = new Map<string, typeof plan.steps[number]>();
   const toolCalls = new Set<string>();
+  const lookupPairs = new Set<string>();
+  let lookupBaseline: PerformanceStep | undefined;
   let previous: PerformanceStep | undefined;
   for (const step of plan.steps) {
+    if (step.promptLookup !== undefined) {
+      const valid = hasToolRoundTrip && step.vision === undefined && step.promptFixture === undefined
+        && (step.lane === 'standard' || step.lane === 'gpu-profile') && step.scenario === 'short' && step.position === 'diagnostic'
+        && step.sequence === 'fresh' && step.dependsOn === undefined && step.role === 'measurement' && step.repetition === 0
+        && step.prompt === promptLookupWorkload && step.maxTokens === Math.min(promptLookupOutputLimit, plan.settings.maxTokens);
+      if (!valid) {
+        context.addIssue({ code: 'custom', message: 'Prompt lookup requires a matched fresh text comparison' });
+      }
+    }
+    switch (step.promptLookup) {
+    case 'baseline': {
+      const key = `${step.modelIndex}:${step.lane}`;
+      if (lookupBaseline || lookupPairs.has(key)) {
+        context.addIssue({ code: 'custom', message: 'Unexpected prompt lookup baseline' });
+      }
+      lookupPairs.add(key);
+      lookupBaseline = step;
+      break;
+    }
+    case 'verify':
+      if (lookupBaseline?.modelIndex !== step.modelIndex || lookupBaseline?.lane !== step.lane) {
+        context.addIssue({ code: 'custom', message: 'Prompt lookup verification must follow its baseline' });
+      }
+      lookupBaseline = undefined;
+      break;
+    case undefined:
+      if (lookupBaseline) {
+        context.addIssue({ code: 'custom', message: 'Missing prompt lookup verification after its baseline' });
+        lookupBaseline = undefined;
+      }
+      break;
+    default: {
+      const exhaustive: never = step.promptLookup;
+      throw new Error(String(exhaustive));
+    }
+    }
     if (visionOnly || combined && step.vision) {
       if (!step.vision || step.dependsOn !== undefined || step.sequence !== 'fresh' || step.prompt !== visionPrompt
         || step.maxTokens !== Math.min(32, plan.settings.maxTokens) || step.role !== 'measurement'
@@ -281,6 +322,9 @@ export const planSchema = z.object({
     }
     seen.set(step.id, step);
     previous = step;
+  }
+  if (lookupBaseline) {
+    context.addIssue({ code: 'custom', message: 'Missing prompt lookup verification after its baseline' });
   }
   if (previous?.scenario === 'tool-call' || (hasToolRoundTrip && toolCalls.size !== plan.models.length * toolLanes.length)) {
     context.addIssue({ code: 'custom', message: 'Expected one tool round trip per model in each scheduled lane' });

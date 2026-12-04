@@ -9,9 +9,11 @@ import { maximumExecutionIntervals, planSchema, snapshotSchema, type Measurement
 import { summarizePerformance, performanceFindings } from './summary';
 import type { Q8DiagnosticClient } from './q8-diagnostic-worker-types';
 
-function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, q2Placement, swaCache }: { repeats?: number, models?: number, diagnostics?: 'none' | 'placement', mode?: MeasurementMode, workload?: 'baseline' | 'tool-continuation', q2Placement?: 'ab', swaCache?: 'ab' } = {}) {
+function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, q2Placement, swaCache, promptLookup }: { repeats?: number, models?: number, diagnostics?: 'none' | 'placement', mode?: MeasurementMode, workload?: 'baseline' | 'tool-continuation', q2Placement?: 'ab', swaCache?: 'ab', promptLookup?: true } = {}) {
   const original = performancePlan({ models, diagnostics, mode, repeats, workload });
-  const plan = q2Placement === undefined && swaCache === undefined ? original : createPerformancePlan({ ...original, settings: { ...original.settings, q2Placement, swaCache } });
+  const selected = promptLookup ? original.models.map(model => ({ ...model, modelId: `user/Qwen4-${model.modelId}` })) : original.models;
+  const plan = q2Placement === undefined && swaCache === undefined && !promptLookup ? original
+    : createPerformancePlan({ ...original, models: selected, settings: { ...original.settings, q2Placement, swaCache } });
   const order: string[] = [];
   let clock = 0, hidden = false;
   const generate = vi.fn<LlamaCppPerformanceScope['generate']>(async ({ input, sequence, onEvent, onSummary }) => {
@@ -70,6 +72,18 @@ function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, 
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+it('sends prompt lookup only for the matching verification request', async () => {
+  const test = setup({ promptLookup: true });
+  await test.start();
+  const calls = test.generate.mock.calls.map(([{ promptLookup, input, sequence }]) => ({ promptLookup, input, sequence }));
+  const baseline = calls.at(-2)!;
+  expect(baseline.sequence).toBe('fresh');
+  expect(calls.at(-1)).toEqual({ ...baseline, promptLookup: 'verify' });
+  expect(calls.slice(0, -1).every(call => call.promptLookup === undefined)).toBe(true);
+  const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  expect(summarizePerformance({ snapshot }).flatMap(row => row.promptLookup ?? [])).toEqual(['baseline', 'verify']);
 });
 
 it('isolates SWA cache capacity by scope and measures the real long-prompt continuation in each arm', async () => {

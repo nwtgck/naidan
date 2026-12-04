@@ -45,6 +45,19 @@ it('keeps the bounded baseline and adds a tool round trip once per model', () =>
   ]);
 });
 
+it('adds a labeled fresh prompt lookup pair to each Qwen4 text lane', () => {
+  const source = performancePlan({ models: 2, repeats: 1, mode: 'both' });
+  const selected = { ...source.models[0]!, modelId: 'host/ggml-org/Qwen4-35B-A3B-GGUF/Q4_K_M' };
+  const plan = createCombinedPerformancePlan({ ...source, models: [selected, source.models[1]!] });
+  const lookup = plan.steps.filter(step => step.promptLookup !== undefined);
+  expect(lookup.map(step => [step.modelIndex, step.lane, step.promptLookup])).toEqual([
+    [0, 'standard', 'baseline'], [0, 'standard', 'verify'], [0, 'gpu-profile', 'baseline'], [0, 'gpu-profile', 'verify'],
+  ]);
+  expect(new Set(lookup.map(step => step.prompt)).size).toBe(1);
+  expect(lookup.every(step => step.sequence === 'fresh' && step.vision === undefined)).toBe(true);
+  expect(planSchema.safeParse({ ...plan, steps: plan.steps.filter(step => step !== lookup[1]) }).success).toBe(false);
+});
+
 it('replaces only the regular long text trial and keeps the paired lanes, placement and images', () => {
   const source = performancePlan({ models: 2, repeats: 2, mode: 'both', diagnostics: 'placement' });
   const base = createCombinedPerformancePlan({ ...source, settings: { ...source.settings, maxTokens: 128 } });

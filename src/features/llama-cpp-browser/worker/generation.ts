@@ -26,6 +26,7 @@ import { prepareGenerationSession } from './session';
 import { prepareChat } from './native-chat';
 import { createChatSampler, type LlamaSampler } from './chat-sampler';
 import { capturePromptCheckpoint, disposePromptCheckpoint, promptCheckpointBoundary, restorePromptCheckpoint } from './prompt-checkpoint';
+import { createPromptLookupVerification, promptLookupCandidates } from './prompt-lookup-verification';
 
 /** Cancellation describes the actual error, not merely a concurrently set
  * signal. This keeps native failures visible to diagnostics and recovery. */
@@ -222,6 +223,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
   let chatSampler: Awaited<ReturnType<typeof createChatSampler>> | undefined;
   let tokenRenderer: ReturnType<typeof createTokenRenderer> | undefined;
   let prefillOutputs: ReturnType<typeof createPrefillOutputs> | undefined;
+  let verification: ReturnType<typeof createPromptLookupVerification> | undefined;
   const allocations: bigint[] = [];
   let sampler: LlamaSampler | 0n = 0n;
   let abortCallback: number | bigint | undefined;
@@ -251,8 +253,14 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       } finally {
         try {
           try {
-            if (multimodal) {
-              await multimodal.dispose();
+            try {
+              if (verification) {
+                await verification.dispose();
+              }
+            } finally {
+              if (multimodal) {
+                await multimodal.dispose();
+              }
             }
           } finally {
             try {
@@ -835,6 +843,12 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     const remaining = capacity - inputContextSlots;
     const maximum = request.maxTokens === undefined ? remaining : Math.min(request.maxTokens, remaining);
     measurements.counters.maximumTokens = maximum;
+    if (request.measurement?.promptLookup !== undefined) {
+      if (session.promptLookup && !multimodal && request.temperature === 0) {
+        verification = createPromptLookupVerification({ core, context, memory, checkCancelled });
+      }
+      measurements.counters.promptLookup = verification?.counters ?? { enabled: false, batches: 0, proposed: 0, accepted: 0, discarded: 0 };
+    }
     logDiagnostic({ diagnostic: { event: 'generation-start', modelExecution: { kind: 'nativeArchitecture' }, imageCount: chat.images.length, tokens: tokenCount, pointerBytes: core.pointerBytes, toolCount: request.tools?.length ?? 0 } });
     // Cooperation is independent of parse pacing: enabling tool-preview
     // coalescing later must not also relax the task-yield policy implicitly.
@@ -853,6 +867,19 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       }
       if (!deliveryDecodeActive) {
         setStage({ value: 'generation-decode' });
+      }
+      if (verification) {
+        const evaluated = await verification.decode({
+          tokens: cache.tokens,
+          token,
+          nextPosition,
+          limit: Math.min(promptLookupCandidates, maximum - generated - 2),
+        });
+        checkCancelled();
+        if (evaluated) {
+          measurements.counters.decodedTokens++;
+          return;
+        }
       }
       const tokenBytes = core.bytes({ pointer: nextToken, length: 4 });
       new DataView(tokenBytes.buffer, tokenBytes.byteOffset, 4).setInt32(0, token, true);
@@ -934,7 +961,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     for (; generated < maximum; generated++) {
       checkCancelled();
       setStage({ value: 'native-sample' });
-      const token = await chatSampler.sample({ context });
+      const token = await chatSampler.sample({ context, index: verification?.sampleIndex() });
       const sampledAt = performance.now();
       const throughput = measurements.sampled();
       if (throughput) {
@@ -965,7 +992,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         streaming.skippedPartialParses++;
       }
       const terminal = matchedStop || endOfGeneration || (!multimodal && generated + 1 === maximum);
-      const pair = partial !== undefined && !terminal && !multimodal && !request.tools?.length
+      const pair = partial !== undefined && !terminal && !multimodal && !verification && !request.tools?.length
         && partial.toolCalls.length === 0 && pendingCalls === 0
         && (partial.content.length > content.length || partial.reasoningContent.length > reasoning.length);
       if (partial && !pair) {
@@ -1023,6 +1050,14 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       }
     }
     checkCancelled();
+    let discardedPendingSuffix = false;
+    if (verification) {
+      // A sampled stop token can end the turn before the staged suffix is used.
+      // Removing it leaves the previous logits rows stale. An identical
+      // future prompt must evaluate before sampling again.
+      discardedPendingSuffix = await verification.discard();
+      checkCancelled();
+    }
     output.finish({ text: renderer.finish() });
     setStage({ value: 'final-parse' });
     const parsed = parseOutput({ partial: finishReason !== 'stop' });
@@ -1045,7 +1080,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     flushPartial = undefined;
     sampleMemoryDiagnostics({ core, checkpoint: 'generation-complete' });
     logDiagnostic({ diagnostic: { event: 'generation-complete', tokens: generated, elapsedMs: performance.now() - started } });
-    cache.validity = !multimodal && memory !== 0n ? 'valid' : 'invalid';
+    cache.validity = !multimodal && memory !== 0n && !discardedPendingSuffix ? 'valid' : 'invalid';
     outcome = 'completed';
     const generationMetrics = speedTracker.finish();
     // Report the existing inference counts once at completion. The display

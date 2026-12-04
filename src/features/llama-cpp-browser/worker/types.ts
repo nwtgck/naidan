@@ -114,10 +114,15 @@ const workerMeasurementSchema = z.object({
   observation: z.enum(['placement', 'vision']).optional(),
   q2Placement: z.enum(['baseline', 'gpu']).optional(),
   swaCacheMode: z.enum(['full', 'compact']).optional(),
+  promptLookup: z.literal('verify').optional(),
 }).strict().refine(({ swaCacheMode, observation, q2Placement }) =>
   swaCacheMode === undefined || (observation !== 'vision' && q2Placement === undefined), {
   path: ['swaCacheMode'],
   error: 'SWA cache measurements cannot run alongside vision or Q2 placement measurements.',
+}).refine(({ promptLookup, observation, q2Placement, swaCacheMode }) =>
+  promptLookup === undefined || (observation === undefined && q2Placement === undefined && swaCacheMode === undefined), {
+  path: ['promptLookup'],
+  error: 'Prompt lookup requires a regular text measurement.',
 });
 
 const workerGenerateBaseSchema = generateInputSchema.extend({ options: runtimeOptionsSchema.extend({ profile: profileSchema }), measurement: workerMeasurementSchema.optional(), assetBaseURL: z.url().optional(), resolvedModel: workerResolvedModelSchema, modelGraphRegistrations: modelGraphRequestRegistrationsSchema.optional(), maxResidentModels: maxResidentModelsSchema.optional() }).strict();
