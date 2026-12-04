@@ -515,14 +515,17 @@ async function releaseResidentContext({ core, current }: { core: Core, current: 
   }
 }
 
-function readContextUint32({ core, params, field }: { core: Core, params: LlamaRecordAllocation<'llama_context_params'>, field: 'n_outputs_max' | 'n_seq_max' }): number | undefined {
-  let layout: ReturnType<Core['fieldLayout']>;
+function optionalContextField({ core, field }: { core: Core, field: 'n_outputs_max' | 'n_seq_max' | 'qsa_compact_pool' }): ReturnType<Core['fieldLayout']> | undefined {
   try {
-    layout = core.fieldLayout({ name: 'llama_context_params', field });
+    return core.fieldLayout({ name: 'llama_context_params', field });
   } catch {
     return undefined;
   }
-  if (layout.kind !== 'unsigned' || layout.size !== 4) {
+}
+
+function readContextUint32({ core, params, field }: { core: Core, params: LlamaRecordAllocation<'llama_context_params'>, field: 'n_outputs_max' | 'n_seq_max' }): number | undefined {
+  const layout = optionalContextField({ core, field });
+  if (layout?.kind !== 'unsigned' || layout.size !== 4) {
     return undefined;
   }
   const bytes = core.bytes({ pointer: params + layout.offset, length: layout.size });
@@ -1255,8 +1258,17 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
       // logits row per decode. Keep the full token microbatch for prefill.
       let defaultOutputs: number | undefined;
       let verifiedMemory: LlamaMemory | undefined;
-      if (purpose.kind === 'chat' && purpose.projector === 'defer' && !current.projector
-        && usesWebGpu({ profile }) && request.measurement?.observation !== 'vision'
+      const textOnlyContext = purpose.kind === 'chat' && !current.projector
+        && request.measurement?.observation !== 'vision';
+      if (textOnlyContext && (purpose.projector === 'defer' || !directory.projectorFile)) {
+        const compactPool = optionalContextField({ core, field: 'qsa_compact_pool' });
+        // The engine checks the actual architecture and cache layout. A later
+        // projector load already releases this context before image input.
+        if (compactPool?.kind === 'boolean' && compactPool.size === 1) {
+          core.setField({ name: 'llama_context_params', pointer: cp, field: 'qsa_compact_pool', value: 1 });
+        }
+      }
+      if (textOnlyContext && purpose.projector === 'defer' && usesWebGpu({ profile })
         && readContextUint32({ core, params: cp, field: 'n_seq_max' }) === 1) {
         const outputs = readContextUint32({ core, params: cp, field: 'n_outputs_max' });
         if (outputs !== undefined && outputs !== 1) {

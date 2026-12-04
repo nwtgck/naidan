@@ -1102,6 +1102,22 @@ expect(session.preparation).toEqual({ projector: 'absent', releasedTextContext: 
 expect(host.load).not.toHaveBeenCalled();
   });
 
+  it('requests compact QSA during explicit preparation when the model has no companion', async () => {
+    host.directory!.files = host.directory!.files.slice(0, 1);
+    const input = { request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} };
+    const prepared = await prepareSession(input);
+    const generated = await prepareGenerationSession(input);
+    const { core } = prepared;
+    expect(generated.context).toBe(prepared.context);
+    expect(core.api.llama_init_from_model).toHaveBeenCalledOnce();
+    expect(vi.mocked(core.setField).mock.calls.filter(([args]) => args.field === 'qsa_compact_pool')).toEqual([[{
+      name: 'llama_context_params',
+      pointer: vi.mocked(core.api.llama_init_from_model).mock.calls[0]![1],
+      field: 'qsa_compact_pool',
+      value: 1,
+    }]]);
+  });
+
   it.each(['latest', 'history'] as const)('loads the companion before context creation for an image in %s', async location => {
     const req = request({ debug: 'off' });
     req.messages[0]!.content = [{ type: 'image', blob: new Blob(['image fixture']) }];
@@ -1113,6 +1129,25 @@ expect(host.load).not.toHaveBeenCalled();
     expect(session.preparation).toEqual({ projector: 'loaded', releasedTextContext: false });
     expect(host.load).toHaveBeenCalledOnce();
     expect(host.load.mock.invocationCallOrder[0]).toBeLessThan(vi.mocked(session.core.api.llama_init_from_model).mock.invocationCallOrder[0]!);
+    expect(vi.mocked(session.core.setField).mock.calls.some(([args]) => args.field === 'qsa_compact_pool')).toBe(false);
+  });
+
+  it.each(['absent', 'incompatible'] as const)('uses ordinary text context creation when the compact QSA parameter is %s', async abi => {
+    const core = host.core!;
+    const fieldLayout = core.fieldLayout;
+    vi.spyOn(core, 'fieldLayout').mockImplementation(args => {
+      if (args.name === 'llama_context_params' && args.field === 'qsa_compact_pool') {
+        if (abi === 'absent') {
+          throw new Error('Unknown native field');
+        }
+        return { kind: 'unsigned', size: 4, offset: 0n };
+      }
+      return fieldLayout(args);
+    });
+    const first = await prepareGenerationSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
+    expect(first.context).toBe(firstContext);
+    expect(vi.mocked(core.api.llama_init_from_model)).toHaveBeenCalledOnce();
+    expect(vi.mocked(core.setField).mock.calls.some(([args]) => args.field === 'qsa_compact_pool')).toBe(false);
   });
 
   it.each(['image', 'explicit-prepare'] as const)('releases only the text context before promoting to %s', async operation => {
@@ -1151,6 +1186,14 @@ expect(host.load).not.toHaveBeenCalled();
     expect(next.model).toBe(first.model);
     expect(next.core.api.llama_model_load_from_file).toHaveBeenCalledOnce();
     expect(next.core.api.llama_init_from_model).toHaveBeenCalledTimes(2);
+    const compactOptions = vi.mocked(next.core.setField).mock.calls.filter(([args]) => args.field === 'qsa_compact_pool');
+    expect(compactOptions).toHaveLength(1);
+    expect(compactOptions[0]![0]).toEqual({
+      name: 'llama_context_params',
+      pointer: vi.mocked(next.core.api.llama_init_from_model).mock.calls[0]![1],
+      field: 'qsa_compact_pool',
+      value: 1,
+    });
     expect(next.cache).toEqual({ tokens: [], validity: 'invalid', checkpoint: undefined, initialMemoryState: 'probe-cleared' });
     const again = await prepareSession({ request: req, signal: undefined, onProgress: () => {} });
     expect(again.preparation).toEqual({ projector: 'reused', releasedTextContext: false });
