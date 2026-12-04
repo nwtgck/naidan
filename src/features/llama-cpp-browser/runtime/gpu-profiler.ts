@@ -1,4 +1,5 @@
-import { gpuDistributionRecordSchema, gpuProfileSchema, maximumGpuDistributionRowsPerKind, maximumGpuProfileGroups, maximumPendingGpuProfilePasses, type GpuDistributionRecord, type GpuProfile, type GpuProfileDistributions, type GpuProfilePhase, type GpuProfileRow, type GpuProfileReadbackRow } from '@/features/llama-cpp-browser/performance/gpu-profile-schema';
+import { gpuDistributionRecordSchema, gpuProfileSchema, maximumGpuDistributionRowsPerKind, maximumGpuProfileGroups, maximumPendingGpuProfilePasses, type GpuDistributionRecord, type GpuNativePhases, type GpuProfile, type GpuProfileDistributions, type GpuProfilePhase, type GpuProfileRow, type GpuProfileReadbackRow } from '@/features/llama-cpp-browser/performance/gpu-profile-schema';
+import { accumulateGpuNativePhase, nativePhasePrefix } from './gpu-native-phases';
 
 type DistributionCapture = {
   result: GpuProfileDistributions,
@@ -12,6 +13,7 @@ type Measurement = {
   groups: Map<string, GpuProfileRow>,
   readbacks: Map<GpuProfilePhase, GpuProfileReadbackRow>,
   distributions?: DistributionCapture,
+  nativePhases?: GpuNativePhases,
 };
 type Sample = {
   owner: Measurement,
@@ -82,16 +84,38 @@ export function beginGpuProfileMeasurement() {
         rows: [...current.groups.values()].map(row => ({ ...row, meanPassMs: row.totalGpuMs / row.passes })),
         readbacks: { source: 'existing-timestamp-buffer-mapAsync', phaseAt: 'map-request', rows: [...current.readbacks.values()] },
         ...(current.distributions && { distributions: current.distributions.result }),
+        ...(current.nativePhases && { nativePhases: current.nativePhases }),
       });
       current.groups.clear();
       current.readbacks.clear();
       current.distributions = undefined;
+      current.nativePhases = undefined;
       return result;
     },
   };
 }
 
 export type GpuProfileMeasurement = ReturnType<typeof beginGpuProfileMeasurement>;
+
+/** Native phase lines are emitted before the serial native call returns. */
+export function captureGpuNativePhaseLine({ message }: { message: unknown }): boolean {
+  if (typeof message !== 'string' || !message.startsWith(nativePhasePrefix)) {
+    return false;
+  }
+  const current = measurement;
+  if (current?.open) {
+    const capture = current.nativePhases ??= {
+      source: 'webgpu_phase_v1',
+      capturedRecords: 0,
+      invalidRecords: 0,
+      droppedRecords: 0,
+      samples: [],
+      logits: [],
+    };
+    accumulateGpuNativePhase({ capture, message, phase: current.phase });
+  }
+  return true;
+}
 
 const nativeDistributionPrefix = 'webgpu_distribution_v1 ';
 const nativeQ4Distribution = /^q4k tokens=(\d+) tile=(\d+) slots=(\d+) skipped=(\d+) tiles=(\d+) tiles_1to4=(\d+) max=(\d+) hist=(\d+(?:,\d+){9})$/;

@@ -667,6 +667,14 @@ describe('interrupted observations in the actual ZIP', () => {
         maximumPassMs: 12.5,
         zeroDurationPasses: 0,
       }],
+      nativePhases: {
+        source: 'webgpu_phase_v1',
+        capturedRecords: 2,
+        invalidRecords: 0,
+        droppedRecords: 0,
+        samples: [{ route: 'full', calls: 1, syncUs: 1, prepareUs: 2, applyUs: 3, acceptUs: 4, grammarApplyUs: 2, grammarAcceptUs: 1, grammarCalls: 1 }],
+        logits: [{ phase: 'decode', host: false, calls: 1, bytes: 993280, requestUs: 20 }],
+      },
     };
     trial.memoryDiagnostics = {
       samples: [{ kind: 'naidan-llama-cpp-memory', instanceId: 'interrupted-core', profile: 'webgpu-wasm64-jspi-gpu-profile', checkpoint: 'generation-interrupted', capacityBytes: 65536, timestamp: 190 }],
@@ -680,11 +688,12 @@ describe('interrupted observations in the actual ZIP', () => {
     const record = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
     expect(record).toMatchObject({ status: 'interrupted', interruption: trial.interruption, runtimeSegment: 0, gpuProfileCoverage: { status: 'partial', pendingPasses: 1 } });
     expect(record.summary.performance.gpuProfile).toBeUndefined();
+    expect(record.gpuProfileCoverage.nativePhases).toBeUndefined();
     const output = JSON.parse(await zip.file(`outputs/${trial.id}.json`)!.async('string'));
     expect(output).toMatchObject({ status: 'interrupted', interruption: trial.interruption, partialText: 'partial answer', partialReasoning: 'partial reasoning' });
     expect(output.output).toBeUndefined();
     expect(JSON.parse(await zip.file(`memory/${trial.id}.json`)!.async('string'))).toMatchObject({ status: 'interrupted', interruption: trial.interruption, ...trial.memoryDiagnostics });
-    expect(JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string'))).toMatchObject({ status: 'interrupted', interruption: trial.interruption, observation: { totalGpuMs: 12.5, status: 'partial' } });
+    expect(JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string'))).toMatchObject({ status: 'interrupted', interruption: trial.interruption, observation: { totalGpuMs: 12.5, status: 'partial', nativePhases: trial.summary.performance!.gpuProfile.nativePhases } });
     expect(JSON.parse(await zip.file('gpu-profile-summary.json')!.async('string'))).toMatchObject([{ status: 'interrupted', interruption: trial.interruption, runtimeSegment: 0, observationStatus: 'partial' }]);
     expect(JSON.parse(await zip.file('summary.json')!.async('string'))).toEqual([]);
     const csv = await zip.file('summary.csv')!.async('string');

@@ -7,6 +7,11 @@ export const nativeDistributionLines = {
   coverage: 'webgpu_distribution_v1 coverage kind=q4k seen=4 copied=2 valid=2 duplicate=2 budget=0 unavailable=0',
 };
 
+export const nativePhaseLines = {
+  sample: 'webgpu_phase_v1 sample route=full sync_us=1 prepare_us=2 apply_us=3 accept_us=4 grammar_apply_us=2 grammar_accept_us=1 grammar_calls=1',
+  logits: 'webgpu_phase_v1 logits host=0 bytes=993280 request_us=20',
+};
+
 export function createMeasurementFixture() {
   const scope = beginGpuProfileMeasurement();
   return {

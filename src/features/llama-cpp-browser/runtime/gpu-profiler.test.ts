@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { maximumGpuDistributionRowsPerKind, maximumGpuProfileGroups, maximumPendingGpuProfilePasses } from '@/features/llama-cpp-browser/performance/gpu-profile-schema';
-import { captureGpuDistributionLine } from './gpu-profiler';
-import { createGpuProfileFixture, createMeasurementFixture, nativeDistributionLines } from './gpu-profiler.test-support';
+import { maximumGpuDistributionRowsPerKind, maximumGpuNativePhaseRecords, maximumGpuProfileGroups, maximumPendingGpuProfilePasses } from '@/features/llama-cpp-browser/performance/gpu-profile-schema';
+import { captureGpuDistributionLine, captureGpuNativePhaseLine } from './gpu-profiler';
+import { createGpuProfileFixture, createMeasurementFixture, nativeDistributionLines, nativePhaseLines } from './gpu-profiler.test-support';
 
 describe('diagnostic-only public WebGPU timestamp observation', () => {
   it('reuses existing query readback without adding GPU work and keeps native receivers and buffer identity', () => {
@@ -292,5 +292,85 @@ describe('native WebGPU workload distributions', () => {
     expect(interrupted.finish()).toBe(result);
     using next = createMeasurementFixture();
     expect(next.finish()).not.toHaveProperty('distributions');
+  });
+});
+
+describe('native WebGPU phases', () => {
+  it('groups samples by native route and output retrieval by measurement phase and host status', () => {
+    using scope = createMeasurementFixture();
+    scope.enter({ phase: 'prefill' });
+    expect(captureGpuNativePhaseLine({ message: nativePhaseLines.logits })).toBe(true);
+    scope.enter({ phase: 'decode' });
+    captureGpuNativePhaseLine({ message: nativePhaseLines.logits });
+    captureGpuNativePhaseLine({ message: nativePhaseLines.logits });
+    captureGpuNativePhaseLine({ message: nativePhaseLines.logits.replace('host=0', 'host=1') });
+    scope.enter({ phase: 'other' });
+    captureGpuNativePhaseLine({ message: nativePhaseLines.sample });
+    captureGpuNativePhaseLine({ message: nativePhaseLines.sample + '\n' });
+    for (const route of ['backend', 'raw', 'grammar']) {
+      captureGpuNativePhaseLine({ message: nativePhaseLines.sample.replace('route=full', `route=${route}`) });
+    }
+    const result = scope.finish();
+    expect(result.status).toBe('unavailable');
+    expect(result.nativePhases).toEqual({
+      source: 'webgpu_phase_v1',
+      capturedRecords: 9,
+      invalidRecords: 0,
+      droppedRecords: 0,
+      samples: [
+        { route: 'full', calls: 2, syncUs: 2, prepareUs: 4, applyUs: 6, acceptUs: 8, grammarApplyUs: 4, grammarAcceptUs: 2, grammarCalls: 2 },
+        ...['backend', 'raw', 'grammar'].map(route => ({ route, calls: 1, syncUs: 1, prepareUs: 2, applyUs: 3, acceptUs: 4, grammarApplyUs: 2, grammarAcceptUs: 1, grammarCalls: 1 })),
+      ],
+      logits: [
+        { phase: 'prefill', host: false, calls: 1, bytes: 993280, requestUs: 20 },
+        { phase: 'decode', host: false, calls: 2, bytes: 1986560, requestUs: 40 },
+        { phase: 'decode', host: true, calls: 1, bytes: 993280, requestUs: 20 },
+      ],
+    });
+  });
+
+  it('counts malformed reserved lines without recording timing data', () => {
+    using scope = createMeasurementFixture();
+    expect(captureGpuNativePhaseLine({ message: 'ordinary message' })).toBe(false);
+    expect(captureGpuNativePhaseLine({ message: null })).toBe(false);
+    const malformed = [
+      nativePhaseLines.sample.replace('route=full', 'route=unsupported'),
+      nativePhaseLines.sample.replace('sync_us=1', 'sync_us=-1'),
+      nativePhaseLines.sample.replace('prepare_us=2', 'prepare_us=9007199254740990'),
+      nativePhaseLines.sample + ' token_id=42',
+      nativePhaseLines.sample + '\n\n',
+      nativePhaseLines.logits.replace('host=0', 'host=2'),
+      nativePhaseLines.logits + ' '.repeat(256),
+      `${nativePhaseLines.logits}\n${nativePhaseLines.sample}`,
+    ];
+    for (const message of malformed) {
+      expect(captureGpuNativePhaseLine({ message })).toBe(true);
+    }
+    expect(scope.finish().nativePhases).toEqual({
+      source: 'webgpu_phase_v1',
+      capturedRecords: 0,
+      invalidRecords: malformed.length,
+      droppedRecords: 0,
+      samples: [],
+      logits: [],
+    });
+  });
+
+  it('caps aggregation and leaves attempts with no native records unchanged', () => {
+    using closed = createMeasurementFixture();
+    for (let i = 0; i <= maximumGpuNativePhaseRecords; i++) {
+      captureGpuNativePhaseLine({ message: nativePhaseLines.sample });
+    }
+    const result = closed.finish();
+    expect(result.nativePhases).toMatchObject({
+      capturedRecords: maximumGpuNativePhaseRecords,
+      droppedRecords: 1,
+      samples: [{ route: 'full', calls: maximumGpuNativePhaseRecords }],
+    });
+    expect(captureGpuNativePhaseLine({ message: nativePhaseLines.logits })).toBe(true);
+    expect(closed.finish()).toBe(result);
+    expect(result.nativePhases?.logits).toEqual([]);
+    using next = createMeasurementFixture();
+    expect(next.finish()).not.toHaveProperty('nativePhases');
   });
 });

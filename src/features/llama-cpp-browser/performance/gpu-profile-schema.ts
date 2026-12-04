@@ -87,6 +87,37 @@ export const gpuProfileReadbackRowSchema = z.object({
   maximumWaitMs: milliseconds,
 }).strict();
 export type GpuProfileReadbackRow = z.infer<typeof gpuProfileReadbackRowSchema>;
+export const maximumGpuNativePhaseRecords = 4096;
+export const gpuNativeSampleRouteSchema = z.enum(['backend', 'raw', 'grammar', 'full']);
+const nativePhaseCalls = count.min(1).max(maximumGpuNativePhaseRecords);
+const gpuNativePhasesSchema = z.strictObject({
+  source: z.literal('webgpu_phase_v1'),
+  capturedRecords: count.max(maximumGpuNativePhaseRecords),
+  invalidRecords: count,
+  droppedRecords: count,
+  samples: z.array(z.strictObject({
+    route: gpuNativeSampleRouteSchema,
+    calls: nativePhaseCalls,
+    syncUs: count,
+    prepareUs: count,
+    applyUs: count,
+    acceptUs: count,
+    grammarApplyUs: count,
+    grammarAcceptUs: count,
+    grammarCalls: count,
+  })).max(gpuNativeSampleRouteSchema.options.length),
+  logits: z.array(z.strictObject({
+    phase: gpuProfilePhaseSchema,
+    host: z.boolean(),
+    calls: nativePhaseCalls,
+    bytes: count,
+    requestUs: count,
+  })).max(2 * gpuProfilePhaseSchema.options.length),
+}).refine(value => value.samples.reduce((sum, row) => sum + row.calls, 0)
+  + value.logits.reduce((sum, row) => sum + row.calls, 0) === value.capturedRecords
+  && new Set(value.samples.map(row => row.route)).size === value.samples.length
+  && new Set(value.logits.map(row => `${row.phase}:${row.host}`)).size === value.logits.length);
+export type GpuNativePhases = z.infer<typeof gpuNativePhasesSchema>;
 export const gpuProfileSchema = z.object({
   version: z.literal(1),
   source: z.literal('webgpu-pass-timestamps'),
@@ -113,6 +144,7 @@ export const gpuProfileSchema = z.object({
     rows: z.array(gpuProfileReadbackRowSchema).max(4),
   }).strict().optional(),
   distributions: gpuProfileDistributionsSchema.optional(),
+  nativePhases: gpuNativePhasesSchema.optional(),
 }).strict();
 export type GpuProfile = z.infer<typeof gpuProfileSchema>;
 export type GpuProfileRow = z.infer<typeof gpuProfileRowSchema>;

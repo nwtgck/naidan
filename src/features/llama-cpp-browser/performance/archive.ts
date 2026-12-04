@@ -248,6 +248,15 @@ for the reported shapes, and droppedRows counts records beyond the archive
 limit of 64 per sample or coverage kind. The phase is the measurement phase
 when the observation was received. Rows contain aggregate counts.
 
+Supported cores can include observation.nativePhases in gpu-profile.jsonl.
+Sampler rows group calls by native route and sum host wall times in microseconds.
+Grammar times are part of the surrounding sampler work. Logits rows group
+requests by measurement phase and host or device source. requestUs includes the
+existing output retrieval and any blocking waits it performs. Interpret it as
+host wall time. Up to 4096 records contribute to the
+aggregates. Invalid and dropped records are counted separately. Older profiles
+may omit the field.
+
 ${longContext === undefined ? '' : `## Long-context trial
 This plan replaces the usual long input with the versioned prompt named in
 plan.json. Its output limit is at most 64. If enabled, placement uses the usual
@@ -735,7 +744,7 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
             return { samples: samples.length, droppedSamples, nativeAllocations: nativeAllocations.length, droppedNativeAllocations, nativeSettings: nativeSettings.length, droppedNativeSettings };
           })();
           const gpuProfile = record.summary?.performance?.gpuProfile;
-          const { rows: _gpuRows, distributions: _gpuDistributions, ...gpuCoverage } = gpuProfile ?? {};
+          const { rows: _gpuRows, distributions: _gpuDistributions, nativePhases: _gpuNativePhases, ...gpuCoverage } = gpuProfile ?? {};
           const summary = record.summary?.performance && gpuProfile ? { ...record.summary, performance: { ...record.summary.performance, gpuProfile: undefined } } : record.summary;
           return JSON.stringify({
             ...record,

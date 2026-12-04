@@ -30,11 +30,17 @@ export async function loadRuntime({ profile, assetBaseURL }: { profile: LlamaCpp
     throw error;
   });
   let logRuntimeMessage = logNativeDiagnostic;
+  let logRuntimeError = logNativeDiagnostic;
   if (profile === gpuProfilingProfile) {
-    const { captureGpuDistributionLine } = await import('./gpu-profiler');
+    const { captureGpuDistributionLine, captureGpuNativePhaseLine } = await import('./gpu-profiler');
     logRuntimeMessage = ({ message }) => {
       if (!captureGpuDistributionLine({ message })) {
         logNativeDiagnostic({ message });
+      }
+    };
+    logRuntimeError = ({ message }) => {
+      if (!captureGpuNativePhaseLine({ message })) {
+        logRuntimeMessage({ message });
       }
     };
   }
@@ -50,7 +56,7 @@ export async function loadRuntime({ profile, assetBaseURL }: { profile: LlamaCpp
       },
       // eslint-disable-next-line local-rules-named-args/require-named-args -- Emscripten logging callback ABI.
       printErr(message) {
-        logRuntimeMessage({ message });
+        logRuntimeError({ message });
       },
     },
   });
