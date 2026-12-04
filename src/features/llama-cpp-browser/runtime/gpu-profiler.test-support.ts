@@ -1,6 +1,12 @@
 /* eslint-disable local-rules-named-args/require-named-args -- WebGPU fixture methods reproduce the browser API positional signatures and receiver semantics. */
 import { beginGpuProfileMeasurement, createGpuProfileObserver } from './gpu-profiler';
 
+export const nativeDistributionLines = {
+  q4: 'webgpu_distribution_v1 q4k tokens=128 tile=32 slots=7 skipped=1017 tiles=2 tiles_1to4=1 max=5 hist=254,0,1,0,0,1,0,0,0,0',
+  qsa: 'webgpu_distribution_v1 qsa_t1 kv=16384 tile=32 visible=33 empty=510 mixed=1 full=1',
+  coverage: 'webgpu_distribution_v1 coverage kind=q4k seen=4 copied=2 valid=2 duplicate=2 budget=0 unavailable=0',
+};
+
 export function createMeasurementFixture() {
   const scope = beginGpuProfileMeasurement();
   return {

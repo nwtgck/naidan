@@ -1,4 +1,9 @@
-import { gpuProfileSchema, maximumGpuProfileGroups, maximumPendingGpuProfilePasses, type GpuProfile, type GpuProfilePhase, type GpuProfileRow, type GpuProfileReadbackRow } from '@/features/llama-cpp-browser/performance/gpu-profile-schema';
+import { gpuDistributionRecordSchema, gpuProfileSchema, maximumGpuDistributionRowsPerKind, maximumGpuProfileGroups, maximumPendingGpuProfilePasses, type GpuDistributionRecord, type GpuProfile, type GpuProfileDistributions, type GpuProfilePhase, type GpuProfileRow, type GpuProfileReadbackRow } from '@/features/llama-cpp-browser/performance/gpu-profile-schema';
+
+type DistributionCapture = {
+  result: GpuProfileDistributions,
+  retained: { q4k: number, qsa_t1: number, q4k_coverage: number, qsa_t1_coverage: number },
+};
 
 type Measurement = {
   open: boolean,
@@ -6,6 +11,7 @@ type Measurement = {
   result: GpuProfile,
   groups: Map<string, GpuProfileRow>,
   readbacks: Map<GpuProfilePhase, GpuProfileReadbackRow>,
+  distributions?: DistributionCapture,
 };
 type Sample = {
   owner: Measurement,
@@ -75,15 +81,107 @@ export function beginGpuProfileMeasurement() {
         status: state.measuredPasses === 0 ? 'unavailable' : partial ? 'partial' : 'complete',
         rows: [...current.groups.values()].map(row => ({ ...row, meanPassMs: row.totalGpuMs / row.passes })),
         readbacks: { source: 'existing-timestamp-buffer-mapAsync', phaseAt: 'map-request', rows: [...current.readbacks.values()] },
+        ...(current.distributions && { distributions: current.distributions.result }),
       });
       current.groups.clear();
       current.readbacks.clear();
+      current.distributions = undefined;
       return result;
     },
   };
 }
 
 export type GpuProfileMeasurement = ReturnType<typeof beginGpuProfileMeasurement>;
+
+const nativeDistributionPrefix = 'webgpu_distribution_v1 ';
+const nativeQ4Distribution = /^q4k tokens=(\d+) tile=(\d+) slots=(\d+) skipped=(\d+) tiles=(\d+) tiles_1to4=(\d+) max=(\d+) hist=(\d+(?:,\d+){9})$/;
+const nativeQsaDistribution = /^qsa_t1 kv=(\d+) tile=(\d+) visible=(\d+) empty=(\d+) mixed=(\d+) full=(\d+)$/;
+const nativeDistributionCoverage = /^coverage kind=(q4k|qsa_t1) seen=(\d+) copied=(\d+) valid=(\d+) duplicate=(\d+) budget=(\d+) unavailable=(\d+)$/;
+
+function parseDistributionLine({ line }: { line: string }): GpuDistributionRecord | undefined {
+  const q4 = nativeQ4Distribution.exec(line);
+  const qsa = nativeQsaDistribution.exec(line);
+  const coverage = nativeDistributionCoverage.exec(line);
+  let record: unknown;
+  if (q4?.[0] === line) {
+    const [, tokens, tile, slots, skipped, tiles, tilesWithOneToFourSlots, maximumExpertSlots, histogram] = q4;
+    record = {
+      kind: 'q4k',
+      tokens: Number(tokens),
+      tile: Number(tile),
+      slots: Number(slots),
+      skipped: Number(skipped),
+      tiles: Number(tiles),
+      tilesWithOneToFourSlots: Number(tilesWithOneToFourSlots),
+      maximumExpertSlots: Number(maximumExpertSlots),
+      expertHistogram: histogram?.split(',').map(Number),
+    };
+  } else if (qsa?.[0] === line) {
+    const [, kv, tile, visible, empty, mixed, full] = qsa;
+    record = {
+      kind: 'qsa_t1',
+      kv: Number(kv),
+      tile: Number(tile),
+      visible: Number(visible),
+      empty: Number(empty),
+      mixed: Number(mixed),
+      full: Number(full),
+    };
+  } else if (coverage?.[0] === line) {
+    const [, sampleKind, seen, copied, valid, duplicate, budget, unavailable] = coverage;
+    record = {
+      kind: 'coverage',
+      sampleKind,
+      seen: Number(seen),
+      copied: Number(copied),
+      valid: Number(valid),
+      duplicate: Number(duplicate),
+      budget: Number(budget),
+      unavailable: Number(unavailable),
+    };
+  } else {
+    return undefined;
+  }
+  const parsed = gpuDistributionRecordSchema.safeParse(record);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** Consume the reserved native log format only for the active measurement. */
+export function captureGpuDistributionLine({ message }: { message: unknown }): boolean {
+  if (typeof message !== 'string' || !message.startsWith(nativeDistributionPrefix)) {
+    return false;
+  }
+  const current = measurement;
+  if (!current?.open || message.length > 256) {
+    return true;
+  }
+  const record = parseDistributionLine({ line: message.slice(nativeDistributionPrefix.length).replace(/\r?\n$/, '') });
+  if (record) {
+    const capture = current.distributions ??= {
+      result: { source: 'webgpu_distribution_v1', rows: [], droppedRows: 0 },
+      retained: { q4k: 0, qsa_t1: 0, q4k_coverage: 0, qsa_t1_coverage: 0 },
+    };
+    let category: keyof DistributionCapture['retained'];
+    switch (record.kind) {
+    case 'coverage': category = `${record.sampleKind}_coverage`;
+      break;
+    case 'q4k':
+    case 'qsa_t1': category = record.kind;
+      break;
+    default: {
+      const exhaustive: never = record;
+      throw new Error(String(exhaustive));
+    }
+    }
+    if (capture.retained[category] < maximumGpuDistributionRowsPerKind) {
+      capture.retained[category]++;
+      capture.result.rows.push({ phase: current.phase, record });
+    } else {
+      capture.result.droppedRows++;
+    }
+  }
+  return true;
+}
 
 function facade<T extends object>({ target, overrides }: { target: T, overrides: Partial<T> }): T {
   const methods = new Map<PropertyKey, { original: unknown, bound: unknown }>();

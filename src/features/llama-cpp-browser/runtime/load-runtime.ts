@@ -1,7 +1,7 @@
 import { promiseAllKeyed } from '@/utils/promise';
 import { loadWasmBinary, preloadCoreModule } from '@/features/llama-cpp-browser/runtime/artifacts';
 import { createCore, type Core } from './core';
-import { LlamaCppBrowserError, usesWebGpu, type LlamaCppProfile } from '@/features/llama-cpp-browser/types';
+import { gpuProfilingProfile, LlamaCppBrowserError, usesWebGpu, type LlamaCppProfile } from '@/features/llama-cpp-browser/types';
 import { logDiagnostic, logNativeDiagnostic } from '@/features/llama-cpp-browser/debug-log';
 
 // Invoke both inputs immediately and turn synchronous throws into rejections.
@@ -29,6 +29,15 @@ export async function loadRuntime({ profile, assetBaseURL }: { profile: LlamaCpp
     acquisition.abort();
     throw error;
   });
+  let logRuntimeMessage = logNativeDiagnostic;
+  if (profile === gpuProfilingProfile) {
+    const { captureGpuDistributionLine } = await import('./gpu-profiler');
+    logRuntimeMessage = ({ message }) => {
+      if (!captureGpuDistributionLine({ message })) {
+        logNativeDiagnostic({ message });
+      }
+    };
+  }
   const core = await createCore({
     profile,
     baseURL: assetBaseURL,
@@ -37,11 +46,11 @@ export async function loadRuntime({ profile, assetBaseURL }: { profile: LlamaCpp
       // Keep only this operation's bounded context for a subsequent failure.
       // eslint-disable-next-line local-rules-named-args/require-named-args -- Emscripten logging callback ABI.
       print(message) {
-        logNativeDiagnostic({ message });
+        logRuntimeMessage({ message });
       },
       // eslint-disable-next-line local-rules-named-args/require-named-args -- Emscripten logging callback ABI.
       printErr(message) {
-        logNativeDiagnostic({ message });
+        logRuntimeMessage({ message });
       },
     },
   });

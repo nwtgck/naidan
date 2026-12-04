@@ -235,6 +235,14 @@ Late readbacks cannot modify a closed request or contaminate its successor.
 No hardware performance counters, physical GPU residency, swap, bandwidth
 utilization or per-instruction timings are collected.
 
+Supported cores can include an optional observation.distributions field in
+gpu-profile.jsonl. Q4_K histogram bins represent experts assigned 0, 1, 2, 3, 4,
+5-8, 9-16, 17-32, 33-64 or 65+ routed slots. QSA records count visible KV rows
+and empty, mixed or full mask tiles. Coverage rows describe native sampling
+for the reported shapes, and droppedRows counts records beyond the archive
+limit of 64 per sample or coverage kind. The phase is the measurement phase
+when the observation was received. Rows contain aggregate counts.
+
 ${textSchedule ? `## Text measurement schedule
 The baseline is one block: initial short (up to 8 output tokens), short before
 (up to 64), its real continuation (up to 16), long input (up to 8), and the
@@ -700,7 +708,7 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
             return { samples: samples.length, droppedSamples, nativeAllocations: nativeAllocations.length, droppedNativeAllocations, nativeSettings: nativeSettings.length, droppedNativeSettings };
           })();
           const gpuProfile = record.summary?.performance?.gpuProfile;
-          const { rows: _gpuRows, ...gpuCoverage } = gpuProfile ?? {};
+          const { rows: _gpuRows, distributions: _gpuDistributions, ...gpuCoverage } = gpuProfile ?? {};
           const summary = record.summary?.performance && gpuProfile ? { ...record.summary, performance: { ...record.summary.performance, gpuProfile: undefined } } : record.summary;
           return JSON.stringify({
             ...record,

@@ -4,6 +4,11 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { gzipSync } from 'node:zlib';
+import { gpuProfilingProfile } from '@/features/llama-cpp-browser/types';
+import * as nativeLog from '@/features/llama-cpp-browser/debug-log';
+import * as artifacts from './artifacts';
+import * as coreModule from './core';
+import { createMeasurementFixture, nativeDistributionLines } from './gpu-profiler.test-support';
 import { loadRuntime } from './load-runtime';
 
 afterEach(() => {
@@ -64,5 +69,39 @@ describe('prebuilt runtime loading', () => {
       await expect(loadRuntime({ profile, assetBaseURL: 'https://example.invalid/runtime/' })).rejects.toThrow('unavailable');
     }
     expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { name: 'compatible profile', profile: gpuProfilingProfile, emitsDistributions: true },
+    { name: 'older profile', profile: gpuProfilingProfile, emitsDistributions: false },
+    { name: 'ordinary runtime', profile: 'webgpu-wasm64-jspi', emitsDistributions: true },
+  ] as const)('handles native callbacks from the $name', async ({ profile, emitsDistributions }) => {
+    vi.stubGlobal('WebAssembly', { promising() {}, Suspending() {} });
+    vi.stubGlobal('navigator', { gpu: {} });
+    vi.spyOn(artifacts, 'loadWasmBinary').mockResolvedValue(new Uint8Array(1));
+    vi.spyOn(artifacts, 'preloadCoreModule').mockResolvedValue(undefined);
+    const ordinary = 'ordinary native message';
+    const invalid = nativeDistributionLines.q4 + ' expert_ids=1';
+    const logged = vi.spyOn(nativeLog, 'logNativeDiagnostic').mockImplementation(() => {});
+    const preflightStop = new Error('runtime callback fixture');
+    vi.spyOn(coreModule, 'createCore').mockImplementation(({ moduleOptions }) => {
+      if (emitsDistributions) {
+        moduleOptions.print?.(nativeDistributionLines.q4);
+        moduleOptions.printErr?.(nativeDistributionLines.qsa);
+        moduleOptions.printErr?.(invalid);
+      }
+      moduleOptions.printErr?.(ordinary);
+      return Promise.reject(preflightStop);
+    });
+    using measurement = createMeasurementFixture();
+    await expect(loadRuntime({ profile, assetBaseURL: undefined })).rejects.toBe(preflightStop);
+    const distributions = measurement.finish().distributions;
+    if (profile === gpuProfilingProfile && emitsDistributions) {
+      expect(distributions?.rows.map(row => row.record.kind)).toEqual(['q4k', 'qsa_t1']);
+      expect(logged.mock.calls).toEqual([[{ message: ordinary }]]);
+    } else {
+      expect(distributions).toBeUndefined();
+      expect(logged).toHaveBeenCalledTimes(emitsDistributions ? 4 : 1);
+    }
   });
 });

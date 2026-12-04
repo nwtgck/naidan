@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { maximumGpuProfileGroups, maximumPendingGpuProfilePasses } from '@/features/llama-cpp-browser/performance/gpu-profile-schema';
-import { createGpuProfileFixture, createMeasurementFixture } from './gpu-profiler.test-support';
+import { maximumGpuDistributionRowsPerKind, maximumGpuProfileGroups, maximumPendingGpuProfilePasses } from '@/features/llama-cpp-browser/performance/gpu-profile-schema';
+import { captureGpuDistributionLine } from './gpu-profiler';
+import { createGpuProfileFixture, createMeasurementFixture, nativeDistributionLines } from './gpu-profiler.test-support';
 
 describe('diagnostic-only public WebGPU timestamp observation', () => {
   it('reuses existing query readback without adding GPU work and keeps native receivers and buffer identity', () => {
@@ -233,5 +234,63 @@ describe('diagnostic-only public WebGPU timestamp observation', () => {
       gpu.pass({ querySet: gpu.query() }).end();
     }
     expect(scope.finish()).toMatchObject({ pendingPasses: maximumPendingGpuProfilePasses, droppedPasses: 1, measuredPasses: 0 });
+  });
+});
+
+describe('native WebGPU workload distributions', () => {
+  it('stores exact aggregate fields and uses the phase at emission', () => {
+    using scope = createMeasurementFixture();
+    scope.enter({ phase: 'prefill' });
+    expect(captureGpuDistributionLine({ message: nativeDistributionLines.q4 })).toBe(true);
+    expect(captureGpuDistributionLine({ message: nativeDistributionLines.coverage })).toBe(true);
+    scope.enter({ phase: 'decode' });
+    expect(captureGpuDistributionLine({ message: nativeDistributionLines.qsa })).toBe(true);
+    expect(scope.finish().distributions).toEqual({
+      source: 'webgpu_distribution_v1',
+      droppedRows: 0,
+      rows: [
+        { phase: 'prefill', record: { kind: 'q4k', tokens: 128, tile: 32, slots: 7, skipped: 1017, tiles: 2, tilesWithOneToFourSlots: 1, maximumExpertSlots: 5, expertHistogram: [254, 0, 1, 0, 0, 1, 0, 0, 0, 0] } },
+        { phase: 'prefill', record: { kind: 'coverage', sampleKind: 'q4k', seen: 4, copied: 2, valid: 2, duplicate: 2, budget: 0, unavailable: 0 } },
+        { phase: 'decode', record: { kind: 'qsa_t1', kv: 16384, tile: 32, visible: 33, empty: 510, mixed: 1, full: 1 } },
+      ],
+    });
+  });
+
+  it('omits distributions from empty and older profilers and consumes only reserved lines', () => {
+    using scope = createMeasurementFixture();
+    expect(captureGpuDistributionLine({ message: 'ggml_webgpu: 14 kernels' })).toBe(false);
+    expect(captureGpuDistributionLine({ message: undefined })).toBe(false);
+    for (const message of [
+      nativeDistributionLines.q4 + ' expert_ids=1,2,3',
+      nativeDistributionLines.q4 + ' '.repeat(256),
+      nativeDistributionLines.q4.replace('skipped=1017', 'skipped=1024'),
+      nativeDistributionLines.q4.replace('hist=254', 'hist=300'),
+      nativeDistributionLines.qsa.replace('kv=16384', 'kv=65536'),
+      nativeDistributionLines.qsa.replace('visible=33', 'visible=10000000000000000000000000'),
+      nativeDistributionLines.coverage.replace('seen=4', 'seen=1'),
+      nativeDistributionLines.coverage.replace('valid=2', 'valid=3'),
+      `${nativeDistributionLines.q4}\n${nativeDistributionLines.qsa}`,
+    ]) {
+      expect(captureGpuDistributionLine({ message })).toBe(true);
+    }
+    expect(scope.finish()).not.toHaveProperty('distributions');
+  });
+
+  it('bounds each record category independently and closes interrupted measurements', () => {
+    using interrupted = createMeasurementFixture();
+    interrupted.enter({ phase: 'prefill' });
+    for (let i = 0; i <= maximumGpuDistributionRowsPerKind; i++) {
+      captureGpuDistributionLine({ message: nativeDistributionLines.q4 });
+    }
+    interrupted.enter({ phase: 'decode' });
+    captureGpuDistributionLine({ message: nativeDistributionLines.qsa });
+    const result = interrupted.finish();
+    expect(result.distributions?.droppedRows).toBe(1);
+    expect(result.distributions?.rows).toHaveLength(maximumGpuDistributionRowsPerKind + 1);
+    expect(result.distributions?.rows.at(-1)).toMatchObject({ phase: 'decode', record: { kind: 'qsa_t1' } });
+    expect(captureGpuDistributionLine({ message: nativeDistributionLines.coverage })).toBe(true);
+    expect(interrupted.finish()).toBe(result);
+    using next = createMeasurementFixture();
+    expect(next.finish()).not.toHaveProperty('distributions');
   });
 });

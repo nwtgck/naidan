@@ -6,6 +6,60 @@ export const maximumGpuProfileGroups = 1024;
 export const maximumPendingGpuProfilePasses = 4096;
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const milliseconds = z.number().finite().nonnegative();
+const expertCount = count.max(256);
+const routedSlots = count.max(1024);
+const kvRows = count.max(32768);
+const nativeCount = count.max(0xffffffff);
+export const maximumGpuDistributionRowsPerKind = 64;
+
+export const gpuDistributionRecordSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('q4k'),
+    tokens: count.min(2).max(128),
+    tile: count.min(1).max(128),
+    slots: routedSlots,
+    skipped: routedSlots,
+    tiles: count.max(280),
+    tilesWithOneToFourSlots: count.max(280),
+    maximumExpertSlots: routedSlots,
+    expertHistogram: z.tuple([expertCount, expertCount, expertCount, expertCount, expertCount,
+      expertCount, expertCount, expertCount, expertCount, expertCount]),
+  }).refine(row => row.slots + row.skipped === row.tokens * 8 && row.tiles <= row.slots
+    && row.tilesWithOneToFourSlots <= row.tiles && row.maximumExpertSlots <= row.slots
+    && row.expertHistogram.reduce((total, experts) => total + experts, 0) === 256),
+  z.strictObject({
+    kind: z.literal('qsa_t1'),
+    kv: kvRows.min(16384).multipleOf(2),
+    tile: count.min(1).max(32),
+    visible: kvRows,
+    empty: kvRows,
+    mixed: kvRows,
+    full: kvRows,
+  }).refine(row => row.visible <= row.kv && row.empty + row.mixed + row.full === Math.ceil(row.kv / row.tile)),
+  z.strictObject({
+    kind: z.literal('coverage'),
+    sampleKind: z.enum(['q4k', 'qsa_t1']),
+    seen: nativeCount.min(1),
+    copied: nativeCount.max(4),
+    valid: nativeCount.max(4),
+    duplicate: nativeCount,
+    budget: nativeCount,
+    unavailable: nativeCount,
+  }).refine(row => row.seen === row.copied + row.duplicate + row.budget + row.unavailable && row.valid <= row.copied
+    && (row.sampleKind === 'q4k' || (row.copied <= 1 && row.duplicate === 0))),
+]);
+
+export type GpuDistributionRecord = z.infer<typeof gpuDistributionRecordSchema>;
+const gpuProfileDistributionsSchema = z.strictObject({
+  source: z.literal('webgpu_distribution_v1'),
+  droppedRows: count,
+  rows: z.array(z.strictObject({
+    phase: gpuProfilePhaseSchema,
+    record: gpuDistributionRecordSchema,
+  })).min(1).max(4 * maximumGpuDistributionRowsPerKind),
+});
+export type GpuProfileDistributions = z.infer<typeof gpuProfileDistributionsSchema>;
+
 export const gpuProfileRowSchema = z.object({
   phase: gpuProfilePhaseSchema,
   shader: z.string().min(1).max(512),
@@ -58,6 +112,7 @@ export const gpuProfileSchema = z.object({
     phaseAt: z.literal('map-request'),
     rows: z.array(gpuProfileReadbackRowSchema).max(4),
   }).strict().optional(),
+  distributions: gpuProfileDistributionsSchema.optional(),
 }).strict();
 export type GpuProfile = z.infer<typeof gpuProfileSchema>;
 export type GpuProfileRow = z.infer<typeof gpuProfileRowSchema>;

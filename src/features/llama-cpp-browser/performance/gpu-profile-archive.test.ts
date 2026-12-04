@@ -3,7 +3,8 @@ import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
 import { performanceEnvironment, performancePlan, performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
 import { gpuProfilingProfile } from '@/features/llama-cpp-browser/types';
-import { createGpuProfileFixture, createMeasurementFixture } from '@/features/llama-cpp-browser/runtime/gpu-profiler.test-support';
+import { captureGpuDistributionLine } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
+import { createGpuProfileFixture, createMeasurementFixture, nativeDistributionLines } from '@/features/llama-cpp-browser/runtime/gpu-profiler.test-support';
 import { performanceArchive } from './archive';
 import { summarizePerformance } from './summary';
 import { summarizeGpuProfiles } from './gpu-profile-summary';
@@ -63,6 +64,7 @@ describe('GPU profiling archive attribution and quality', () => {
     expect(raw.attemptId).toBe('gpu_attempt');
     expect(raw.observation.rows).toHaveLength(3);
     expect(raw.observation).toMatchObject({ status: 'complete', totalGpuMs: 16, measuredPasses: 3, pendingPasses: 0 });
+    expect(gpuProfileSchema.parse(raw.observation)).not.toHaveProperty('distributions');
     const summary = JSON.parse(await zip.file('gpu-profile-summary.json')!.async('string'));
     const decode = summary[0].phases.find((phase: { phase: string }) => phase.phase === 'decode');
     expect(decode.retainedGpuMs).toBe(8);
@@ -116,6 +118,44 @@ describe('GPU profiling archive attribution and quality', () => {
     expect(raw.observationStatus).toBe('missing');
     expect(raw.observation).toBeUndefined();
     expect(JSON.parse(await zip.file('gpu-profile-summary.json')!.async('string'))[0].observationStatus).toBe('missing');
+  });
+
+  it('preserves aggregate distributions already observed when a diagnostic is interrupted', async () => {
+    using measurement = createMeasurementFixture();
+    measurement.enter({ phase: 'prefill' });
+    captureGpuDistributionLine({ message: nativeDistributionLines.q4 });
+    measurement.enter({ phase: 'decode' });
+    captureGpuDistributionLine({ message: nativeDistributionLines.qsa });
+    const observation = measurement.finish();
+    const source = snapshot();
+    const trial = source.trials[0]!;
+    trial.status = 'interrupted';
+    trial.interruption = { reason: 'user-skip', requestedMs: 10, settledMs: 20, recovery: 'new-scope' };
+    trial.summary!.performance!.gpuProfile = observation;
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    const text = await zip.file('gpu-profile.jsonl')!.async('string');
+    const raw = JSON.parse(text);
+    const retained = gpuProfileSchema.parse(raw.observation);
+    expect(raw.status).toBe('interrupted');
+    expect(retained.distributions).toEqual(observation.distributions);
+    expect(retained.distributions?.rows).toMatchObject([
+      { phase: 'prefill', record: { kind: 'q4k', slots: 7 } },
+      { phase: 'decode', record: { kind: 'qsa_t1', visible: 33 } },
+    ]);
+    expect(text).not.toContain(nativeDistributionLines.q4);
+    const trialRecord = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
+    expect(trialRecord.summary.performance).not.toHaveProperty('gpuProfile');
+    expect(trialRecord.gpuProfileCoverage).not.toHaveProperty('distributions');
+    const distributions = retained.distributions!;
+    expect(gpuProfileSchema.safeParse({
+      ...retained,
+      distributions: {
+        ...distributions,
+        rows: [
+          { ...distributions.rows[0], record: { ...distributions.rows[0]!.record, expertIds: [1] } },
+        ],
+      },
+    }).success).toBe(false);
   });
 
   it('ranks only retained rows and preserves partial coverage rather than pretending all GPU time was attributed', () => {
