@@ -1,0 +1,1 @@
+export const llamaCppPerformance__long_context_result = ({ confirmed, input, capacity, kv }: { confirmed: boolean, input: string, capacity: string, kv: string }): string => `${confirmed ? "16K decode confirmed" : "16K decode unconfirmed"} · input tokens ${input} · effective context ${capacity} · padded KV rows ${kv}`;

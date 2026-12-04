@@ -3850,6 +3850,7 @@ import { llamaCppPerformance__interrupt_current_help } from '@/strings/messages/
 import { llamaCppPerformance__interrupting_and_preparing_next } from '@/strings/messages/llamaCppPerformance__interrupting_and_preparing_next/ko';
 import { llamaCppPerformance__keep_page_visible } from '@/strings/messages/llamaCppPerformance__keep_page_visible/ko';
 import { llamaCppPerformance__loading_models } from '@/strings/messages/llamaCppPerformance__loading_models/ko';
+import { llamaCppPerformance__long_context_result } from '@/strings/messages/llamaCppPerformance__long_context_result/ko';
 import { llamaCppPerformance__maximum_output_tokens } from '@/strings/messages/llamaCppPerformance__maximum_output_tokens/ko';
 import { llamaCppPerformance__measure_both } from '@/strings/messages/llamaCppPerformance__measure_both/ko';
 import { llamaCppPerformance__measure_both_help } from '@/strings/messages/llamaCppPerformance__measure_both_help/ko';
@@ -3896,6 +3897,7 @@ import { llamaCppPerformance__stop_measurement } from '@/strings/messages/llamaC
 import { llamaCppPerformance__stopping } from '@/strings/messages/llamaCppPerformance__stopping/ko';
 import { llamaCppPerformance__text } from '@/strings/messages/llamaCppPerformance__text/ko';
 import { llamaCppPerformance__trial_status } from '@/strings/messages/llamaCppPerformance__trial_status/ko';
+import { llamaCppPerformance__use_a_16k_long_context_trial } from '@/strings/messages/llamaCppPerformance__use_a_16k_long_context_trial/ko';
 import { llamaCppPerformance__wait_for_other_work } from '@/strings/messages/llamaCppPerformance__wait_for_other_work/ko';
 import { llamaCppPerformance__waiting_for_visible_page } from '@/strings/messages/llamaCppPerformance__waiting_for_visible_page/ko';
 import { llamaCppPerformance__webgpu_buffer_requests_since_previous_checkpoint } from '@/strings/messages/llamaCppPerformance__webgpu_buffer_requests_since_previous_checkpoint/ko';
@@ -8508,6 +8510,7 @@ export const catalog = {
   llamaCppPerformance__interrupting_and_preparing_next,
   llamaCppPerformance__keep_page_visible,
   llamaCppPerformance__loading_models,
+  llamaCppPerformance__long_context_result,
   llamaCppPerformance__maximum_output_tokens,
   llamaCppPerformance__measure_both,
   llamaCppPerformance__measure_both_help,
@@ -8554,6 +8557,7 @@ export const catalog = {
   llamaCppPerformance__stopping,
   llamaCppPerformance__text,
   llamaCppPerformance__trial_status,
+  llamaCppPerformance__use_a_16k_long_context_trial,
   llamaCppPerformance__wait_for_other_work,
   llamaCppPerformance__waiting_for_visible_page,
   llamaCppPerformance__webgpu_buffer_requests_since_previous_checkpoint,

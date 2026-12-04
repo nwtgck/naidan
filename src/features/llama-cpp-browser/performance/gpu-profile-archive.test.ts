@@ -10,6 +10,7 @@ import { summarizePerformance } from './summary';
 import { summarizeGpuProfiles } from './gpu-profile-summary';
 import { gpuProfileSchema, maximumGpuProfileGroups } from './gpu-profile-schema';
 import { planSchema, type PerformanceSnapshot } from './types';
+import { createPerformancePlan } from './plan';
 
 function snapshot(): PerformanceSnapshot {
   const plan = performancePlan();
@@ -56,6 +57,85 @@ function profile() {
 }
 
 describe('GPU profiling archive attribution and quality', () => {
+  it.each([
+    { name: 'confirmed', input: 17001, decode: 48, rankPhase: 'decode', interrupted: false, status: 'confirmed', reason: undefined },
+    { name: 'padding alone', input: 16000, decode: 48, rankPhase: 'decode', interrupted: false, status: 'unconfirmed', reason: 'input-below-target' },
+    { name: 'early EOS', input: 17001, decode: 3, rankPhase: 'decode', interrupted: false, status: 'unconfirmed', reason: 'insufficient-decode' },
+    { name: 'prefill sample only', input: 17001, decode: 48, rankPhase: 'prefill', interrupted: false, status: 'confirmed', reason: undefined },
+    { name: 'older core or no ranked attention', input: 17001, decode: 48, rankPhase: undefined, interrupted: false, status: 'confirmed', reason: undefined },
+    { name: 'interrupted', input: 17001, decode: 48, rankPhase: 'decode', interrupted: true, status: 'unconfirmed', reason: 'trial-incomplete' },
+  ] as const)('reports long-context evidence separately from trial status for $name', async ({ input, decode, rankPhase, interrupted, status, reason }) => {
+    const source = snapshot();
+    source.plan = createPerformancePlan({
+      ...source.plan,
+      options: { ...source.plan.options, contextTokens: 32768 },
+      settings: { ...source.plan.settings, mode: 'gpu-profile', longContext: '16k' },
+    });
+    const trial = source.trials[0]!;
+    trial.stepId = source.plan.steps.find(step => step.promptFixture !== undefined)!.id;
+    trial.options.contextTokens = 32768;
+    using measurement = createMeasurementFixture();
+    if (rankPhase) {
+      measurement.enter({ phase: rankPhase });
+      captureGpuDistributionLine({ message: nativeDistributionLines.qsa.replace('kv=16384', 'kv=17408').replace('empty=510', 'empty=542') });
+    }
+    const metrics = trial.summary!.performance!;
+    Object.assign(metrics, { contextTokens: 24576, promptTokens: input, prefillDecodedTokens: input, reusedTokens: 0, decodedTokens: decode, gpuProfile: measurement.finish() });
+    if (interrupted) {
+      trial.status = 'interrupted';
+      trial.output = undefined;
+      trial.interruption = { reason: 'user-skip', requestedMs: 10, settledMs: 20, recovery: 'new-scope' };
+    } else {
+      trial.output!.contextUsage = {
+        inputTokens: input,
+        inputContextSlots: input,
+        contextCapacityTokens: 24576,
+        maximumOutputTokens: 64,
+        reusedInputTokens: 0,
+        outputTokens: decode,
+      };
+    }
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    const raw = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
+    expect(raw.status).toBe(interrupted ? 'interrupted' : 'succeeded');
+    expect(raw.longContext).toMatchObject({
+      fixtureId: 'public-library-16k-en-v1',
+      status,
+      requestedContextTokens: 32768,
+      effectiveContextTokens: 24576,
+      promptTokens: input,
+      prefillDecodedTokens: input,
+      decodedTokens: decode,
+    });
+    expect(raw.longContext.reason).toBe(reason);
+    expect(raw.longContext.inputContextSlots).toBe(interrupted ? undefined : input);
+    expect(raw.longContext.qsaPaddedKvRows).toBe(rankPhase === 'decode' ? 17408 : undefined);
+    expect((await zip.file('README.md')!.async('string'))).toContain('including the first');
+  });
+
+  it('confirms a successful standard-lane 16K decode without GPU profiling evidence', async () => {
+    const source = snapshot();
+    source.plan = createPerformancePlan({ ...source.plan, settings: { ...source.plan.settings, mode: 'standard', longContext: '16k' } });
+    const trial = source.trials[0]!;
+    trial.stepId = source.plan.steps.find(step => step.promptFixture !== undefined)!.id;
+    trial.lane = 'standard';
+    trial.options.profile = 'webgpu-wasm64-jspi';
+    Object.assign(trial.summary!.performance!, { prefillDecodedTokens: 17001, reusedTokens: 0, decodedTokens: 48 });
+    trial.output!.contextUsage = {
+      inputTokens: 17001,
+      inputContextSlots: 17001,
+      contextCapacityTokens: 24576,
+      maximumOutputTokens: 64,
+      reusedInputTokens: 0,
+      outputTokens: 48,
+    };
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    const raw = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
+    expect(raw.longContext.status).toBe('confirmed');
+    expect(raw.longContext.qsaPaddedKvRows).toBeUndefined();
+    expect(raw.gpuProfileFile).toBeUndefined();
+  });
+
   it('exports real timestamp observations with phase rankings, counts and raw records exactly once', async () => {
     const source = snapshot();
     source.trials[0]!.summary!.performance!.gpuProfile = profile();

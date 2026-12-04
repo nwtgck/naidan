@@ -3,7 +3,7 @@ import { gpuProfilingProfile, type RuntimeOptions } from '@/features/llama-cpp-b
 import { measurementLanes, performanceProtocol, planSchema, type MeasurementLane, type MeasurementMode, type PerformancePlan, type PerformanceStep } from './types';
 import { toolCallPrompt, toolCallTokenLimit, toolContinuationTokenLimit, toolResult } from './tool-continuation';
 import { swaCacheProtocol, swaCacheSteps } from './swa-cache';
-import { libraryPrompt, shortPrompt } from './text-prompts';
+import { libraryPrompt, longContextFixture, longContextPrompt, shortPrompt } from './text-prompts';
 
 const longPrompt = libraryPrompt({ weeks: 12 });
 const followUp = 'Choose the most important limitation from your previous explanation and describe a concrete way to reduce its impact. Answer in English.';
@@ -18,7 +18,11 @@ export const createCombinedPerformancePlan: typeof createPerformancePlan = ({ id
 function createTextPlan({ input, protocol }: {
   input: Parameters<typeof createPerformancePlan>[0], protocol: typeof performanceProtocol | typeof combinedProtocol,
 }): PerformancePlan {
-  const { id, createdAt, models, settings, options, notes } = input;
+  const { id, createdAt, models, settings: requestedSettings, options, notes } = input;
+  const { longContext: requestedLongContext, ...baseSettings } = requestedSettings;
+  const longContext = baseSettings.q2Placement === undefined && baseSettings.swaCache === undefined ? requestedLongContext : undefined;
+  const settings = { ...baseSettings, ...(longContext === undefined ? {} : { longContext }) };
+  const measuredLongPrompt = longContext === undefined ? longPrompt : longContextPrompt();
   const combined = protocol === combinedProtocol;
   if (new Set(models.map(model => model.modelId)).size !== models.length) {
     throw new Error('Duplicate modelId');
@@ -62,6 +66,7 @@ function createTextPlan({ input, protocol }: {
         prompt,
         maxTokens,
         sequence: dependsOn === undefined ? 'fresh' : 'continue',
+        ...(scenario === 'long' && longContext !== undefined ? { promptFixture: longContextFixture.id } : {}),
       });
       return id;
     };
@@ -74,9 +79,15 @@ function createTextPlan({ input, protocol }: {
       if (!q2Placement) {
         add({ scenario: 'continuation', position: 'workload', repetition, dependsOn: parent, prompt: followUp, maxTokens: Math.min(16, settings.maxTokens) });
       }
-      // This probes input evaluation, not a second long decode throughput test.
-      // Its first graph shape is explicitly not claimed to be warmed.
-      add({ scenario: 'long', position: 'workload', repetition, dependsOn: undefined, prompt: longPrompt, maxTokens: Math.min(8, settings.maxTokens) });
+      // Only the opt-in fixture also exercises extended single-token decode.
+      add({
+        scenario: 'long',
+        position: 'workload',
+        repetition,
+        dependsOn: undefined,
+        prompt: measuredLongPrompt,
+        maxTokens: Math.min(longContext === undefined ? 8 : longContextFixture.maximumOutputTokens, settings.maxTokens),
+      });
       // Identical fresh input before/after: expose drift instead of blending it
       // into an apparently more precise median of exchangeable repetitions.
       add({ scenario: 'short', position: 'after', repetition, dependsOn: undefined, prompt: shortPrompt, maxTokens: settings.maxTokens });
@@ -161,6 +172,7 @@ function appendVisionSteps({ steps, modelIndex, lane, settings, idPrefix }: {
 }
 
 export function createVisionPerformancePlan({ id, createdAt, models, settings, options, notes }: { id: PerformancePlan['id'], createdAt: PerformancePlan['createdAt'], models: PerformancePlan['models'], settings: PerformancePlan['settings'], options: PerformancePlan['options'], notes: PerformancePlan['notes'] }): PerformancePlan {
+  const { longContext: _longContext, ...imageSettings } = settings;
   const steps: PerformanceStep[] = [];
   for (const { modelIndex, lane } of models.flatMap((_, modelIndex) => performanceLanes({ mode: settings.mode }).map(lane => ({ modelIndex, lane })))) {
     appendVisionSteps({ steps, modelIndex, lane, settings, idPrefix: `m${modelIndex}` });
@@ -175,7 +187,7 @@ export function createVisionPerformancePlan({ id, createdAt, models, settings, o
     id,
     createdAt,
     models,
-    settings: { ...settings, diagnostics: 'none' },
+    settings: { ...imageSettings, diagnostics: 'none' },
     options: settings.mode === 'both' || settings.mode === 'gpu-profile' ? { ...options, profile: 'webgpu-wasm64-jspi' } : options,
     notes,
     steps,

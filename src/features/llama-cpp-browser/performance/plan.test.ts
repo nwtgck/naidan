@@ -45,6 +45,30 @@ it('keeps the bounded baseline and adds a tool round trip once per model', () =>
   ]);
 });
 
+it('replaces only the regular long text trial and keeps the paired lanes, placement and images', () => {
+  const source = performancePlan({ models: 2, repeats: 2, mode: 'both', diagnostics: 'placement' });
+  const base = createCombinedPerformancePlan({ ...source, settings: { ...source.settings, maxTokens: 128 } });
+  const settings = { ...base.settings, longContext: '16k' as const };
+  const plan = createCombinedPerformancePlan({ ...source, settings });
+  expect(plan.settings.longContext).toBe('16k');
+  const long = plan.steps.filter(step => step.scenario === 'long');
+  expect(long).toHaveLength(8);
+  expect(new Set(long.map(step => step.prompt)).size).toBe(1);
+  for (const step of long) {
+    expect(step).toMatchObject({ promptFixture: 'public-library-16k-en-v1', sequence: 'fresh', maxTokens: 64 });
+    expect(step.prompt).toContain('Week 176:');
+  }
+  expect(plan.steps.filter(step => step.scenario !== 'long')).toEqual(base.steps.filter(step => step.scenario !== 'long'));
+  const image = createVisionPerformancePlan({ ...source, settings });
+  expect(image.settings.longContext).toBeUndefined();
+  expect(image.steps.every(step => step.vision && !step.promptFixture)).toBe(true);
+  for (const comparison of [{ q2Placement: 'ab' as const }, { swaCache: 'ab' as const }]) {
+    const plan = createPerformancePlan({ ...source, settings: { ...settings, ...comparison } });
+    expect(plan.settings.longContext).toBeUndefined();
+    expect(plan.steps.some(step => step.promptFixture)).toBe(false);
+  }
+});
+
 describe('standard and profiling workload lanes', () => {
   it.each(['standard', 'gpu-profile', 'both'] as const)('builds complete identical workloads for %s', mode => {
     const plan = performancePlan({ models: 2, repeats: 3, diagnostics: 'placement', mode });

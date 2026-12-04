@@ -489,6 +489,24 @@ describe('profiling modes and safe result actions', () => {
     expect(mocks.archive.mock.calls[0]![0].snapshot.trials).toHaveLength(10);
   });
 
+  it('runs a 16K fixture with one Start from its URL and shows unconfirmed evidence without hiding successful generation', async () => {
+    available();
+    await router.push('/llama-cpp-browser/diagnostics?longContext=16k&contextTokens=24576');
+    await open();
+    expect(wrapper!.get<HTMLInputElement>('[data-testid="llama-performance-long-context"]').element.checked).toBe(true);
+    expect(mocks.runPerformanceOperation).not.toHaveBeenCalled();
+    await wrapper!.get('[data-testid="llama-performance-start"]').trigger('click');
+    await saveManually();
+    const plan = mocks.archive.mock.calls[0]![0].snapshot.plan;
+    expect(plan.settings.longContext).toBe('16k');
+    expect(plan.options.contextTokens).toBe(24576);
+    expect(plan.steps).toEqual(expect.arrayContaining([
+      expect.objectContaining({ scenario: 'long', promptFixture: 'public-library-16k-en-v1', maxTokens: 64 }),
+      expect.objectContaining({ vision: expect.anything() }),
+    ]));
+    expect(wrapper!.get('[data-testid="llama-performance-long-context-result"]').text()).toContain('16K decode unconfirmed');
+  });
+
   it.each(['standard', 'both'] as const)('allows %s and runs exactly the selected lanes', async mode => {
     available();
     await open();

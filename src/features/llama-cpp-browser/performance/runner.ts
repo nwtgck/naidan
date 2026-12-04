@@ -166,6 +166,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
           while (remaining.length && !control.signal.aborted) {
             let interrupted: PerformanceTrial | undefined;
             let textContextFull = false;
+            let longContextFull = false;
             let restartAfterMemoryFailure = false;
             try {
               await visible({ modelIndex, lane, runtimeSegment });
@@ -427,6 +428,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                         } catch (error) {
                           const code = errorCode({ error });
                           textContextFull = !step.vision && code === 'context-full' && !local.signal.aborted;
+                          longContextFull = textContextFull && step.promptFixture !== undefined;
                           if (toolWorkload && code === 'template-unsupported' && !local.signal.aborted) {
                             toolSkip = 'tool-template-unsupported';
                           }
@@ -611,6 +613,14 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                 interrupted.interruption.recovery = 'not-needed';
                 notify();
                 break;
+              }
+              if (longContextFull && !control.signal.aborted && errorCode({ error }) === 'context-full') {
+                // The oversized fixture is already recorded as failed. A new scope
+                // can still run fresh requests. Continuations verify their segment.
+                remaining = steps.filter(step => !trialsByStep.has(step.id));
+                runtimeSegment++;
+                notify();
+                continue;
               }
               for (const trial of [interrupted, resuming]) {
                 if (trial?.interruption) {

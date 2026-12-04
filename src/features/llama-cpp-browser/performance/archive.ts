@@ -8,8 +8,13 @@ import { summarizePerformance, performanceFindings, trialRates } from './summary
 import { combinedProtocol, visionProtocol } from './vision-plan';
 import { swaCacheProtocol } from './swa-cache';
 import { gpuProfileMemoryCheckpoints, performanceContextUsage, wasmCapacityMaxObserved } from './observations';
+import { observeLongContext } from './long-context';
 
-function archiveReadme({ protocol, q2Placement }: { protocol: PerformanceSnapshot['plan']['protocol'], q2Placement: PerformanceSnapshot['plan']['settings']['q2Placement'] }): string {
+function archiveReadme({ protocol, q2Placement, longContext }: {
+  protocol: PerformanceSnapshot['plan']['protocol'],
+  q2Placement: PerformanceSnapshot['plan']['settings']['q2Placement'],
+  longContext: PerformanceSnapshot['plan']['settings']['longContext'],
+}): string {
   const combined = protocol === combinedProtocol;
   const swaCache = protocol === swaCacheProtocol;
   const textSchedule = protocol !== visionProtocol && q2Placement === undefined && !swaCache;
@@ -243,9 +248,24 @@ for the reported shapes, and droppedRows counts records beyond the archive
 limit of 64 per sample or coverage kind. The phase is the measurement phase
 when the observation was received. Rows contain aggregate counts.
 
+${longContext === undefined ? '' : `## Long-context trial
+This plan replaces the usual long input with the versioned prompt named in
+plan.json. Its output limit is at most 64. If enabled, placement uses the usual
+12-week input.
+The longContext record in trials.jsonl distinguishes effective capacity,
+tokenized input, occupied input slots and the maximum padded KV row count
+sampled from ranked QSA decode graphs. Padded rows include inactive slots. Decode-phase
+GPU timings include all single-token decode calls, including the first.
+Confirmation requires at least 16,384 input tokens and occupied slots, a fresh
+prefill and at least 16 successful decode calls. A model can complete normally
+with an unconfirmed long-context result. Ranked QSA is additional evidence when
+the runtime and model report it. See gpu-profile.jsonl for shader labels and raw
+distribution coverage.
+
+`}
 ${textSchedule ? `## Text measurement schedule
 The baseline is one block: initial short (up to 8 output tokens), short before
-(up to 64), its real continuation (up to 16), long input (up to 8), and the
+(up to 64), its real continuation (up to 16), long input (up to ${longContext === undefined ? 8 : 64}), and the
 same fresh short input after (up to 64). The initial call doubles as warm-up;
 there is no additional full-length warm-up or regenerated continuation parent.
 The placement diagnostic runs by default and generates up to 2 tokens. The
@@ -642,7 +662,14 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
   const json = ({ value }: { value: unknown }) => JSON.stringify(value, undefined, 2) + '\n';
   const completed = (async () => {
     try {
-      await add({ name: 'README.md', text: archiveReadme({ protocol: snapshot.plan.protocol, q2Placement: snapshot.plan.settings.q2Placement }) });
+      await add({
+        name: 'README.md',
+        text: archiveReadme({
+          protocol: snapshot.plan.protocol,
+          q2Placement: snapshot.plan.settings.q2Placement,
+          longContext: snapshot.plan.settings.longContext,
+        }),
+      });
       await add({
         name: 'manifest.json',
         text: json({
@@ -714,6 +741,7 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
             ...record,
             summary,
             contextUsage: performanceContextUsage({ contextUsage: output?.contextUsage }),
+            longContext: observeLongContext({ step: stepsById.get(trial.stepId), trial }),
             wasmCapacityMaxObservedBytes: wasmCapacityMaxObserved({ trial }),
             gpuProfileFile: isGpuProfileTrial({ trial, snapshot, stepsById }) ? 'gpu-profile.jsonl' : undefined,
             gpuProfileCoverage: gpuProfile ? gpuCoverage : undefined,

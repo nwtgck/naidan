@@ -7,11 +7,13 @@ import { diagnosticSchema } from '@/features/llama-cpp-browser/debug-log';
 import { generateInputSchema, generationResultSchema, gpuProfilingProfile, modelSchema, progressSchema, runtimeOptionsSchema, toolCallSchema } from '@/features/llama-cpp-browser/types';
 import { toolCallPrompt, toolCallTokenLimit, toolContinuationTokenLimit, toolResult } from './tool-continuation';
 import { swaCacheLanes, swaCacheProtocol, swaCacheSteps } from './swa-cache';
+import { longContextFixture } from './text-prompts';
 
 export const maximumExecutionIntervals = 8192;
 
 export const performanceProtocol = 'targeted-text-en-v5' as const;
 export const measurementModeSchema = z.enum(['gpu-profile', 'standard', 'both']);
+export const longContextModeSchema = z.enum(['16k']);
 export const measurementLaneSchema = z.enum(['standard', 'gpu-profile', 'q2-baseline', 'q2-gpu', ...swaCacheLanes]);
 export type MeasurementMode = z.infer<typeof measurementModeSchema>;
 export type MeasurementLane = z.infer<typeof measurementLaneSchema>;
@@ -45,6 +47,7 @@ export const protocolSchema = z.object({
   diagnostics: z.enum(['none', 'placement']).optional(),
   q2Placement: z.literal('ab').optional(),
   swaCache: z.literal('ab').optional(),
+  longContext: longContextModeSchema.optional(),
 }).strict();
 const textMessageSchema = z.discriminatedUnion('role', [
   z.object({ role: z.literal('user'), content: z.string() }).strict(),
@@ -63,6 +66,7 @@ export const stepSchema = z.object({
   sequence: z.enum(['fresh', 'continue']),
   dependsOn: idSchema.optional(),
   prompt: z.string(),
+  promptFixture: z.literal(longContextFixture.id).optional(),
   vision: visionTrialSchema.optional(),
 }).strict();
 export const planSchema = z.object({
@@ -82,6 +86,15 @@ export const planSchema = z.object({
   const visionOnly = plan.protocol === visionProtocol;
   const hasToolRoundTrip = !q2Placement && (plan.protocol === performanceProtocol || combined);
   const swaCache = plan.settings.swaCache !== undefined;
+  if (plan.settings.longContext && (visionOnly || q2Placement || swaCache || !plan.steps.some(step => step.scenario === 'long'))) {
+    context.addIssue({ code: 'custom', message: 'Long context requires a regular text workload' });
+  }
+  for (const step of plan.steps) {
+    const longContext = plan.settings.longContext !== undefined && step.scenario === 'long' && !step.vision;
+    if ((step.promptFixture !== undefined) !== longContext || (longContext && step.maxTokens > longContextFixture.maximumOutputTokens)) {
+      context.addIssue({ code: 'custom', message: 'Invalid long-context fixture or output limit' });
+    }
+  }
   if (swaCache !== (plan.protocol === swaCacheProtocol) || (swaCache && (q2Placement || plan.settings.mode !== 'standard'
     || plan.settings.diagnostics !== 'none' || plan.options.profile !== 'webgpu-wasm64-jspi'))) {
     context.addIssue({ code: 'custom', message: 'SWA cache comparison requires the ordinary text WebGPU profile and exclusive lanes' });
