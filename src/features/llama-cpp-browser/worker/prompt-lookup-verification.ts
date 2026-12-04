@@ -2,7 +2,6 @@ import type { Core } from '@/features/llama-cpp-browser/runtime/core';
 import type { LlamaContext, LlamaMemory } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
 
-export const promptLookupCandidates = 3;
 const lookupWindow = 4096;
 
 function lookup({ tokens, seed, limit }: { tokens: readonly number[], seed: number, limit: number }): number[] {

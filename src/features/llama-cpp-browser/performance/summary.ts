@@ -32,7 +32,7 @@ function median({ values }: { values: number[] }): number | undefined {
 export function summarizePerformance({ snapshot }: { snapshot: PerformanceSnapshot }) {
   const stepsById = new Map(snapshot.plan.steps.map(step => [step.id, step]));
   const trialsByStep = new Map(snapshot.trials.toReversed().map(trial => [trial.stepId, trial]));
-  const groups = new Map<string, { modelExecution: ModelExecution | undefined, modelIndex: number, q2Placement?: 'baseline' | 'gpu', swaCacheMode?: 'full' | 'compact', promptLookup?: 'baseline' | 'verify', runtimeSegment: number, runtimeRestarted: boolean, scenario: string, position: string, profile: string, workerMode: PerformanceTrial['workerMode'], contextTokens: number | undefined,
+  const groups = new Map<string, { modelExecution: ModelExecution | undefined, modelIndex: number, q2Placement?: 'baseline' | 'gpu', swaCacheMode?: 'full' | 'compact', promptLookup?: NonNullable<PerformanceStep['promptLookup']>, runtimeSegment: number, runtimeRestarted: boolean, scenario: string, position: string, profile: string, workerMode: PerformanceTrial['workerMode'], contextTokens: number | undefined,
     batchTokens: number | undefined, finishReason: string | undefined, parentFinishReason: string | undefined, promptTokens: number | undefined,
     reusedTokens: number | undefined, generatedTokens: number | undefined, vision: { fixtureSha256: string | undefined, residency: 'cold' | 'warm', storage: NonNullable<NonNullable<PerformanceTrial['summary']>['performance']>['visionStorage'], files: NonNullable<NonNullable<NonNullable<PerformanceTrial['summary']>['performance']>['vision']>['files'] | undefined } | undefined, trials: PerformanceTrial[] }>();
   for (const trial of snapshot.trials) {

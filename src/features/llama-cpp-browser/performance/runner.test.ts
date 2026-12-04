@@ -16,13 +16,17 @@ function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, 
     : createPerformancePlan({ ...original, models: selected, settings: { ...original.settings, q2Placement, swaCache } });
   const order: string[] = [];
   let clock = 0, hidden = false;
-  const generate = vi.fn<LlamaCppPerformanceScope['generate']>(async ({ input, sequence, onEvent, onSummary }) => {
+  const generate = vi.fn<LlamaCppPerformanceScope['generate']>(async ({ input, sequence, promptLookup, onEvent, onSummary }) => {
     order.push(input.modelId);
     clock += 100;
     await onEvent({ event: { type: 'reasoning', text: 'reasoning' } });
     clock += 100;
     await onEvent({ event: { type: 'text', text: 'answer' } });
-    onSummary({ diagnostic: performanceReport({ reused: sequence === 'fresh' ? 0 : 32 }) });
+    const diagnostic = performanceReport({ reused: sequence === 'fresh' ? 0 : 32 });
+    if (promptLookup !== undefined && diagnostic.performance) {
+      diagnostic.performance.promptLookup = { enabled: true, batches: 1, proposed: 2, accepted: 2, discarded: 0 };
+    }
+    onSummary({ diagnostic });
     return { content: 'answer', reasoningContent: 'reasoning', toolCalls: [], finishReason: 'stop' };
   });
   const service = {
@@ -74,15 +78,40 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-it('sends prompt lookup only for the matching verification request', async () => {
+it('sends each prompt lookup mode only for its matching verification request', async () => {
   const test = setup({ promptLookup: true });
   await test.start();
   const calls = test.generate.mock.calls.map(([{ promptLookup, input, sequence }]) => ({ promptLookup, input, sequence }));
-  const baseline = calls.at(-2)!;
+  const baseline = calls.at(-3)!;
   expect(baseline.sequence).toBe('fresh');
-  expect(calls.at(-1)).toEqual({ ...baseline, promptLookup: 'verify' });
-  expect(calls.slice(0, -1).every(call => call.promptLookup === undefined)).toBe(true);
+  expect(calls.at(-2)).toEqual({ ...baseline, promptLookup: 'verify' });
+  expect(calls.at(-1)).toEqual({ ...baseline, promptLookup: 'verify-wide' });
+  expect(calls.slice(0, -2).every(call => call.promptLookup === undefined)).toBe(true);
   const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  expect(summarizePerformance({ snapshot }).flatMap(row => row.promptLookup ?? [])).toEqual(['baseline', 'verify', 'verify-wide']);
+});
+
+it('keeps the ordinary fallback in the raw trial and excludes it from wide verification speeds', async () => {
+  const test = setup({ promptLookup: true });
+  const generate = test.generate.getMockImplementation()!;
+  test.generate.mockImplementation(args => generate({
+    ...args,
+    onSummary: ({ diagnostic }) => {
+      const lookup = diagnostic.performance?.promptLookup;
+      if (args.promptLookup === 'verify-wide' && lookup !== undefined) {
+        Object.assign(lookup, { enabled: false, batches: 0, proposed: 0, accepted: 0, discarded: 0 });
+      }
+      args.onSummary({ diagnostic });
+    },
+  }));
+  await test.start();
+  const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  const wide = snapshot.plan.steps.find(step => step.promptLookup === 'verify-wide')!;
+  expect(snapshot.trials.find(trial => trial.stepId === wide.id)).toMatchObject({
+    status: 'succeeded',
+    exclusion: ['prompt-lookup-unavailable'],
+    output: { content: 'answer' },
+  });
   expect(summarizePerformance({ snapshot }).flatMap(row => row.promptLookup ?? [])).toEqual(['baseline', 'verify']);
 });
 

@@ -26,7 +26,7 @@ import { prepareGenerationSession } from './session';
 import { prepareChat } from './native-chat';
 import { createChatSampler, type LlamaSampler } from './chat-sampler';
 import { capturePromptCheckpoint, disposePromptCheckpoint, promptCheckpointBoundary, restorePromptCheckpoint } from './prompt-checkpoint';
-import { createPromptLookupVerification, promptLookupCandidates } from './prompt-lookup-verification';
+import { createPromptLookupVerification } from './prompt-lookup-verification';
 
 /** Cancellation describes the actual error, not merely a concurrently set
  * signal. This keeps native failures visible to diagnostics and recovery. */
@@ -843,8 +843,9 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     const remaining = capacity - inputContextSlots;
     const maximum = request.maxTokens === undefined ? remaining : Math.min(request.maxTokens, remaining);
     measurements.counters.maximumTokens = maximum;
+    const promptLookupCandidates = session.promptLookupCandidates;
     if (request.measurement?.promptLookup !== undefined) {
-      if (session.promptLookup && !multimodal && request.temperature === 0) {
+      if (promptLookupCandidates !== undefined && !multimodal && request.temperature === 0) {
         verification = createPromptLookupVerification({ core, context, memory, checkCancelled });
       }
       measurements.counters.promptLookup = verification?.counters ?? { enabled: false, batches: 0, proposed: 0, accepted: 0, discarded: 0 };
@@ -868,7 +869,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       if (!deliveryDecodeActive) {
         setStage({ value: 'generation-decode' });
       }
-      if (verification) {
+      if (verification && promptLookupCandidates !== undefined) {
         const evaluated = await verification.decode({
           tokens: cache.tokens,
           token,

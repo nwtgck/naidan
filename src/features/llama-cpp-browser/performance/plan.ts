@@ -5,6 +5,7 @@ import { toolCallPrompt, toolCallTokenLimit, toolContinuationTokenLimit, toolRes
 import { swaCacheProtocol, swaCacheSteps } from './swa-cache';
 import { libraryPrompt, longContextFixture, longContextPrompt, shortPrompt } from './text-prompts';
 import { promptLookupTrial } from './prompt-lookup';
+import { promptLookupCandidateLimits, promptLookupModes } from '@/features/llama-cpp-browser/prompt-lookup-mode';
 
 const longPrompt = libraryPrompt({ weeks: 12 });
 const followUp = 'Choose the most important limitation from your previous explanation and describe a concrete way to reduce its impact. Answer in English.';
@@ -140,7 +141,12 @@ function createTextPlan({ input, protocol }: {
       .some(value => value !== undefined && /\bqwen4\b/i.test(value));
     if (qwen4 && (lane === 'standard' || lane === 'gpu-profile') && settings.maxTokens >= 8) {
       const trial = promptLookupTrial({ maxTokens: settings.maxTokens, longContext: longContext !== undefined });
-      for (const promptLookup of ['baseline', 'verify'] as const) {
+      for (const promptLookup of ['baseline', ...promptLookupModes] as const) {
+        // The loop leaves the last output unevaluated. The wide comparison
+        // needs room for the seed, all seven candidates, and that final output.
+        if (promptLookup === 'verify-wide' && trial.maxTokens < promptLookupCandidateLimits[promptLookup] + 2) {
+          continue;
+        }
         steps.push({
           ...trial,
           id: `m${modelIndex}-${lane}-prompt-lookup-${promptLookup}`,

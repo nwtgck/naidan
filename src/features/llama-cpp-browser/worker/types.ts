@@ -1,6 +1,7 @@
 import { webGpuBufferCapacitySchema } from '@/01-models/browser-inference-resources';
 import { modelGraphRequestRegistrationsSchema } from '@/features/llama-cpp-browser/model-graph/request-registry';
 import { FILE_SYSTEM_HANDLE_CLONING_REQUIRES_SUCCESSFUL_RUNTIME_FEATURE_DETECTION } from '@/utils/worker-transport-capabilities';
+import { promptLookupModes } from '@/features/llama-cpp-browser/prompt-lookup-mode';
 import type { LiveRequest, LiveResult, LiveEvent, LiveEventHandler } from '@/features/llama-cpp-browser/live-types';
 import type { VisionAdmission } from '@/features/llama-cpp-browser/performance/vision-admission-schema';
 import { workerResolvedModelSchema, type PortableModelRequest } from './model-transport-schema';
@@ -114,7 +115,7 @@ const workerMeasurementSchema = z.object({
   observation: z.enum(['placement', 'vision']).optional(),
   q2Placement: z.enum(['baseline', 'gpu']).optional(),
   swaCacheMode: z.enum(['full', 'compact']).optional(),
-  promptLookup: z.literal('verify').optional(),
+  promptLookup: z.enum(promptLookupModes).optional(),
 }).strict().refine(({ swaCacheMode, observation, q2Placement }) =>
   swaCacheMode === undefined || (observation !== 'vision' && q2Placement === undefined), {
   path: ['swaCacheMode'],

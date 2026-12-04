@@ -9,6 +9,7 @@ import { toolCallPrompt, toolCallTokenLimit, toolContinuationTokenLimit, toolRes
 import { swaCacheLanes, swaCacheProtocol, swaCacheSteps } from './swa-cache';
 import { longContextFixture } from './text-prompts';
 import { promptLookupTrial } from './prompt-lookup';
+import { promptLookupCandidateLimits, promptLookupModes } from '@/features/llama-cpp-browser/prompt-lookup-mode';
 
 export const maximumExecutionIntervals = 8192;
 
@@ -69,7 +70,7 @@ export const stepSchema = z.object({
   prompt: z.string(),
   promptFixture: z.literal(longContextFixture.id).optional(),
   vision: visionTrialSchema.optional(),
-  promptLookup: z.enum(['baseline', 'verify']).optional(),
+  promptLookup: z.enum(['baseline', ...promptLookupModes]).optional(),
 }).strict();
 export const planSchema = z.object({
   version: z.literal(1),
@@ -250,6 +251,12 @@ export const planSchema = z.object({
       }
       lookupBaseline = undefined;
       break;
+    case 'verify-wide':
+      if (previous?.promptLookup !== 'verify' || previous.modelIndex !== step.modelIndex || previous.lane !== step.lane
+        || previous.scenario !== step.scenario || step.maxTokens < promptLookupCandidateLimits[step.promptLookup] + 2) {
+        context.addIssue({ code: 'custom', message: 'Wide prompt lookup must follow matching verification with room for eight decode rows' });
+      }
+      break;
     case undefined:
       if (lookupBaseline) {
         context.addIssue({ code: 'custom', message: 'Missing prompt lookup verification after its baseline' });
@@ -374,7 +381,7 @@ export const trialSchema = z.object({
   residentMemory: trialResidentMemorySchema.optional(),
   error: z.string().optional(),
   warnings: z.array(z.enum(['incomplete-parent', 'placement-layout-only', 'placement-missing', 'placement-incomplete', 'gpu-profile-missing', 'gpu-profile-incomplete', 'runtime-restarted', 'vision-residency-unconfirmed', 'memory-worker-unresponsive'])),
-  exclusion: z.array(z.enum(['page-hidden', 'missing-summary', 'incomplete-summary', 'unexpected-reuse', 'incomplete-output', 'failed', 'instrumented', 'interrupted', 'dependency-unavailable', 'residency-unconfirmed'])),
+  exclusion: z.array(z.enum(['page-hidden', 'missing-summary', 'incomplete-summary', 'unexpected-reuse', 'incomplete-output', 'failed', 'instrumented', 'interrupted', 'dependency-unavailable', 'residency-unconfirmed', 'prompt-lookup-unavailable'])),
 }).strict();
 const intervalSchema = z.object({
   runtimeSegment: z.number().int().nonnegative().optional(),

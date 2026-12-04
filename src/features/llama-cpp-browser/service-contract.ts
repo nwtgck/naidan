@@ -9,6 +9,7 @@ import type { ProfileCapabilities, ProfileState } from './runtime/profile-capabi
 import type { DeletionPlan, DeletionResult } from '@/features/llama-cpp-browser/runtime/deletion-plan';
 import type { ModelDirectoryInput, EngineState, GenerateInput, GenerationResult, GenerationCallback, LocalModel, RuntimeOptions, Progress } from './types';
 import type { ModelImportReceipt } from './model-files';
+import type { PromptLookupMode } from './prompt-lookup-mode';
 
 export interface LlamaCppBrowserService {
   runLiveSession({ modelId, instructions, tools, signal, onProgress, operation }: {
@@ -68,7 +69,7 @@ export interface LlamaCppPerformanceScope {
     observation?: 'placement' | 'vision',
     q2Placement?: 'baseline' | 'gpu',
     swaCacheMode?: 'full' | 'compact',
-    promptLookup?: 'verify',
+    promptLookup?: PromptLookupMode,
     onVisionAdmission?: ({ admission }: { admission: VisionAdmission }) => void,
     onEvent: GenerationCallback,
     onSummary: ({ diagnostic }: { diagnostic: Diagnostic }) => void,

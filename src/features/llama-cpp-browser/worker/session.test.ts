@@ -14,6 +14,8 @@ import * as modelReadModule from '@/features/llama-cpp-browser/runtime/model-rea
 import * as modelFileModule from './model-file-access';
 import * as modelFileIdentity from './model-file-identity';
 import * as q2PlacementModule from './q2-placement';
+import * as loadedModelDescriptorModule from './loaded-model-descriptor';
+import type { PromptLookupMode } from '@/features/llama-cpp-browser/prompt-lookup-mode';
 import type { ModelFileSource } from '@/features/llama-cpp-browser/runtime/model-file-source';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
 import { configureModelResidency, invalidateStoredModel, prepareSession, prepareGenerationSession, prepareAudioSession, prepareLiveSession, readNativeLoadedModels, releaseMediaSession, releaseNativeLoadedModel, releaseSession, releaseTemporarySourceScope } from './session';
@@ -1780,6 +1782,58 @@ describe('measurement-only loaded descriptor ownership', () => {
     await prepareSession({ request: measured, onProgress: () => {}, signal: undefined });
     expect(core.api.llama_model_n_layer).toHaveBeenCalledTimes(2);
     expect(descriptors().map(value => value.layers)).toEqual([64, 64, 32]);
+  });
+});
+
+describe('prompt lookup measurements', () => {
+  it('requires a plain text measurement for each verification width', () => {
+    const measurement = workerGenerateCallSchema.shape.measurement;
+    for (const promptLookup of ['verify', 'verify-wide'] as const) {
+      expect(measurement.safeParse({ sequence: 'fresh', promptLookup }).success).toBe(true);
+      expect(measurement.safeParse({ sequence: 'fresh', promptLookup, observation: 'placement' }).success).toBe(false);
+    }
+  });
+
+  it('changes only the context when the width changes and checks the native rollback bound', async () => {
+    const core = host.core!;
+    using _describe = vi.spyOn(loadedModelDescriptorModule, 'readLoadedModelDescriptor')
+      .mockResolvedValue({ source: 'loaded-model-native-api', architecture: 'qwen4exp' });
+    const fieldLayout = core.fieldLayout;
+    const bytes = core.bytes;
+    using _fields = vi.spyOn(core, 'fieldLayout').mockImplementation(args =>
+      args.name === 'llama_context_params' && ['n_seq_max', 'n_rs_seq', 'n_outputs_max'].includes(args.field)
+        ? { offset: 0n, size: 4, kind: 'unsigned' }
+        : fieldLayout(args));
+    using _bytes = vi.spyOn(core, 'bytes').mockImplementation(args =>
+      args.length === 4 ? Uint8Array.of(1, 0, 0, 0) : bytes(args));
+    let context = 19n;
+    vi.mocked(core.api.llama_init_from_model).mockImplementation(async () => ++context as LlamaContext);
+    const prepare = ({ promptLookup }: { promptLookup: PromptLookupMode | undefined }) => prepareGenerationSession({
+      request: { ...request({ debug: 'off' }), measurement: { sequence: 'fresh', ...(promptLookup === undefined ? {} : { promptLookup }) } },
+      signal: undefined,
+      onProgress: () => {},
+    });
+    vi.mocked(core.api.llama_n_rs_seq).mockResolvedValue(3);
+    const narrow = await prepare({ promptLookup: 'verify' });
+    expect(narrow.promptLookupCandidates).toBe(3);
+    vi.mocked(core.api.llama_n_rs_seq).mockResolvedValue(7);
+    const wide = await prepare({ promptLookup: 'verify-wide' });
+    expect(wide.promptLookupCandidates).toBe(7);
+    expect(wide.context).not.toBe(narrow.context);
+    expect((await prepare({ promptLookup: 'verify-wide' })).context).toBe(wide.context);
+    const ordinary = await prepare({ promptLookup: undefined });
+    expect(ordinary.context).not.toBe(wide.context);
+    expect(ordinary.promptLookupCandidates).toBeUndefined();
+    vi.mocked(core.api.llama_n_rs_seq).mockResolvedValue(3);
+    const limited = await prepare({ promptLookup: 'verify-wide' });
+    expect(limited.promptLookupCandidates).toBeUndefined();
+    const values = ({ field }: { field: string }) =>
+      vi.mocked(core.setField).mock.calls.filter(([call]) => call.field === field).map(([call]) => call.value);
+    expect(values({ field: 'n_rs_seq' })).toEqual([3, 7, 7]);
+    expect(values({ field: 'n_outputs_max' })).toEqual([4, 8, 8]);
+    expect(vi.mocked(core.api.llama_free).mock.calls).toEqual([[narrow.context], [wide.context], [ordinary.context]]);
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledOnce();
+    expect(core.api.llama_model_free).not.toHaveBeenCalled();
   });
 });
 

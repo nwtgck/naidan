@@ -349,7 +349,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                           local.signal.throwIfAborted();
                           const promptLookup = (() => {
                             switch (step.promptLookup) {
-                            case 'verify': return 'verify' as const;
+                            case 'verify': case 'verify-wide': return step.promptLookup;
                             case 'baseline': case undefined: return undefined;
                             default: {
                               const exhaustive: never = step.promptLookup;
@@ -538,6 +538,11 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                               void exhaustive;
                             }
                             }
+                          }
+                          if (metrics?.outcome === 'completed'
+                            && (step.promptLookup === 'verify' || step.promptLookup === 'verify-wide')
+                            && metrics.promptLookup?.enabled !== true) {
+                            trial.exclusion.push('prompt-lookup-unavailable');
                           }
                           const admissionObservation = trial.visionAdmission?.diagnostic;
                           if (step.vision?.residency === 'warm' && (metrics?.sessionPreparation?.projector !== 'reused'

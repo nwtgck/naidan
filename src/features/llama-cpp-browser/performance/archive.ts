@@ -181,15 +181,21 @@ its context-ready event by contextAttempt. Check both arm errors and the effecti
 context size, SWA window, microbatch, and Flash Attention setting before drawing
 comparisons. GPU buffer requests do not measure peak physical GPU memory.
 
-` : ''}${hasPromptLookup ? `Qwen4 prompt lookup uses a separate pair of fresh text steps in plan.json.
-The ordinary baseline runs first. Verification allocates a context with rollback
-slots and serializes delivery with decode. Compare both outputs and finish reasons
+` : ''}${hasPromptLookup ? `Qwen4 prompt lookup uses matched fresh text steps in plan.json.
+The ordinary baseline runs first. The verify and verify-wide steps use up to
+three and seven candidates respectively, plus one seed row. Each verification
+width allocates its rollback context and serializes delivery with decode.
+Compare outputs and finish reasons
 in outputs/<id>.json, and check context capacity, runtime segment and exclusions.
-The verify attempt in trials.jsonl reports summary.performance.promptLookup.
-Require enabled=true and batches>0 for evidence of batched verification. The
-proposed, accepted and discarded counters count draft tokens only. The repeated
-input favors matching history. It estimates performance for that workload.
-In 16K comparisons, a long pair uses the library records as background for
+Verification attempts in trials.jsonl report summary.performance.promptLookup.
+If the native context cannot verify, prompt-lookup-unavailable excludes the
+attempt from aggregate speeds and the archive keeps its individual results.
+Require enabled=true and batches>0 for evidence of batched verification. Check
+timing.verificationByRows for the widths actually used and timing.rollback for
+the measured cost of discarding a suffix. The proposed, accepted and discarded
+counters count draft tokens only. The repeated input favors matching history.
+It estimates performance for that workload.
+In 16K comparisons, the long steps use the library records as background for
 the copying workload. Check the effective input size and the short-batch
 QSA shader labels in the GPU profile to establish which path ran.
 
