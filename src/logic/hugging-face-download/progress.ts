@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { huggingFaceFileSchema } from './source';
 const size = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const fileDownloadProgressSchema = z.object({
   phase: z.enum(['checking', 'transferring', 'verifying', 'complete']),
@@ -12,6 +13,7 @@ export const fileDownloadProgressSchema = z.object({
   processed: size,
   fileCompleted: size,
   fileTotal: size,
+  resolvedFile: huggingFaceFileSchema.optional(),
 }).strict();
 export type FileDownloadProgress = z.infer<typeof fileDownloadProgressSchema>;
 export const TEST_ONLY = {

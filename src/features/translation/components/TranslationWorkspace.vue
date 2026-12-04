@@ -12,6 +12,8 @@ import LlamaCppBrowserModelActionButton from '@/features/llama-cpp-browser/compo
 import { llamaCppBrowserService } from '@/features/llama-cpp-browser';
 import TranslationModelSelector from './TranslationModelSelector.vue';
 import { defaultTranslationModel } from '@/features/translation/model-catalog';
+import { downloadFailureDetails } from '@/features/llama-cpp-browser/error-details';
+import LlamaCppBrowserErrorDetails from '@/features/llama-cpp-browser/components/LlamaCppBrowserErrorDetails.vue';
 import { acquireRepositoryModel } from '@/features/llama-cpp-browser/model-launch/acquire-repository-model';
 import type { RepositoryModelSelection } from '@/features/llama-cpp-browser/model-launch/bundled-repository-target';
 import { useModelDownloadDestination } from '@/features/llama-cpp-browser/composables/useModelDownloadDestination';
@@ -61,6 +63,7 @@ const chosenRepositoryModel = shallowRef<RepositoryModelSelection>();
 const acquiring = shallowRef<{ controller: AbortController, selection: RepositoryModelSelection, translateAfterDownload: boolean }>();
 const activeDownloadId = ref<number>();
 const downloadFailed = ref(false);
+const downloadDetails = ref<string>();
 const runWhenReady = ref<string>();
 const composingInput = shallowRef<HTMLTextAreaElement>();
 const composing = computed(() => composingInput.value !== undefined);
@@ -305,6 +308,7 @@ async function selectModel({ modelId: selected, downloadSignal }: { modelId: str
     if (await save({ patch: { modelId: selected }, signal: controller.signal }) && !disposed && !controller.signal.aborted && isCurrent()) {
       chosenRepositoryModel.value = undefined;
       downloadFailed.value = false;
+      downloadDetails.value = undefined;
       runWhenReady.value = undefined;
       invalidate();
       return true;
@@ -324,6 +328,7 @@ async function selectModel({ modelId: selected, downloadSignal }: { modelId: str
 function selectPendingModel({ selection: pending }: { selection: RepositoryModelSelection }): void {
   chosenRepositoryModel.value = pending;
   downloadFailed.value = false;
+  downloadDetails.value = undefined;
   runWhenReady.value = undefined;
 }
 
@@ -503,6 +508,7 @@ watch([store.settings, store.initialized], () => {
     inventory.value = undefined;
     runWhenReady.value = undefined;
     downloadFailed.value = false;
+    downloadDetails.value = undefined;
     reset();
     text.value = '';
     context.value = '';
@@ -545,6 +551,7 @@ async function submit(): Promise<void> {
   const request = { controller: operation, selection: pending, translateAfterDownload: true };
   acquiring.value = request;
   downloadFailed.value = false;
+  downloadDetails.value = undefined;
   try {
     const model = await acquireRepositoryModel({
       selection: pending,
@@ -564,9 +571,10 @@ async function submit(): Promise<void> {
         runWhenReady.value = model.modelId;
       }
     }
-  } catch {
+  } catch (error) {
     if (!operation.signal.aborted) {
       downloadFailed.value = true;
+      downloadDetails.value = downloadFailureDetails({ error });
     }
   } finally {
     acquiring.value = undefined;
@@ -715,7 +723,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
         <form novalidate tw-class="space-y-4" @submit.prevent="submit" @keydown="shortcut({ event: $event })">
           <div v-if="saveFailed || languageFailure || modelFailure || invalidLanguages || downloadFailed" role="alert" tw-class="space-y-1 text-sm text-red-600 dark:text-red-400">
             <p v-if="saveFailed || languageFailure">{{ lazyStrings.translation__preferences_not_saved() }}</p>
-            <p v-if="downloadFailed">{{ downloadError }}</p>
+            <LlamaCppBrowserErrorDetails v-if="downloadFailed" :summary="downloadError" :details="downloadDetails" />
             <p v-if="invalidLanguages">{{ lazyStrings.translation__choose_supported_languages() }}</p>
             <p v-if="modelFailure">{{ modelFailure === 'unsupported' ? lazyStrings.translation__unsupported_model() : lazyStrings.translation__model_unreadable() }} <button type="button" :disabled="blocked || inspecting" @click="inspectSelected()" tw-class="underline disabled:opacity-45">{{ lazyStrings.translation__check_again() }}</button></p>
           </div>
@@ -760,7 +768,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
         </header>
         <form tw-class="space-y-2.5" @submit.prevent="submit" @keydown="shortcut({ event: $event })">
           <p v-if="saveFailed || languageFailure" role="alert" tw-class="text-xs text-red-600 dark:text-red-400">{{ lazyStrings.translation__preferences_not_saved() }}</p>
-          <p v-if="downloadFailed" role="alert" tw-class="text-xs text-red-600 dark:text-red-400">{{ downloadError }}</p>
+          <LlamaCppBrowserErrorDetails v-if="downloadFailed" :summary="downloadError" :details="downloadDetails" />
           <p v-if="modelFailure" role="alert" tw-class="text-xs text-red-600 dark:text-red-400">{{ modelFailure === 'unsupported' ? lazyStrings.translation__unsupported_model() : lazyStrings.translation__model_unreadable() }} <button type="button" :disabled="blocked || inspecting" @click="inspectSelected()" tw-class="underline disabled:opacity-45">{{ lazyStrings.translation__check_again() }}</button></p>
           <p v-if="invalidLanguages" role="status" tw-class="text-xs text-red-600 dark:text-red-400">{{ lazyStrings.translation__choose_supported_languages() }}</p>
           <p v-if="state.status === 'unavailable'" role="status" tw-class="text-xs text-gray-500 dark:text-gray-400">{{ lazyStrings.translation__runtime_unavailable() }}</p>

@@ -4,6 +4,10 @@ import { createFileDownloadSession } from '@/logic/hugging-face-download/worker/
 import { workerProxy, prepareWorkerCapability } from '@/utils/worker-transport';
 import { fileDownloadProgressSchema } from './progress';
 import type { HuggingFaceDownloadRequest } from './acquire';
+import { huggingFaceSourceKey, type HuggingFaceFile } from './source';
+
+const maximumKnownFiles = 4096;
+const knownFilesBySource = new Map<string, HuggingFaceFile>();
 
 /** Both hosted and standalone callers use this client; rendering the static catalog
  * cannot create a Worker or start metadata requests. Cancellation normally lets
@@ -14,8 +18,25 @@ export async function downloadHuggingFaceFiles({ files, signal, onProgress, dest
   const report: HuggingFaceDownloadRequest['onProgress'] = ({ progress }) => {
     const parsed = fileDownloadProgressSchema.safeParse(progress);
     if (parsed.success && !signal.aborted) {
+      const { resolvedFile, ...displayProgress } = parsed.data;
+      const requested = files[displayProgress.index];
+      if (resolvedFile && resolvedFile.revision !== 'main' && requested && (requested.expectedSize === undefined || requested.expectedSize === resolvedFile.size)) {
+        const key = huggingFaceSourceKey({ file: resolvedFile });
+        if (key === huggingFaceSourceKey({ file: requested })) {
+          knownFilesBySource.set(key, resolvedFile);
+          if (knownFilesBySource.size > maximumKnownFiles) {
+            const oldest = knownFilesBySource.keys().next();
+            if (!oldest.done) {
+              knownFilesBySource.delete(oldest.value);
+            }
+          }
+        }
+      }
+      if (resolvedFile) {
+        return;
+      }
       try {
-        onProgress({ progress: parsed.data });
+        onProgress({ progress: displayProgress });
       } catch { /* Presentation cannot control storage in either transport. */ }
     }
   };
@@ -30,7 +51,11 @@ export async function downloadHuggingFaceFiles({ files, signal, onProgress, dest
     }
     }
   })();
-  const request = { files: files.map(file => ({ ...file })), destination: destination && { ...destination }, expectedRoot: capturedRoot, validation };
+  const knownFiles = files.flatMap(file => {
+    const known = knownFilesBySource.get(huggingFaceSourceKey({ file }));
+    return known && (file.expectedSize === undefined || known.size === file.expectedSize) ? [known] : [];
+  });
+  const request = { files: files.map(file => ({ ...file })), ...(knownFiles.length ? { knownFiles } : {}), destination: destination && { ...destination }, expectedRoot: capturedRoot, validation };
   const prepared = await prepareWorkerCapability({
     value: request,
     capability: FILE_SYSTEM_HANDLE_CLONING_REQUIRES_SUCCESSFUL_RUNTIME_FEATURE_DETECTION,
@@ -83,4 +108,7 @@ export async function downloadHuggingFaceFiles({ files, signal, onProgress, dest
 }
 
 export const TEST_ONLY = {
+  clearKnownFiles() {
+    knownFilesBySource.clear();
+  },
 };

@@ -19,6 +19,11 @@ export const huggingFaceSourceSchema = z.object({
 export type HuggingFaceSource = z.infer<typeof huggingFaceSourceSchema>;
 export const huggingFaceFileSchema = huggingFaceSourceSchema.safeExtend({ size: z.number().int().min(8).max(Number.MAX_SAFE_INTEGER), sha256: z.string().regex(/^[a-f0-9]{64}$/) });
 export type HuggingFaceFile = z.infer<typeof huggingFaceFileSchema>;
+
+export function huggingFaceSourceKey({ file }: { file: HuggingFaceSource }): string {
+  return JSON.stringify([file.repository, file.revision, file.path]);
+}
+
 const treeSchema = z.array(z.discriminatedUnion('type', [
   z.object({ type: z.literal('directory'), path: z.string() }),
   z.object({

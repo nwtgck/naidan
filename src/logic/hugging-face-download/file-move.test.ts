@@ -24,8 +24,104 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
+});
+
+it('reopens a linked-folder writer after a temporary write error and resumes from durable bytes', async () => {
+  const directory = await folder({ kind: 'host' });
+  const staged = await put({ directory, name: 'model.gguf.tmp', data: bytes.slice(0, 32) });
+  const open = staged.createWritable.bind(staged);
+  const close = vi.fn(async () => {
+    throw new TypeError('Cannot close a ERRORED writable stream');
+  });
+  using writer = vi.spyOn(staged, 'createWritable').mockImplementationOnce(async options => ({
+    ...await open(options),
+    write: async () => {
+      throw new DOMException('Device temporarily unavailable', 'UnknownError');
+    },
+    close,
+  }));
+  const fetch = vi.fn(transfer);
+  await saveHuggingFaceFile({ ...argumentsFor({ kind: 'host' }), fetch });
+  expect(close).not.toHaveBeenCalled();
+  expect(writer).toHaveBeenCalledTimes(2);
+  expect(fetch.mock.calls.map(([{ request }]) => new Headers(request.headers).get('Range'))).toEqual(['bytes=32-', 'bytes=32-']);
+  expect((await directory.getFileHandle('model.gguf')).data).toEqual(bytes);
+});
+
+it('reports a linked-folder quota error before cleanup and keeps the saved prefix', async () => {
+  const directory = await folder({ kind: 'host' });
+  const staged = await put({ directory, name: 'model.gguf.tmp', data: bytes.slice(0, 32) });
+  const open = staged.createWritable.bind(staged);
+  const close = vi.fn(async () => {
+    throw new TypeError('Cannot close a ERRORED writable stream');
+  });
+  using writer = vi.spyOn(staged, 'createWritable').mockImplementationOnce(async options => ({
+    ...await open(options),
+    write: async () => {
+      throw new DOMException('Disk full', 'QuotaExceededError');
+    },
+    close,
+  }));
+  const fetch = vi.fn(transfer);
+  await expect(saveHuggingFaceFile({ ...argumentsFor({ kind: 'host' }), fetch })).rejects.toThrow('QuotaExceededError: Disk full');
+  expect(writer).toHaveBeenCalledOnce();
+  expect(close).not.toHaveBeenCalled();
+  expect(fetch).toHaveBeenCalledOnce();
+  expect(staged.data).toEqual(bytes.slice(0, 32));
+  expect(directory.children.has('model.gguf')).toBe(false);
+});
+
+it('retries a linked-folder close failure from the last committed position', async () => {
+  const directory = await folder({ kind: 'host' });
+  const staged = await put({ directory, name: 'model.gguf.tmp', data: bytes.slice(0, 32) });
+  const open = staged.createWritable.bind(staged);
+  const close = vi.fn(async () => {
+    throw new TypeError('Cannot close a ERRORED writable stream');
+  });
+  using writer = vi.spyOn(staged, 'createWritable').mockImplementationOnce(async options => ({ ...await open(options), close }));
+  const fetch = vi.fn(transfer);
+  await saveHuggingFaceFile({ ...argumentsFor({ kind: 'host' }), fetch });
+  expect(close).toHaveBeenCalledOnce();
+  expect(writer).toHaveBeenCalledTimes(2);
+  expect(fetch.mock.calls.map(([{ request }]) => new Headers(request.headers).get('Range'))).toEqual(['bytes=32-', 'bytes=32-']);
+  expect((await directory.getFileHandle('model.gguf')).data).toEqual(bytes);
+});
+
+it('extends retry time when the transfer reaches a new byte and preserves progress when it gives up', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  const kind = 'opfs';
+  const directory = await folder({ kind });
+  const cutoff = 30 * 60 * 1000;
+  const started = Date.now();
+  const fetch: DownloadFetch = vi.fn(async ({ request }) => {
+    const offset = Number(new Headers(request.headers).get('range')?.match(/^bytes=(\d+)-$/)?.[1] ?? 0);
+    const response = await transfer({ request });
+    if (offset > 1 || (offset === 1 && Date.now() - started < 25 * 60 * 1000)) {
+      throw new TypeError('Offline');
+    }
+    let sent = false;
+    return {
+      ...response,
+      body: new ReadableStream({
+        pull(controller) {
+          if (sent) {
+            controller.error(new TypeError('Offline'));
+          } else {
+            controller.enqueue(bytes.slice(offset, offset + 1));
+            sent = true;
+          }
+        },
+      }),
+    };
+  });
+  const failed = expect(saveHuggingFaceFile({ ...argumentsFor({ kind }), fetch })).rejects.toThrow('Download interrupted at 2 of 128 bytes');
+  await vi.runAllTimersAsync();
+  await failed;
+  expect(Date.now() - started).toBeGreaterThanOrEqual(cutoff + 25 * 60 * 1000);
+  expect((await directory.getFileHandle('model.gguf.tmp')).data).toEqual(bytes.slice(0, 2));
 });
 
 async function folder({ kind }: { kind: 'opfs' | 'host' }): Promise<MemoryDirectory> {

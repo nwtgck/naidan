@@ -1,7 +1,7 @@
 import { createFileMoveSupportCache } from '@/utils/file-system-publication';
 import type { DownloadFetch } from './fetch-types';
 import { z } from 'zod';
-import { resolveHuggingFaceFile, huggingFaceSourceSchema, type HuggingFaceSource } from './source';
+import { resolveHuggingFaceFile, huggingFaceFileSchema, huggingFaceSourceKey, huggingFaceSourceSchema, type HuggingFaceFile, type HuggingFaceSource } from './source';
 import { saveHuggingFaceFile } from './file';
 import { migrateLegacyDownloads } from './legacy';
 
@@ -22,10 +22,10 @@ function notify({ report, progress }: { report: Report, progress: FileDownloadPr
 /** Explicit acquisition only. Metadata discovery, transfer, verification and
  * publication normally run in a Worker; linked-folder compatibility may use
  * the same asynchronous writer on the main thread. A completed file survives failures in later
- * components; pending files can only be resumed by another explicit action.
+ * components. A later explicit action can reopen pending files.
  * File acquisition is role-independent, including optional adapter downloads.
  */
-export async function acquireHuggingFaceFiles({ files, signal, onProgress, fetch, destination, expectedRoot, validation }: { files: HuggingFaceDownloadRequest['files'], signal: HuggingFaceDownloadRequest['signal'], onProgress: HuggingFaceDownloadRequest['onProgress'], fetch: DownloadFetch, destination?: HuggingFaceDownloadRequest['destination'], expectedRoot: FileSystemDirectoryHandle | undefined, validation: 'model-weight' | 'none' }): Promise<void> {
+export async function acquireHuggingFaceFiles({ files, knownFiles, signal, onProgress, fetch, destination, expectedRoot, validation }: { files: HuggingFaceDownloadRequest['files'], knownFiles?: readonly HuggingFaceFile[], signal: HuggingFaceDownloadRequest['signal'], onProgress: HuggingFaceDownloadRequest['onProgress'], fetch: DownloadFetch, destination?: HuggingFaceDownloadRequest['destination'], expectedRoot: FileSystemDirectoryHandle | undefined, validation: 'model-weight' | 'none' }): Promise<void> {
   z.array(huggingFaceSourceSchema).min(1).max(4096).parse(files);
   if (new Set(files.map(file => `${file.repository}/${file.path}`)).size !== files.length) {
     throw new Error('Duplicate catalog file');
@@ -33,27 +33,36 @@ export async function acquireHuggingFaceFiles({ files, signal, onProgress, fetch
   if (!navigator.locks || (destination?.kind !== 'host' && !navigator.storage?.getDirectory)) {
     throw new Error('Safe model download storage is unavailable');
   }
+  const known = new Map((knownFiles ?? []).map(file => {
+    const resolved = huggingFaceFileSchema.parse(file);
+    return [huggingFaceSourceKey({ file: resolved }), resolved];
+  }));
   const planned = [];
   for (const [index, file] of files.entries()) {
-    notify({
-      report: onProgress,
-      progress: {
-        phase: 'checking',
-        index,
-        count: files.length,
-        path: file.path,
-        repository: file.repository,
-        revision: file.revision,
-        completed: 0,
-        total: 0,
-        processed: 0,
-        fileCompleted: 0,
-        fileTotal: 0,
-      },
-    });
-    const identity = await resolveHuggingFaceFile({ file, signal, fetch });
+    signal.throwIfAborted();
+    const cached = file.revision === 'main' ? undefined : known.get(huggingFaceSourceKey({ file }));
+    const checking: FileDownloadProgress = {
+      phase: 'checking',
+      index,
+      count: files.length,
+      path: file.path,
+      repository: file.repository,
+      revision: file.revision,
+      completed: 0,
+      total: 0,
+      processed: 0,
+      fileCompleted: 0,
+      fileTotal: 0,
+    };
+    if (!cached) {
+      notify({ report: onProgress, progress: checking });
+    }
+    const identity = cached ?? await resolveHuggingFaceFile({ file, signal, fetch });
     if (file.expectedSize !== undefined && identity.size !== file.expectedSize) {
       throw new Error('Download metadata differs from the selected file size');
+    }
+    if (!cached && identity.revision !== 'main') {
+      notify({ report: onProgress, progress: { ...checking, resolvedFile: identity } });
     }
     planned.push(identity);
   }

@@ -87,4 +87,18 @@ describe('page-lifetime sequential model download queue', () => {
     expect((await task.done).status).toBe('complete');
     expect(createDownloadQueue({ download: async () => {} }).jobs.value).toEqual([]);
   });
+
+  it('shows the failure reason until an explicit retry and reuses the same job even if preparation had failed', async () => {
+    const prepared = Promise.withResolvers<DownloadSelection>();
+    const prepare = vi.fn().mockRejectedValueOnce(new Error('Hugging Face metadata HTTP 503')).mockReturnValueOnce(prepared.promise);
+    const download = vi.fn<typeof downloadRepository>().mockResolvedValue(undefined);
+    const queue = createDownloadQueue({ download });
+    const job = queue.enqueue({ key: 'retry', repository: selection.repository, source: 'repository', prepare });
+    expect(await job.done).toMatchObject({ id: job.id, status: 'failed', errorDetails: 'Hugging Face metadata HTTP 503' });
+    const retried = queue.resume({ id: job.id });
+    expect(queue.jobs.value[0]).toMatchObject({ id: job.id, status: 'queued', errorDetails: undefined });
+    prepared.resolve(selection);
+    expect(await retried).toMatchObject({ id: job.id, status: 'complete' });
+    expect(download).toHaveBeenCalledOnce();
+  });
 });
