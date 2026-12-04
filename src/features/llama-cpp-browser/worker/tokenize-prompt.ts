@@ -129,7 +129,10 @@ async function tokenizePromptWithAllocation({ core, vocab, prompt, promptBytes, 
     }
     const bytes = core.bytes({ pointer, length: count * tokenBytes });
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    const tokens = Array.from({ length: count }, (_, index) => view.getInt32(index * tokenBytes, true));
+    const tokens = new Array<number>(count);
+    for (let index = 0; index < count; index++) {
+      tokens[index] = view.getInt32(index * tokenBytes, true);
+    }
     transferred = true;
     return { pointer, tokens };
   } finally {
