@@ -35,7 +35,11 @@ export type PromptCache = { tokens: number[], validity: 'valid' | 'invalid', che
 
 type SwaCacheMode = NonNullable<WorkerGenerateInput['measurement']>['swaCacheMode'];
 type ResidentChatMetadata = { requestedContextTokens: number, vocab: LlamaVocabulary, contextTokens: number, memory: LlamaMemory, nativeRollbackTokens: number, prefillBatchTokens: number };
-type ResidentModel = { modelAllocation: BrowserInferenceAllocationIdentity, releaseFiles: (() => void) | undefined, descriptor?: LoadedModelDescriptor, census?: ReturnType<typeof createBackendCensus>, model: LlamaModel, context: LlamaContext | 0n, sequenceRemoval: SequenceRemoval | undefined, slidingWindow: number, cache: PromptCache, modelId: string, sourceId: string | undefined, files: ModelFile[], projector: ResidentProjector | undefined, chatMetadata: ResidentChatMetadata | undefined, contextProjector: 'absent' | 'present' | undefined, contextSwaCacheMode: SwaCacheMode, q2Placement: NonNullable<WorkerGenerateInput['measurement']>['q2Placement'], outputColumnLimit: number | undefined };
+type RetainedModelReads = {
+  shardOrdinal: number,
+  counters: Readonly<ReturnType<typeof createModelReadCache>['counters']>,
+};
+type ResidentModel = { modelAllocation: BrowserInferenceAllocationIdentity, releaseFiles: (() => void) | undefined, retainedModelReads?: RetainedModelReads, descriptor?: LoadedModelDescriptor, census?: ReturnType<typeof createBackendCensus>, model: LlamaModel, context: LlamaContext | 0n, sequenceRemoval: SequenceRemoval | undefined, slidingWindow: number, cache: PromptCache, modelId: string, sourceId: string | undefined, files: ModelFile[], projector: ResidentProjector | undefined, chatMetadata: ResidentChatMetadata | undefined, contextProjector: 'absent' | 'present' | undefined, contextSwaCacheMode: SwaCacheMode, q2Placement: NonNullable<WorkerGenerateInput['measurement']>['q2Placement'], outputColumnLimit: number | undefined };
 type ResidentSlot = { resident: ResidentModel | undefined, mountDirectory: string | undefined, sourceScopeId: string | undefined };
 type ResidencyMode = 'single' | 'multiple';
 let runtime: { core: Core, profile: LlamaCppProfile, requestedProfile: RuntimeOptions['profile'], assetBaseURL: string | undefined } | undefined;
@@ -985,6 +989,9 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
       // Remember the requested policy even when allocation required an ordinary
       // reload. Reusing that recovered model must not trigger another promotion.
       slot.resident = { modelAllocation: createMemoryAllocationIdentity(), releaseFiles, model, projector: undefined, context: 0n, sequenceRemoval: undefined, slidingWindow: 0, cache: { tokens: [], validity: 'invalid', checkpoint: undefined, initialMemoryState: 'unknown' }, modelId: request.modelId, sourceId, files: directory.files, chatMetadata: undefined, contextProjector: undefined, contextSwaCacheMode: undefined, q2Placement, outputColumnLimit };
+      if (retainedShard !== undefined) {
+        slot.resident.retainedModelReads = { shardOrdinal: retainedShard + 1, counters: readCache.counters };
+      }
       model = 0n;
       sampleMemoryDiagnostics({ core, checkpoint: 'model-loaded' });
       onProgress({ progress: { phase: "loading", completed: 1, total: 1 } });
@@ -1397,7 +1404,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   }
   current.census?.reset();
   const projector: MtmdContext | 0n = useProjector ? current.projector?.pointer ?? 0n : 0n;
-  return { core, census: current.census, model: current.model, modelAllocation: current.modelAllocation, context: current.context, sequenceRemoval: current.sequenceRemoval, slidingWindow: current.slidingWindow, cache: current.cache, projector, projectorStorage: useProjector ? current.projector?.visionStorage : undefined, chatMetadata: current.chatMetadata, preparation };
+  return { core, census: current.census, model: current.model, modelAllocation: current.modelAllocation, context: current.context, sequenceRemoval: current.sequenceRemoval, slidingWindow: current.slidingWindow, cache: current.cache, projector, projectorStorage: useProjector ? current.projector?.visionStorage : undefined, chatMetadata: current.chatMetadata, preparation, retainedModelReads: current.retainedModelReads };
 }
 
 export const TEST_ONLY = {

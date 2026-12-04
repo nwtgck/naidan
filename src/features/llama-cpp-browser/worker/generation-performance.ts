@@ -4,6 +4,46 @@ import { earlyGenerationTimingLimit, type EarlyGenerationTiming } from '@/featur
 import { prefillBatchTraceEdge, type PrefillBatchTrace } from '@/features/llama-cpp-browser/performance/prefill-batch-schema';
 
 type PerformanceSummary = NonNullable<Diagnostic['performance']>;
+type RetainedModelReads = NonNullable<PerformanceSummary['retainedModelReads']>;
+type ModelReadCounts = RetainedModelReads['prefill'];
+
+export function observeRetainedModelReads({ shardOrdinal, counters }: { shardOrdinal: number, counters: Readonly<ModelReadCounts> }) {
+  const capture = (): ModelReadCounts => ({
+    requests: counters.requests,
+    deliveredBytes: counters.deliveredBytes,
+    sourceCalls: counters.sourceCalls,
+    sourceBytes: counters.sourceBytes,
+    sourceReadMs: counters.sourceReadMs,
+  });
+  const difference = ({ start, end }: { start: ModelReadCounts, end: ModelReadCounts }): ModelReadCounts => ({
+    requests: end.requests - start.requests,
+    deliveredBytes: end.deliveredBytes - start.deliveredBytes,
+    sourceCalls: end.sourceCalls - start.sourceCalls,
+    sourceBytes: end.sourceBytes - start.sourceBytes,
+    sourceReadMs: start.sourceReadMs === undefined || end.sourceReadMs === undefined ? undefined : end.sourceReadMs - start.sourceReadMs,
+  });
+  let beforePrefill: ModelReadCounts | undefined;
+  let afterPrefill: ModelReadCounts | undefined;
+  return {
+    beginPrefill(): void {
+      beforePrefill = capture();
+    },
+    finishPrefill(): void {
+      afterPrefill = capture();
+    },
+    snapshot(): RetainedModelReads | undefined {
+      if (!beforePrefill) {
+        return undefined;
+      }
+      const end = capture();
+      return {
+        shardOrdinal,
+        prefill: difference({ start: beforePrefill, end: afterPrefill ?? end }),
+        generation: afterPrefill ? difference({ start: afterPrefill, end }) : undefined,
+      };
+    },
+  };
+}
 
 function readClock({ now, state }: { now: () => number, state: { last: number, anomalies: number } }): number {
   try {
@@ -127,6 +167,7 @@ export function createGenerationPerformance({ enabled, now }: { enabled: boolean
     streaming: undefined as PerformanceSummary['streaming'],
     tokenRendering: undefined as PerformanceSummary['tokenRendering'],
     prefillOutputs: undefined as PerformanceSummary['prefillOutputs'],
+    retainedModelReads: undefined as PerformanceSummary['retainedModelReads'],
     generationYield: undefined as PerformanceSummary['generationYield'],
     memoryReset: undefined as PerformanceSummary['memoryReset'],
     deliveryDecode: undefined as PerformanceSummary['deliveryDecode'],

@@ -42,7 +42,7 @@ function snapshot(): PerformanceSnapshot {
 }
 
 describe('portable performance results', () => {
-  it.each(['standard', 'gpu-profile'] as const)('preserves the text prefill batches in %s ZIPs', async mode => {
+  it.each(['standard', 'gpu-profile'] as const)('preserves prefill batches and retained model reads in %s ZIPs', async mode => {
     const source = snapshot();
     const trial = source.trials[0]!;
     if (mode === 'gpu-profile') {
@@ -55,9 +55,15 @@ describe('portable performance results', () => {
       omittedBatches: 0,
     };
     trial.summary!.performance!.prefillBatches = prefillBatches;
+    const retainedModelReads = {
+      shardOrdinal: 2,
+      prefill: { requests: 4, deliveredBytes: 512, sourceCalls: 4, sourceBytes: 512 },
+      generation: { requests: 2, deliveredBytes: 192, sourceCalls: 1, sourceBytes: 128 },
+    };
+    trial.summary!.performance!.retainedModelReads = retainedModelReads;
     const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
     const raw: { summary: unknown, gpuProfileFile?: string } = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
-    expect(diagnosticSchema.parse(raw.summary).performance?.prefillBatches).toEqual(prefillBatches);
+    expect(diagnosticSchema.parse(raw.summary).performance).toMatchObject({ prefillBatches, retainedModelReads });
     expect(raw.gpuProfileFile).toBe(mode === 'gpu-profile' ? 'gpu-profile.jsonl' : undefined);
     expect(await zip.file('README.md')!.async('string')).toContain('summary.performance.prefillBatches');
   });

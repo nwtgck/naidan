@@ -44,6 +44,13 @@ const fileReadSchema = z.object({
   allocationFallbacks: z.number().int().nonnegative().max(1),
   sourceReadMs: z.number().finite().nonnegative().optional(),
 }).strict();
+const retainedModelReadPhaseSchema = fileReadSchema.pick({
+  requests: true,
+  deliveredBytes: true,
+  sourceCalls: true,
+  sourceBytes: true,
+  sourceReadMs: true,
+});
 
 // A request-local decision, before prefill and any new checkpoint capture.
 // Keep it in the final summary so unrelated console lines need not be paired.
@@ -170,6 +177,11 @@ export const diagnosticSchema = z.object({
     prefillDecodedTokens: z.number().int().nonnegative(),
     prefillDecodeCalls: z.number().int().nonnegative(),
     prefillBatches: prefillBatchTraceSchema.optional(),
+    retainedModelReads: z.object({
+      shardOrdinal: z.number().int().positive().max(65535),
+      prefill: retainedModelReadPhaseSchema,
+      generation: retainedModelReadPhaseSchema.optional(),
+    }).strict().optional(),
     maximumPrefillBatchTokens: z.number().int().nonnegative(),
     promptTokens: z.number().int().nonnegative().optional(),
     reusedTokens: z.number().int().nonnegative().optional(),

@@ -437,6 +437,16 @@ was reached without a returned decode. Media and registered graph calls have no
 trace. startMs uses the same worker start as firstSampleMs. elapsedMs measures wall
 time awaiting llama_decode, inside the prefill-decode stage, and excludes batch
 preparation and checkpoint capture. It is not GPU kernel time.
+In trials.jsonl, summary.performance.retainedModelReads reports reads of the
+model shard retained for inference. Each phase shows requests to the mounted
+read cache, bytes delivered from it, attempts to read the source, and bytes
+returned by the source. The first snapshot is taken after model loading and
+prompt preparation, just before evaluating new prompt tokens. The generation
+phase, when present, spans the end of prompt evaluation through request cleanup,
+including sampler preparation. A zero source count can reflect reads served by
+the native or mounted cache. sourceReadMs is present only when the retained
+cache already times source reads. Source bytes count browser API reads,
+including read-ahead.
 memoryObservation describes WebAssembly linear-heap capacity and retained native
 checkpoint bytes. Neither is GPU allocation, resident physical memory, or pressure.
 Each referenced memory file includes the original Wasm instance/profile/checkpoint and

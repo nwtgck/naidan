@@ -1436,10 +1436,14 @@ describe('cancelled model acquisition and complete shard cleanup', () => {
     const controller = new AbortController();
     const first = await prepareGenerationSession({ request: request({ debug: 'off' }), signal: controller.signal, onProgress: () => {} });
     const source = mount.mock.calls[1]![0].source;
+    expect(first.retainedModelReads?.shardOrdinal).toBe(2);
+    const previousRequests = first.retainedModelReads?.counters.requests;
     controller.abort();
     expect(source.read({ destination: new Uint8Array(1), offset: 0 })).toBe(0);
     const second = await prepareGenerationSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
     expect(second.model).toBe(first.model);
+    expect(second.retainedModelReads).toBe(first.retainedModelReads);
+    expect(second.retainedModelReads?.counters.requests).toBe(previousRequests! + 1);
     expect(core.api.llama_model_load_from_splits).toHaveBeenCalledOnce();
     expect(resources[1]!.close).not.toHaveBeenCalled();
     await releaseSession({ releaseRuntime: false });

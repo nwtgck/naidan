@@ -4727,6 +4727,62 @@ describe('measurement contracts with supplied native Wasm', () => {
     expect(counters.sourceBytes).toBeGreaterThan(0);
     expect(counters.sourceReadMs).toBeUndefined();
     expect(diagnosticSchema.parse(reports[0]).performance?.outcome).toBe('completed');
+    expect(diagnosticSchema.parse(reports[0]).performance?.retainedModelReads).toBeUndefined();
+  }, 30000);
+
+  it('reports only this turn’s retained file reads, split at the end of prefill', async () => {
+    host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
+    const req = { ...request({ messages: [{ role: 'user', content: 'Retained file fixture' }] }), maxTokens: 2 };
+    const initial = await prepareSession({ request: req, signal: undefined, onProgress: () => {} });
+    const { core } = initial;
+    const cache = modelReadModule.createModelReadCache({ mode: 'direct', now: undefined });
+    const mounted = cache.wrap({ source: { size: 256, read: ({ destination }) => destination.length } });
+    const read = ({ bytes }: { bytes: number }) => mounted.read({ destination: new Uint8Array(bytes), offset: 0 });
+    read({ bytes: 200 }); // An earlier model load or turn.
+    const prepare = sessionModule.prepareGenerationSession;
+    using _retain = vi.spyOn(sessionModule, 'prepareGenerationSession').mockImplementation(async args => ({
+      ...await prepare(args),
+      retainedModelReads: { shardOrdinal: 2, counters: cache.counters },
+    }));
+    const decode = core.api.llama_decode;
+    const countOffset = core.fieldLayout({ name: 'llama_batch', field: 'n_tokens' }).offset;
+    using decodeReads = vi.spyOn(core.api, 'llama_decode').mockImplementation(async (context, batch) => {
+      const bytes = core.bytes({ pointer: batch + BigInt(countOffset), length: 4 });
+      const tokens = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getInt32(0, true);
+      read({ bytes: tokens === 1 ? 32 : 88 });
+      return decode(context, batch);
+    });
+    const reports: Diagnostic[] = [];
+    const callbacks = {
+      onSummary: ({ diagnostic }: { diagnostic: Diagnostic }) => {
+        reports.push(diagnostic);
+      },
+      onEvent: () => {},
+      onProgress: () => {},
+      signal: undefined,
+    };
+    await generate({ request: req, ...callbacks });
+    expect(reports).toHaveLength(0);
+    read({ bytes: 175 });
+    for (let turn = 0; turn < 2; turn++) {
+      await generate({ request: { ...req, measurement: { sequence: 'fresh' } }, ...callbacks });
+      const performance = diagnosticSchema.parse(reports[turn]).performance!;
+      expect(performance.prefillDecodeCalls).toBe(1);
+      expect(performance.retainedModelReads).toEqual({
+        shardOrdinal: 2,
+        prefill: { requests: 1, deliveredBytes: 88, sourceCalls: 1, sourceBytes: 88, sourceReadMs: undefined },
+        generation: { requests: 1, deliveredBytes: 32, sourceCalls: 1, sourceBytes: 32, sourceReadMs: undefined },
+      });
+    }
+    decodeReads.mockImplementationOnce(async () => {
+      read({ bytes: 16 });
+      return 1;
+    });
+    await expect(generate({ request: { ...req, measurement: { sequence: 'fresh' } }, ...callbacks })).rejects.toThrow('runtime-error');
+    const failure = diagnosticSchema.parse(reports[2]).performance!;
+    expect(failure.outcome).toBe('failed');
+    expect(failure.retainedModelReads?.prefill).toMatchObject({ requests: 1, sourceCalls: 1, sourceBytes: 16 });
+    expect(failure.retainedModelReads?.generation).toBeUndefined();
   }, 30000);
 });
 

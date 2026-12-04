@@ -14,7 +14,7 @@ import { createPrefillOutputs } from './prefill-outputs';
 import { createTokenRenderer } from './token-renderer';
 import { createOutputPacing } from './output-pacing';
 import { createPrefillYieldPacing } from './prefill-yield-pacing';
-import { createGenerationPerformance } from './generation-performance';
+import { createGenerationPerformance, observeRetainedModelReads } from './generation-performance';
 import { encodeChatPrompt, tokenizeChatPrompt, type EncodedPromptPart, type TokenizedPromptPart } from './tokenize-chat-prompt';
 import { allocNativeTokenBuffer } from './tokenize-prompt';
 import { prepareMultimodal } from './multimodal';
@@ -77,6 +77,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
   let stage: DiagnosticStage = 'session';
   let session: Awaited<ReturnType<typeof prepareGenerationSession>> | undefined;
   let graphCounters: ReturnType<typeof createNativeGraphCounters> | undefined;
+  let retainedReads: ReturnType<typeof observeRetainedModelReads> | undefined;
   const measurementsEnabled = request.debug === 'on' || request.measurement !== undefined;
   const measurements = createGenerationPerformance({ enabled: measurementsEnabled, now: () => performance.now() });
   const checkpointObservation = measurementsEnabled ? createCheckpointPerformance({ now: () => performance.now() }) : undefined;
@@ -156,6 +157,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         }
       }
       measurements.counters.checkpoint = checkpointObservation?.snapshot();
+      measurements.counters.retainedModelReads = retainedReads?.snapshot();
       const diagnostic = measurements.finish({ outcome, profile: request.options.profile });
       if (diagnostic) {
         if (request.measurement) {
@@ -187,6 +189,9 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
   try {
     session = await prepareGenerationSession({ request, onProgress, signal });
     graphCounters = request.measurement ? createNativeGraphCounters({ core: session.core, context: session.context }) : undefined;
+    if (measurementsEnabled && session.retainedModelReads) {
+      retainedReads = observeRetainedModelReads(session.retainedModelReads);
+    }
   } catch (error) {
     outcome = failureOutcome({ error });
     recordFailure({ error, stage });
@@ -576,6 +581,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       measurements.prefillBatches?.observe();
     }
     const prefillYield = createPrefillYieldPacing({ now: () => performance.now() });
+    retainedReads?.beginPrefill();
     setStage({ value: 'prefill-decode' });
     if (multimodal || reusedTokens < tokenCount) {
       setWorkerModelActivity({ model: request.resolvedModel, phase: 'running' });
@@ -638,6 +644,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         }
       }
     }
+    retainedReads?.finishPrefill();
     checkCancelled();
     progress({ phase: 'prefill', completed: tokenCount, total: tokenCount });
     checkCancelled();
