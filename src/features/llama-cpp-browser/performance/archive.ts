@@ -426,6 +426,17 @@ Input rate uses actually decoded tokens and excludes reused tokens.
 sampleWindows groups up to 16 already-timestamped samples per window, adding no
 per-token clock reads. Each window's rate uses its own first/last sample interval;
 partial windows and gaps between windows must not be silently averaged together.
+In trials.jsonl, summary.performance.prefillBatches records the first and last 64
+returned native text decode calls in prompt order, with omittedBatches counting
+any skipped middle records. tokenOffset is zero-based in the full prompt and
+includes reused positions. checkpointSplit marks a batch shortened to save a
+checkpoint. final marks the end of the prompt, and logits shows whether an output
+was actually requested. status is the returned llama_decode status, where 0 is
+success. A thrown call has no result to record. An empty trace means the text loop
+was reached without a returned decode. Media and registered graph calls have no
+trace. startMs uses the same worker start as firstSampleMs. elapsedMs measures wall
+time awaiting llama_decode, inside the prefill-decode stage, and excludes batch
+preparation and checkpoint capture. It is not GPU kernel time.
 memoryObservation describes WebAssembly linear-heap capacity and retained native
 checkpoint bytes. Neither is GPU allocation, resident physical memory, or pressure.
 Each referenced memory file includes the original Wasm instance/profile/checkpoint and

@@ -10,6 +10,8 @@ import { createBlobZipSource, createWebZipCompressionCodec, StreamingZipReader }
 import type { PerformanceSnapshot } from './types';
 import { performanceTools } from './tool-continuation';
 import { createPerformancePlan } from './plan';
+import { gpuProfilingProfile } from '@/features/llama-cpp-browser/types';
+import { beginGpuProfileMeasurement } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
 
 function snapshot(): PerformanceSnapshot {
   const plan = performancePlan();
@@ -40,6 +42,26 @@ function snapshot(): PerformanceSnapshot {
 }
 
 describe('portable performance results', () => {
+  it.each(['standard', 'gpu-profile'] as const)('preserves the text prefill batches in %s ZIPs', async mode => {
+    const source = snapshot();
+    const trial = source.trials[0]!;
+    if (mode === 'gpu-profile') {
+      trial.options = { ...trial.options, profile: gpuProfilingProfile };
+      trial.summary!.profile = gpuProfilingProfile;
+      trial.summary!.performance!.gpuProfile = beginGpuProfileMeasurement().finish();
+    }
+    const prefillBatches = {
+      records: [{ tokenOffset: 4, tokenCount: 28, checkpointSplit: false, final: true, logits: 'requested' as const, status: 0, startMs: 12, elapsedMs: 45 }],
+      omittedBatches: 0,
+    };
+    trial.summary!.performance!.prefillBatches = prefillBatches;
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    const raw: { summary: unknown, gpuProfileFile?: string } = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
+    expect(diagnosticSchema.parse(raw.summary).performance?.prefillBatches).toEqual(prefillBatches);
+    expect(raw.gpuProfileFile).toBe(mode === 'gpu-profile' ? 'gpu-profile.jsonl' : undefined);
+    expect(await zip.file('README.md')!.async('string')).toContain('summary.performance.prefillBatches');
+  });
+
   it('exports Q2 speed and placement observations with distinct arm identifiers', async () => {
     const source = snapshot();
     const ordinary = source.trials[0]!;

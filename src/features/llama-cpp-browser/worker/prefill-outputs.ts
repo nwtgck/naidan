@@ -14,7 +14,7 @@ export function createPrefillOutputs({ core, mode }: {
   const counters = { requestedLogits: 0, skippedLogits: 0, allocationFallbacks: 0 };
   return {
     counters,
-    configure({ batch, count, final }: { batch: bigint, count: number, final: boolean }): void {
+    configure({ batch, count, final }: { batch: bigint, count: number, final: boolean }): 'requested' | 'skipped' {
       if (state === 'disposed' || !Number.isSafeInteger(count) || count < 1 || count > prefillBatchTokens) {
         throw new LlamaCppBrowserError({ code: 'runtime-error' });
       }
@@ -37,9 +37,10 @@ export function createPrefillOutputs({ core, mode }: {
       core.setField({ name: 'llama_batch', pointer: batch, field: 'logits', value: omit ? pointer : 0n });
       if (omit) {
         counters.skippedLogits++;
-      } else {
-        counters.requestedLogits++;
+        return 'skipped';
       }
+      counters.requestedLogits++;
+      return 'requested';
     },
     dispose(): void {
       state = 'disposed';

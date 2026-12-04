@@ -573,6 +573,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     if (!multimodal) {
       prefillOutputs = createPrefillOutputs({ core, mode: memory === 0n ? 'per-batch' : 'final-only' });
       measurements.counters.prefillOutputs = prefillOutputs.counters;
+      measurements.prefillBatches?.observe();
     }
     const prefillYield = createPrefillYieldPacing({ now: () => performance.now() });
     setStage({ value: 'prefill-decode' });
@@ -592,38 +593,49 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         const count = Math.min(prefillBatchTokens, tokenCount - offset, boundaryLimit);
         const first = (tokens + BigInt(offset * 4)) as LlamaTokenBuffer;
         await api.llama_batch_get_one(batch, first, count);
-      prefillOutputs!.configure({ batch, count, final: offset + count === tokenCount });
-      const status = await api.llama_decode(context, batch);
-      sampleMemoryDiagnostics({ core, checkpoint: 'decode' });
-      measurements.counters.prefillDecodeCalls++;
-      measurements.counters.maximumPrefillBatchTokens = Math.max(measurements.counters.maximumPrefillBatchTokens, count);
-      if (status === 0) {
-        measurements.counters.prefillDecodedTokens += count;
-      }
-      if (status === 2) {
-        checkCancelled();
-      }
-      if (status !== 0) {
-        logDiagnostic({ diagnostic: { event: 'failed', stage, reason: 'decode-status' } });
-        throw new LlamaCppBrowserError({ code: 'runtime-error' });
-      }
-      checkCancelled();
-      cache.tokens.push(...promptTokens.slice(offset, offset + count));
-      offset += count;
-      await captureAtBoundary({ offset });
-      progress({ phase: 'prefill', completed: offset, total: tokenCount });
-      if (prefillYield.shouldYield({ decodedTokens: count })) {
-        setStage({ value: 'event-loop-yield' });
-        await new Promise<void>(resolve => setTimeout(resolve, 0));
-        prefillYield.yielded();
-        if (onNativeIdle) {
+        const final = offset + count === tokenCount;
+        const logits = prefillOutputs!.configure({ batch, count, final });
+        const startAt = measurements.prefillBatches?.startBatch() ?? 0;
+        const status = await api.llama_decode(context, batch);
+        measurements.prefillBatches?.completeBatch({
+          startAt,
+          tokenOffset: offset,
+          tokenCount: count,
+          checkpointSplit: count < Math.min(prefillBatchTokens, tokenCount - offset),
+          final,
+          logits,
+          status,
+        });
+        sampleMemoryDiagnostics({ core, checkpoint: 'decode' });
+        measurements.counters.prefillDecodeCalls++;
+        measurements.counters.maximumPrefillBatchTokens = Math.max(measurements.counters.maximumPrefillBatchTokens, count);
+        if (status === 0) {
+          measurements.counters.prefillDecodedTokens += count;
+        }
+        if (status === 2) {
           checkCancelled();
-          const release = onNativeIdle();
-          if (release) {
-            await release;
+        }
+        if (status !== 0) {
+          logDiagnostic({ diagnostic: { event: 'failed', stage, reason: 'decode-status' } });
+          throw new LlamaCppBrowserError({ code: 'runtime-error' });
+        }
+        checkCancelled();
+        cache.tokens.push(...promptTokens.slice(offset, offset + count));
+        offset += count;
+        await captureAtBoundary({ offset });
+        progress({ phase: 'prefill', completed: offset, total: tokenCount });
+        if (prefillYield.shouldYield({ decodedTokens: count })) {
+          setStage({ value: 'event-loop-yield' });
+          await new Promise<void>(resolve => setTimeout(resolve, 0));
+          prefillYield.yielded();
+          if (onNativeIdle) {
+            checkCancelled();
+            const release = onNativeIdle();
+            if (release) {
+              await release;
+            }
           }
         }
-      }
       }
     }
     checkCancelled();

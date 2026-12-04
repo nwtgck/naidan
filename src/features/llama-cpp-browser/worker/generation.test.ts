@@ -21,12 +21,13 @@ import * as deliveryDecodeModule from './delivery-decode';
 import * as yieldModule from './generation-yield-pacing';
 import * as renderingModule from './token-renderer';
 import * as prefillOutputsModule from './prefill-outputs';
+import { prefillBatchTraceEdge } from '@/features/llama-cpp-browser/performance/prefill-batch-schema';
 import { allocNativeTokenBuffer, tokenizePrompt } from './tokenize-prompt';
 import { createInputSensitiveByteBpeGguf, createInputSensitiveGguf, createPositionSensitiveGguf, createSyntheticGguf } from './test-utils/synthetic-gguf.test-support';
 import { createTinyByteBpeLfm2Gguf, createTinyLfm2Gguf } from './test-utils/tiny-lfm2-gguf.test-support';
 import type { WorkerGenerateInput } from './types';
 import type { ResolvedModel } from '@/features/llama-cpp-browser/runtime/model-directory';
-import { profileSchema, type GenerationEvent, type GenerationResult } from '@/features/llama-cpp-browser/types';
+import { gpuProfilingProfile, profileSchema, type GenerationEvent, type GenerationResult } from '@/features/llama-cpp-browser/types';
 import { diagnosticSchema, subscribeDiagnostics, type Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import { createProjectorTrace } from './projector-trace';
 import { MemoryStorageProvider } from '@/storage/service/memory-storage';
@@ -2044,6 +2045,19 @@ describe('native inference across batching and cache lifecycle transitions', () 
     expect(decode).toHaveBeenCalledTimes(metrics.prefillDecodeCalls);
     expect(metrics.decodedTokens).toBe(0);
     expect(metrics.prefillDecodedTokens).toBe(promptTokens - reusedTokens);
+    const batches = metrics.prefillBatches!;
+    expect(batches.records.length + batches.omittedBatches).toBe(metrics.prefillDecodeCalls);
+    let nextOffset = reusedTokens;
+    for (const [index, batch] of batches.records.entries()) {
+      if (index === prefillBatchTraceEdge && batches.omittedBatches > 0) {
+        expect(batch.tokenOffset).toBeGreaterThan(nextOffset);
+        nextOffset = batch.tokenOffset;
+      }
+      expect(batch).toMatchObject({ tokenOffset: nextOffset, status: 0 });
+      expect(batch.elapsedMs).toBeGreaterThanOrEqual(0);
+      nextOffset += batch.tokenCount;
+    }
+    expect(nextOffset).toBe(promptTokens);
     expect(session.cache.validity).toBe('valid');
     const position = await sequencePosition();
     expect(position).toBe(session.cache.tokens.length - 1);
@@ -3378,6 +3392,12 @@ describe('final-only prefill outputs with real native decoding', () => {
     expect(report.prefillOutputs!.skippedLogits).toBeGreaterThan(0);
     expect(beforeReport.prefillOutputs!.requestedLogits).toBe(report.prefillDecodeCalls);
     const prompt = observed.selections.slice(0, report.prefillDecodeCalls);
+    expect(report.prefillBatches?.records.map(batch => ({ count: batch.tokenCount, logits: batch.logits, final: batch.final }))).toEqual(
+      prompt.map((selection, index) => ({ count: selection.count, logits: selection.logits === undefined ? 'requested' : 'skipped', final: index === prompt.length - 1 })),
+    );
+    expect(report.prefillBatches?.records.some(batch => batch.checkpointSplit)).toBe(
+      kind === 'hybrid' && prompt.slice(0, -1).some(batch => batch.count < report.prefillBatchTokens!),
+    );
     for (const selection of prompt.slice(0, -1)) {
       expect(selection.logits).toEqual(Array(selection.count).fill(0));
     }
@@ -3468,7 +3488,14 @@ describe('final-only prefill outputs with real native decoding', () => {
       }
       return failure === 'decode-status' ? -1 : status;
     });
-    const result = generate({ request: req, signal: controller.signal, onProgress: () => {}, onEvent: () => {} });
+    const reports: Diagnostic[] = [];
+    const result = generate({
+      request: { ...req, measurement: { sequence: 'continue' } },
+      signal: controller.signal,
+      onProgress: () => {},
+      onEvent: () => {},
+      onSummary: ({ diagnostic }) => reports.push(diagnostic),
+    });
     const rejection = expect(result).rejects.toThrow(failure === 'cancel' ? 'aborted' : failure === 'decode-trap' ? 'injected decode trap' : 'runtime-error');
     await entered.promise;
     try {
@@ -3483,6 +3510,10 @@ describe('final-only prefill outputs with real native decoding', () => {
       release.resolve();
     }
     await rejection;
+    const report = diagnosticSchema.parse(reports[0]).performance!;
+    expect(report.outcome).toBe(failure === 'cancel' ? 'aborted' : 'failed');
+    expect(report.prefillDecodeCalls).toBe(failure === 'decode-trap' ? 0 : 1);
+    expect(report.prefillBatches?.records.map(batch => batch.status)).toEqual(failure === 'decode-trap' ? [] : [failure === 'cancel' ? 0 : -1]);
     expect(free.mock.calls.filter(([args]) => args.pointer === flags)).toHaveLength(1);
     expect(pending).toHaveBeenCalledOnce(); // Never replay a potentially mutating failure.
     expect(sample).not.toHaveBeenCalled();
@@ -4550,6 +4581,8 @@ describe('measurement contracts with supplied native Wasm', () => {
     }
     }
     expect(first.metrics.prefillDecodedTokens).toBe(first.metrics.promptTokens);
+    expect(first.metrics.prefillBatches?.records[0]).toMatchObject({ tokenOffset: 0, status: 0 });
+    expect(first.metrics.prefillBatches?.records.at(-1)).toMatchObject({ logits: 'requested', final: true, status: 0 });
     expect(first.metrics.nonEogTokens).toBeGreaterThan(0);
     expect(first.metrics.nonEogTokens).toBeLessThanOrEqual(8);
     expect(first.metrics.memoryReset?.requestedClears).toBe(1);
@@ -4566,6 +4599,7 @@ describe('measurement contracts with supplied native Wasm', () => {
     };
     const continued = await runMeasured({ input: followup, sequence: 'continue' });
     expect(continued.metrics.reusedTokens).toBeGreaterThan(0);
+    expect(continued.metrics.prefillBatches?.records[0]?.tokenOffset).toBe(continued.metrics.reusedTokens);
     const continuedLogits = await readNativeLogits();
     const full = await runMeasured({ input: followup, sequence: 'fresh' });
     expectSameGenerationResult({ actual: full.output, expected: continued.output });
@@ -4576,6 +4610,29 @@ describe('measurement contracts with supplied native Wasm', () => {
     }
     expect(full.metrics.reusedTokens).toBe(0);
     expect(readDiagnostics({ calls: vi.mocked(console.log).mock.calls }).some(item => item.event === 'generation-performance')).toBe(false);
+  }, 30000);
+
+  it('reports text prefill batches through the GPU Profile measurement request', async () => {
+    // The test loader supplies CPU-backed native Wasm for this request as well.
+    // This checks Worker attribution without requiring a GPU adapter.
+    host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
+    const reports: Diagnostic[] = [];
+    await generate({
+      request: {
+        ...request({ messages: [{ role: 'user', content: 'English fixture' }] }),
+        debug: 'off',
+        options: { profile: gpuProfilingProfile },
+        measurement: { sequence: 'fresh' },
+      },
+      signal: undefined,
+      onEvent: () => {},
+      onProgress: () => {},
+      onSummary: ({ diagnostic }) => reports.push(diagnostic),
+    });
+    const report = diagnosticSchema.parse(reports[0]);
+    expect(report.profile).toBe(gpuProfilingProfile);
+    expect(report.performance?.gpuProfile).toBeDefined();
+    expect(report.performance?.prefillBatches?.records).toMatchObject([{ tokenOffset: 0, final: true, status: 0 }]);
   }, 30000);
 
   it('keeps checkpoint clocks out of ordinary chat and observes explicit recurrent measurements', async () => {
