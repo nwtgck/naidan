@@ -254,6 +254,67 @@ describe('optional Q8 native diagnostic adapter', () => {
     expect(fixture.freed).toHaveLength(2);
   });
 
+  it.each([
+    { shape: '10240×320', m: 320, workgroup: 32, subgroup: 32, minimum: 32, rows: 4, outputs: 4 },
+    { shape: '10240×320', m: 320, workgroup: 16, subgroup: 16, minimum: 16, rows: 4, outputs: 4 },
+    { shape: '8192×256', m: 256, workgroup: 32, subgroup: 32, minimum: 32, rows: 4, outputs: 4 },
+    { shape: '8192×260', m: 260, workgroup: 32, subgroup: 32, minimum: 32, rows: 4, outputs: 4 },
+    { shape: '320×10240', m: 10240, workgroup: 128, subgroup: 32, minimum: 32, rows: 8, outputs: 32 },
+    { shape: '320×10240', m: 10240, workgroup: 128, subgroup: 32, minimum: 8, rows: 8, outputs: 32 },
+    { shape: '320×10240', m: 10240, workgroup: 128, subgroup: 16, minimum: 8, rows: 8, outputs: 64 },
+  ])('accepts revision 1 AUTO $shape with WG$workgroup SG$subgroup, $rows rows and minimum $minimum',
+    async ({ m, workgroup, subgroup, minimum, rows, outputs }) => {
+      using fixture = createDiagnosticNativeFixture({ base });
+      const grid = Math.ceil(m / outputs);
+      fixture.state.report = {
+        workgroup_size: workgroup,
+        logical_subgroup_size: subgroup,
+        real_min_subgroup_size: minimum,
+        real_max_subgroup_size: subgroup,
+        rows_per_tile: rows,
+        outputs_per_workgroup: outputs,
+        grid_x: grid,
+      };
+      const adapter = await fixture.core.createQ8KernelDiagnostic();
+      for (const operation of [{ phase: 'prepare', repetitions: 0 }, { phase: 'execute', repetitions: 32 }] as const) {
+        const result = await adapter!.run({ backend: 1n, dst: 2n, variant: 'auto', ...operation });
+        expect(result).toMatchObject({
+          codegenRevision: 1,
+          workgroupSize: workgroup,
+          logicalSubgroupSize: subgroup,
+          rowsPerTile: rows,
+          outputsPerWorkgroup: outputs,
+          grid: { x: grid, y: 1, z: 1 },
+          dispatches: operation.repetitions,
+        });
+      }
+      expect(fixture.freed).toHaveLength(4);
+      expect(() => fixture.core.assertIdle()).not.toThrow();
+    });
+
+  it.each([
+    { variant: 'auto', workgroup: 64, minimum: 32, rows: 4, outputs: 8 },
+    { variant: 'auto', workgroup: 32, minimum: 8, rows: 4, outputs: 4 },
+    { variant: 'auto', workgroup: 32, minimum: 32, rows: 2, outputs: 2 },
+    { variant: 'independent-wg128-r4', workgroup: 32, minimum: 32, rows: 4, outputs: 4 },
+    { variant: 'independent-wg128-r4', workgroup: 128, minimum: 32, rows: 8, outputs: 32 },
+  ] as const)('rejects an unrelated revision 1 launch for $variant WG$workgroup with $rows rows and minimum $minimum',
+    async ({ variant, workgroup, minimum, rows, outputs }) => {
+      using fixture = createDiagnosticNativeFixture({ base });
+      fixture.state.report = {
+        workgroup_size: workgroup,
+        logical_subgroup_size: 32,
+        real_min_subgroup_size: minimum,
+        real_max_subgroup_size: 32,
+        rows_per_tile: rows,
+        outputs_per_workgroup: outputs,
+      };
+      const adapter = await fixture.core.createQ8KernelDiagnostic();
+      await expect(adapter!.run({ backend: 1n, dst: 2n, variant, phase: 'prepare', repetitions: 0 })).rejects.toBeInstanceOf(Q8KernelDiagnosticFatalError);
+      expect(fixture.freed).toEqual([]);
+      expect(() => fixture.core.assertIdle()).toThrow('Serialize access');
+    });
+
   it.each([4, 8, 16].flatMap(minimum => [16, 32, 64, 128].map(maximum => ({ minimum, maximum }))))('accepts revision 2 AUTO with advertised range $minimum..$maximum for both phases and not-prepared', async ({ minimum, maximum }) => {
     for (const operation of [{ status: 0, phase: 'prepare', repetitions: 0 }, { status: 0, phase: 'execute', repetitions: 3 }, { status: 4, phase: 'execute', repetitions: 1 }] as const) {
       using fixture = createDiagnosticNativeFixture({ base });
