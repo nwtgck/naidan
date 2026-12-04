@@ -26,6 +26,7 @@ import { canReportModelId, type WorkerResolvedModel } from './model-transport-sc
 import { clearWorkerModelActivity } from './model-activity';
 import { getWorkerLoadedModelsRevision } from './loaded-model-events';
 import { getMemoryRuntimeId } from './memory-identity';
+import type { IdleModelRelease } from './idle-model-release';
 
 type ModelRead = { model: WorkerResolvedModel, signal: AbortSignal };
 
@@ -80,7 +81,7 @@ function eventQueue() {
   };
 }
 
-export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coordinatedReads?: true } = {}): WorkerServerApi<LlamaCppWorkerApi> {
+export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleModelRelease }: { coordinatedReads?: true, idleModelRelease?: IdleModelRelease } = {}): WorkerServerApi<LlamaCppWorkerApi> {
   const live = createLiveSessionController();
   let coordinatedReads = useCoordinatedReads === true;
   let liveModel: WorkerResolvedModel | undefined;
@@ -116,16 +117,34 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads }: { coo
   };
   const generateRouted = async ({ request, signal, onEvent, onProgress, onSummary }: { request: Parameters<typeof generate>[0]['request'], signal: Parameters<typeof generate>[0]['signal'], onEvent: Parameters<typeof generate>[0]['onEvent'], onProgress: Parameters<typeof generate>[0]['onProgress'], onSummary: Parameters<typeof generate>[0]['onSummary'] }) => {
     const router = await graphRouter({ request });
-    const native = () => generate({
-      request,
-      signal,
-      onEvent,
-      onProgress,
-      onSummary: ({ diagnostic }) => {
-        const modelExecution = { kind: 'nativeArchitecture' } as const;
-        onSummary?.({ diagnostic: { ...diagnostic, modelExecution, ...(diagnostic.performance ? { performance: { ...diagnostic.performance, modelExecution } } : {}) } });
-      },
-    });
+    const native = () => {
+      const input = {
+        request,
+        signal,
+        onEvent,
+        onProgress,
+        onSummary: ({ diagnostic }: { diagnostic: Diagnostic }) => {
+          const modelExecution = { kind: 'nativeArchitecture' } as const;
+          onSummary?.({ diagnostic: { ...diagnostic, modelExecution, ...(diagnostic.performance ? { performance: { ...diagnostic.performance, modelExecution } } : {}) } });
+        },
+      };
+      if (!idleModelRelease || request.measurement) {
+        return generate(input);
+      }
+      return idleModelRelease.run({
+        model: request.resolvedModel,
+        signal,
+        generate: ({ boundary }) => generate({ ...input, onNativeIdle: boundary }),
+        async release({ target }) {
+          if (modelGraphs?.readRegisteredGraphModel({ sourceScopeId: target.sourceScopeId })?.modelId === target.modelId) {
+            return 'after-generation';
+          }
+          sampledMemory = undefined;
+          return await releaseNativeLoadedModel({ ...target, deferFailureCleanup: true }) ? 'released' : 'idle';
+        },
+        recover: () => releaseSession({ releaseRuntime: true }),
+      });
+    };
     return router ? router.generateWithRegisteredGraph({ request, signal, onEvent, onProgress, onSummary, native }) : native();
   };
 

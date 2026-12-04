@@ -1160,6 +1160,23 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
     if (liveReservations > 0 && matchingWork === undefined) {
       return 'busy';
     }
+    if (matchingWork === undefined && (activeModelId !== undefined || sharedWorkerBusy)
+      && worker.getSharedWorkerName?.() !== undefined && worker.releaseSharedLoadedModel
+      && !worker.getDedicatedLoadedModels?.()?.modelIds?.includes(modelId)) {
+      // Admit the shared request now so it can reach a generation boundary.
+      // New local work still observes this release in the lane's queue.
+      laneReservations++;
+      const released = worker.releaseSharedLoadedModel({ modelId }).finally(() => {
+        laneReservations--;
+        if (laneReservations === 0) {
+          onIdle();
+        }
+        publishResourceStatus();
+      });
+      queue = queue.then(() => released).then(() => {}, () => {});
+      publishResourceStatus();
+      return released;
+    }
     // Let unrelated work and scoped cleanup reach a safe model boundary.
     laneReservations++;
     let expired = false;

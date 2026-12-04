@@ -22,7 +22,9 @@ const resourceWorker = vi.hoisted(() => ({
   inspectRuntimeMemory: vi.fn<NonNullable<LlamaCppWorkerClient['inspectRuntimeMemory']>>(),
   getLoadedModels: vi.fn<NonNullable<LlamaCppWorkerClient['getLoadedModels']>>(),
   getSharedWorkerName: vi.fn<NonNullable<LlamaCppWorkerClient['getSharedWorkerName']>>(),
+  getDedicatedLoadedModels: vi.fn<NonNullable<LlamaCppWorkerClient['getDedicatedLoadedModels']>>(),
   releaseLoadedModel: vi.fn<NonNullable<LlamaCppWorkerClient['releaseLoadedModel']>>(),
+  releaseSharedLoadedModel: vi.fn<NonNullable<LlamaCppWorkerClient['releaseSharedLoadedModel']>>(),
 }));
 const factory = vi.hoisted(() => vi.fn(() => ({ ...worker, ...resourceWorker })));
 const mutationLock = vi.hoisted(() => vi.fn());
@@ -662,6 +664,37 @@ describe('model-scoped worker routing', () => {
     expect(resourceWorker.releaseLoadedModel).toHaveBeenCalledExactlyOnceWith({ modelId: 'user/target' });
     expect(worker.dispose).not.toHaveBeenCalled();
     expect(factory).toHaveBeenCalledOnce();
+  });
+
+  it.each(['shared-only', 'mixed'] as const)('forwards an idle model release safely during local inference (%s)', async placement => {
+    const { llamaCppBrowserResources: resources } = await import('./index-hosted');
+    const native = Promise.withResolvers<GenerationResult>();
+    const result: GenerationResult = { content: '', reasoningContent: '', toolCalls: [], finishReason: 'stop' };
+    using _cleanup = { [Symbol.dispose]: () => native.resolve(result) };
+    worker.generate.mockReturnValueOnce(native.promise);
+    resourceWorker.getSharedWorkerName.mockReturnValue('shared-engine');
+    resourceWorker.getLoadedModels.mockReturnValue({ loadedModelCount: 2, modelIds: [input().modelId, 'user/target'] });
+    if (placement === 'mixed') {
+      resourceWorker.getDedicatedLoadedModels.mockReturnValueOnce({ loadedModelCount: 1, modelIds: ['user/target'] });
+      resourceWorker.releaseLoadedModel.mockResolvedValueOnce('released');
+    }
+    resourceWorker.releaseSharedLoadedModel.mockResolvedValueOnce('released');
+    const generating = service.generate({ input: input(), onEvent: () => {}, signal: undefined });
+    await vi.waitFor(() => expect(worker.generate).toHaveBeenCalledOnce());
+    const release = resources.releaseModel({ resourceId: 'user/target' });
+    if (placement === 'shared-only') {
+      await expect(release).resolves.toBe('released');
+    } else {
+      await Promise.resolve();
+      expect(resourceWorker.releaseSharedLoadedModel).not.toHaveBeenCalled();
+      expect(resourceWorker.releaseLoadedModel).not.toHaveBeenCalled();
+    }
+    expect(worker.generate.mock.calls[0]?.[0].signal?.aborted).toBe(false);
+    native.resolve(result);
+    await generating;
+    await expect(release).resolves.toBe('released');
+    expect(resourceWorker.releaseSharedLoadedModel).toHaveBeenCalledExactlyOnceWith({ modelId: 'user/target' });
+    expect(resourceWorker.releaseLoadedModel).toHaveBeenCalledTimes(placement === 'mixed' ? 1 : 0);
   });
 
   it('stops only the matching local inference before releasing its model from the shared lane', async () => {

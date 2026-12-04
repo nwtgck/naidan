@@ -260,7 +260,7 @@ export async function releaseSession({ releaseRuntime }: { releaseRuntime: boole
   }
 }
 
-async function releaseSlot({ slot }: { slot: ResidentSlot }): Promise<void> {
+async function releaseSlot({ slot, deferFailureCleanup }: { slot: ResidentSlot, deferFailureCleanup?: true }): Promise<void> {
   if (slot === singleSlot) {
     await releaseSession({ releaseRuntime: false });
     return;
@@ -272,9 +272,11 @@ async function releaseSlot({ slot }: { slot: ResidentSlot }): Promise<void> {
     await releaseResidentSlot({ slot, core: runtime.core });
   } catch (error) {
     // An incomplete destructor invalidates the whole native runtime.
-    try {
-      await releaseSession({ releaseRuntime: true });
-    } catch { /* Preserve the original cleanup failure. */ }
+    if (!deferFailureCleanup) {
+      try {
+        await releaseSession({ releaseRuntime: true });
+      } catch { /* Preserve the original cleanup failure. */ }
+    }
     throw error;
   }
 }
@@ -302,7 +304,7 @@ export async function invalidateStoredModel({ modelId }: { modelId: string }): P
 
 /** Release the resident native instances of a visible model, preserving all
  * other slots and keeping the shared heap available for subsequent inference. */
-export async function releaseNativeLoadedModel({ modelId, sourceScopeId }: { modelId: string, sourceScopeId: string | undefined }): Promise<boolean> {
+export async function releaseNativeLoadedModel({ modelId, sourceScopeId, deferFailureCleanup }: { modelId: string, sourceScopeId: string | undefined, deferFailureCleanup?: true }): Promise<boolean> {
   const matches = ({ slot }: { slot: ResidentSlot }): boolean => {
     const owner = slot.resident;
     return owner !== undefined && owner.modelId === modelId && canReportModelId({ files: owner.files, sourceScopeId });
@@ -310,14 +312,14 @@ export async function releaseNativeLoadedModel({ modelId, sourceScopeId }: { mod
   let released = false;
   for (const slot of [singleSlot, mediaSlot]) {
     if (matches({ slot })) {
-      await releaseSlot({ slot });
+      await releaseSlot({ slot, ...(deferFailureCleanup && { deferFailureCleanup }) });
       released = true;
     }
   }
   for (const [key, slot] of modelSlots) {
     if (matches({ slot })) {
       modelSlots.delete(key);
-      await releaseSlot({ slot });
+      await releaseSlot({ slot, ...(deferFailureCleanup && { deferFailureCleanup }) });
       released = true;
     }
   }

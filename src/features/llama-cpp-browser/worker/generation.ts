@@ -45,12 +45,13 @@ function failureOutcome({ error }: { error: unknown }): 'aborted' | 'failed' {
 }
 
 /** Reuse only a verified decoded prefix; sampling and parsing stay request-local. */
-export async function generate({ request, onSummary, signal, onEvent, onProgress }: {
+export async function generate({ request, onSummary, signal, onEvent, onProgress, onNativeIdle }: {
   request: WorkerGenerateInput,
   onSummary?: ({ diagnostic }: { diagnostic: Diagnostic }) => void,
   signal: AbortSignal | undefined,
   onEvent: GenerationCallback,
   onProgress: ({ progress }: { progress: Progress }) => void,
+  onNativeIdle?: () => Promise<void> | undefined,
 }): Promise<GenerationResult> {
   if (request.options.profile === gpuProfilingProfile && !request.measurement) {
     throw new LlamaCppBrowserError({ code: 'unavailable' });
@@ -58,7 +59,7 @@ export async function generate({ request, onSummary, signal, onEvent, onProgress
   const gpuProfile = request.options.profile === gpuProfilingProfile
     ? (await import('@/features/llama-cpp-browser/runtime/gpu-profiler')).beginGpuProfileMeasurement() : undefined;
   try {
-    return await generateInternal({ input: { request, onSummary, signal, onEvent, onProgress }, gpuProfile });
+    return await generateInternal({ input: { request, onSummary, signal, onEvent, onProgress, ...(onNativeIdle && { onNativeIdle }) }, gpuProfile });
   } finally {
     // Finish is idempotent. Clear request attribution even when preparation or
     // cleanup throws before a diagnostic can be delivered.
@@ -68,7 +69,7 @@ export async function generate({ request, onSummary, signal, onEvent, onProgress
   }
 }
 
-async function generateInternal({ input: { request, onEvent, onProgress, signal, onSummary }, gpuProfile }: {
+async function generateInternal({ input: { request, onEvent, onProgress, signal, onSummary, onNativeIdle }, gpuProfile }: {
   input: Parameters<typeof generate>[0],
   gpuProfile: GpuProfileMeasurement | undefined,
 }): Promise<GenerationResult> {
@@ -615,6 +616,13 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         setStage({ value: 'event-loop-yield' });
         await new Promise<void>(resolve => setTimeout(resolve, 0));
         prefillYield.yielded();
+        if (onNativeIdle) {
+          checkCancelled();
+          const release = onNativeIdle();
+          if (release) {
+            await release;
+          }
+        }
       }
       }
     }
@@ -975,6 +983,11 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         await new Promise<void>(resolve => setTimeout(resolve, 0));
         generationYield.yielded();
         checkCancelled();
+        const release = onNativeIdle?.();
+        if (release) {
+          await release;
+          checkCancelled();
+        }
       }
     }
     checkCancelled();

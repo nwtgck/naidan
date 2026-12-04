@@ -198,6 +198,7 @@ export interface LlamaCppWorkerClient {
   inspectRuntimeMemory?(): Promise<ClientRuntimeMemory | undefined>;
   releaseLoadedModel?({ modelId }: { modelId: string }): Promise<ReleaseLoadedModelResult>;
   releaseSharedLoadedModel?({ modelId }: { modelId: string }): Promise<ReleaseLoadedModelResult>;
+  getDedicatedLoadedModels?(): WorkerLoadedModels | undefined;
   listModelEntries({ signal }: { signal: AbortSignal | undefined }): Promise<LocalModel[]>;
   importModel({ file, onProgress, signal }: { file: File, onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined }): Promise<LocalModel>;
   importDirectory({ directory, onProgress, signal }: { directory: ModelDirectoryInput, onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined }): Promise<LocalModel>;
