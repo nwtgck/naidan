@@ -425,6 +425,176 @@ describe('bounded output storage for WebGPU chat', () => {
   });
 });
 
+describe('single-output context reservation for WebGPU text generation', () => {
+  let nativeDefaults: DataView;
+
+  beforeEach(() => {
+    vi.spyOn(profileModule, 'resolveRuntimeProfile').mockResolvedValue('webgpu-wasm64-jspi');
+    const core = host.core!;
+    nativeDefaults = new DataView(new ArrayBuffer(24));
+    nativeDefaults.setUint32(12, 1, true);
+    let params = 0n;
+    vi.mocked(core.api.llama_context_default_params).mockImplementation(async pointer => {
+      params = pointer;
+    });
+    Object.assign(core.api, {
+      llama_model_has_decoder: vi.fn(async () => 1),
+      llama_model_has_encoder: vi.fn(async () => 0),
+      llama_n_seq_max: vi.fn(async () => 1),
+    });
+    const ordinaryLayout = core.fieldLayout;
+    vi.spyOn(core, 'fieldLayout').mockImplementation(args => {
+      switch (args.field) {
+      case 'n_seq_max': return { offset: 12n, kind: 'unsigned', size: 4 };
+      case 'n_outputs_max': return { offset: 20n, kind: 'unsigned', size: 4 };
+      default: return ordinaryLayout(args);
+      }
+    });
+    const ordinaryBytes = core.bytes;
+    vi.spyOn(core, 'bytes').mockImplementation(args => {
+      if ((args.pointer === params + 12n || args.pointer === params + 20n) && args.length === 4) {
+        return new Uint8Array(nativeDefaults.buffer, Number(args.pointer - params), 4);
+      }
+      return ordinaryBytes(args);
+    });
+  });
+
+  afterEach(() => vi.restoreAllMocks());
+
+  function contextParamWrites({ field }: { field: string }) {
+    return vi.mocked(host.core!.setField).mock.calls.flatMap(([entry]) =>
+      entry.name === 'llama_context_params' && entry.field === field ? [entry.value] : []);
+  }
+
+  it('keeps token batching, reuses the text context, and creates a standard context before image generation', async () => {
+    const input = { request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} };
+    const core = host.core!;
+    vi.mocked(core.api.llama_init_from_model).mockResolvedValueOnce(firstContext).mockResolvedValueOnce(secondContext);
+    const text = await prepareGenerationSession(input);
+    expect(text.context).toBe((await prepareGenerationSession(input)).context);
+    expect(host.load).not.toHaveBeenCalled();
+    expect(contextParamWrites({ field: 'n_outputs_max' })).toEqual([1]);
+    expect(core.api.llama_n_seq_max).toHaveBeenCalledExactlyOnceWith(firstContext);
+    expect(contextParamWrites({ field: 'n_ubatch' })).toEqual([128]);
+
+    const image = request({ debug: 'off' });
+    image.messages[0]!.content = [{ type: 'image', blob: new Blob(['image']) }];
+    const withImage = await prepareGenerationSession({ ...input, request: image });
+    expect(withImage.context).toBe(secondContext);
+    expect(withImage.preparation.releasedTextContext).toBe(true);
+    expect(core.api.llama_free).toHaveBeenCalledExactlyOnceWith(firstContext);
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledOnce();
+    expect((await prepareGenerationSession(input)).context).toBe(secondContext);
+    expect(contextParamWrites({ field: 'n_outputs_max' })).toEqual([1]);
+    expect(contextParamWrites({ field: 'n_batch' })).toEqual([512, 512]);
+  });
+
+  it('discards the text context before an unsuccessful first projector load', async () => {
+    const input = { request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} };
+    const core = host.core!;
+    vi.mocked(core.api.llama_init_from_model).mockResolvedValueOnce(firstContext).mockResolvedValueOnce(secondContext);
+    await prepareGenerationSession(input);
+
+    const image = request({ debug: 'off' });
+    image.messages[0]!.content = [{ type: 'image', blob: new Blob(['image']) }];
+    host.load.mockRejectedValueOnce(new Error('projector load failed'));
+    await expect(prepareGenerationSession({ ...input, request: image })).rejects.toThrow('projector load failed');
+    expect(core.api.llama_free).toHaveBeenCalledExactlyOnceWith(firstContext);
+    expect(core.api.llama_init_from_model).toHaveBeenCalledOnce();
+    expect((await prepareGenerationSession(input)).context).toBe(secondContext);
+    expect(contextParamWrites({ field: 'n_outputs_max' })).toEqual([1, 1]);
+  });
+
+  it.each(['null', 'no-memory', 'multiple-sequences'] as const)('retries %s with the original output reservation before reducing the batch', async failure => {
+    const core = host.core!;
+    nativeDefaults.setUint32(20, 4, true);
+    vi.mocked(core.api.llama_init_from_model)
+      .mockResolvedValueOnce(failure === 'null' ? 0n : firstContext)
+      .mockResolvedValueOnce(secondContext);
+    if (failure === 'no-memory') {
+      vi.mocked(core.api.llama_get_memory).mockResolvedValueOnce(0n);
+    }
+    if (failure === 'multiple-sequences') {
+      vi.mocked(core.api.llama_n_seq_max).mockResolvedValueOnce(2);
+    }
+    const result = await prepareGenerationSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
+    expect(result.context).toBe(secondContext);
+    expect(contextParamWrites({ field: 'n_outputs_max' })).toEqual([1, 4]);
+    expect(contextParamWrites({ field: 'n_batch' })).toEqual([512, 512]);
+    expect(contextParamWrites({ field: 'n_ctx' })).toEqual([64, 64]);
+    expect(core.api.llama_context_default_params).toHaveBeenCalledOnce();
+    expect(core.api.llama_decode).toHaveBeenCalledWith(secondContext, expect.any(BigInt));
+    if (failure === 'null') {
+      expect(core.api.llama_free).not.toHaveBeenCalled();
+    } else {
+      expect(core.api.llama_free).toHaveBeenCalledExactlyOnceWith(firstContext);
+      expect(vi.mocked(core.api.llama_free).mock.invocationCallOrder[0])
+        .toBeLessThan(vi.mocked(core.api.llama_init_from_model).mock.invocationCallOrder[1]!);
+    }
+  });
+
+  it.each(['encoder', 'no-decoder', 'multiple-default-sequences', 'incompatible-field', 'cpu'] as const)('keeps ordinary reservation for %s', async excluded => {
+    const core = host.core!;
+    switch (excluded) {
+    case 'encoder': vi.mocked(core.api.llama_model_has_encoder).mockResolvedValueOnce(1);
+      break;
+    case 'no-decoder': vi.mocked(core.api.llama_model_has_decoder).mockResolvedValueOnce(0);
+      break;
+    case 'multiple-default-sequences': nativeDefaults.setUint32(12, 2, true);
+      break;
+    case 'incompatible-field': {
+      const compatibleLayout = vi.mocked(core.fieldLayout).getMockImplementation()!;
+      vi.mocked(core.fieldLayout).mockImplementation(args => args.field === 'n_outputs_max'
+        ? { offset: 20n, kind: 'unsigned', size: 8 }
+        : compatibleLayout(args));
+      break;
+    }
+    case 'cpu': vi.mocked(profileModule.resolveRuntimeProfile).mockResolvedValueOnce('cpu-wasm32');
+      break;
+    default: {
+      const exhaustive: never = excluded;
+      throw new Error(exhaustive);
+    }
+    }
+    await prepareGenerationSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
+    expect(contextParamWrites({ field: 'n_outputs_max' })).toEqual([]);
+    expect(core.api.llama_init_from_model).toHaveBeenCalledOnce();
+  });
+
+  it.each(['trap', 'cancel'] as const)('does not turn a %s into an ordinary reservation retry', async failure => {
+    const core = host.core!;
+    const controller = new AbortController();
+    vi.mocked(core.api.llama_init_from_model).mockImplementationOnce(async () => {
+      if (failure === 'trap') {
+        throw new Error('fixture trap');
+      }
+      controller.abort();
+      return 0n;
+    });
+    await expect(prepareGenerationSession({ request: request({ debug: 'off' }), signal: controller.signal, onProgress: () => {} }))
+      .rejects.toThrow(failure === 'trap' ? 'fixture trap' : 'aborted');
+    expect(contextParamWrites({ field: 'n_outputs_max' })).toEqual([1]);
+    expect(core.api.llama_init_from_model).toHaveBeenCalledOnce();
+    expect(core.api.llama_decode).not.toHaveBeenCalled();
+  });
+
+  it('lets explicit expert storage recovery reload the model before another context attempt', async () => {
+    const core = host.core!;
+    const initialize = vi.fn<NonNullable<Core['expertStorageRecovery']>['initialize']>()
+      .mockResolvedValue({ context: 0n, retry: true });
+    const reload = vi.fn(async () => secondModel);
+    core.expertStorageRecovery = { initialize, reload, loadWithOutputLimit: undefined };
+
+    const result = await prepareGenerationSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
+    expect(result.model).toBe(secondModel);
+    expect(initialize).toHaveBeenCalledOnce();
+    expect(reload).toHaveBeenCalledOnce();
+    expect(core.api.llama_init_from_model).toHaveBeenCalledExactlyOnceWith(secondModel, expect.any(BigInt));
+    expect(contextParamWrites({ field: 'n_outputs_max' })).toEqual([1, 1]);
+    expect(contextParamWrites({ field: 'n_batch' })).toEqual([512, 512]);
+  });
+});
+
 describe('Q2 placement measurement sessions', () => {
   it('leaves ordinary requests alone, inspects both arms, and reloads on a policy change', async () => {
     const device = { buft: 30n as Awaited<ReturnType<typeof q2PlacementModule.resolveQ2BaselineBuffer>>, maxAllocation: 268435456n, limits: undefined };

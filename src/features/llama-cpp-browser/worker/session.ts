@@ -9,7 +9,7 @@ import { createBackendCensus } from './backend-census';
 import type { AudioBackend } from '@/features/audio-generation/types';
 import { canReportModelId, type WorkerModelFile as ModelFile } from './model-transport-schema';
 import type { Core } from "@/features/llama-cpp-browser/runtime/core";
-import type { LlamaContext, LlamaMemory, LlamaModel, LlamaModelPathTable, LlamaVocabulary, MtmdContext } from '@/features/llama-cpp-browser/runtime/native-handles';
+import type { LlamaContext, LlamaMemory, LlamaModel, LlamaModelPathTable, LlamaRecordAllocation, LlamaVocabulary, MtmdContext } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { mountReadOnlyFile } from "@/features/llama-cpp-browser/runtime/read-only-file";
 import { createModelReadCache } from "@/features/llama-cpp-browser/runtime/model-read-cache";
 import { LlamaCppBrowserError, ResidentModelLimitError, chatContextTokensSchema, defaultChatContextTokens, defaultMaxResidentModels, errorCode, usesWebGpu, type LlamaCppProfile, type Progress, type RuntimeOptions } from "@/features/llama-cpp-browser/types";
@@ -507,6 +507,20 @@ async function releaseResidentContext({ core, current }: { core: Core, current: 
       current.census = undefined;
     }
   }
+}
+
+function readContextUint32({ core, params, field }: { core: Core, params: LlamaRecordAllocation<'llama_context_params'>, field: 'n_outputs_max' | 'n_seq_max' }): number | undefined {
+  let layout: ReturnType<Core['fieldLayout']>;
+  try {
+    layout = core.fieldLayout({ name: 'llama_context_params', field });
+  } catch {
+    return undefined;
+  }
+  if (layout.kind !== 'unsigned' || layout.size !== 4) {
+    return undefined;
+  }
+  const bytes = core.bytes({ pointer: params + layout.offset, length: layout.size });
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true);
 }
 
 /** Audio is a fresh, bounded context, never a chat-cache continuation. The caller
@@ -1228,6 +1242,27 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         throw new Error(String(exhaustive));
       }
       }
+      // Text prefill, generation, and the cache probe request at most one
+      // logits row per decode. Keep the full token microbatch for prefill.
+      let defaultOutputs: number | undefined;
+      let verifiedMemory: LlamaMemory | undefined;
+      if (purpose.kind === 'chat' && purpose.projector === 'defer' && !current.projector
+        && usesWebGpu({ profile }) && request.measurement?.observation !== 'vision'
+        && readContextUint32({ core, params: cp, field: 'n_seq_max' }) === 1) {
+        const outputs = readContextUint32({ core, params: cp, field: 'n_outputs_max' });
+        if (outputs !== undefined && outputs !== 1) {
+          const hasDecoder = await api.llama_model_has_decoder(current.model);
+          checkCancelled();
+          if (hasDecoder) {
+            const hasEncoder = await api.llama_model_has_encoder(current.model);
+            checkCancelled();
+            if (!hasEncoder) {
+              defaultOutputs = outputs;
+              core.setField({ name: 'llama_context_params', pointer: cp, field: 'n_outputs_max', value: 1 });
+            }
+          }
+        }
+      }
       while (true) {
         core.setField({ name: "llama_context_params", pointer: cp, field: "n_batch", value: configuredPrefillBatchTokens });
         core.setField({ name: "llama_context_params", pointer: cp, field: "n_ctx", value: requested });
@@ -1242,6 +1277,33 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         checkCancelled();
         if (retry) {
           throw new RetryWithoutOptionalExpertStorage();
+        }
+        if (defaultOutputs !== undefined) {
+          const candidate = current.context;
+          // A model with no context memory runs encode instead of the
+          // memory-backed decode path, even if it reports a decoder.
+          const memory = candidate === 0n ? 0n : await api.llama_get_memory(candidate);
+          checkCancelled();
+          const sequences = memory === 0n || candidate === 0n ? 0 : await api.llama_n_seq_max(candidate);
+          checkCancelled();
+          if (sequences !== 1) {
+            if (candidate !== 0n) {
+              current.context = 0n;
+              try {
+                await api.llama_free(candidate);
+              } catch (error) {
+                try {
+                  await retireFailedSlot({ slot });
+                } catch { /* Preserve the context destructor failure. */ }
+                throw error;
+              }
+              checkCancelled();
+            }
+            core.setField({ name: 'llama_context_params', pointer: cp, field: 'n_outputs_max', value: defaultOutputs });
+            defaultOutputs = undefined;
+            continue;
+          }
+          verifiedMemory = memory;
         }
         if (current.context !== 0n) {
           sampleMemoryDiagnostics({ core, checkpoint: 'context-ready' });
@@ -1285,7 +1347,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
       switch (purpose.kind) {
       case 'chat': {
         const vocab = await api.llama_model_get_vocab(current.model);
-        const memory = await api.llama_get_memory(current.context);
+        const memory = verifiedMemory ?? await api.llama_get_memory(current.context);
         const nativeRollbackTokens = await api.llama_n_rs_seq(current.context);
         const nativeBatchTokens = await api.llama_n_batch(current.context);
         if (!Number.isSafeInteger(nativeBatchTokens) || nativeBatchTokens < 1) {
