@@ -192,7 +192,8 @@ If the native context cannot verify, prompt-lookup-unavailable excludes the
 attempt from aggregate speeds and the archive keeps its individual results.
 Require enabled=true and batches>0 for evidence of batched verification. Check
 timing.verificationByRows for the widths actually used and timing.rollback for
-the measured cost of discarding a suffix. The proposed, accepted and discarded
+the cost of discarding a suffix and how many batches were successfully
+evaluated from a corrected token after rollback. The proposed, accepted and discarded
 counters count draft tokens only. The repeated input favors matching history.
 It estimates performance for that workload.
 In 16K comparisons, the long steps use the library records as background for

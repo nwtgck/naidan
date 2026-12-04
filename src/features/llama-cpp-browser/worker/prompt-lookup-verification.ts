@@ -4,14 +4,34 @@ import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
 
 const lookupWindow = 4096;
 
-function lookup({ tokens, seed, limit }: { tokens: readonly number[], seed: number, limit: number }): number[] {
+function lookup({ tokens, seed, limit, requireCorroboration }: {
+  tokens: readonly number[], seed: number, limit: number, requireCorroboration: boolean,
+}): number[] {
   const tail = tokens.length - 2;
   const floor = Math.max(2, tokens.length - lookupWindow);
+  let latestMatch = -1;
   // Match the last two committed tokens and the newly sampled seed. Only
   // propose a continuation entirely before the current matching prefix.
   for (let i = tail - 2; i >= floor; i--) {
-    if (tokens[i] === seed && tokens[i - 1] === tokens[tail + 1] && tokens[i - 2] === tokens[tail]) {
+    if (tokens[i] !== seed || tokens[i - 1] !== tokens[tail + 1] || tokens[i - 2] !== tokens[tail]) {
+      continue;
+    }
+    if (!requireCorroboration) {
       return tokens.slice(i + 1, Math.min(i + 1 + limit, tail));
+    }
+    if (latestMatch === -1) {
+      latestMatch = i;
+      continue;
+    }
+    // A rejection already spent one verification. Retry only the prefix
+    // shared by the newest match and an earlier complete occurrence.
+    let shared = 0;
+    const available = Math.min(limit, tail - latestMatch - 1);
+    while (shared < available && tokens[latestMatch + 1 + shared] === tokens[i + 1 + shared]) {
+      shared++;
+    }
+    if (shared > 0) {
+      return tokens.slice(latestMatch + 1, latestMatch + 1 + shared);
     }
   }
   return [];
@@ -29,7 +49,7 @@ export function createPromptLookupVerification({ core, context, memory, checkCan
   const verificationByRows: { rows: number, calls: number, prepareMs: number, decodeMs: number }[] = [];
   const timing = {
     lookup: { calls: 0, totalMs: 0 },
-    rollback: { calls: 0, totalMs: 0 },
+    rollback: { calls: 0, totalMs: 0, retriedBatches: 0 },
     verificationByRows,
   };
   const counters = { enabled: true, batches: 0, proposed: 0, accepted: 0, discarded: 0, timing };
@@ -57,26 +77,27 @@ export function createPromptLookupVerification({ core, context, memory, checkCan
     async decode({ tokens, token, nextPosition, limit }: {
       tokens: readonly number[], token: number, nextPosition: number, limit: number,
     }): Promise<boolean> {
+      let afterRollback = false;
       if (pending) {
         if (pending.start + pending.next !== nextPosition) {
           throw new LlamaCppBrowserError({ code: 'runtime-error', details: 'Unexpected position in the unconfirmed decode suffix.' });
         }
-        if (pending.candidates[pending.next] !== token) {
-          await discard();
-          return false;
+        if (pending.candidates[pending.next] === token) {
+          pending.next++;
+          counters.accepted++;
+          if (pending.next === pending.candidates.length) {
+            pending = undefined;
+          }
+          return true;
         }
-        pending.next++;
-        counters.accepted++;
-        if (pending.next === pending.candidates.length) {
-          pending = undefined;
-        }
-        return true;
+        afterRollback = await discard();
+        checkCancelled();
       }
       if (limit < 1) {
         return false;
       }
       const lookupStarted = performance.now();
-      const candidates = lookup({ tokens, seed: token, limit });
+      const candidates = lookup({ tokens, seed: token, limit, requireCorroboration: afterRollback });
       const lookupFinished = performance.now();
       timing.lookup.calls++;
       timing.lookup.totalMs += lookupFinished - lookupStarted;
@@ -128,6 +149,9 @@ export function createPromptLookupVerification({ core, context, memory, checkCan
         throw new LlamaCppBrowserError({ code: 'runtime-error', details: 'The runtime could not evaluate the verification batch.' });
       }
       counters.batches++;
+      if (afterRollback) {
+        timing.rollback.retriedBatches++;
+      }
       counters.proposed += candidates.length;
       pending = { start: nextPosition + 1, candidates, next: 0 };
       return true;

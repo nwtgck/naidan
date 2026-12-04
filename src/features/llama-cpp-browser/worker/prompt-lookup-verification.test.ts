@@ -3,14 +3,18 @@ import { expect, it, vi } from 'vitest';
 import { createPromptLookupVerification, TEST_ONLY } from './prompt-lookup-verification';
 
 const history = [8, 9, 10, 20, 30, 40, 7, 8, 9];
+const correctionHistory = [10, 20, 31, 80, 81, 99, 10, 20, 31, 80, 82, 98, ...history];
 
 function fixture() {
   const positionBuffer = new Uint8Array(4);
+  let rows = 0;
   const api = {
     llama_batch_ext_init: vi.fn(async () => 3n),
     llama_batch_ext_free: vi.fn(async () => {}),
-    llama_batch_ext_clear: vi.fn(async () => {}),
-    llama_batch_ext_add_token: vi.fn().mockResolvedValueOnce(0).mockResolvedValueOnce(1).mockResolvedValueOnce(2).mockResolvedValueOnce(3),
+    llama_batch_ext_clear: vi.fn(async () => {
+      rows = 0;
+    }),
+    llama_batch_ext_add_token: vi.fn(async () => rows++),
     llama_batch_ext_set_pos: vi.fn(async () => {
       positions.push(new DataView(positionBuffer.buffer).getInt32(0, true));
       return 1;
@@ -28,10 +32,10 @@ function fixture() {
 }
 
 it('uses the most recent non-overlapping n-gram in the bounded history', () => {
-  expect(TEST_ONLY.lookup({ tokens: history, seed: 10, limit: 3 })).toEqual([20, 30, 40]);
-  expect(TEST_ONLY.lookup({ tokens: [...history, 10, 60, 61, 8, 9], seed: 10, limit: 3 })).toEqual([60, 61]);
-  expect(TEST_ONLY.lookup({ tokens: [8, 9, 10, ...Array<number>(4097).fill(30), 8, 9], seed: 10, limit: 3 })).toEqual([]);
-  expect(TEST_ONLY.lookup({ tokens: [1, 1, 1, 1, 1], seed: 1, limit: 3 })).toEqual([]);
+  expect(TEST_ONLY.lookup({ tokens: history, seed: 10, limit: 3, requireCorroboration: false })).toEqual([20, 30, 40]);
+  expect(TEST_ONLY.lookup({ tokens: [...history, 10, 60, 61, 8, 9], seed: 10, limit: 3, requireCorroboration: false })).toEqual([60, 61]);
+  expect(TEST_ONLY.lookup({ tokens: [8, 9, 10, ...Array<number>(4097).fill(30), 8, 9], seed: 10, limit: 3, requireCorroboration: false })).toEqual([]);
+  expect(TEST_ONLY.lookup({ tokens: [1, 1, 1, 1, 1], seed: 1, limit: 3, requireCorroboration: false })).toEqual([]);
 });
 
 it('uses the corresponding logits rows and discards only the unconfirmed suffix', async () => {
@@ -60,7 +64,7 @@ it('uses the corresponding logits rows and discards only the unconfirmed suffix'
       discarded: 2,
       timing: {
         lookup: { calls: 1, totalMs: 1 },
-        rollback: { calls: 1, totalMs: 1 },
+        rollback: { calls: 1, totalMs: 1, retriedBatches: 0 },
         verificationByRows: [{ rows: 4, calls: 1, prepareMs: 1, decodeMs: 1 }],
       },
     });
@@ -69,6 +73,71 @@ it('uses the corresponding logits rows and discards only the unconfirmed suffix'
   }
   expect(api.llama_batch_ext_free).toHaveBeenCalledExactlyOnceWith(3n);
   expect(free).toHaveBeenCalledExactlyOnceWith({ pointer: 4n });
+});
+
+it('batches the corrected token and corroborated continuation after removing the rejected suffix', async () => {
+  const { verification, api, positions } = fixture();
+  const start = correctionHistory.length;
+  try {
+    expect(await verification.decode({ tokens: correctionHistory, token: 10, nextPosition: start, limit: 3 })).toBe(true);
+    const prefix = [...correctionHistory, 10];
+    expect(await verification.decode({ tokens: prefix, token: 20, nextPosition: start + 1, limit: 3 })).toBe(true);
+    prefix.push(20);
+    expect(await verification.decode({ tokens: prefix, token: 31, nextPosition: start + 2, limit: 3 })).toBe(true);
+    expect(api.llama_memory_seq_rm).toHaveBeenCalledExactlyOnceWith(2n, 0, start + 2, -1);
+    expect(api.llama_memory_seq_rm.mock.invocationCallOrder[0]).toBeLessThan(api.llama_batch_ext_clear.mock.invocationCallOrder[1]!);
+    expect(api.llama_batch_ext_add_token.mock.calls.slice(4)).toEqual([[3n, 0, 31], [3n, 0, 80]]);
+    expect(positions.slice(4)).toEqual([start + 2, start + 3]);
+    expect(verification.sampleIndex()).toBe(0);
+    expect(verification.counters).toMatchObject({
+      batches: 2,
+      proposed: 4,
+      accepted: 1,
+      discarded: 2,
+      timing: { rollback: { calls: 1, retriedBatches: 1 } },
+    });
+    expect(await verification.decode({ tokens: [...prefix, 31], token: 80, nextPosition: start + 3, limit: 3 })).toBe(true);
+    expect(verification.sampleIndex()).toBe(-1);
+    expect(await verification.discard()).toBe(false);
+  } finally {
+    await verification.dispose();
+  }
+});
+
+it('uses single-token correction when the history has only one matching continuation', async () => {
+  const { verification, api } = fixture();
+  const tokens = correctionHistory.slice(6);
+  try {
+    expect(await verification.decode({ tokens, token: 10, nextPosition: tokens.length, limit: 3 })).toBe(true);
+    expect(await verification.decode({ tokens: [...tokens, 10], token: 20, nextPosition: tokens.length + 1, limit: 3 })).toBe(true);
+    expect(await verification.decode({ tokens: [...tokens, 10, 20], token: 31, nextPosition: tokens.length + 2, limit: 3 })).toBe(false);
+    expect(verification.sampleIndex()).toBe(-1);
+    expect(api.llama_process).toHaveBeenCalledTimes(1);
+    expect(verification.counters.timing.rollback).toMatchObject({ calls: 1, retriedBatches: 0 });
+  } finally {
+    await verification.dispose();
+  }
+});
+
+it('checks cancellation after removing a rejected suffix before preparing a correction', async () => {
+  const { verification, api, checkCancelled } = fixture();
+  const tokens = correctionHistory;
+  try {
+    await verification.decode({ tokens, token: 10, nextPosition: tokens.length, limit: 3 });
+    await verification.decode({ tokens: [...tokens, 10], token: 20, nextPosition: tokens.length + 1, limit: 3 });
+    api.llama_memory_seq_rm.mockImplementationOnce(async () => {
+      checkCancelled.mockImplementation(() => {
+        throw new Error('cancelled');
+      });
+      return 1;
+    });
+    await expect(verification.decode({ tokens: [...tokens, 10, 20], token: 31, nextPosition: tokens.length + 2, limit: 3 })).rejects.toThrow('cancelled');
+    expect(verification.sampleIndex()).toBe(-1);
+    expect(api.llama_batch_ext_clear).toHaveBeenCalledTimes(1);
+    expect(api.llama_process).toHaveBeenCalledTimes(1);
+  } finally {
+    await verification.dispose();
+  }
 });
 
 it('leaves the final row available when all candidates are accepted', async () => {

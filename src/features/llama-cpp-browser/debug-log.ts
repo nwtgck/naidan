@@ -188,6 +188,7 @@ export const diagnosticSchema = z.object({
         rollback: z.strictObject({
           calls: z.number().int().nonnegative(),
           totalMs: z.number().finite().nonnegative(),
+          retriedBatches: z.number().int().nonnegative().optional(),
         }),
         verificationByRows: z.array(z.strictObject({
           rows: z.number().int().min(2),
