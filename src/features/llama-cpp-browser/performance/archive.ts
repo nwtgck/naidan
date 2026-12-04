@@ -44,6 +44,11 @@ function archiveReadme({ protocol, q2Placement, longContext, hasPromptLookup }: 
   partial results; the canonical shader/phase/grid timestamp observations.
 - gpu-profile-summary.json: per-request/per-phase shader rankings, not a model
   speed benchmark or a cross-request average.
+- computePassTimeline in both GPU profile entries uses the GPU clock. It reports
+  the span between the first and last captured pass per phase. Coverage is
+  available when completed intervals arrive in order of their start times.
+  Phase spans can overlap. Gaps can contain copies, other GPU work, timestamp
+  quantization, or host-side delays.
 - q8-kernel-diagnostic.json, when present: a separate, bounded synthetic kernel
   comparison after the model trials. Never include it in model throughput.
 - outputs/: actual input, output, and reasoning for each attempt.
@@ -787,7 +792,8 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
             return { samples: samples.length, droppedSamples, nativeAllocations: nativeAllocations.length, droppedNativeAllocations, nativeSettings: nativeSettings.length, droppedNativeSettings };
           })();
           const gpuProfile = record.summary?.performance?.gpuProfile;
-          const { rows: _gpuRows, distributions: _gpuDistributions, nativePhases: _gpuNativePhases, ...gpuCoverage } = gpuProfile ?? {};
+          const { rows: _gpuRows, distributions: _gpuDistributions, nativePhases: _gpuNativePhases,
+            computePassTimeline: _gpuTimeline, ...gpuCoverage } = gpuProfile ?? {};
           const summary = record.summary?.performance && gpuProfile ? { ...record.summary, performance: { ...record.summary.performance, gpuProfile: undefined } } : record.summary;
           return JSON.stringify({
             ...record,

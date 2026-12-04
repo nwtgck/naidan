@@ -6,17 +6,29 @@ type DistributionCapture = {
   retained: { q4k: number, qsa_t1: number, q4k_coverage: number, qsa_t1_coverage: number },
 };
 
+type PhaseTimestamps = {
+  device: GPUDevice,
+  mixedDevices: boolean,
+  measuredPasses: number,
+  first: bigint,
+  last: bigint,
+  previousStart: bigint,
+  covered: bigint | undefined,
+};
+
 type Measurement = {
   open: boolean,
   phase: GpuProfilePhase,
   result: GpuProfile,
   groups: Map<string, GpuProfileRow>,
   readbacks: Map<GpuProfilePhase, GpuProfileReadbackRow>,
+  phaseTimestamps: Map<GpuProfilePhase, PhaseTimestamps>,
   distributions?: DistributionCapture,
   nativePhases?: GpuNativePhases,
 };
 type Sample = {
   owner: Measurement,
+  device: GPUDevice,
   phase: GpuProfilePhase,
   shader: string,
   grid?: [number, number, number],
@@ -41,6 +53,7 @@ export function beginGpuProfileMeasurement() {
     phase: 'other',
     groups: new Map(),
     readbacks: new Map(),
+    phaseTimestamps: new Map(),
     result: {
       version: 1,
       source: 'webgpu-pass-timestamps',
@@ -78,16 +91,30 @@ export function beginGpuProfileMeasurement() {
       const state = current.result;
       const incompleteReadbacks = [...current.readbacks.values()].some(row => row.pending + row.rejected + row.invalidTimings > 0);
       const partial = incompleteReadbacks || state.pendingPasses + state.invalidPasses + state.droppedPasses + state.ungroupedPasses + state.ambiguousPasses + state.instrumentationErrors > 0;
+      const timeline = [...current.phaseTimestamps].flatMap(([phase, times]) => {
+        const span = times.last - times.first;
+        if (times.mixedDevices || span > BigInt(Number.MAX_SAFE_INTEGER)) {
+          return [];
+        }
+        return [{
+          phase,
+          measuredPasses: times.measuredPasses,
+          spanMs: Number(span) / 1000000,
+          coveredMs: times.covered === undefined ? undefined : Number(times.covered) / 1000000,
+        }];
+      });
       result = gpuProfileSchema.parse({
         ...state,
         status: state.measuredPasses === 0 ? 'unavailable' : partial ? 'partial' : 'complete',
         rows: [...current.groups.values()].map(row => ({ ...row, meanPassMs: row.totalGpuMs / row.passes })),
         readbacks: { source: 'existing-timestamp-buffer-mapAsync', phaseAt: 'map-request', rows: [...current.readbacks.values()] },
+        ...(timeline.length > 0 && { computePassTimeline: timeline }),
         ...(current.distributions && { distributions: current.distributions.result }),
         ...(current.nativePhases && { nativePhases: current.nativePhases }),
       });
       current.groups.clear();
       current.readbacks.clear();
+      current.phaseTimestamps.clear();
       current.distributions = undefined;
       current.nativePhases = undefined;
       return result;
@@ -241,6 +268,36 @@ function observe({ owner = measurement, run }: { owner?: Measurement, run: () =>
   }
 }
 
+function recordPhaseTimestamps({ sample, start, end }: { sample: Sample, start: bigint, end: bigint }): void {
+  const { owner, phase, device } = sample;
+  const times = owner.phaseTimestamps.get(phase);
+  if (!times) {
+    owner.phaseTimestamps.set(phase, {
+      device,
+      mixedDevices: false,
+      measuredPasses: 1,
+      first: start,
+      last: end,
+      previousStart: start,
+      covered: end - start,
+    });
+    return;
+  }
+  if (times.device !== device || times.mixedDevices) {
+    times.mixedDevices = true;
+    return;
+  }
+  times.measuredPasses++;
+  if (start < times.previousStart) {
+    times.covered = undefined;
+  } else if (times.covered !== undefined && end > times.last) {
+    times.covered += end - (start > times.last ? start : times.last);
+  }
+  times.previousStart = start;
+  times.first = start < times.first ? start : times.first;
+  times.last = end > times.last ? end : times.last;
+}
+
 function completeSample({ sample }: { sample: Sample }): void {
   if (sample.settled || !sample.owner.open || sample.start === undefined || sample.end === undefined) {
     return;
@@ -258,6 +315,7 @@ function completeSample({ sample }: { sample: Sample }): void {
   result.totalGpuMs += elapsedMs;
   result.zeroDurationPasses += Number(ns === 0n);
   result.ambiguousPasses += Number(sample.ambiguous);
+  recordPhaseTimestamps({ sample, start: sample.start, end: sample.end });
   const shader = sample.ambiguous ? '[multiple-pipelines]' : sample.shader;
   const key = JSON.stringify([sample.phase, shader, sample.grid]);
   let row = groups.get(key);
@@ -411,7 +469,7 @@ export function createGpuProfileObserver({ now = () => performance.now() }: { no
     return promise;
   }
 
-  function wrapEncoder({ encoder }: { encoder: GPUCommandEncoder }): GPUCommandEncoder {
+  function wrapEncoder({ encoder, device }: { encoder: GPUCommandEncoder, device: GPUDevice }): GPUCommandEncoder {
     return facade({
       target: encoder,
       overrides: {
@@ -456,7 +514,7 @@ export function createGpuProfileObserver({ now = () => performance.now() }: { no
                 owner.result.droppedPasses++;
                 return;
               }
-              sample = { owner, phase: owner.phase, shader: '[unlabelled]', dispatches: 0, ambiguous: false, settled: false };
+              sample = { owner, device, phase: owner.phase, shader: '[unlabelled]', dispatches: 0, ambiguous: false, settled: false };
               owner.result.pendingPasses++;
               slots.set(start, { sample, point: 'start' });
               slots.set(end, { sample, point: 'end' });
@@ -548,7 +606,7 @@ export function createGpuProfileObserver({ now = () => performance.now() }: { no
         overrides: {
           createCommandEncoder(...args: Parameters<GPUDevice['createCommandEncoder']>) {
             const encoder = device.createCommandEncoder(...args);
-            return wrapEncoder({ encoder });
+            return wrapEncoder({ encoder, device });
           },
           createBuffer(...args: Parameters<GPUDevice['createBuffer']>) {
             const buffer = device.createBuffer(...args);

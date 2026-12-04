@@ -118,6 +118,13 @@ const gpuNativePhasesSchema = z.strictObject({
   && new Set(value.samples.map(row => row.route)).size === value.samples.length
   && new Set(value.logits.map(row => `${row.phase}:${row.host}`)).size === value.logits.length);
 export type GpuNativePhases = z.infer<typeof gpuNativePhasesSchema>;
+const gpuProfileComputePassTimelineRowSchema = z.strictObject({
+  phase: gpuProfilePhaseSchema,
+  measuredPasses: count.min(1),
+  spanMs: milliseconds,
+  // Union of captured pass intervals when their starts were read in order.
+  coveredMs: milliseconds.optional(),
+}).refine(row => row.coveredMs === undefined || row.coveredMs <= row.spanMs);
 export const gpuProfileSchema = z.object({
   version: z.literal(1),
   source: z.literal('webgpu-pass-timestamps'),
@@ -143,9 +150,12 @@ export const gpuProfileSchema = z.object({
     phaseAt: z.literal('map-request'),
     rows: z.array(gpuProfileReadbackRowSchema).max(4),
   }).strict().optional(),
+  computePassTimeline: z.array(gpuProfileComputePassTimelineRowSchema).min(1).max(gpuProfilePhaseSchema.options.length)
+    .refine(rows => new Set(rows.map(row => row.phase)).size === rows.length).optional(),
   distributions: gpuProfileDistributionsSchema.optional(),
   nativePhases: gpuNativePhasesSchema.optional(),
-}).strict();
+}).strict().refine(profile => (profile.computePassTimeline?.reduce((total, row) => total + row.measuredPasses, 0) ?? 0)
+  <= profile.measuredPasses);
 export type GpuProfile = z.infer<typeof gpuProfileSchema>;
 export type GpuProfileRow = z.infer<typeof gpuProfileRowSchema>;
 

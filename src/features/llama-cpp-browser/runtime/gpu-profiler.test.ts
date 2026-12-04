@@ -14,6 +14,7 @@ describe('diagnostic-only public WebGPU timestamp observation', () => {
     expect(new DataView(bytes).getBigUint64(8, true)).toBe(3000000n);
     const result = scope.finish();
     expect(result).toMatchObject({ status: 'complete', observedPasses: 1, measuredPasses: 1, pendingPasses: 0, totalGpuMs: 2 });
+    expect(result.computePassTimeline).toEqual([{ phase: 'decode', measuredPasses: 1, spanMs: 2, coveredMs: 2 }]);
     expect(result.rows).toEqual([{ phase: 'decode', shader: 'mul_mat_vec_q4_K_f32', workgroups: [8, 2, 1], passes: 1, dispatches: 1, multiDispatchPasses: 0, totalGpuMs: 2, meanPassMs: 2, minimumPassMs: 2, maximumPassMs: 2, zeroDurationPasses: 0 }]);
     expect(gpu.calls).toEqual({ buffers: 2, passes: 1, dispatches: 1, resolves: 1, copies: 1, maps: 0, reads: 1, submits: 0 });
     const weights = gpu.device.createBuffer({ size: 16, usage: 0x0080 });
@@ -56,6 +57,53 @@ describe('diagnostic-only public WebGPU timestamp observation', () => {
       gpu.read({ querySet });
     }
     expect(scope.finish().rows[0]).toMatchObject({ passes: 2, dispatches: 2, totalGpuMs: 5, meanPassMs: 2.5, minimumPassMs: 1, maximumPassMs: 4 });
+  });
+
+  it('reports the span and union of measured intervals within each phase', () => {
+    using scope = createMeasurementFixture();
+    using gpu = createGpuProfileFixture();
+    scope.enter({ phase: 'decode' });
+    const origin = 2n ** 56n;
+    for (const [start, end] of [[0n, 2000000n], [1000000n, 4000000n], [6000000n, 8000000n]] as const) {
+      const querySet = gpu.query({ values: [origin + start, origin + end] });
+      gpu.pass({ querySet }).end();
+      gpu.read({ querySet });
+    }
+    scope.enter({ phase: 'checkpoint' });
+    const querySet = gpu.query({ values: [origin + 10000000n, origin + 11000000n] });
+    gpu.pass({ querySet }).end();
+    gpu.read({ querySet });
+    expect(scope.finish().computePassTimeline).toEqual([
+      { phase: 'decode', measuredPasses: 3, spanMs: 8, coveredMs: 6 },
+      { phase: 'checkpoint', measuredPasses: 1, spanMs: 1, coveredMs: 1 },
+    ]);
+  });
+
+  it('keeps the span and omits coverage when query readbacks arrive out of timestamp order', () => {
+    using scope = createMeasurementFixture();
+    using gpu = createGpuProfileFixture();
+    const first = gpu.query({ values: [1000000n, 3000000n] });
+    const second = gpu.query({ values: [5000000n, 7000000n] });
+    gpu.pass({ querySet: first }).end();
+    gpu.pass({ querySet: second }).end();
+    gpu.read({ querySet: second });
+    gpu.read({ querySet: first });
+    expect(scope.finish().computePassTimeline).toStrictEqual([
+      { phase: 'other', measuredPasses: 2, spanMs: 6, coveredMs: undefined },
+    ]);
+  });
+
+  it('omits the phase span when its timestamps come from different devices', () => {
+    using scope = createMeasurementFixture();
+    using first = createGpuProfileFixture();
+    using second = createGpuProfileFixture();
+    for (const gpu of [first, second]) {
+      const querySet = gpu.query();
+      gpu.pass({ querySet }).end();
+      gpu.read({ querySet });
+    }
+    expect(scope.finish()).toMatchObject({ measuredPasses: 2, totalGpuMs: 4 });
+    expect(scope.finish()).not.toHaveProperty('computePassTimeline');
   });
 
   it('observes real multi-dispatch passes without inventing per-dispatch latency or grids', () => {

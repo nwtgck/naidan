@@ -43,13 +43,13 @@ function snapshot(): PerformanceSnapshot {
 function profile() {
   using gpu = createGpuProfileFixture();
   using measurement = createMeasurementFixture();
-  for (const { phase, shader, end } of [
-    { phase: 'prefill', shader: 'mul_mat_q4_K', end: 9000000n },
-    { phase: 'decode', shader: 'mul_mat_vec_q4_K', end: 3000000n },
-    { phase: 'decode', shader: 'mul_mat_vec_q6_K', end: 7000000n },
+  for (const { phase, shader, start, end } of [
+    { phase: 'prefill', shader: 'mul_mat_q4_K', start: 1000000n, end: 9000000n },
+    { phase: 'decode', shader: 'mul_mat_vec_q4_K', start: 10000000n, end: 12000000n },
+    { phase: 'decode', shader: 'mul_mat_vec_q6_K', start: 15000000n, end: 21000000n },
   ] as const) {
     measurement.enter({ phase });
-    const querySet = gpu.query({ values: [1000000n, end] });
+    const querySet = gpu.query({ values: [start, end] });
     gpu.pass({ querySet, shader }).end();
     gpu.read({ querySet });
   }
@@ -110,7 +110,7 @@ describe('GPU profiling archive attribution and quality', () => {
     expect(raw.longContext.reason).toBe(reason);
     expect(raw.longContext.inputContextSlots).toBe(interrupted ? undefined : input);
     expect(raw.longContext.qsaPaddedKvRows).toBe(rankPhase === 'decode' ? 17408 : undefined);
-    expect((await zip.file('README.md')!.async('string'))).toContain('including the first');
+    expect((await zip.file('README.md')!.async('string'))).toContain('Decode-phase GPU timings cover the first and later decode calls');
   });
 
   it('confirms a successful standard-lane 16K decode without GPU profiling evidence', async () => {
@@ -138,14 +138,20 @@ describe('GPU profiling archive attribution and quality', () => {
 
   it('exports real timestamp observations with phase rankings, counts and raw records exactly once', async () => {
     const source = snapshot();
+    const computePassTimeline = [
+      { phase: 'prefill', measuredPasses: 1, spanMs: 8, coveredMs: 8 },
+      { phase: 'decode', measuredPasses: 2, spanMs: 11, coveredMs: 8 },
+    ];
     source.trials[0]!.summary!.performance!.gpuProfile = profile();
     const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
     const raw = JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string'));
     expect(raw.attemptId).toBe('gpu_attempt');
     expect(raw.observation.rows).toHaveLength(3);
     expect(raw.observation).toMatchObject({ status: 'complete', totalGpuMs: 16, measuredPasses: 3, pendingPasses: 0 });
+    expect(raw.observation.computePassTimeline).toEqual(computePassTimeline);
     expect(gpuProfileSchema.parse(raw.observation)).not.toHaveProperty('distributions');
     const summary = JSON.parse(await zip.file('gpu-profile-summary.json')!.async('string'));
+    expect(summary[0].computePassTimeline).toEqual(computePassTimeline);
     const decode = summary[0].phases.find((phase: { phase: string }) => phase.phase === 'decode');
     expect(decode.retainedGpuMs).toBe(8);
     expect(decode.rows.map((row: { shader: string }) => row.shader)).toEqual(['mul_mat_vec_q6_K', 'mul_mat_vec_q4_K']);
@@ -155,6 +161,7 @@ describe('GPU profiling archive attribution and quality', () => {
     expect(record.summary.performance.gpuProfile).toBeUndefined();
     expect(record.gpuProfileFile).toBe('gpu-profile.jsonl');
     expect(record.gpuProfileCoverage.measuredPasses).toBe(3);
+    expect(record.gpuProfileCoverage).not.toHaveProperty('computePassTimeline');
     expect(JSON.parse(await zip.file('summary.json')!.async('string'))).toEqual([]);
     // The missing exclusion flag cannot accidentally publish profiled throughput
     // as ordinary speed; requested runtime identity is a second boundary.
