@@ -27,6 +27,12 @@ See changelog-unreleased/AGENTS.md for instructions.
 Do not add entries directly here during ordinary development.
 -->
 
+## [0.79.0] - 2026-12-04
+
+### Added
+
+- Run Qwen4 GGUF text models locally with llama.cpp Browser.
+
 ## [0.78.0] - 2026-12-03
 
 ### Added
@@ -1434,7 +1440,8 @@ Do not add entries directly here during ordinary development.
 - Concurrent responses in different chats and synchronization between browser tabs.
 - Browser-local conversation storage, data import/export, standalone browser downloads, and a local HTTP-server executable.
 
-[Unreleased]: https://github.com/nwtgck/naidan/compare/v0.78.0...develop
+[Unreleased]: https://github.com/nwtgck/naidan/compare/v0.79.0...develop
+[0.79.0]: https://github.com/nwtgck/naidan/compare/v0.78.0...v0.79.0
 [0.78.0]: https://github.com/nwtgck/naidan/compare/v0.77.0...v0.78.0
 [0.77.0]: https://github.com/nwtgck/naidan/compare/v0.76.0...v0.77.0
 [0.76.0]: https://github.com/nwtgck/naidan/compare/v0.75.0...v0.76.0
