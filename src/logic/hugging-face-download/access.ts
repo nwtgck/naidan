@@ -18,6 +18,8 @@ async function openSyncAccess({ handle }: { handle: FileSystemFileHandle }): Pro
   return native.createSyncAccessHandle();
 }
 
+export type HostWriteFailure = { cause: unknown };
+
 export type ModelDownloadAccess = {
   checkpointMode: 'periodic' | 'on-close',
   getSize(): number,
@@ -27,14 +29,8 @@ export type ModelDownloadAccess = {
   flush(): Promise<void>,
   close(): Promise<void>,
   abort(): Promise<void>,
+  hostWriteFailure?: ({ error }: { error: unknown }) => HostWriteFailure | undefined,
 };
-
-export class HostDownloadWriteError extends Error {
-  constructor({ cause }: { cause: unknown }) {
-    super(cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause), { cause });
-    this.name = 'HostDownloadWriteError';
-  }
-}
 
 export async function openModelDownloadAccess({ handle, kind, offset }: {
   handle: FileSystemFileHandle, kind: 'opfs' | 'host', offset: number,
@@ -74,17 +70,18 @@ export async function openModelDownloadAccess({ handle, kind, offset }: {
     const snapshot = await handle.getFile();
     let writer: FileSystemWritableFileStream | undefined;
     let closed = false;
-    let failure: HostDownloadWriteError | undefined;
+    let failure: HostWriteFailure | undefined;
     async function discard({ cause }: { cause: unknown }): Promise<never> {
       const active = writer;
       writer = undefined;
-      failure = new HostDownloadWriteError({ cause });
+      // Keep the original rejection for every subsequent flush or close.
+      failure = { cause };
       await active?.abort().catch(() => undefined);
-      throw failure;
+      throw cause;
     }
     async function writeToFile({ operation }: { operation: ({ active }: { active: FileSystemWritableFileStream }) => Promise<void> }): Promise<void> {
       if (failure) {
-        throw failure;
+        throw failure.cause;
       }
       if (closed) {
         throw new Error('Model writer is closed');
@@ -98,7 +95,7 @@ export async function openModelDownloadAccess({ handle, kind, offset }: {
     }
     async function close(): Promise<void> {
       if (failure) {
-        throw failure;
+        throw failure.cause;
       }
       if (writer) {
         try {
@@ -112,6 +109,7 @@ export async function openModelDownloadAccess({ handle, kind, offset }: {
     }
     return {
       checkpointMode: 'on-close',
+      hostWriteFailure: ({ error }) => failure && Object.is(failure.cause, error) ? failure : undefined,
       getSize: () => snapshot.size,
       async read({ bytes, at }) {
         const source = new Uint8Array(await snapshot.slice(at, at + bytes.length).arrayBuffer());

@@ -7,7 +7,7 @@ import { withDownloadRepository } from './storage';
 import { modelFileMarker, optionalModelFile, publishModelFile, readModelMarkerJson, writeModelMarkerJson } from '@/logic/model-file-publication';
 import { inspectWeightFile, type ModelMetadataFile } from '@/logic/model-file-inspection/metadata';
 import { huggingFaceFileSchema, type HuggingFaceFile } from './source';
-import { HostDownloadWriteError, openModelDownloadAccess, type ModelDownloadAccess } from './access';
+import { openModelDownloadAccess, type HostWriteFailure, type ModelDownloadAccess } from './access';
 import type { DownloadDestination } from '@/01-models/download';
 import { isPrivacyFetchError } from '@/features/privacy-fetch/errors';
 
@@ -235,7 +235,7 @@ async function saveStagedHuggingFaceFile({ directory, name, staged, file, kind, 
   file: HuggingFaceFile, kind: 'opfs' | 'host', signal: AbortSignal,
   report: ({ progress }: { progress: FileTransferProgress }) => void, fetch: DownloadFetch,
   validation: 'model-weight' | 'none', moveSupport: FileMoveSupportCache,
-}): Promise<void> {
+}): Promise<HostWriteFailure | undefined> {
   const temporaryName = temporaryFileName({ name });
   const handle = staged ?? await directory.getFileHandle(temporaryName, { create: true });
   const existing = await handle.getFile();
@@ -300,11 +300,16 @@ async function saveStagedHuggingFaceFile({ directory, name, staged, file, kind, 
     signal.throwIfAborted();
     await moveStagedFile({ directory, name, handle, snapshot, moveSupport });
   } catch (error) {
+    const writeFailure = access?.hostWriteFailure?.({ error });
+    if (writeFailure) {
+      return writeFailure;
+    }
     // A graceful interruption commits the partial .tmp, especially on Host
     // FS where a writable stream publishes its bytes on close.
     await access?.close().catch(() => undefined);
     throw error;
   }
+  return undefined;
 }
 
 /** Runs in a dedicated Worker. Pending bytes are never inference inputs, even
@@ -371,13 +376,12 @@ export async function saveHuggingFaceFile({ file, signal, report, fetch, destina
           if (!await current.isSameEntry(final) || now.size !== snapshot.size || now.lastModified !== snapshot.lastModified) {
             throw new Error('Model changed during verification');
           }
-          return;
+          return undefined;
         }
         const capability = await support.detect({ directory });
         switch (capability) {
         case 'supported':
-          await saveStagedHuggingFaceFile({ directory, name, staged, file, kind: target.kind, signal, report, fetch, validation, moveSupport: support });
-          return;
+          return saveStagedHuggingFaceFile({ directory, name, staged, file, kind: target.kind, signal, report, fetch, validation, moveSupport: support });
         case 'unsupported':
           if (staged) {
             throw new DOMException('Existing temporary model requires move support', 'NotSupportedError');
@@ -519,28 +523,34 @@ export async function saveHuggingFaceFile({ file, signal, report, fetch, destina
         await assertPending();
         await directory.removeEntry(pendingName);
       } catch (error) {
+        const writeFailure = access?.hostWriteFailure?.({ error });
+        if (writeFailure) {
+          return writeFailure;
+        }
         if (!lostOwnership) {
           await checkpoint().catch(() => undefined);
         }
         await (lostOwnership ? access?.abort() : access?.close())?.catch(() => undefined);
         throw error;
       }
+      return undefined;
     },
   });
   for (let retries = 0; ; retries++) {
     signal.throwIfAborted();
-    try {
-      await saveOnce();
+    const failure = await saveOnce();
+    if (!failure) {
       return;
-    } catch (error) {
-      const delay = hostWriteRetryDelays[retries];
-      if (!(error instanceof HostDownloadWriteError) || delay === undefined || (error.cause instanceof Error && permanentWriteErrors.has(error.cause.name))) {
-        throw error;
-      }
-      // A failed linked-folder stream discards its uncommitted bytes. A new
-      // writer can only resume from the temporary file or journal on disk.
-      await waitForTransferRetry({ delay, signal });
     }
+    const { cause } = failure;
+    const delay = hostWriteRetryDelays[retries];
+    if (delay === undefined || (cause instanceof Error && permanentWriteErrors.has(cause.name))) {
+      const message = cause instanceof Error ? `${cause.name}: ${cause.message}` : String(cause);
+      throw new Error(message, { cause });
+    }
+    // A failed linked-folder stream discards its uncommitted bytes. A new
+    // writer can only resume from the temporary file or journal on disk.
+    await waitForTransferRetry({ delay, signal });
   }
 }
 
