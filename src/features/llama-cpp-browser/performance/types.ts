@@ -129,6 +129,11 @@ export const planSchema = z.object({
     context.addIssue({ code: 'custom', message: 'Image protocol requires its fixed fixture metadata' });
   }
   const allowed = measurementLanes({ mode: plan.settings.mode, q2Placement: plan.settings.q2Placement, swaCache: plan.settings.swaCache });
+  // Earlier paired archives scheduled tool requests only in the standard lane.
+  // Once a profiling tool pair is present, require both lanes for every model.
+  const pairedToolRoundTrips = hasToolRoundTrip && plan.settings.mode === 'both'
+    && plan.steps.some(step => step.lane === 'gpu-profile' && (step.scenario === 'tool-call' || step.scenario === 'tool-continuation'));
+  const toolLanes = pairedToolRoundTrips ? allowed : allowed.slice(0, 1);
   if (swaCache) {
     const expected = swaCacheSteps({ modelCount: plan.models.length, repeats: plan.settings.repeats, maxTokens: plan.settings.maxTokens });
     if (expected.length !== plan.steps.length || expected.some((step, index) => {
@@ -173,7 +178,7 @@ export const planSchema = z.object({
       context.addIssue({ code: 'custom', message: 'Image workload order must contain an initial request followed by its resident requests' });
     }
   }
-  if (combined) {
+  if (combined || pairedToolRoundTrips) {
     const textOrder = [
       { scenario: 'initial', position: 'initial', repetition: 0 },
       ...Array.from({ length: plan.settings.repeats }, (_, index) => [
@@ -193,11 +198,11 @@ export const planSchema = z.object({
       throw new Error(String(exhaustive));
     }
     }
-    const imageOrder = Array.from({ length: plan.settings.repeats + 1 }, (_, repetition) =>
+    const imageOrder = Array.from({ length: combined ? plan.settings.repeats + 1 : 0 }, (_, repetition) =>
       ({ scenario: repetition === 0 ? 'initial' : 'short', position: repetition === 0 ? 'initial' : 'workload', repetition }));
-    const expected = plan.models.flatMap((_, modelIndex) => allowed.flatMap((lane, index) => [
+    const expected = plan.models.flatMap((_, modelIndex) => allowed.flatMap(lane => [
       ...textOrder.map(step => ({ ...step, modelIndex, lane, image: false })),
-      ...(index === 0 ? ['tool-call', 'tool-continuation'].map(scenario => ({ modelIndex, lane, scenario, position: 'workload', repetition: 0, image: false })) : []),
+      ...(toolLanes.includes(lane) ? ['tool-call', 'tool-continuation'].map(scenario => ({ modelIndex, lane, scenario, position: 'workload', repetition: 0, image: false })) : []),
       ...imageOrder.map(step => ({ ...step, modelIndex, lane, image: true })),
     ]));
     const inOrder = expected.length === plan.steps.length && expected.every((value, index) => {
@@ -206,12 +211,11 @@ export const planSchema = z.object({
         && step.position === value.position && step.repetition === value.repetition && (step.vision !== undefined) === value.image;
     });
     if (new Set(plan.models.map(model => model.modelId)).size !== plan.models.length || !inOrder) {
-      context.addIssue({ code: 'custom', message: 'Combined workloads require ordered text and image steps for each model and runtime lane' });
+      context.addIssue({ code: 'custom', message: 'Expected ordered workloads for each model and runtime lane' });
     }
   }
   const seen = new Map<string, typeof plan.steps[number]>();
-  const toolLane = allowed[0];
-  const toolCalls = new Set<number>();
+  const toolCalls = new Set<string>();
   let previous: PerformanceStep | undefined;
   for (const step of plan.steps) {
     if (visionOnly || combined && step.vision) {
@@ -240,27 +244,29 @@ export const planSchema = z.object({
     switch (step.scenario) {
     case 'tool-call': case 'tool-continuation': {
       const preparation = step.scenario === 'tool-call';
-      if (!hasToolRoundTrip || (step.lane ?? 'standard') !== toolLane
+      const lane = step.lane ?? 'standard';
+      const scope = `${step.modelIndex}:${lane}`;
+      if (!hasToolRoundTrip || !toolLanes.includes(lane)
         || step.position !== 'workload' || step.repetition !== 0 || (preparation
         ? step.role !== 'preparation' || step.dependsOn !== undefined || step.sequence !== 'fresh' || step.prompt !== toolCallPrompt
-            || step.maxTokens !== toolCallTokenLimit || toolCalls.has(step.modelIndex)
+            || step.maxTokens !== toolCallTokenLimit || toolCalls.has(scope)
         : step.role !== 'measurement' || !parent || parent !== previous || parent.scenario !== 'tool-call' || step.sequence !== 'continue'
             || step.prompt !== toolResult || step.maxTokens !== Math.min(toolContinuationTokenLimit, plan.settings.maxTokens))) {
         context.addIssue({ code: 'custom', message: 'Invalid tool continuation workload' });
       }
       if (preparation) {
-        toolCalls.add(step.modelIndex);
+        toolCalls.add(scope);
       }
       break;
     }
     case 'initial': case 'short': case 'long': case 'continuation': case 'placement': {
-      if (combined && !step.vision) {
+      if ((combined || pairedToolRoundTrips) && !step.vision) {
         const continuation = step.scenario === 'continuation';
         if (step.role !== 'measurement' || (continuation
           ? step.sequence !== 'continue' || !parent || parent !== previous || parent.scenario !== 'short'
             || parent.position !== 'before' || parent.repetition !== step.repetition
           : step.sequence !== 'fresh' || step.dependsOn !== undefined)) {
-          context.addIssue({ code: 'custom', message: 'Invalid combined text workload sequence' });
+          context.addIssue({ code: 'custom', message: 'Invalid ordered text workload sequence' });
         }
       }
       break;
@@ -276,8 +282,8 @@ export const planSchema = z.object({
     seen.set(step.id, step);
     previous = step;
   }
-  if (previous?.scenario === 'tool-call' || (hasToolRoundTrip && toolCalls.size !== plan.models.length)) {
-    context.addIssue({ code: 'custom', message: 'Expected one tool round trip per model' });
+  if (previous?.scenario === 'tool-call' || (hasToolRoundTrip && toolCalls.size !== plan.models.length * toolLanes.length)) {
+    context.addIssue({ code: 'custom', message: 'Expected one tool round trip per model in each scheduled lane' });
   }
 });
 const interruptionSchema = z.object({

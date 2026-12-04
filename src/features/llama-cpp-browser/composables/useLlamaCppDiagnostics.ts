@@ -133,9 +133,8 @@ export function useLlamaCppDiagnostics() {
     }
     const text = includeText.value ? 1 + repeats.value * 4 + Number(diagnostics.value) : 0;
     const images = includeImages.value ? 1 + repeats.value : 0;
-    // The tool call and its continuation run once per model, in the first lane.
     const toolCalls = includeText.value && !comparing.value ? 2 : 0;
-    return selectedModels.value.length * (lanes * (text + images) + toolCalls);
+    return selectedModels.value.length * lanes * (text + images + toolCalls);
   });
   const runner = createPerformanceRunner({
     service,

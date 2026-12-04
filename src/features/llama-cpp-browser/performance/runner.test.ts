@@ -196,6 +196,40 @@ describe('tool result continuation measurement', () => {
     expect(summarizePerformance({ snapshot }).map(group => group.scenario)).not.toContain('tool-call');
   });
 
+  it('uses the matching tool call from each runtime lane in the paired result measurements', async () => {
+    const test = setup({ mode: 'both', workload: 'tool-continuation' });
+    const ordinary = test.generate.getMockImplementation()!;
+    const generated = ['ordinary', 'profiled'].map(lane => ({
+      ...call,
+      function: { ...call.function, arguments: rawArguments.replace('Text in the archive.', `Text in the ${lane} archive.`) },
+    }));
+    let preparations = 0;
+    test.generate.mockImplementation(async args => {
+      const output = await ordinary(args);
+      return args.input.tools && args.sequence === 'fresh'
+        ? { ...output, toolCalls: [generated[preparations++]!] }
+        : output;
+    });
+
+    await test.start();
+
+    expect(test.service.runPerformanceOperation.mock.calls.map(([{ options }]) => options.profile)).toEqual([
+      'webgpu-wasm64-jspi', 'webgpu-wasm64-jspi-gpu-profile',
+    ]);
+    const snapshot = snapshotSchema.parse(test.runner.snapshot());
+    const results = snapshot.trials.filter(trial => trial.input.at(-1)?.role === 'tool');
+    expect(results.map(trial => ({ lane: trial.lane, profile: trial.options.profile, status: trial.status }))).toEqual([
+      { lane: 'standard', profile: 'webgpu-wasm64-jspi', status: 'succeeded' },
+      { lane: 'gpu-profile', profile: 'webgpu-wasm64-jspi-gpu-profile', status: 'succeeded' },
+    ]);
+    expect(results.map(trial => trial.input[1])).toMatchObject(generated.map(toolCall => ({
+      role: 'assistant',
+      tool_calls: [{ ...toolCall, id: 'perfcall1' }],
+    })));
+    expect(results[1]?.exclusion).toContain('instrumented');
+    expect(summarizePerformance({ snapshot }).filter(group => group.scenario === 'tool-continuation')).toHaveLength(1);
+  });
+
   it.each(['no call', 'invalid arguments', 'unfinished call'] as const)('preserves baseline trials and skips the result for %s', async kind => {
     const test = setup({ workload: 'tool-continuation' });
     const ordinary = test.generate.getMockImplementation()!;

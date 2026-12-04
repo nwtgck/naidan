@@ -266,9 +266,7 @@ ordinary chat tok/s`);
     const readme = await zip.file('README.md')!.async('string');
     expect(readme).toContain('cacheReuse records the cache decision before prefill');
     expect(readme).toContain('## Tool result continuation');
-    expect(readme).toContain(`\
-8 planned calls per model in one lane and
-14 in paired mode`);
+    expect(readme).toContain('Current paired runs include both lanes.');
     expect(readme).toContain('generation-overlap includes delivery and decode');
   });
 

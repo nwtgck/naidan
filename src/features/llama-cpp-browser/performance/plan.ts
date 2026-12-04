@@ -102,10 +102,10 @@ function createTextPlan({ input, protocol }: {
       throw new Error(String(exhaustive));
     }
     }
-    // Complete the ordinary trials first so a tool-template failure has no effect
-    // on their evidence. Paired mode runs the tool round trip in the standard lane.
-    if (!q2Placement && lane === lanes[0]) {
-      const id = `m${modelIndex}-tool-call`;
+    // Complete the ordinary trials before trying the model's tool template.
+    if (!q2Placement) {
+      const idPrefix = lane === lanes[0] ? `m${modelIndex}` : `m${modelIndex}-${lane}`;
+      const id = `${idPrefix}-tool-call`;
       steps.push({
         id,
         modelIndex,
@@ -118,7 +118,7 @@ function createTextPlan({ input, protocol }: {
         prompt: toolCallPrompt,
         maxTokens: toolCallTokenLimit,
       }, {
-        id: `m${modelIndex}-tool-continuation`,
+        id: `${idPrefix}-tool-continuation`,
         modelIndex,
         lane,
         scenario: 'tool-continuation',

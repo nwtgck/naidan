@@ -4,6 +4,7 @@ import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { flushPromises, mount } from '@vue/test-utils';
 import { shallowRef } from 'vue';
 import type { LlamaCppBrowserService } from '@/features/llama-cpp-browser/service-contract';
+import type { PerformanceSnapshot } from '@/features/llama-cpp-browser/performance/types';
 import { performancePlan, performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
 import LlamaCppBrowserDiagnosticsPage from './LlamaCppBrowserDiagnosticsPage.vue';
 
@@ -512,13 +513,16 @@ describe('profiling modes and safe result actions', () => {
     await open();
     await wrapper!.get(`[data-testid="llama-performance-mode-${mode}"]`).setValue(true);
     await flushPromises();
-    const expected = mode === 'both' ? 18 : 10;
+    const expected = mode === 'both' ? 20 : 10;
     expect(wrapper!.text()).toContain(`1 models · ${expected} generations including preparation`);
     await wrapper!.get('[data-testid="llama-performance-start"]').trigger('click');
     await saveManually();
     expect(mocks.runPerformanceOperation.mock.calls.map(([args]) => args.options.profile)).toEqual(mode === 'both' ? ['webgpu-wasm64-jspi', 'webgpu-wasm64-jspi-gpu-profile', 'webgpu-wasm64-jspi-gpu-profile'] : ['webgpu-wasm64-jspi']);
-    expect(mocks.archive.mock.calls[0]![0].snapshot.trials).toHaveLength(expected);
-    expect(mocks.archive.mock.calls[0]![0].snapshot.plan.settings.mode).toBe(mode);
+    const snapshot: PerformanceSnapshot = mocks.archive.mock.calls[0]![0].snapshot;
+    expect(snapshot.trials).toHaveLength(expected);
+    expect(snapshot.plan.settings.mode).toBe(mode);
+    expect(snapshot.plan.steps.filter(step => step.scenario === 'tool-continuation').map(step => step.lane))
+      .toEqual(mode === 'both' ? ['standard', 'gpu-profile'] : ['standard']);
   });
 
   it('offers ordinary measurement with an explanation when the artifact is absent', async () => {

@@ -280,11 +280,11 @@ The input is English. Results are not interchangeable with standard-text-v1
 
 ` : ''}${toolRoundTrip ? `
 ## Tool result continuation
-One additional pair per selected model runs after the baseline in its lane.
-In paired mode the tool requests run in the standard lane. ${combined ? '' : `The default
-text schedule has 8 planned calls per model in one lane and
-14 in paired mode.
-`}The first request gives the model a synthetic tool and asks it to generate a call
+One additional pair per selected model runs after the baseline in each lane that
+schedules the pair. Current paired runs include both lanes. Earlier paired plans
+scheduled tool requests in the standard lane. See plan.json for the actual
+steps in this archive.
+The first request gives the model a synthetic tool and asks it to generate a call
 with a long argument. Its output ceiling is 512 tokens. The next request uses the
 same runtime and tool definition, with the real generated call and a fixed short
 tool result. The result request generates up to 32 tokens. The diagnostic does not
