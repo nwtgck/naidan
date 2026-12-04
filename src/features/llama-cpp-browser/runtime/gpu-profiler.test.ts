@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { maximumGpuDistributionRowsPerKind, maximumGpuNativePhaseRecords, maximumGpuProfileGroups, maximumPendingGpuProfilePasses } from '@/features/llama-cpp-browser/performance/gpu-profile-schema';
+import { maximumGpuDecodeTimelineCalls, maximumGpuDistributionRowsPerKind, maximumGpuNativePhaseRecords, maximumGpuProfileGroups, maximumPendingGpuProfilePasses } from '@/features/llama-cpp-browser/performance/gpu-profile-schema';
 import { captureGpuDistributionLine, captureGpuNativePhaseLine } from './gpu-profiler';
 import { createGpuProfileFixture, createMeasurementFixture, nativeDistributionLines, nativePhaseLines } from './gpu-profiler.test-support';
 
@@ -104,6 +104,75 @@ describe('diagnostic-only public WebGPU timestamp observation', () => {
     }
     expect(scope.finish()).toMatchObject({ measuredPasses: 2, totalGpuMs: 4 });
     expect(scope.finish()).not.toHaveProperty('computePassTimeline');
+  });
+
+  it('attributes delayed GPU timestamps to the native decode that recorded them', () => {
+    using scope = createMeasurementFixture();
+    using gpu = createGpuProfileFixture();
+    scope.enter({ phase: 'decode' });
+    const origin = 2n ** 56n;
+    const first = gpu.query({ values: [origin, origin + 1000000n] });
+    const second = gpu.query({ values: [origin + 3000000n, origin + 7000000n] });
+    for (const querySet of [first, second]) {
+      scope.beginDecodeStep();
+      gpu.pass({ querySet }).end();
+      scope.endDecodeStep({ succeeded: true });
+    }
+    gpu.read({ querySet: second });
+    gpu.read({ querySet: first });
+    expect(scope.finish().decodeTimeline).toEqual({
+      calls: 2,
+      firstCalls: [
+        { succeeded: true, observedPasses: 1, measuredPasses: 1, spanMs: 1, coveredMs: 1 },
+        { succeeded: true, observedPasses: 1, measuredPasses: 1, spanMs: 4, coveredMs: 4, previousGapMs: 2 },
+      ],
+    });
+  });
+
+  it('omits cross-call intervals after failed, incomplete or intervening GPU work', () => {
+    using scope = createMeasurementFixture();
+    using gpu = createGpuProfileFixture();
+    using other = createGpuProfileFixture();
+    scope.enter({ phase: 'decode' });
+    for (const [index, options] of [
+      { success: false, measure: true, between: false, differentDevice: false },
+      { success: true, measure: true, between: false, differentDevice: false },
+      { success: true, measure: true, between: true, differentDevice: false },
+      { success: true, measure: false, between: false, differentDevice: false },
+      { success: true, measure: true, between: false, differentDevice: false },
+      { success: true, measure: true, between: false, differentDevice: true },
+    ].entries()) {
+      const start = BigInt(index) * 4000000n;
+      if (options.between) {
+        const querySet = gpu.query({ values: [start - 2000000n, start - 1000000n] });
+        gpu.pass({ querySet }).end();
+        gpu.read({ querySet });
+      }
+      const device = options.differentDevice ? other : gpu;
+      const querySet = device.query({ values: [start, start + 1000000n] });
+      scope.beginDecodeStep();
+      device.pass({ querySet }).end();
+      if (options.measure) {
+        device.read({ querySet });
+      }
+      scope.endDecodeStep({ succeeded: options.success });
+    }
+    const timeline = scope.finish().decodeTimeline;
+    expect(timeline?.firstCalls).toHaveLength(6);
+    expect(timeline?.firstCalls.every(call => call.previousGapMs === undefined)).toBe(true);
+    expect(timeline?.firstCalls[3]).toMatchObject({ succeeded: true, observedPasses: 1, measuredPasses: 0 });
+  });
+
+  it('bounds retained native decode calls', () => {
+    using scope = createMeasurementFixture();
+    for (let call = 0; call < maximumGpuDecodeTimelineCalls + 4; call++) {
+      scope.beginDecodeStep();
+      scope.endDecodeStep({ succeeded: true });
+    }
+    const timeline = scope.finish().decodeTimeline;
+    expect(timeline?.calls).toBe(maximumGpuDecodeTimelineCalls + 4);
+    expect(timeline?.firstCalls).toHaveLength(maximumGpuDecodeTimelineCalls);
+    expect(timeline?.firstCalls[0]).toMatchObject({ succeeded: true, observedPasses: 0, measuredPasses: 0 });
   });
 
   it('observes real multi-dispatch passes without inventing per-dispatch latency or grids', () => {

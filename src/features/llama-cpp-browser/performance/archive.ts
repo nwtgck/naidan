@@ -49,6 +49,14 @@ function archiveReadme({ protocol, q2Placement, longContext, hasPromptLookup }: 
   available when completed intervals arrive in order of their start times.
   Phase spans can overlap. Gaps can contain copies, other GPU work, timestamp
   quantization, or host-side delays.
+- decodeTimeline in both GPU profile entries lists the first 128 direct
+  single-token decode calls and the total number of such calls. It reports
+  captured compute spans and the interval between consecutive successful
+  calls when both have all observed passes measured on one device and the
+  encoder observer detected no timestamped passes between them. The records
+  cover ordinary decode calls, including single-token fallback after
+  verification. GPU clock intervals can include copies, other GPU work,
+  host-side delays, and profiler readback.
 - q8-kernel-diagnostic.json, when present: a separate, bounded synthetic kernel
   comparison after the model trials. Never include it in model throughput.
 - outputs/: actual input, output, and reasoning for each attempt.
@@ -805,7 +813,7 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
           })();
           const gpuProfile = record.summary?.performance?.gpuProfile;
           const { rows: _gpuRows, distributions: _gpuDistributions, nativePhases: _gpuNativePhases,
-            computePassTimeline: _gpuTimeline, ...gpuCoverage } = gpuProfile ?? {};
+            computePassTimeline: _gpuTimeline, decodeTimeline: _gpuDecodeTimeline, ...gpuCoverage } = gpuProfile ?? {};
           const summary = record.summary?.performance && gpuProfile ? { ...record.summary, performance: { ...record.summary.performance, gpuProfile: undefined } } : record.summary;
           return JSON.stringify({
             ...record,

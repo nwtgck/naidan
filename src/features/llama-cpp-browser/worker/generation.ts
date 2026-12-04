@@ -920,7 +920,17 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         }
       }
       generationBatchReady = true;
-      const status = await api.llama_decode(context, batch);
+      let status: number | undefined;
+      if (gpuProfile) {
+        gpuProfile.beginDecodeStep();
+        try {
+          status = await api.llama_decode(context, batch);
+        } finally {
+          gpuProfile.endDecodeStep({ succeeded: status === 0 });
+        }
+      } else {
+        status = await api.llama_decode(context, batch);
+      }
       sampleMemoryDiagnostics({ core, checkpoint: 'decode' });
       if (status === 0) {
         measurements.counters.decodedTokens++;

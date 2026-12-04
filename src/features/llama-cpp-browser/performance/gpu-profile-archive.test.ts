@@ -49,9 +49,15 @@ function profile() {
     { phase: 'decode', shader: 'mul_mat_vec_q6_K', start: 15000000n, end: 21000000n },
   ] as const) {
     measurement.enter({ phase });
+    if (phase === 'decode') {
+      measurement.beginDecodeStep();
+    }
     const querySet = gpu.query({ values: [start, end] });
     gpu.pass({ querySet, shader }).end();
     gpu.read({ querySet });
+    if (phase === 'decode') {
+      measurement.endDecodeStep({ succeeded: true });
+    }
   }
   return measurement.finish();
 }
@@ -149,9 +155,18 @@ describe('GPU profiling archive attribution and quality', () => {
     expect(raw.observation.rows).toHaveLength(3);
     expect(raw.observation).toMatchObject({ status: 'complete', totalGpuMs: 16, measuredPasses: 3, pendingPasses: 0 });
     expect(raw.observation.computePassTimeline).toEqual(computePassTimeline);
+    const decodeTimeline = {
+      calls: 2,
+      firstCalls: [
+        { succeeded: true, observedPasses: 1, measuredPasses: 1, spanMs: 2, coveredMs: 2 },
+        { succeeded: true, observedPasses: 1, measuredPasses: 1, spanMs: 6, coveredMs: 6, previousGapMs: 3 },
+      ],
+    };
+    expect(raw.observation.decodeTimeline).toEqual(decodeTimeline);
     expect(gpuProfileSchema.parse(raw.observation)).not.toHaveProperty('distributions');
     const summary = JSON.parse(await zip.file('gpu-profile-summary.json')!.async('string'));
     expect(summary[0].computePassTimeline).toEqual(computePassTimeline);
+    expect(summary[0].decodeTimeline).toEqual(decodeTimeline);
     const decode = summary[0].phases.find((phase: { phase: string }) => phase.phase === 'decode');
     expect(decode.retainedGpuMs).toBe(8);
     expect(decode.rows.map((row: { shader: string }) => row.shader)).toEqual(['mul_mat_vec_q6_K', 'mul_mat_vec_q4_K']);
@@ -162,6 +177,7 @@ describe('GPU profiling archive attribution and quality', () => {
     expect(record.gpuProfileFile).toBe('gpu-profile.jsonl');
     expect(record.gpuProfileCoverage.measuredPasses).toBe(3);
     expect(record.gpuProfileCoverage).not.toHaveProperty('computePassTimeline');
+    expect(record.gpuProfileCoverage).not.toHaveProperty('decodeTimeline');
     expect(JSON.parse(await zip.file('summary.json')!.async('string'))).toEqual([]);
     // The missing exclusion flag cannot accidentally publish profiled throughput
     // as ordinary speed; requested runtime identity is a second boundary.
