@@ -2,13 +2,13 @@ import type { Core } from '@/features/llama-cpp-browser/runtime/core';
 import type { LlamaContext, LlamaMemory } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
 
-const lookupWindow = 4096;
+export const promptLookupWindow = 4096;
 
-function lookup({ tokens, seed, limit, requireCorroboration }: {
+export function lookupPromptContinuation({ tokens, seed, limit, requireCorroboration }: {
   tokens: readonly number[], seed: number, limit: number, requireCorroboration: boolean,
 }): number[] {
   const tail = tokens.length - 2;
-  const floor = Math.max(2, tokens.length - lookupWindow);
+  const floor = Math.max(2, tokens.length - promptLookupWindow);
   let latestMatch = -1;
   // Match the last two committed tokens and the newly sampled seed. Only
   // propose a continuation entirely before the current matching prefix.
@@ -97,7 +97,7 @@ export function createPromptLookupVerification({ core, context, memory, checkCan
         return false;
       }
       const lookupStarted = performance.now();
-      const candidates = lookup({ tokens, seed: token, limit, requireCorroboration: afterRollback });
+      const candidates = lookupPromptContinuation({ tokens, seed: token, limit, requireCorroboration: afterRollback });
       const lookupFinished = performance.now();
       timing.lookup.calls++;
       timing.lookup.totalMs += lookupFinished - lookupStarted;
@@ -172,5 +172,5 @@ export function createPromptLookupVerification({ core, context, memory, checkCan
 }
 
 export const TEST_ONLY = {
-  lookup,
+  lookup: lookupPromptContinuation,
 };

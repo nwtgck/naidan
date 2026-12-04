@@ -95,6 +95,18 @@ completed native call: failed/aborted cleanup can also cause stage-transition. T
 flags mark the capture limits. Nonzero clockAnomalies invalidates timing precision;
 exceptional, non-finite or backward clock reads retain the last valid timestamp.
 
+GPU Profile text trials may include promptLookupReplay in
+summary.performance. It replays two candidate widths using up to the first 512
+already decoded tokens. The recent policy requires corroboration after a
+rejection. The corroborated policy requires it on every round. The replay
+contains proposed, accepted and round counts, with a native batch width of
+proposed + 1 per bucket. Subtract pendingCandidates from the proposed total
+before computing acceptance among observed candidates. The end of generation
+or the replay cap can leave candidates pending.
+Replay predicts proposal coverage. Separate verification attempts measure the
+native cost and outcome. Replay runs after Worker inference timing ends and can
+increase the elapsed time of the surrounding GPU Profile trial.
+
 Optional firstLogits counts finite scores, NaNs and both signs of infinity in
 the vocabulary row before the first native sample. It also records the finite
 minimum, maximum and runner-up, including ties for the maximum. It is collected

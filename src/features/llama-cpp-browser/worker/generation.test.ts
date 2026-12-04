@@ -4616,6 +4616,7 @@ describe('measurement contracts with supplied native Wasm', () => {
     }
     }
     expect(first.metrics.prefillDecodedTokens).toBe(first.metrics.promptTokens);
+    expect(first.metrics.promptLookupReplay).toBeUndefined();
     expect(first.metrics.prefillBatches?.records[0]).toMatchObject({ tokenOffset: 0, status: 0 });
     expect(first.metrics.prefillBatches?.records.at(-1)).toMatchObject({ logits: 'requested', final: true, status: 0 });
     expect(first.metrics.nonEogTokens).toBeGreaterThan(0);
@@ -4668,6 +4669,13 @@ describe('measurement contracts with supplied native Wasm', () => {
     expect(report.profile).toBe(gpuProfilingProfile);
     expect(report.performance?.gpuProfile).toBeDefined();
     expect(report.performance?.prefillBatches?.records).toMatchObject([{ tokenOffset: 0, final: true, status: 0 }]);
+    const replay = report.performance?.promptLookupReplay;
+    expect(replay?.decodedTokens).toBe(report.performance?.decodedTokens);
+    expect(replay?.policies).toHaveLength(4);
+    expect(diagnosticSchema.safeParse({
+      ...report,
+      performance: { ...report.performance, promptLookupReplay: { ...replay, decodedTokens: replay!.replayedTokens - 1 } },
+    }).success).toBe(false);
   }, 30000);
 
   it('keeps checkpoint clocks out of ordinary chat and observes explicit recurrent measurements', async () => {

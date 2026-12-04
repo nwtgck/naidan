@@ -27,6 +27,7 @@ import { prepareChat } from './native-chat';
 import { createChatSampler, type LlamaSampler } from './chat-sampler';
 import { capturePromptCheckpoint, disposePromptCheckpoint, promptCheckpointBoundary, restorePromptCheckpoint } from './prompt-checkpoint';
 import { createPromptLookupVerification } from './prompt-lookup-verification';
+import { replayPromptLookup } from './prompt-lookup-replay';
 
 /** Cancellation describes the actual error, not merely a concurrently set
  * signal. This keeps native failures visible to diagnostics and recovery. */
@@ -162,9 +163,22 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       const diagnostic = measurements.finish({ outcome, profile: request.options.profile });
       if (diagnostic) {
         if (request.measurement) {
-          const performance = firstLogits && diagnostic.performance
-            ? { ...diagnostic.performance, firstLogits }
-            : diagnostic.performance;
+          let performance = diagnostic.performance;
+          if (performance && firstLogits) {
+            performance = { ...performance, firstLogits };
+          }
+          if (gpuProfile && session && performance?.outcome === 'completed' && performance.input === 'text'
+            && performance.promptTokens !== undefined && performance.maximumTokens !== undefined) {
+            const promptLookupReplay = replayPromptLookup({
+              tokens: session.cache.tokens,
+              promptTokens: performance.promptTokens,
+              decodedTokens: performance.decodedTokens,
+              maximumTokens: performance.maximumTokens,
+            });
+            if (promptLookupReplay) {
+              performance = { ...performance, promptLookupReplay };
+            }
+          }
           onSummary?.({ diagnostic: { ...diagnostic, ...failure, performance } });
         }
         switch (request.debug) {

@@ -11,6 +11,7 @@ import { backendCensusSchema } from './performance/backend-census-schema';
 import { z } from 'zod';
 import { errorCode, errorCodeSchema, profileSchema } from './types';
 import { errorDetails, maximumErrorDetailsLength, recordNativeErrorContext } from './error-details';
+import { maxPromptLookupReplayTokens, promptLookupCandidateLimits, promptLookupModes } from './prompt-lookup-mode';
 
 const stageSchema = z.enum(['audio-info', 'audio-reference', 'audio-input', 'audio-prompt', 'audio-frame', 'audio-output', 'media-encode', 'media-decode', 'model-resolve', 'model-load', 'projector-trace', 'projector-load', 'image-decode', 'image-tokenize', 'image-evaluate', 'session', 'cache-prepare', 'cache-probe', 'cache-checkpoint', 'prefill', 'template', 'tokenize', 'prefill-decode', 'sampler-create',
   'reasoning-state', 'grammar-switch', 'native-sample', 'reasoning-accept', 'reasoning-replay',
@@ -198,6 +199,27 @@ export const diagnosticSchema = z.object({
         })).max(64),
       }).optional(),
     }).optional(),
+    promptLookupReplay: z.strictObject({
+      decodedTokens: z.number().int().positive(),
+      replayedTokens: z.number().int().positive().max(maxPromptLookupReplayTokens),
+      policies: z.array(z.strictObject({
+        mode: z.enum(promptLookupModes),
+        policy: z.enum(['recent', 'corroborated']),
+        pendingCandidates: z.number().int().min(0).max(promptLookupCandidateLimits['verify-wide']),
+        rounds: z.array(z.strictObject({
+          proposed: z.number().int().min(0).max(promptLookupCandidateLimits['verify-wide']),
+          accepted: z.number().int().min(0).max(promptLookupCandidateLimits['verify-wide']),
+          count: z.number().int().positive().max(maxPromptLookupReplayTokens),
+        })).min(1).max(36),
+      })).length(4),
+    }).refine(({ decodedTokens, replayedTokens, policies }) => replayedTokens <= decodedTokens
+      && new Set(policies.map(({ mode, policy }) => `${mode}/${policy}`)).size === policies.length
+      && policies.every(({ mode, pendingCandidates, rounds }) =>
+        new Set(rounds.map(({ proposed, accepted }) => `${proposed}/${accepted}`)).size === rounds.length
+        && rounds.every(({ proposed, accepted }) => accepted <= proposed && proposed <= promptLookupCandidateLimits[mode])
+        && rounds.reduce((total, { accepted, count }) => total + (1 + accepted) * count, 0) === replayedTokens
+        && (pendingCandidates === 0 || rounds.some(({ proposed, accepted }) => proposed - accepted === pendingCandidates))),
+    'Inconsistent prompt lookup replay counts').optional(),
     prefillDecodedTokens: z.number().int().nonnegative(),
     prefillDecodeCalls: z.number().int().nonnegative(),
     prefillBatches: prefillBatchTraceSchema.optional(),
