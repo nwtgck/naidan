@@ -4,7 +4,7 @@ import { measurementLanes, performanceProtocol, planSchema, type MeasurementLane
 import { toolCallPrompt, toolCallTokenLimit, toolContinuationTokenLimit, toolResult } from './tool-continuation';
 import { swaCacheProtocol, swaCacheSteps } from './swa-cache';
 import { libraryPrompt, longContextFixture, longContextPrompt, shortPrompt } from './text-prompts';
-import { promptLookupOutputLimit, promptLookupWorkload } from './prompt-lookup';
+import { promptLookupTrial } from './prompt-lookup';
 
 const longPrompt = libraryPrompt({ weeks: 12 });
 const followUp = 'Choose the most important limitation from your previous explanation and describe a concrete way to reduce its impact. Answer in English.';
@@ -139,18 +139,17 @@ function createTextPlan({ input, protocol }: {
     const qwen4 = [model.modelId, model.source?.repository, model.source?.primaryRelativePath]
       .some(value => value !== undefined && /\bqwen4\b/i.test(value));
     if (qwen4 && (lane === 'standard' || lane === 'gpu-profile') && settings.maxTokens >= 8) {
+      const trial = promptLookupTrial({ maxTokens: settings.maxTokens, longContext: longContext !== undefined });
       for (const promptLookup of ['baseline', 'verify'] as const) {
         steps.push({
+          ...trial,
           id: `m${modelIndex}-${lane}-prompt-lookup-${promptLookup}`,
           modelIndex,
           lane,
-          scenario: 'short',
           position: 'diagnostic',
           role: 'measurement',
           repetition: 0,
           sequence: 'fresh',
-          prompt: promptLookupWorkload,
-          maxTokens: Math.min(promptLookupOutputLimit, settings.maxTokens),
           promptLookup,
         });
       }

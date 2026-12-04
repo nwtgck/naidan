@@ -58,6 +58,26 @@ it('adds a labeled fresh prompt lookup pair to each Qwen4 text lane', () => {
   expect(planSchema.safeParse({ ...plan, steps: plan.steps.filter(step => step !== lookup[1]) }).success).toBe(false);
 });
 
+it('exercises long prompt lookup using the same paired trials when 16K is selected', () => {
+  const source = performancePlan({ repeats: 1, mode: 'both' });
+  const models = [{ ...source.models[0]!, modelId: 'host/ggml-org/Qwen4-35B-A3B-GGUF/Q4_K_M' }];
+  const short = createPerformancePlan({ ...source, models, settings: { ...source.settings, maxTokens: 128 } });
+  const long = createPerformancePlan({ ...source, models, settings: { ...short.settings, longContext: '16k' } });
+  const shortLookup = short.steps.filter(step => step.promptLookup !== undefined);
+  const longLookup = long.steps.filter(step => step.promptLookup !== undefined);
+  expect(longLookup).toHaveLength(shortLookup.length);
+  expect(longLookup).toHaveLength(4);
+  for (const [index, step] of longLookup.entries()) {
+    expect(step).toMatchObject({ scenario: 'long', maxTokens: 64, promptFixture: 'public-library-16k-en-v1' });
+    expect(step.prompt).toContain('Week 176:');
+    expect(step.prompt.endsWith(shortLookup[index]!.prompt)).toBe(true);
+  }
+  const previousArchive = long.steps.map(step => shortLookup.find(shortStep => shortStep.id === step.id) ?? step);
+  expect(planSchema.safeParse({ ...long, steps: previousArchive }).success).toBe(true);
+  const mixed = long.steps.map(step => step.id === longLookup[1]!.id ? shortLookup[1]! : step);
+  expect(planSchema.safeParse({ ...long, steps: mixed }).success).toBe(false);
+});
+
 it('replaces only the regular long text trial and keeps the paired lanes, placement and images', () => {
   const source = performancePlan({ models: 2, repeats: 2, mode: 'both', diagnostics: 'placement' });
   const base = createCombinedPerformancePlan({ ...source, settings: { ...source.settings, maxTokens: 128 } });

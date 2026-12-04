@@ -189,6 +189,9 @@ The verify attempt in trials.jsonl reports summary.performance.promptLookup.
 Require enabled=true and batches>0 for evidence of batched verification. The
 proposed, accepted and discarded counters count draft tokens only. The repeated
 input favors matching history. It estimates performance for that workload.
+In 16K comparisons, a long pair uses the library records as background for
+the copying workload. Check the effective input size and the short-batch
+QSA shader labels in the GPU profile to establish which path ran.
 
 ` : ''}GPU-profile attempts, including their ordinary-looking generation rates, are
 instrumented and excluded from summary.json and findings.json. summary.csv keeps
@@ -273,10 +276,11 @@ plan.json. Its output limit is at most 64. If enabled, placement uses the usual
 12-week input.
 The longContext record in trials.jsonl distinguishes effective capacity,
 tokenized input, occupied input slots and the maximum padded KV row count
-sampled from ranked QSA decode graphs. Padded rows include inactive slots. Decode-phase
-GPU timings include all single-token decode calls, including the first.
+sampled from single-token ranked QSA decode graphs. Padded rows include inactive
+slots. Decode-phase GPU timings cover the first and later decode calls. A call
+can process several tokens in a prompt lookup verification attempt.
 Confirmation requires at least 16,384 input tokens and occupied slots, a fresh
-prefill and at least 16 successful decode calls. A model can complete normally
+prefill and at least 16 successfully decoded tokens. A model can complete normally
 with an unconfirmed long-context result. Ranked QSA is additional evidence when
 the runtime and model report it. See gpu-profile.jsonl for shader labels and raw
 distribution coverage.

@@ -8,7 +8,7 @@ import { generateInputSchema, generationResultSchema, gpuProfilingProfile, model
 import { toolCallPrompt, toolCallTokenLimit, toolContinuationTokenLimit, toolResult } from './tool-continuation';
 import { swaCacheLanes, swaCacheProtocol, swaCacheSteps } from './swa-cache';
 import { longContextFixture } from './text-prompts';
-import { promptLookupOutputLimit, promptLookupWorkload } from './prompt-lookup';
+import { promptLookupTrial } from './prompt-lookup';
 
 export const maximumExecutionIntervals = 8192;
 
@@ -224,10 +224,11 @@ export const planSchema = z.object({
   let previous: PerformanceStep | undefined;
   for (const step of plan.steps) {
     if (step.promptLookup !== undefined) {
-      const valid = hasToolRoundTrip && step.vision === undefined && step.promptFixture === undefined
-        && (step.lane === 'standard' || step.lane === 'gpu-profile') && step.scenario === 'short' && step.position === 'diagnostic'
+      const trial = promptLookupTrial({ maxTokens: plan.settings.maxTokens, longContext: step.scenario === 'long' && plan.settings.longContext !== undefined });
+      const valid = hasToolRoundTrip && step.vision === undefined
+        && (step.lane === 'standard' || step.lane === 'gpu-profile') && step.scenario === trial.scenario && step.position === 'diagnostic'
         && step.sequence === 'fresh' && step.dependsOn === undefined && step.role === 'measurement' && step.repetition === 0
-        && step.prompt === promptLookupWorkload && step.maxTokens === Math.min(promptLookupOutputLimit, plan.settings.maxTokens);
+        && step.prompt === trial.prompt && step.maxTokens === trial.maxTokens;
       if (!valid) {
         context.addIssue({ code: 'custom', message: 'Prompt lookup requires a matched fresh text comparison' });
       }
@@ -243,7 +244,8 @@ export const planSchema = z.object({
       break;
     }
     case 'verify':
-      if (lookupBaseline?.modelIndex !== step.modelIndex || lookupBaseline?.lane !== step.lane) {
+      if (lookupBaseline?.modelIndex !== step.modelIndex || lookupBaseline?.lane !== step.lane
+        || lookupBaseline.scenario !== step.scenario) {
         context.addIssue({ code: 'custom', message: 'Prompt lookup verification must follow its baseline' });
       }
       lookupBaseline = undefined;
