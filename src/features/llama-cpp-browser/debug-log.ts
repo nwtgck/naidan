@@ -180,6 +180,22 @@ export const diagnosticSchema = z.object({
       proposed: z.number().int().nonnegative(),
       accepted: z.number().int().nonnegative(),
       discarded: z.number().int().nonnegative(),
+      timing: z.strictObject({
+        lookup: z.strictObject({
+          calls: z.number().int().nonnegative(),
+          totalMs: z.number().finite().nonnegative(),
+        }),
+        rollback: z.strictObject({
+          calls: z.number().int().nonnegative(),
+          totalMs: z.number().finite().nonnegative(),
+        }),
+        verificationByRows: z.array(z.strictObject({
+          rows: z.number().int().min(2),
+          calls: z.number().int().positive(),
+          prepareMs: z.number().finite().nonnegative(),
+          decodeMs: z.number().finite().nonnegative(),
+        })).max(64),
+      }).optional(),
     }).optional(),
     prefillDecodedTokens: z.number().int().nonnegative(),
     prefillDecodeCalls: z.number().int().nonnegative(),

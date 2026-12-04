@@ -36,6 +36,8 @@ it('uses the most recent non-overlapping n-gram in the bounded history', () => {
 
 it('uses the corresponding logits rows and discards only the unconfirmed suffix', async () => {
   const { verification, api, positions, free } = fixture();
+  let observedMs = 0;
+  using clock = vi.spyOn(performance, 'now').mockImplementation(() => observedMs++);
   try {
     expect(verification.sampleIndex()).toBe(-1);
     expect(await verification.decode({ tokens: history, token: 10, nextPosition: 9, limit: 3 })).toBe(true);
@@ -49,7 +51,19 @@ it('uses the corresponding logits rows and discards only the unconfirmed suffix'
     expect(api.llama_memory_seq_rm).toHaveBeenCalledExactlyOnceWith(2n, 0, 11, -1);
     expect(api.llama_process).toHaveBeenCalledTimes(1);
     expect(verification.sampleIndex()).toBe(-1);
-    expect(verification.counters).toEqual({ enabled: true, batches: 1, proposed: 3, accepted: 1, discarded: 2 });
+    expect(clock).toHaveBeenCalledTimes(6);
+    expect(verification.counters).toEqual({
+      enabled: true,
+      batches: 1,
+      proposed: 3,
+      accepted: 1,
+      discarded: 2,
+      timing: {
+        lookup: { calls: 1, totalMs: 1 },
+        rollback: { calls: 1, totalMs: 1 },
+        verificationByRows: [{ rows: 4, calls: 1, prepareMs: 1, decodeMs: 1 }],
+      },
+    });
   } finally {
     await verification.dispose();
   }
@@ -98,6 +112,7 @@ it('does not run a staged batch after cancellation during setup', async () => {
     await expect(verification.decode({ tokens: history, token: 10, nextPosition: 9, limit: 3 })).rejects.toThrow('cancelled');
     expect(api.llama_process).not.toHaveBeenCalled();
     expect(verification.sampleIndex()).toBe(-1);
+    expect(verification.counters.timing.verificationByRows).toEqual([]);
   } finally {
     await verification.dispose();
   }

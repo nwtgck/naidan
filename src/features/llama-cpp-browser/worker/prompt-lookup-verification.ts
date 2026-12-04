@@ -27,7 +27,13 @@ export function createPromptLookupVerification({ core, context, memory, checkCan
   checkCancelled: () => void,
 }) {
   const api = core.api;
-  const counters = { enabled: true, batches: 0, proposed: 0, accepted: 0, discarded: 0 };
+  const verificationByRows: { rows: number, calls: number, prepareMs: number, decodeMs: number }[] = [];
+  const timing = {
+    lookup: { calls: 0, totalMs: 0 },
+    rollback: { calls: 0, totalMs: 0 },
+    verificationByRows,
+  };
+  const counters = { enabled: true, batches: 0, proposed: 0, accepted: 0, discarded: 0, timing };
   let batch: Awaited<ReturnType<typeof api.llama_batch_ext_init>> = 0n;
   let position: Exclude<Parameters<typeof api.llama_batch_ext_set_pos>[2], 0n> | undefined;
   let pending: { start: number, candidates: number[], next: number } | undefined;
@@ -35,7 +41,11 @@ export function createPromptLookupVerification({ core, context, memory, checkCan
     if (!pending) {
       return false;
     }
-    if (!await api.llama_memory_seq_rm(memory, 0, pending.start + pending.next, -1)) {
+    const rollbackStarted = performance.now();
+    const removed = await api.llama_memory_seq_rm(memory, 0, pending.start + pending.next, -1);
+    timing.rollback.calls++;
+    timing.rollback.totalMs += performance.now() - rollbackStarted;
+    if (!removed) {
       throw new LlamaCppBrowserError({ code: 'runtime-error', details: 'The runtime could not discard the unconfirmed decode suffix.' });
     }
     counters.discarded += pending.candidates.length - pending.next;
@@ -66,7 +76,11 @@ export function createPromptLookupVerification({ core, context, memory, checkCan
       if (limit < 1) {
         return false;
       }
+      const lookupStarted = performance.now();
       const candidates = lookup({ tokens, seed: token, limit });
+      const lookupFinished = performance.now();
+      timing.lookup.calls++;
+      timing.lookup.totalMs += lookupFinished - lookupStarted;
       if (!candidates.length) {
         return false;
       }
@@ -94,7 +108,20 @@ export function createPromptLookupVerification({ core, context, memory, checkCan
         }
       }
       checkCancelled();
+      const decodeStarted = performance.now();
       const status = await api.llama_process(context, core.constant({ name: 'LLAMA_PROCESS_TYPE_DECODE' }), batch);
+      const decodeFinished = performance.now();
+      // A returned error status still spent time in native decode. Abandoned
+      // preparations and rejected native calls do not contribute a sample.
+      const rows = candidates.length + 1;
+      let bucket = verificationByRows.find(entry => entry.rows === rows);
+      if (bucket === undefined) {
+        bucket = { rows, calls: 0, prepareMs: 0, decodeMs: 0 };
+        verificationByRows.push(bucket);
+      }
+      bucket.calls++;
+      bucket.prepareMs += decodeStarted - lookupFinished;
+      bucket.decodeMs += decodeFinished - decodeStarted;
       if (status === 2) {
         checkCancelled();
       }
