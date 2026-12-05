@@ -177,8 +177,11 @@ Definition source and execution approvals are not exported in diagnostic archive
 The measurement plan records the requested model memory preference. When the
 runtime supplies a placement report, summary.performance.modelMemoryPlacement
 records the preference accepted by the model, PLE placement and the reason.
-pleBytes counts the additional static GPU payload for those rows. It does not
-measure peak memory, KV caches or the whole model.
+pleBytes counts the additional static GPU payload for those rows.
+residentEmbeddingBytes, when present, counts the additional static GPU payload
+for the full token embedding table. A positive value confirms that the table is
+resident. Zero means no resident table, and omission means the runtime did not
+report this value. These byte counts cover the named allocations only.
 
 When plan.settings.qwen4Comparison is present, each selected profile runs both
 optimization settings in the recorded order. Text steps with a sampling entry

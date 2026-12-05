@@ -63,15 +63,25 @@ describe('portable performance results', () => {
     trial.summary!.performance!.retainedModelReads = retainedModelReads;
     const qwen4DecodePair = mode === 'standard' ? { attempts: 12, tickets: 7, accepted: 4, rejected: 2, discarded: 1 } : undefined;
     trial.summary!.performance!.qwen4DecodePair = qwen4DecodePair;
+    const modelMemoryPlacement = {
+      requestedPolicy: 'speed-priority',
+      plePlacement: mode === 'standard' ? 'gpu-resident' : 'file-backed',
+      reason: 'none',
+      pleBytes: mode === 'standard' ? '14080315392' : '0',
+      residentEmbeddingBytes: mode === 'standard' ? '694296576' : '0',
+    } as const;
+    trial.summary!.performance!.modelMemoryPlacement = modelMemoryPlacement;
     const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
     const raw: { summary: unknown, gpuProfileFile?: string } = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
     const performance = diagnosticSchema.parse(raw.summary).performance;
     expect(performance).toMatchObject({ prefillBatches, retainedModelReads });
     expect(performance?.qwen4DecodePair).toEqual(qwen4DecodePair);
+    expect(performance?.modelMemoryPlacement).toEqual(modelMemoryPlacement);
     expect(raw.gpuProfileFile).toBe(mode === 'gpu-profile' ? 'gpu-profile.jsonl' : undefined);
     const readme = await zip.file('README.md')!.async('string');
     expect(readme).toContain('summary.performance.prefillBatches');
     expect(readme).toContain('summary.performance.qwen4DecodePair');
+    expect(readme).toContain('residentEmbeddingBytes');
   });
 
   it('exports Q2 speed and placement observations with distinct arm identifiers', async () => {
