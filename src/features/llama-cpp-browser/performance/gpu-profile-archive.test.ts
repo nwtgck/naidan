@@ -247,8 +247,10 @@ describe('GPU profiling archive attribution and quality', () => {
     using measurement = createMeasurementFixture();
     measurement.enter({ phase: 'prefill' });
     captureGpuDistributionLine({ message: nativeDistributionLines.q4 });
+    captureGpuDistributionLine({ message: nativeDistributionLines.prefillRoute });
     measurement.enter({ phase: 'decode' });
     captureGpuDistributionLine({ message: nativeDistributionLines.qsa });
+    captureGpuDistributionLine({ message: nativeDistributionLines.topology });
     const observation = measurement.finish();
     const source = snapshot();
     const trial = source.trials[0]!;
@@ -263,7 +265,9 @@ describe('GPU profiling archive attribution and quality', () => {
     expect(retained.distributions).toEqual(observation.distributions);
     expect(retained.distributions?.rows).toMatchObject([
       { phase: 'prefill', record: { kind: 'q4k', slots: 7 } },
+      { phase: 'prefill', record: { kind: 'qsa_prefill_route', visible: 55296, visited: 73728, indexed: true } },
       { phase: 'decode', record: { kind: 'qsa_t1', visible: 33 } },
+      { phase: 'decode', record: { kind: 'qsa_t1_topology', reported: 16, run: 16, full: true } },
     ]);
     expect(text).not.toContain(nativeDistributionLines.q4);
     const trialRecord = JSON.parse(await zip.file('trials.jsonl')!.async('string'));

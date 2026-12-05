@@ -38,6 +38,28 @@ export const gpuDistributionRecordSchema = z.discriminatedUnion('kind', [
     full: kvRows,
   }).refine(row => row.visible <= row.kv && row.empty + row.mixed + row.full === Math.ceil(row.kv / row.tile)),
   z.strictObject({
+    kind: z.literal('qsa_t1_topology'),
+    kv: kvRows.min(8192),
+    heads: z.literal([2, 4, 8]),
+    reported: z.literal([16, 32]),
+    subgroups: nativeCount.min(1),
+    active: count.min(1).max(32),
+    firstLane: count.max(31),
+    run: z.literal([1, 2, 4, 8, 16, 32]),
+    full: z.boolean(),
+  }).refine(row => row.active <= row.reported && row.run <= row.active && row.firstLane + row.run <= row.reported
+    && row.full === (row.subgroups === 1 && row.active === row.reported && row.firstLane === 0 && row.run === row.reported)),
+  z.strictObject({
+    kind: z.literal('qsa_prefill_route'),
+    kv: kvRows.min(8192),
+    tokens: count.min(32).max(128),
+    visible: count,
+    visited: count,
+    unsupported: z.boolean(),
+    indexed: z.boolean(),
+  }).refine(row => row.visible <= row.visited && row.visited <= Math.ceil(row.tokens / 4) * row.kv
+    && (!row.indexed || (!row.unsupported && row.visited > 0 && 4 * row.visible <= 3 * row.visited))),
+  z.strictObject({
     kind: z.literal('coverage'),
     sampleKind: z.enum(['q4k', 'qsa_t1']),
     seen: nativeCount.min(1),
@@ -57,7 +79,7 @@ const gpuProfileDistributionsSchema = z.strictObject({
   rows: z.array(z.strictObject({
     phase: gpuProfilePhaseSchema,
     record: gpuDistributionRecordSchema,
-  })).min(1).max(4 * maximumGpuDistributionRowsPerKind),
+  })).min(1).max(6 * maximumGpuDistributionRowsPerKind),
 });
 export type GpuProfileDistributions = z.infer<typeof gpuProfileDistributionsSchema>;
 

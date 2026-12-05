@@ -3,7 +3,7 @@ import { accumulateGpuNativePhase, nativePhasePrefix } from './gpu-native-phases
 
 type DistributionCapture = {
   result: GpuProfileDistributions,
-  retained: { q4k: number, qsa_t1: number, q4k_coverage: number, qsa_t1_coverage: number },
+  retained: { q4k: number, qsa_t1: number, qsa_t1_topology: number, qsa_prefill_route: number, q4k_coverage: number, qsa_t1_coverage: number },
 };
 
 type PhaseTimestamps = {
@@ -222,11 +222,15 @@ export function captureGpuNativePhaseLine({ message }: { message: unknown }): bo
 const nativeDistributionPrefix = 'webgpu_distribution_v1 ';
 const nativeQ4Distribution = /^q4k tokens=(\d+) tile=(\d+) slots=(\d+) skipped=(\d+) tiles=(\d+) tiles_1to4=(\d+) max=(\d+) hist=(\d+(?:,\d+){9})$/;
 const nativeQsaDistribution = /^qsa_t1 kv=(\d+) tile=(\d+) visible=(\d+) empty=(\d+) mixed=(\d+) full=(\d+)$/;
+const nativeQsaT1Topology = /^qsa_t1_topology kv=(\d+) heads=(\d+) reported=(\d+) subgroups=(\d+) active=(\d+) first_lane=(\d+) run=(\d+) full=([01])$/;
+const nativeQsaPrefillRoute = /^qsa_prefill_route kv=(\d+) tokens=(\d+) visible=(\d+) visited=(\d+) unsupported=([01]) indexed=([01])$/;
 const nativeDistributionCoverage = /^coverage kind=(q4k|qsa_t1) seen=(\d+) copied=(\d+) valid=(\d+) duplicate=(\d+) budget=(\d+) unavailable=(\d+)$/;
 
 function parseDistributionLine({ line }: { line: string }): GpuDistributionRecord | undefined {
   const q4 = nativeQ4Distribution.exec(line);
   const qsa = nativeQsaDistribution.exec(line);
+  const topology = nativeQsaT1Topology.exec(line);
+  const prefillRoute = nativeQsaPrefillRoute.exec(line);
   const coverage = nativeDistributionCoverage.exec(line);
   let record: unknown;
   if (q4?.[0] === line) {
@@ -252,6 +256,30 @@ function parseDistributionLine({ line }: { line: string }): GpuDistributionRecor
       empty: Number(empty),
       mixed: Number(mixed),
       full: Number(full),
+    };
+  } else if (topology?.[0] === line) {
+    const [, kv, heads, reported, subgroups, active, firstLane, run, full] = topology;
+    record = {
+      kind: 'qsa_t1_topology',
+      kv: Number(kv),
+      heads: Number(heads),
+      reported: Number(reported),
+      subgroups: Number(subgroups),
+      active: Number(active),
+      firstLane: Number(firstLane),
+      run: Number(run),
+      full: full === '1',
+    };
+  } else if (prefillRoute?.[0] === line) {
+    const [, kv, tokens, visible, visited, unsupported, indexed] = prefillRoute;
+    record = {
+      kind: 'qsa_prefill_route',
+      kv: Number(kv),
+      tokens: Number(tokens),
+      visible: Number(visible),
+      visited: Number(visited),
+      unsupported: unsupported === '1',
+      indexed: indexed === '1',
     };
   } else if (coverage?.[0] === line) {
     const [, sampleKind, seen, copied, valid, duplicate, budget, unavailable] = coverage;
@@ -285,14 +313,16 @@ export function captureGpuDistributionLine({ message }: { message: unknown }): b
   if (record) {
     const capture = current.distributions ??= {
       result: { source: 'webgpu_distribution_v1', rows: [], droppedRows: 0 },
-      retained: { q4k: 0, qsa_t1: 0, q4k_coverage: 0, qsa_t1_coverage: 0 },
+      retained: { q4k: 0, qsa_t1: 0, qsa_t1_topology: 0, qsa_prefill_route: 0, q4k_coverage: 0, qsa_t1_coverage: 0 },
     };
     let category: keyof DistributionCapture['retained'];
     switch (record.kind) {
     case 'coverage': category = `${record.sampleKind}_coverage`;
       break;
     case 'q4k':
-    case 'qsa_t1': category = record.kind;
+    case 'qsa_t1':
+    case 'qsa_t1_topology':
+    case 'qsa_prefill_route': category = record.kind;
       break;
     default: {
       const exhaustive: never = record;
