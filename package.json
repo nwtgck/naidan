@@ -41,7 +41,7 @@
     "marked": "^18.1.2",
     "marked-highlight": "^2.2.4",
     "marked-katex-extension": "^5.1.13",
-    "mermaid": "11.17.2",
+    "mermaid": "12.3.0",
     "nanoid": "^6.0.2",
     "speech-cpp-browser-core": "github:nwtgck/browser-inference-core#bb283a5c8782a314f19b86194ee0a100e2831b44",
     "stable-diffusion-cpp-browser-core": "github:nwtgck/browser-inference-core#bb283a5c8782a314f19b86194ee0a100e2831b44",
