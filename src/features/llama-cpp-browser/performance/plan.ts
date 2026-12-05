@@ -1,6 +1,6 @@
 import { combinedProtocol, visionFixture, visionPrompt, visionProtocol } from './vision-plan';
 import { gpuProfilingProfile, type RuntimeOptions } from '@/features/llama-cpp-browser/types';
-import { measurementLanes, performanceProtocol, planSchema, type MeasurementLane, type MeasurementMode, type PerformancePlan, type PerformanceStep } from './types';
+import { measurementLanes, performanceProtocol, planSchema, qwen4OptimizationArms, type MeasurementLane, type MeasurementMode, type PerformancePlan, type PerformanceStep } from './types';
 import { toolCallPrompt, toolCallTokenLimit, toolContinuationTokenLimit, toolResult } from './tool-continuation';
 import { swaCacheProtocol, swaCacheSteps } from './swa-cache';
 import { libraryPrompt, longContextFixture, longContextPrompt, shortPrompt } from './text-prompts';
@@ -50,16 +50,18 @@ function createTextPlan({ input, protocol }: {
   if (combined && q2Placement) {
     throw new Error('Q2 placement comparison requires a text-only plan');
   }
-  const diagnostics = q2Placement ? 'placement' : settings.diagnostics;
+  const diagnostics = q2Placement ? 'placement' : settings.qwen4Comparison === undefined ? settings.diagnostics : 'none';
   const lanes = performanceLanes({ mode: settings.mode, q2Placement: settings.q2Placement });
+  const arms = qwen4OptimizationArms({ order: settings.qwen4Comparison });
   let baselineIndex = 0;
-  for (const { modelIndex, lane } of models.flatMap((_, modelIndex) => lanes.map(lane => ({ modelIndex, lane })))) {
+  for (const { modelIndex, lane, qwen4Optimization } of models.flatMap((_, modelIndex) =>
+    lanes.flatMap(lane => arms.map(qwen4Optimization => ({ modelIndex, lane, qwen4Optimization }))))) {
+    const scope = { modelIndex, lane, ...(qwen4Optimization === undefined ? {} : { qwen4Optimization }) };
     const add = ({ scenario, position, repetition, dependsOn, prompt, maxTokens }: { scenario: PerformanceStep['scenario'], position: PerformanceStep['position'], repetition: PerformanceStep['repetition'], dependsOn?: PerformanceStep['dependsOn'], prompt: PerformanceStep['prompt'], maxTokens: PerformanceStep['maxTokens'] }): string => {
       const id = `m${modelIndex}-${baselineIndex++}`;
       steps.push({
         id,
-        modelIndex,
-        lane,
+        ...scope,
         scenario,
         position,
         role: 'measurement',
@@ -106,12 +108,12 @@ function createTextPlan({ input, protocol }: {
     }
     // Complete the ordinary trials before trying the model's tool template.
     if (!q2Placement) {
-      const idPrefix = lane === lanes[0] ? `m${modelIndex}` : `m${modelIndex}-${lane}`;
+      const runtimePrefix = lane === lanes[0] ? `m${modelIndex}` : `m${modelIndex}-${lane}`;
+      const idPrefix = qwen4Optimization === undefined ? runtimePrefix : `${runtimePrefix}-qwen4-${qwen4Optimization}`;
       const id = `${idPrefix}-tool-call`;
       steps.push({
         id,
-        modelIndex,
-        lane,
+        ...scope,
         scenario: 'tool-call',
         position: 'workload',
         role: 'preparation',
@@ -121,8 +123,7 @@ function createTextPlan({ input, protocol }: {
         maxTokens: toolCallTokenLimit,
       }, {
         id: `${idPrefix}-tool-continuation`,
-        modelIndex,
-        lane,
+        ...scope,
         scenario: 'tool-continuation',
         position: 'workload',
         role: 'measurement',
@@ -134,12 +135,12 @@ function createTextPlan({ input, protocol }: {
       });
     }
     if (combined) {
-      appendVisionSteps({ steps, modelIndex, lane, settings, idPrefix: `m${modelIndex}-image` });
+      appendVisionSteps({ steps, ...scope, settings, idPrefix: `m${modelIndex}-image` });
     }
     const model = models[modelIndex]!;
     const qwen4 = [model.modelId, model.source?.repository, model.source?.primaryRelativePath]
       .some(value => value !== undefined && /\bqwen4\b/i.test(value));
-    if (qwen4 && (lane === 'standard' || lane === 'gpu-profile') && settings.maxTokens >= 8) {
+    if (qwen4 && qwen4Optimization === undefined && (lane === 'standard' || lane === 'gpu-profile') && settings.maxTokens >= 8) {
       const trial = promptLookupTrial({ maxTokens: settings.maxTokens, longContext: longContext !== undefined });
       for (const promptLookup of ['baseline', ...promptLookupModes] as const) {
         // The loop leaves the last output unevaluated. The wide comparison
@@ -168,8 +169,9 @@ function createTextPlan({ input, protocol }: {
     id,
     createdAt,
     models,
-    settings: q2Placement ? { ...settings, mode: 'standard', diagnostics } : settings,
-    options: q2Placement || settings.mode === 'both' || settings.mode === 'gpu-profile' ? { ...options, profile: 'webgpu-wasm64-jspi' } : options,
+    settings: q2Placement ? { ...settings, mode: 'standard', diagnostics } : { ...settings, diagnostics },
+    options: q2Placement || settings.qwen4Comparison !== undefined || settings.mode === 'both' || settings.mode === 'gpu-profile'
+      ? { ...options, profile: 'webgpu-wasm64-jspi' } : options,
     notes,
     steps,
   });
@@ -177,14 +179,15 @@ function createTextPlan({ input, protocol }: {
 }
 
 /** The first image request loads the projector for subsequent fresh requests. */
-function appendVisionSteps({ steps, modelIndex, lane, settings, idPrefix }: {
-  steps: PerformanceStep[], modelIndex: number, lane: MeasurementLane, settings: PerformancePlan['settings'], idPrefix: string,
+function appendVisionSteps({ steps, modelIndex, lane, settings, idPrefix, qwen4Optimization }: {
+  steps: PerformanceStep[], modelIndex: number, lane: MeasurementLane, settings: PerformancePlan['settings'], idPrefix: string, qwen4Optimization?: PerformanceStep['qwen4Optimization'],
 }): void {
   for (let repetition = 0; repetition <= settings.repeats; repetition++) {
     steps.push({
       id: `${idPrefix}-${steps.length}`,
       modelIndex,
       lane,
+      ...(qwen4Optimization === undefined ? {} : { qwen4Optimization }),
       scenario: repetition === 0 ? 'initial' : 'short',
       position: repetition === 0 ? 'initial' : 'workload',
       role: 'measurement',
@@ -200,8 +203,11 @@ function appendVisionSteps({ steps, modelIndex, lane, settings, idPrefix }: {
 export function createVisionPerformancePlan({ id, createdAt, models, settings, options, notes }: { id: PerformancePlan['id'], createdAt: PerformancePlan['createdAt'], models: PerformancePlan['models'], settings: PerformancePlan['settings'], options: PerformancePlan['options'], notes: PerformancePlan['notes'] }): PerformancePlan {
   const { longContext: _longContext, ...imageSettings } = settings;
   const steps: PerformanceStep[] = [];
-  for (const { modelIndex, lane } of models.flatMap((_, modelIndex) => performanceLanes({ mode: settings.mode }).map(lane => ({ modelIndex, lane })))) {
-    appendVisionSteps({ steps, modelIndex, lane, settings, idPrefix: `m${modelIndex}` });
+  const lanes = performanceLanes({ mode: settings.mode });
+  const arms = qwen4OptimizationArms({ order: settings.qwen4Comparison });
+  for (const { modelIndex, lane, qwen4Optimization } of models.flatMap((_, modelIndex) =>
+    lanes.flatMap(lane => arms.map(qwen4Optimization => ({ modelIndex, lane, qwen4Optimization }))))) {
+    appendVisionSteps({ steps, modelIndex, lane, settings, idPrefix: `m${modelIndex}`, qwen4Optimization });
   }
   if (new Set(models.map(model => model.modelId)).size !== models.length) {
     throw new Error('Duplicate modelId');
@@ -214,7 +220,8 @@ export function createVisionPerformancePlan({ id, createdAt, models, settings, o
     createdAt,
     models,
     settings: { ...imageSettings, diagnostics: 'none' },
-    options: settings.mode === 'both' || settings.mode === 'gpu-profile' ? { ...options, profile: 'webgpu-wasm64-jspi' } : options,
+    options: settings.qwen4Comparison !== undefined || settings.mode === 'both' || settings.mode === 'gpu-profile'
+      ? { ...options, profile: 'webgpu-wasm64-jspi' } : options,
     notes,
     steps,
   });
@@ -236,10 +243,14 @@ export function q2PlacementForLane({ lane }: { lane: MeasurementLane | undefined
   }
 }
 
-export function optionsForLane({ plan, lane }: { plan: PerformancePlan, lane: MeasurementLane }): RuntimeOptions {
+export function optionsForLane({ plan, lane, qwen4Optimization }: { plan: PerformancePlan, lane: MeasurementLane, qwen4Optimization?: PerformanceStep['qwen4Optimization'] }): RuntimeOptions {
+  const options = qwen4Optimization === undefined ? plan.options : {
+    ...plan.options,
+    architectureOptimizations: { ...plan.options.architectureOptimizations, qwen4: qwen4Optimization },
+  };
   switch (lane) {
-  case 'gpu-profile': return { ...plan.options, profile: gpuProfilingProfile };
-  case 'standard': case 'q2-baseline': case 'q2-gpu': case 'swa-full': case 'swa-compact': return { ...plan.options };
+  case 'gpu-profile': return { ...options, profile: gpuProfilingProfile };
+  case 'standard': case 'q2-baseline': case 'q2-gpu': case 'swa-full': case 'swa-compact': return { ...options };
   default: {
     const exhaustive: never = lane;
     throw new Error(String(exhaustive));

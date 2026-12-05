@@ -10,6 +10,18 @@ export function observedModelExecution({ summary }: { summary: Diagnostic | unde
   return inner ?? outer;
 }
 
+export function observedQwen4Optimization({ summary }: { summary: Diagnostic | undefined }) {
+  const execution = observedModelExecution({ summary });
+  switch (execution?.kind) {
+  case 'nativeArchitecture': return execution.qwen4Optimization;
+  case 'registeredModelGraph': case undefined: return undefined;
+  default: {
+    const exhaustive: never = execution;
+    throw new Error(String(exhaustive));
+  }
+  }
+}
+
 /** Labels and local registration IDs do not change the mathematical program. */
 export function modelExecutionIdentity({ execution }: { execution: ModelExecution | undefined }): string {
   if (!execution) {

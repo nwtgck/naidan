@@ -4,7 +4,7 @@ import { isGpuProfileTrial, summarizeGpuProfiles } from './gpu-profile-summary';
 import { createMemoryZipCentralDirectoryStore, createReadableZipOutput } from '@/utils/zip-stream/memory';
 import { StreamingZipWriter, createWebZipCompressionCodec } from '@/utils/zip-stream';
 import { performanceProtocol, snapshotSchema, type PerformanceSnapshot } from './types';
-import { summarizePerformance, performanceFindings, trialRates } from './summary';
+import { summarizePerformance, performanceFindings, summarizeQwen4Comparison, trialRates } from './summary';
 import { combinedProtocol, visionProtocol } from './vision-plan';
 import { swaCacheProtocol } from './swa-cache';
 import { gpuProfileMemoryCheckpoints, performanceContextUsage, wasmCapacityMaxObserved } from './observations';
@@ -170,6 +170,12 @@ identities. Matching unknown identities remain explicitly unconfirmed.
 Registered graph timing separates build, allocation, input upload, computation
 and logits readback. These are host wall intervals, not GPU kernel timings.
 Definition source and execution approvals are not exported in diagnostic archives.
+
+When plan.settings.qwen4Comparison is present, each selected profile runs both
+optimization settings in the recorded order. qwen4-comparison.json pairs the
+same ordinary-runtime workload by attempt ID. Its ratios require confirmed
+model admission and matching inputs, generated output and effective work.
+GPU-profiling durations remain in the independent profiling records.
 
 ## Measurement modes and GPU timestamp boundaries
 plan.settings.mode is gpu-profile, standard, or both. Missing means the older
@@ -772,6 +778,10 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
       }
       await add({ name: 'summary.json', text: json({ value: summarizePerformance({ snapshot }) }) });
       await add({ name: 'findings.json', text: json({ value: performanceFindings({ snapshot }) }) });
+      const qwen4Comparison = summarizeQwen4Comparison({ snapshot });
+      if (qwen4Comparison !== undefined) {
+        await add({ name: 'qwen4-comparison.json', text: json({ value: qwen4Comparison }) });
+      }
       await add({ name: 'gpu-profile-summary.json', text: json({ value: summarizeGpuProfiles({ snapshot }) }) });
       await addLines({
         name: 'gpu-profile.jsonl',

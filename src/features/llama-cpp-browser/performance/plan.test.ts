@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { performancePlan } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
-import { createCombinedPerformancePlan, createPerformancePlan, createVisionPerformancePlan } from './plan';
+import { createCombinedPerformancePlan, createPerformancePlan, createVisionPerformancePlan, optionsForLane } from './plan';
 import { planSchema } from './types';
 
 describe('versioned English performance workload', () => {
@@ -147,6 +147,27 @@ it('requires identical input in both Q2 lanes and a placement observation after 
     steps: plan.steps.map((step, index) => index === 8 ? { ...step, prompt: 'different input' } : step),
   }).success).toBe(false);
   expect(planSchema.safeParse({ ...plan, options: { profile: 'cpu-wasm32' } }).success).toBe(false);
+});
+
+it.each([createPerformancePlan, createCombinedPerformancePlan, createVisionPerformancePlan])('keeps both Qwen4 arms paired inside each profile', createPlan => {
+  const source = performancePlan({ mode: 'both' });
+  const plan = createPlan({ ...source, settings: { ...source.settings, qwen4Comparison: 'ba', diagnostics: 'placement' } });
+  expect(plan.options.profile).toBe('webgpu-wasm64-jspi');
+  expect(plan.steps.every(step => step.scenario !== 'placement')).toBe(true);
+  for (const lane of ['standard', 'gpu-profile'] as const) {
+    const steps = plan.steps.filter(step => step.lane === lane);
+    const side = steps.length / 2;
+    expect(steps.slice(0, side).map(step => step.qwen4Optimization)).toEqual(Array<string>(side).fill('enabled'));
+    expect(steps.slice(side).map(step => step.qwen4Optimization)).toEqual(Array<string>(side).fill('disabled'));
+    const workload = steps.map(step => [step.prompt, step.maxTokens, step.scenario, step.position, step.vision]);
+    expect(workload.slice(0, side)).toEqual(workload.slice(side));
+    expect(optionsForLane({ plan, lane, qwen4Optimization: 'disabled' })).toMatchObject({
+      profile: lane === 'standard' ? 'webgpu-wasm64-jspi' : 'webgpu-wasm64-jspi-gpu-profile',
+      architectureOptimizations: { qwen4: 'disabled' },
+    });
+  }
+  const modified = { ...plan, steps: plan.steps.map((step, index) => index === 0 ? { ...step, prompt: 'changed input' } : step) };
+  expect(planSchema.safeParse(modified).success).toBe(false);
 });
 
 it('compares both SWA modes with identical ordered long inputs and lane-local continuations', () => {

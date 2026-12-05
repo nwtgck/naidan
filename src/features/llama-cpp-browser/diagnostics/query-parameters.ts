@@ -1,6 +1,6 @@
 import type { LocationQuery, LocationQueryRaw } from 'vue-router';
 import { selectableProfiles } from '@/features/llama-cpp-browser/runtime/profile-policy';
-import { longContextModeSchema, measurementModeSchema } from '@/features/llama-cpp-browser/performance/types';
+import { longContextModeSchema, measurementModeSchema, qwen4ComparisonSchema } from '@/features/llama-cpp-browser/performance/types';
 import { minimumChatContextTokens, maximumChatContextTokens, visionBf16StorageSchema } from '@/features/llama-cpp-browser/types';
 
 /**
@@ -93,6 +93,7 @@ export const diagnosticsQueryParameters = {
   placement: parameter({ key: 'placement', codec: flag }),
   q2Placement: parameter({ key: 'q2Placement', codec: choice({ values: ['ab'] }) }),
   swaCache: parameter({ key: 'swaCache', codec: choice({ values: ['ab'] }) }),
+  qwen4Comparison: parameter({ key: 'qwen4Comparison', codec: choice({ values: qwen4ComparisonSchema.options }) }),
   profile: parameter({ key: 'profile', codec: choice({ values: selectableProfiles }) }),
   contextTokens: parameter({ key: 'contextTokens', codec: integer({ minimum: minimumChatContextTokens, maximum: maximumChatContextTokens }) }),
   visionBf16Storage: parameter({ key: 'visionBf16Storage', codec: choice({ values: visionBf16StorageSchema.options }) }),

@@ -223,6 +223,36 @@ describe('in-app llama Diagnostics page', () => {
     expect(router.currentRoute.value.query).toEqual({ swaCache: 'ab' });
   });
 
+  it('requires Wasm64 WebGPU before starting a Qwen4 comparison', async () => {
+    mocks.probeProfiles.mockResolvedValue({ recommended: 'cpu-wasm32', profiles: [{ profile: 'cpu-wasm32', status: 'available' }] });
+    await router.replace('/llama-cpp-browser/diagnostics?qwen4Comparison=ab&mode=standard');
+    wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="llama-performance-qwen4-ab-unavailable"]').text()).toContain('webgpu-wasm64-jspi');
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-start"]').element.disabled).toBe(true);
+    expect(mocks.runPerformanceOperation).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes Qwen4 comparison arms even if both fail to load', async () => {
+    mocks.runPerformanceOperation.mockRejectedValue(new Error('model load failed'));
+    await router.replace('/llama-cpp-browser/diagnostics?qwen4Comparison=ba&mode=standard&image=0');
+    wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="llama-performance-qwen4-ab"]').text()).toBe('Qwen4 A/B · enabled → disabled');
+    await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
+    await saveManually();
+
+    const { snapshot } = mocks.archive.mock.calls[0]![0];
+    expect(snapshot.modelErrors).toMatchObject([
+      { modelIndex: 0, lane: 'standard', qwen4Optimization: 'enabled', error: 'model load failed' },
+      { modelIndex: 0, lane: 'standard', qwen4Optimization: 'disabled', error: 'model load failed' },
+    ]);
+    expect(wrapper.text()).toContain('standard · Qwen4 enabled');
+    expect(wrapper.text()).toContain('standard · Qwen4 disabled');
+  });
+
   it('blocks inconsistent SWA settings until they are reset', async () => {
     await router.replace('/llama-cpp-browser/diagnostics?swaCache=ab&q2Placement=ab&text=0&image=1');
     wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });

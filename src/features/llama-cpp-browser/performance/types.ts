@@ -4,7 +4,7 @@ import { memoryDiagnosticsSchema, trialResidentMemorySchema } from './memory-sch
 import { q8DiagnosticObservationSchema } from './q8-diagnostic-observation';
 import { z } from 'zod';
 import { diagnosticSchema } from '@/features/llama-cpp-browser/debug-log';
-import { generateInputSchema, generationResultSchema, gpuProfilingProfile, modelSchema, progressSchema, runtimeOptionsSchema, toolCallSchema } from '@/features/llama-cpp-browser/types';
+import { architectureOptimizationPreferenceSchema, generateInputSchema, generationResultSchema, gpuProfilingProfile, modelSchema, progressSchema, runtimeOptionsSchema, toolCallSchema } from '@/features/llama-cpp-browser/types';
 import { toolCallPrompt, toolCallTokenLimit, toolContinuationTokenLimit, toolResult } from './tool-continuation';
 import { swaCacheLanes, swaCacheProtocol, swaCacheSteps } from './swa-cache';
 import { longContextFixture } from './text-prompts';
@@ -16,9 +16,24 @@ export const maximumExecutionIntervals = 8192;
 export const performanceProtocol = 'targeted-text-en-v5' as const;
 export const measurementModeSchema = z.enum(['gpu-profile', 'standard', 'both']);
 export const longContextModeSchema = z.enum(['16k']);
+export const qwen4ComparisonSchema = z.enum(['ab', 'ba']);
+type Qwen4Comparison = z.infer<typeof qwen4ComparisonSchema>;
+export type Qwen4Preference = z.infer<typeof architectureOptimizationPreferenceSchema>;
 export const measurementLaneSchema = z.enum(['standard', 'gpu-profile', 'q2-baseline', 'q2-gpu', ...swaCacheLanes]);
 export type MeasurementMode = z.infer<typeof measurementModeSchema>;
 export type MeasurementLane = z.infer<typeof measurementLaneSchema>;
+
+export function qwen4OptimizationArms({ order }: { order: Qwen4Comparison | undefined }): (Qwen4Preference | undefined)[] {
+  switch (order) {
+  case undefined: return [undefined];
+  case 'ab': return ['disabled', 'enabled'];
+  case 'ba': return ['enabled', 'disabled'];
+  default: {
+    const exhaustive: never = order;
+    throw new Error(String(exhaustive));
+  }
+  }
+}
 
 export function measurementLanes({ mode, q2Placement, swaCache }: { mode: MeasurementMode | undefined, q2Placement?: 'ab' | undefined, swaCache?: 'ab' | undefined }): MeasurementLane[] {
   if (swaCache !== undefined) {
@@ -49,6 +64,7 @@ export const protocolSchema = z.object({
   diagnostics: z.enum(['none', 'placement']).optional(),
   q2Placement: z.literal('ab').optional(),
   swaCache: z.literal('ab').optional(),
+  qwen4Comparison: qwen4ComparisonSchema.optional(),
   longContext: longContextModeSchema.optional(),
 }).strict();
 const textMessageSchema = z.discriminatedUnion('role', [
@@ -71,6 +87,7 @@ export const stepSchema = z.object({
   promptFixture: z.literal(longContextFixture.id).optional(),
   vision: visionTrialSchema.optional(),
   promptLookup: z.enum(['baseline', ...promptLookupModes]).optional(),
+  qwen4Optimization: architectureOptimizationPreferenceSchema.optional(),
 }).strict();
 export const planSchema = z.object({
   version: z.literal(1),
@@ -89,6 +106,12 @@ export const planSchema = z.object({
   const visionOnly = plan.protocol === visionProtocol;
   const hasToolRoundTrip = !q2Placement && (plan.protocol === performanceProtocol || combined);
   const swaCache = plan.settings.swaCache !== undefined;
+  const qwen4Comparison = plan.settings.qwen4Comparison;
+  const qwen4Arms = qwen4OptimizationArms({ order: qwen4Comparison });
+  if (qwen4Comparison !== undefined && (q2Placement || swaCache
+    || plan.options.profile !== 'webgpu-wasm64-jspi' || plan.settings.diagnostics !== 'none')) {
+    context.addIssue({ code: 'custom', message: 'Qwen4 comparison requires Wasm64 WebGPU and its own measurement scopes' });
+  }
   if (plan.settings.longContext && (visionOnly || q2Placement || swaCache || !plan.steps.some(step => step.scenario === 'long'))) {
     context.addIssue({ code: 'custom', message: 'Long context requires a regular text workload' });
   }
@@ -173,15 +196,16 @@ export const planSchema = z.object({
     }
   }
   if (visionOnly) {
-    const expected = plan.models.flatMap((_, modelIndex) => allowed.flatMap(lane => Array.from({ length: plan.settings.repeats + 1 }, (_, repetition) => ({ modelIndex, lane, repetition }))));
+    const expected = plan.models.flatMap((_, modelIndex) => allowed.flatMap(lane => qwen4Arms.flatMap(qwen4Optimization =>
+      Array.from({ length: plan.settings.repeats + 1 }, (_, repetition) => ({ modelIndex, lane, qwen4Optimization, repetition })))));
     if (plan.settings.diagnostics !== 'none' || expected.length !== plan.steps.length || expected.some((value, index) => {
       const actual = plan.steps[index];
-      return actual?.modelIndex !== value.modelIndex || actual.lane !== value.lane || actual.repetition !== value.repetition;
+      return actual?.modelIndex !== value.modelIndex || actual.lane !== value.lane || actual.qwen4Optimization !== value.qwen4Optimization || actual.repetition !== value.repetition;
     })) {
       context.addIssue({ code: 'custom', message: 'Image workload order must contain an initial request followed by its resident requests' });
     }
   }
-  if (combined || pairedToolRoundTrips) {
+  if (combined || pairedToolRoundTrips || qwen4Comparison !== undefined && !visionOnly) {
     const textOrder = [
       { scenario: 'initial', position: 'initial', repetition: 0 },
       ...Array.from({ length: plan.settings.repeats }, (_, index) => [
@@ -203,15 +227,23 @@ export const planSchema = z.object({
     }
     const imageOrder = Array.from({ length: combined ? plan.settings.repeats + 1 : 0 }, (_, repetition) =>
       ({ scenario: repetition === 0 ? 'initial' : 'short', position: repetition === 0 ? 'initial' : 'workload', repetition }));
-    const expected = plan.models.flatMap((_, modelIndex) => allowed.flatMap(lane => [
-      ...textOrder.map(step => ({ ...step, modelIndex, lane, image: false })),
-      ...(toolLanes.includes(lane) ? ['tool-call', 'tool-continuation'].map(scenario => ({ modelIndex, lane, scenario, position: 'workload', repetition: 0, image: false })) : []),
-      ...imageOrder.map(step => ({ ...step, modelIndex, lane, image: true })),
-    ]));
+    const expected = plan.models.flatMap((_, modelIndex) => allowed.flatMap(lane => qwen4Arms.flatMap(qwen4Optimization => [
+      ...textOrder.map(step => ({ ...step, modelIndex, lane, qwen4Optimization, image: false })),
+      ...(toolLanes.includes(lane) ? ['tool-call', 'tool-continuation'].map(scenario => ({
+        modelIndex,
+        lane,
+        qwen4Optimization,
+        scenario,
+        position: 'workload',
+        repetition: 0,
+        image: false,
+      })) : []),
+      ...imageOrder.map(step => ({ ...step, modelIndex, lane, qwen4Optimization, image: true })),
+    ])));
     const ordinary = plan.steps.filter(step => step.promptLookup === undefined);
     const inOrder = expected.length === ordinary.length && expected.every((value, index) => {
       const step = ordinary[index];
-      return step && step.modelIndex === value.modelIndex && step.lane === value.lane && step.scenario === value.scenario
+      return step && step.modelIndex === value.modelIndex && step.lane === value.lane && step.qwen4Optimization === value.qwen4Optimization && step.scenario === value.scenario
         && step.position === value.position && step.repetition === value.repetition && (step.vision !== undefined) === value.image;
     });
     if (new Set(plan.models.map(model => model.modelId)).size !== plan.models.length || !inOrder) {
@@ -223,7 +255,18 @@ export const planSchema = z.object({
   const lookupPairs = new Set<string>();
   let lookupBaseline: PerformanceStep | undefined;
   let previous: PerformanceStep | undefined;
+  const comparisonWorkloads = new Map<string, { prompt: string, maxTokens: number }>();
   for (const step of plan.steps) {
+    if (qwen4Comparison !== undefined && step.qwen4Optimization !== undefined && step.promptLookup === undefined) {
+      const key = JSON.stringify([step.modelIndex, step.lane, step.scenario, step.position, step.repetition, step.vision]);
+      const first = comparisonWorkloads.get(key);
+      if (first !== undefined && (first.prompt !== step.prompt || first.maxTokens !== step.maxTokens)) {
+        context.addIssue({ code: 'custom', message: 'Qwen4 comparison requires the same prompt and output limit in both arms' });
+      }
+      comparisonWorkloads.set(key, { prompt: step.prompt, maxTokens: step.maxTokens });
+    } else if (qwen4Comparison !== undefined || step.qwen4Optimization !== undefined) {
+      context.addIssue({ code: 'custom', message: 'Unexpected Qwen4 comparison workload' });
+    }
     if (step.promptLookup !== undefined) {
       const trial = promptLookupTrial({ maxTokens: plan.settings.maxTokens, longContext: step.scenario === 'long' && plan.settings.longContext !== undefined });
       const valid = hasToolRoundTrip && step.vision === undefined
@@ -287,7 +330,8 @@ export const planSchema = z.object({
     }
     const parent = step.dependsOn === undefined ? undefined : seen.get(step.dependsOn);
     if (step.dependsOn !== undefined) {
-      if (!parent || parent.modelIndex !== step.modelIndex || (parent.lane ?? 'standard') !== (step.lane ?? 'standard') || combined && parent.vision) {
+      if (!parent || parent.modelIndex !== step.modelIndex || (parent.lane ?? 'standard') !== (step.lane ?? 'standard')
+        || parent.qwen4Optimization !== step.qwen4Optimization || combined && parent.vision) {
         context.addIssue({ code: 'custom', message: 'Continuation crosses a model, runtime lane or workload' });
       }
     }
@@ -295,7 +339,7 @@ export const planSchema = z.object({
     case 'tool-call': case 'tool-continuation': {
       const preparation = step.scenario === 'tool-call';
       const lane = step.lane ?? 'standard';
-      const scope = `${step.modelIndex}:${lane}`;
+      const scope = `${step.modelIndex}:${lane}:${step.qwen4Optimization ?? ''}`;
       if (!hasToolRoundTrip || !toolLanes.includes(lane)
         || step.position !== 'workload' || step.repetition !== 0 || (preparation
         ? step.role !== 'preparation' || step.dependsOn !== undefined || step.sequence !== 'fresh' || step.prompt !== toolCallPrompt
@@ -310,7 +354,7 @@ export const planSchema = z.object({
       break;
     }
     case 'initial': case 'short': case 'long': case 'continuation': case 'placement': {
-      if ((combined || pairedToolRoundTrips) && !step.vision) {
+      if ((combined || pairedToolRoundTrips || qwen4Comparison !== undefined) && !step.vision) {
         const continuation = step.scenario === 'continuation';
         if (step.role !== 'measurement' || (continuation
           ? step.sequence !== 'continue' || !parent || parent !== previous || parent.scenario !== 'short'
@@ -335,7 +379,7 @@ export const planSchema = z.object({
   if (lookupBaseline) {
     context.addIssue({ code: 'custom', message: 'Missing prompt lookup verification after its baseline' });
   }
-  if (previous?.scenario === 'tool-call' || (hasToolRoundTrip && toolCalls.size !== plan.models.length * toolLanes.length)) {
+  if (previous?.scenario === 'tool-call' || (hasToolRoundTrip && toolCalls.size !== plan.models.length * toolLanes.length * qwen4Arms.length)) {
     context.addIssue({ code: 'custom', message: 'Expected one tool round trip per model in each scheduled lane' });
   }
 });
@@ -381,7 +425,7 @@ export const trialSchema = z.object({
   residentMemory: trialResidentMemorySchema.optional(),
   error: z.string().optional(),
   warnings: z.array(z.enum(['incomplete-parent', 'placement-layout-only', 'placement-missing', 'placement-incomplete', 'gpu-profile-missing', 'gpu-profile-incomplete', 'runtime-restarted', 'vision-residency-unconfirmed', 'memory-worker-unresponsive'])),
-  exclusion: z.array(z.enum(['page-hidden', 'missing-summary', 'incomplete-summary', 'unexpected-reuse', 'incomplete-output', 'failed', 'instrumented', 'interrupted', 'dependency-unavailable', 'residency-unconfirmed', 'prompt-lookup-unavailable'])),
+  exclusion: z.array(z.enum(['page-hidden', 'missing-summary', 'incomplete-summary', 'unexpected-reuse', 'incomplete-output', 'failed', 'instrumented', 'interrupted', 'dependency-unavailable', 'residency-unconfirmed', 'prompt-lookup-unavailable', 'qwen4-optimization-unconfirmed'])),
 }).strict();
 const intervalSchema = z.object({
   runtimeSegment: z.number().int().nonnegative().optional(),
@@ -429,6 +473,7 @@ export const snapshotSchema = z.object({
   modelErrors: z.array(z.object({
     modelIndex: z.number().int().nonnegative(),
     lane: measurementLaneSchema.optional(),
+    qwen4Optimization: architectureOptimizationPreferenceSchema.optional(),
     runtimeSegment: z.number().int().nonnegative().optional(),
     error: z.string(),
   }).strict()),

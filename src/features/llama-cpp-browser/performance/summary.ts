@@ -1,4 +1,4 @@
-import { observedModelExecution, modelExecutionIdentity } from './model-execution';
+import { observedModelExecution, modelExecutionIdentity, observedQwen4Optimization } from './model-execution';
 import type { ModelExecution } from './model-execution-schema';
 import { isGpuProfileTrial } from './gpu-profile-summary';
 import { q2PlacementForLane } from './plan';
@@ -113,7 +113,7 @@ function warmPreparationEvidence({ trial, position }: { trial: PerformanceTrial,
 export function performanceFindings({ snapshot }: { snapshot: PerformanceSnapshot }) {
   const stepsById = new Map(snapshot.plan.steps.map(step => [step.id, step]));
   const trialsByStep = new Map(snapshot.trials.toReversed().map(trial => [trial.stepId, trial]));
-  const comparisonKey = ({ step }: { step: PerformanceStep }) => `${step.modelIndex}/${step.lane ?? 'standard'}/${step.repetition}`;
+  const comparisonKey = ({ step }: { step: PerformanceStep }) => `${step.modelIndex}/${step.lane ?? 'standard'}/${step.qwen4Optimization ?? ''}/${step.repetition}`;
   const afterSteps = new Map(snapshot.plan.steps.filter(step => step.position === 'after' && step.lane !== 'gpu-profile').toReversed().map(step => [comparisonKey({ step }), step]));
   return snapshot.plan.steps.filter(step => step.position === 'before' && step.lane !== 'gpu-profile').map(beforeStep => {
     const afterStep = afterSteps.get(comparisonKey({ step: beforeStep }));
@@ -191,6 +191,83 @@ export function performanceFindings({ snapshot }: { snapshot: PerformanceSnapsho
       afterToBeforeRatio: !reasons.length && a !== undefined && b !== undefined ? b / a : undefined,
     };
   });
+}
+
+/** Pair complete ordinary-runtime trials with identical evaluated work. The
+ * raw archive still retains rejected pairs and all profiling observations. */
+export function summarizeQwen4Comparison({ snapshot }: { snapshot: PerformanceSnapshot }) {
+  const order = snapshot.plan.settings.qwen4Comparison;
+  if (order === undefined) {
+    return undefined;
+  }
+  const stepsById = new Map(snapshot.plan.steps.map(step => [step.id, step]));
+  const trials = new Map(snapshot.trials.map(trial => [trial.stepId, trial]));
+  const workloadKey = ({ step }: { step: PerformanceStep }) =>
+    JSON.stringify([step.modelIndex, step.lane, step.scenario, step.position, step.repetition, step.vision]);
+  const optimized = new Map(snapshot.plan.steps.filter(step => step.qwen4Optimization === 'enabled')
+    .map(step => [workloadKey({ step }), step]));
+  const pairs = snapshot.plan.steps.filter(step => step.lane === 'standard' && step.qwen4Optimization === 'disabled'
+    && step.role === 'measurement' && step.scenario !== 'initial').map(step => {
+    const other = optimized.get(workloadKey({ step }));
+    const baseline = trials.get(step.id), candidate = other === undefined ? undefined : trials.get(other.id);
+    const reasons: string[] = [];
+    if (!baseline || !candidate) {
+      reasons.push('missing-attempt');
+    } else {
+      if (baseline.status !== 'succeeded' || candidate.status !== 'succeeded' || baseline.exclusion.length || candidate.exclusion.length
+        || isGpuProfileTrial({ trial: baseline, snapshot, stepsById }) || isGpuProfileTrial({ trial: candidate, snapshot, stepsById })) {
+        reasons.push('excluded-attempt');
+      }
+      if (baseline.summary?.profile !== 'webgpu-wasm64-jspi' || candidate.summary?.profile !== baseline.summary.profile
+        || baseline.workerMode === undefined || baseline.workerMode !== candidate.workerMode) {
+        reasons.push('different-or-missing-runtime');
+      }
+      const observedBaseline = observedQwen4Optimization({ summary: baseline.summary });
+      const observedCandidate = observedQwen4Optimization({ summary: candidate.summary });
+      if (observedBaseline?.requested !== 'disabled' || observedBaseline.selected !== 'disabled'
+        || observedCandidate?.requested !== 'enabled' || observedCandidate.selected !== 'enabled') {
+        reasons.push('qwen4-optimization-unconfirmed');
+      }
+      if (baseline.runtimeSegment !== candidate.runtimeSegment || baseline.warnings.includes('runtime-restarted') || candidate.warnings.includes('runtime-restarted')) {
+        reasons.push('runtime-restarted');
+      }
+      const a = baseline.summary?.performance, b = candidate.summary?.performance;
+      for (const field of ['contextTokens', 'prefillBatchTokens', 'promptTokens', 'reusedTokens', 'nonEogTokens'] as const) {
+        if (a?.[field] === undefined || a[field] !== b?.[field]) {
+          reasons.push(`different-or-missing-${field}`);
+        }
+      }
+      if (JSON.stringify(a?.sampling) !== JSON.stringify(b?.sampling)
+        || JSON.stringify(baseline.input) !== JSON.stringify(candidate.input)
+        || JSON.stringify(baseline.tools) !== JSON.stringify(candidate.tools)) {
+        reasons.push('different-input-or-sampling');
+      }
+      if (baseline.output?.finishReason !== candidate.output?.finishReason || baseline.output?.content !== candidate.output?.content
+        || baseline.output?.reasoningContent !== candidate.output?.reasoningContent
+        || JSON.stringify(baseline.output?.toolCalls) !== JSON.stringify(candidate.output?.toolCalls)) {
+        reasons.push('different-generated-output');
+      }
+    }
+    const baselineRate = baseline && trialRates({ trial: baseline }).generationTokensPerSecond;
+    const optimizedRate = candidate && trialRates({ trial: candidate }).generationTokensPerSecond;
+    if (baselineRate === undefined || optimizedRate === undefined || baselineRate <= 0) {
+      reasons.push('insufficient-output-for-rate');
+    }
+    return {
+      modelIndex: step.modelIndex,
+      scenario: step.scenario,
+      position: step.position,
+      repetition: step.repetition,
+      vision: step.vision?.residency,
+      baselineAttempt: baseline?.id,
+      optimizedAttempt: candidate?.id,
+      baselineTokensPerSecond: baselineRate,
+      optimizedTokensPerSecond: optimizedRate,
+      optimizedToBaselineRatio: !reasons.length && baselineRate !== undefined && optimizedRate !== undefined ? optimizedRate / baselineRate : undefined,
+      reasons,
+    };
+  });
+  return { order, pairs };
 }
 
 export const TEST_ONLY = {

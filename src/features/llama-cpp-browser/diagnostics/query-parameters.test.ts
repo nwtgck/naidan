@@ -61,6 +61,7 @@ describe('disposable diagnostics URL configuration', () => {
       placement: false,
       q2Placement: 'ab' as const,
       swaCache: 'ab' as const,
+      qwen4Comparison: 'ba' as const,
       profile: 'cpu-wasm32' as const,
       contextTokens: 1048576,
       visionBf16Storage: 'retain-checked' as const,
@@ -86,6 +87,12 @@ line 1
     for (const query of ['', key, `${key}=on`, `${key}=AB`, `${key}=ab&${key}=ab`]) {
       expect(parseDiagnosticsQuery({ query: parseQuery(query) })).toEqual({});
     }
+  });
+
+  it('accepts either order for the Qwen4 comparison', () => {
+    expect(parseDiagnosticsQuery({ query: parseQuery('qwen4Comparison=ab') })).toEqual({ qwen4Comparison: 'ab' });
+    expect(parseDiagnosticsQuery({ query: parseQuery('qwen4Comparison=ba') })).toEqual({ qwen4Comparison: 'ba' });
+    expect(parseDiagnosticsQuery({ query: parseQuery('qwen4Comparison=ab&qwen4Comparison=ba') })).toEqual({});
   });
 
   it('preserves conflicting SWA settings in the URL and detects them together', () => {

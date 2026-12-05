@@ -212,6 +212,8 @@ export const ExperimentalBrowserImageModelSelectionDtoSchema = dtozod.object({
   })),
 });
 export const ExperimentalLlamaCppBrowserSettingsDtoSchema = resolveMissingAsUndefined(dtozod.object({
+  // Persist each architecture checkbox independently. The domain supplies
+  // the defaults for missing preferences, including for older exports.
   architectureOptimizations: missingAsUndefined(resolveMissingAsUndefined(dtozod.object({
     qwen4: missingAsUndefined(dtozod.enum(['enabled', 'disabled'])),
   }))),

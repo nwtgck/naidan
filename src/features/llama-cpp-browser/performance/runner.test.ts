@@ -6,14 +6,14 @@ import { performanceEnvironment, performancePlan, performanceReport } from '@/fe
 import { createPerformanceRunner } from './runner';
 import { createPerformancePlan } from './plan';
 import { maximumExecutionIntervals, planSchema, snapshotSchema, type MeasurementMode } from './types';
-import { summarizePerformance, performanceFindings } from './summary';
+import { summarizePerformance, performanceFindings, summarizeQwen4Comparison } from './summary';
 import type { Q8DiagnosticClient } from './q8-diagnostic-worker-types';
 
-function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, q2Placement, swaCache, promptLookup }: { repeats?: number, models?: number, diagnostics?: 'none' | 'placement', mode?: MeasurementMode, workload?: 'baseline' | 'tool-continuation', q2Placement?: 'ab', swaCache?: 'ab', promptLookup?: true } = {}) {
+function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, q2Placement, swaCache, promptLookup, qwen4Comparison }: { repeats?: number, models?: number, diagnostics?: 'none' | 'placement', mode?: MeasurementMode, workload?: 'baseline' | 'tool-continuation', q2Placement?: 'ab', swaCache?: 'ab', promptLookup?: true, qwen4Comparison?: 'ab' | 'ba' } = {}) {
   const original = performancePlan({ models, diagnostics, mode, repeats, workload });
   const selected = promptLookup ? original.models.map(model => ({ ...model, modelId: `user/Qwen4-${model.modelId}` })) : original.models;
-  const plan = q2Placement === undefined && swaCache === undefined && !promptLookup ? original
-    : createPerformancePlan({ ...original, models: selected, settings: { ...original.settings, q2Placement, swaCache } });
+  const plan = q2Placement === undefined && swaCache === undefined && !promptLookup && qwen4Comparison === undefined ? original
+    : createPerformancePlan({ ...original, models: selected, settings: { ...original.settings, q2Placement, swaCache, qwen4Comparison } });
   const order: string[] = [];
   let clock = 0, hidden = false;
   const generate = vi.fn<LlamaCppPerformanceScope['generate']>(async ({ input, sequence, promptLookup, onEvent, onSummary }) => {
@@ -76,6 +76,52 @@ function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, 
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+it('runs independent Qwen4 optimization arms and keeps an unconfirmed route out of throughput results', async () => {
+  const test = setup({ mode: 'both', qwen4Comparison: 'ab' });
+  await test.start();
+  expect(test.service.runPerformanceOperation.mock.calls.map(([{ options }]) =>
+    [options.profile, options.architectureOptimizations?.qwen4])).toEqual([
+    ['webgpu-wasm64-jspi', 'disabled'],
+    ['webgpu-wasm64-jspi', 'enabled'],
+    ['webgpu-wasm64-jspi-gpu-profile', 'disabled'],
+    ['webgpu-wasm64-jspi-gpu-profile', 'enabled'],
+  ]);
+  const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  const succeeded = snapshot.trials.filter(trial => trial.status === 'succeeded');
+  expect(succeeded.length).toBeGreaterThan(0);
+  expect(succeeded.every(trial => trial.exclusion.includes('qwen4-optimization-unconfirmed'))).toBe(true);
+  expect(summarizePerformance({ snapshot })).toEqual([]);
+});
+
+it('pairs the same confirmed Qwen4 workloads and leaves mismatched results without a ratio', async () => {
+  const test = setup({ mode: 'standard', qwen4Comparison: 'ab' });
+  const runScope = test.service.runPerformanceOperation.getMockImplementation()!;
+  let preference: 'enabled' | 'disabled' = 'disabled';
+  test.service.runPerformanceOperation.mockImplementation(async args => {
+    preference = args.options.architectureOptimizations?.qwen4 ?? 'disabled';
+    return runScope(args);
+  });
+  test.generate.mockImplementation(async ({ sequence, onSummary }) => {
+    const diagnostic = performanceReport({ reused: sequence === 'fresh' ? 0 : 32 });
+    diagnostic.modelExecution = { kind: 'nativeArchitecture', qwen4Optimization: { requested: preference, selected: preference } };
+    if (preference === 'enabled') {
+      diagnostic.performance!.lastNonEogSampleMs! -= 50;
+    }
+    onSummary({ diagnostic });
+    return { content: 'same answer', reasoningContent: '', toolCalls: [], finishReason: 'stop' };
+  });
+  await test.start();
+  const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  const row = summarizeQwen4Comparison({ snapshot })?.pairs.find(pair => pair.position === 'before');
+  expect(row?.reasons).toEqual([]);
+  expect(row?.optimizedToBaselineRatio).toBe(2);
+  const trial = snapshot.trials.find(value => value.id === row?.optimizedAttempt)!;
+  trial.output!.content = 'unmatched answer';
+  const rejected = summarizeQwen4Comparison({ snapshot })?.pairs.find(pair => pair.position === 'before');
+  expect(rejected?.reasons).toContain('different-generated-output');
+  expect(rejected?.optimizedToBaselineRatio).toBeUndefined();
 });
 
 it('sends each prompt lookup mode only for its matching verification request', async () => {
