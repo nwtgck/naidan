@@ -124,7 +124,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
         onEvent,
         onProgress,
         onSummary: ({ diagnostic }: { diagnostic: Diagnostic }) => {
-          const modelExecution = { kind: 'nativeArchitecture' } as const;
+          const modelExecution = diagnostic.performance?.modelExecution ?? diagnostic.modelExecution ?? { kind: 'nativeArchitecture' } as const;
           onSummary?.({ diagnostic: { ...diagnostic, modelExecution, ...(diagnostic.performance ? { performance: { ...diagnostic.performance, modelExecution } } : {}) } });
         },
       };

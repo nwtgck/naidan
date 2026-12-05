@@ -37,6 +37,17 @@ export async function readLoadedModelDescriptor({ core, model }: { core: Pick<Co
       }
     } catch { /* Keep other successfully observed fields. */ }
   }
+  const architecture = await readLoadedModelArchitecture({ core, model });
+  if (architecture !== undefined) {
+    descriptor.architecture = architecture;
+  }
+  return loadedModelDescriptorSchema.parse(descriptor);
+}
+
+export async function readLoadedModelArchitecture({ core, model }: {
+  core: Pick<Core, 'alloc' | 'utf8' | 'bytes' | 'free'> & { api: Pick<DescriptorApi, 'llama_model_meta_val_str'> },
+  model: LlamaModel,
+}): Promise<string | undefined> {
   let name: LlamaCharBuffer | undefined;
   let buffer: LlamaCharBuffer | undefined;
   try {
@@ -46,7 +57,7 @@ export async function readLoadedModelDescriptor({ core, model }: { core: Pick<Co
     if (Number.isSafeInteger(length) && length > 0 && length <= 64) {
       const value = new TextDecoder('utf-8', { fatal: true }).decode(core.bytes({ pointer: buffer, length }));
       if (loadedModelDescriptorSchema.shape.architecture.safeParse(value).success) {
-        descriptor.architecture = value;
+        return value;
       }
     }
   } catch { /* Metadata may be unavailable or exceed the fixed buffer. */ } finally {
@@ -61,7 +72,7 @@ export async function readLoadedModelDescriptor({ core, model }: { core: Pick<Co
       }
     } catch { /* Diagnostic cleanup is best effort. */ }
   }
-  return loadedModelDescriptorSchema.parse(descriptor);
+  return undefined;
 }
 
 // Export internal state and logic used only for testing here. Do not reference these in production logic.

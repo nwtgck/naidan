@@ -203,6 +203,12 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
   };
   try {
     session = await prepareGenerationSession({ request, onProgress, signal });
+    if (measurementsEnabled) {
+      measurements.counters.modelExecution = {
+        kind: 'nativeArchitecture',
+        qwen4Optimization: session.qwen4Optimization,
+      };
+    }
     graphCounters = request.measurement ? createNativeGraphCounters({ core: session.core, context: session.context }) : undefined;
     if (measurementsEnabled && session.retainedModelReads) {
       retainedReads = observeRetainedModelReads(session.retainedModelReads);
@@ -864,7 +870,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       }
       measurements.counters.promptLookup = verification?.counters ?? { enabled: false, batches: 0, proposed: 0, accepted: 0, discarded: 0 };
     }
-    logDiagnostic({ diagnostic: { event: 'generation-start', modelExecution: { kind: 'nativeArchitecture' }, imageCount: chat.images.length, tokens: tokenCount, pointerBytes: core.pointerBytes, toolCount: request.tools?.length ?? 0 } });
+    logDiagnostic({ diagnostic: { event: 'generation-start', modelExecution: measurements.counters.modelExecution ?? { kind: 'nativeArchitecture' }, imageCount: chat.images.length, tokens: tokenCount, pointerBytes: core.pointerBytes, toolCount: request.tools?.length ?? 0 } });
     // Cooperation is independent of parse pacing: enabling tool-preview
     // coalescing later must not also relax the task-yield policy implicitly.
     const generationYield = createGenerationYieldPacing({

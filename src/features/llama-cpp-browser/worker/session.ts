@@ -1,7 +1,9 @@
 import { sameModelFile } from './model-file-identity';
 import { fileBackedRowsCapability } from '@/features/llama-cpp-browser/runtime/file-backed-rows';
 import { createModelFileDiagnostics } from '@/features/llama-cpp-browser/runtime/model-file-diagnostics';
-import { readLoadedModelDescriptor } from './loaded-model-descriptor';
+import { readLoadedModelArchitecture, readLoadedModelDescriptor } from './loaded-model-descriptor';
+import type { Qwen4ModelOptimization } from '@/features/llama-cpp-browser/performance/model-execution-schema';
+import { DEFAULT_LLAMA_CPP_BROWSER_ARCHITECTURE_OPTIMIZATIONS } from '@/01-models/types';
 import type { LoadedModelDescriptor } from '@/features/llama-cpp-browser/loaded-model-descriptor';
 import { beginMemoryDiagnostics, sampleMemoryDiagnostics } from '@/features/llama-cpp-browser/runtime/memory-diagnostics';
 import { openModelFileAccess, type ModelFileAccessMode } from './model-file-access';
@@ -12,7 +14,7 @@ import type { Core } from "@/features/llama-cpp-browser/runtime/core";
 import type { LlamaContext, LlamaMemory, LlamaModel, LlamaModelPathTable, LlamaRecordAllocation, LlamaVocabulary, MtmdContext } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { mountReadOnlyFile } from "@/features/llama-cpp-browser/runtime/read-only-file";
 import { createModelReadCache } from "@/features/llama-cpp-browser/runtime/model-read-cache";
-import { LlamaCppBrowserError, ResidentModelLimitError, chatContextTokensSchema, defaultChatContextTokens, defaultMaxResidentModels, errorCode, usesWebGpu, type LlamaCppProfile, type Progress, type RuntimeOptions } from "@/features/llama-cpp-browser/types";
+import { LlamaCppBrowserError, ResidentModelLimitError, chatContextTokensSchema, defaultChatContextTokens, defaultMaxResidentModels, errorCode, mayUseQwen4Optimization, usesWebGpu, type LlamaCppProfile, type Progress, type RuntimeOptions } from "@/features/llama-cpp-browser/types";
 import { loadRuntime } from "@/features/llama-cpp-browser/runtime/load-runtime";
 import { resolveRuntimeProfile } from "@/features/llama-cpp-browser/runtime/detect-profile";
 import { logDiagnostic, logFailure } from "@/features/llama-cpp-browser/debug-log";
@@ -40,7 +42,7 @@ type RetainedModelReads = {
   shardOrdinal: number,
   counters: Readonly<ReturnType<typeof createModelReadCache>['counters']>,
 };
-type ResidentModel = { modelAllocation: BrowserInferenceAllocationIdentity, releaseFiles: (() => void) | undefined, retainedModelReads?: RetainedModelReads, descriptor?: LoadedModelDescriptor, census?: ReturnType<typeof createBackendCensus>, model: LlamaModel, context: LlamaContext | 0n, sequenceRemoval: SequenceRemoval | undefined, slidingWindow: number, cache: PromptCache, modelId: string, sourceId: string | undefined, files: ModelFile[], projector: ResidentProjector | undefined, chatMetadata: ResidentChatMetadata | undefined, contextProjector: 'absent' | 'present' | undefined, contextSwaCacheMode: SwaCacheMode, contextPromptLookup?: PromptLookupMode | undefined, q2Placement: NonNullable<WorkerGenerateInput['measurement']>['q2Placement'], outputColumnLimit: number | undefined };
+type ResidentModel = { modelAllocation: BrowserInferenceAllocationIdentity, releaseFiles: (() => void) | undefined, retainedModelReads?: RetainedModelReads, descriptor?: LoadedModelDescriptor, qwen4Optimization?: Qwen4ModelOptimization, census?: ReturnType<typeof createBackendCensus>, model: LlamaModel, context: LlamaContext | 0n, sequenceRemoval: SequenceRemoval | undefined, slidingWindow: number, cache: PromptCache, modelId: string, sourceId: string | undefined, files: ModelFile[], projector: ResidentProjector | undefined, chatMetadata: ResidentChatMetadata | undefined, contextProjector: 'absent' | 'present' | undefined, contextSwaCacheMode: SwaCacheMode, contextPromptLookup?: PromptLookupMode | undefined, q2Placement: NonNullable<WorkerGenerateInput['measurement']>['q2Placement'], outputColumnLimit: number | undefined };
 type ResidentSlot = { resident: ResidentModel | undefined, mountDirectory: string | undefined, sourceScopeId: string | undefined };
 type ResidencyMode = 'single' | 'multiple';
 let runtime: { core: Core, profile: LlamaCppProfile, requestedProfile: RuntimeOptions['profile'], assetBaseURL: string | undefined } | undefined;
@@ -768,6 +770,8 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   checkCancelled();
   const api = core.api;
   const expertStorageRecovery = core.expertStorageRecovery;
+  const qwen4Optimizer = purpose.kind === 'chat' && mayUseQwen4Optimization({ profile }) ? core.qwen4ModelOptimization : undefined;
+  const requestedQwen4 = request.options.architectureOptimizations?.qwen4 ?? DEFAULT_LLAMA_CPP_BROWSER_ARCHITECTURE_OPTIMIZATIONS.qwen4;
   if (storage === 'fallback' && !expertStorageRecovery) {
     throw new LlamaCppBrowserError({ code: 'runtime-error' });
   }
@@ -798,6 +802,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     ? sourceId !== undefined && resident.sourceId === sourceId
     : resident.modelId === request.modelId));
   let unchanged = sameIdentity && resident !== undefined && resident.q2Placement === q2Placement &&
+    (resident.qwen4Optimization === undefined || resident.qwen4Optimization.requested === requestedQwen4) &&
     resident.outputColumnLimit === outputColumnLimit && resident.files.length === directory.files.length;
   if (unchanged && resident) {
     for (let index = 0; index < directory.files.length; index++) {
@@ -897,6 +902,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
       const params = core.allocRecord({ name: "llama_model_params" });
       allocations.push(params);
       await api.llama_model_default_params(params);
+      qwen4Optimizer?.request({ params, enabled: requestedQwen4 === 'enabled' });
       for (const [field, value] of Object.entries({
         n_gpu_layers: usesWebGpu({ profile }) ? 999 : 0,
         load_mode: core.constant({ name: "LLAMA_LOAD_MODE_NONE" }),
@@ -976,6 +982,14 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         logDiagnostic({ diagnostic: { event: 'native-error', stage: 'model-load', profile, failureKind: 'native-model-load-failed' } });
         throw new LlamaCppBrowserError({ code: 'runtime-error' });
       }
+      let qwen4Optimization: Qwen4ModelOptimization | undefined;
+      if (qwen4Optimizer) {
+        const selected = qwen4Optimizer.read({ model });
+        if (selected || await readLoadedModelArchitecture({ core, model }) === 'qwen4exp') {
+          qwen4Optimization = { requested: requestedQwen4, selected: selected ? 'enabled' : 'disabled' };
+        }
+        checkCancelled();
+      }
       const retainedShard = fileRows?.retainedShard({ model, count: weights.length });
       let releaseFiles: (() => void) | undefined;
       if (retainedShard !== undefined) {
@@ -994,6 +1008,9 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
       // Remember the requested policy even when allocation required an ordinary
       // reload. Reusing that recovered model must not trigger another promotion.
       slot.resident = { modelAllocation: createMemoryAllocationIdentity(), releaseFiles, model, projector: undefined, context: 0n, sequenceRemoval: undefined, slidingWindow: 0, cache: { tokens: [], validity: 'invalid', checkpoint: undefined, initialMemoryState: 'unknown' }, modelId: request.modelId, sourceId, files: directory.files, chatMetadata: undefined, contextProjector: undefined, contextSwaCacheMode: undefined, q2Placement, outputColumnLimit };
+      if (qwen4Optimization !== undefined) {
+        slot.resident.qwen4Optimization = qwen4Optimization;
+      }
       if (retainedShard !== undefined) {
         slot.resident.retainedModelReads = { shardOrdinal: retainedShard + 1, counters: readCache.counters };
       }
@@ -1434,7 +1451,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   }
   current.census?.reset();
   const projector: MtmdContext | 0n = useProjector ? current.projector?.pointer ?? 0n : 0n;
-  return { core, census: current.census, model: current.model, modelAllocation: current.modelAllocation, context: current.context, sequenceRemoval: current.sequenceRemoval, slidingWindow: current.slidingWindow, cache: current.cache, projector, projectorStorage: useProjector ? current.projector?.visionStorage : undefined, chatMetadata: current.chatMetadata, preparation, retainedModelReads: current.retainedModelReads };
+  return { core, census: current.census, model: current.model, modelAllocation: current.modelAllocation, context: current.context, sequenceRemoval: current.sequenceRemoval, slidingWindow: current.slidingWindow, cache: current.cache, projector, projectorStorage: useProjector ? current.projector?.visionStorage : undefined, chatMetadata: current.chatMetadata, preparation, retainedModelReads: current.retainedModelReads, qwen4Optimization: current.qwen4Optimization };
 }
 
 export const TEST_ONLY = {

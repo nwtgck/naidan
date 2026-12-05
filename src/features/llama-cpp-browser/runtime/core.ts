@@ -210,6 +210,37 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     }
     return value as LlamaConstant<Name>;
   }
+  const qwen4ModelOptimization = (() => {
+    const flagName = 'LLAMA_BICORE_ARCH_OPTIMIZATION_QWEN4';
+    const paramsName = 'llama_model_params';
+    const fieldName = 'bicore_arch_optimizations';
+    const getterName = 'llama_model_bicore_arch_optimizations';
+    const getter = schema.functions.find(entry => entry.name === getterName);
+    const flagField = records.get(paramsName)?.fields.find(entry => entry.name === fieldName);
+    // The worktree can still run with the pinned package until the new
+    // native artifact is installed. Require the getter and request field together.
+    if (!getter || typeof Reflect.get(module, getter.export) !== 'function' || !schema.constants.includes(flagName)
+      || !schema.callbackMetadata.getters.some(entry => entry.name === getterName && entry.export === getter.export)
+      || flagField?.kind !== 'unsigned' || flagField.size !== 4) {
+      return undefined;
+    }
+    const flag = constant({ name: flagName });
+    return {
+      request({ params, enabled }: { params: bigint, enabled: boolean }): void {
+        const { view } = field({ name: paramsName, pointer: params, field: fieldName });
+        const current = view.getUint32(0, true);
+        view.setUint32(0, enabled ? current | flag : current & ~flag, true);
+      },
+      read({ model }: { model: LlamaModel }): boolean {
+        assertIdle();
+        const flags = calls.callSync({ name: getterName, args: [model] });
+        if (typeof flags !== 'number') {
+          throw new Error('Invalid native model optimization flags');
+        }
+        return (flags & flag) !== 0;
+      },
+    };
+  })();
   function q8KernelDiagnosticAvailability(): 'available' | 'unavailable' {
     assertIdle();
     const exports = [module._lcb_webgpu_q8_diagnostic_version, module._lcb_webgpu_q8_diagnostic_run_v1];
@@ -335,6 +366,7 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     recordSize,
     fieldLayout,
     expertStorageRecovery,
+    qwen4ModelOptimization,
     visionBf16Diagnostics: attachVisionBf16Diagnostics({ schema, module, invoker: calls.invoker, assertIdle, alloc, bytes, free }),
     readWebGpuMemory: attachWebGpuMemoryReader({ schema, module, callSync: calls.callSync, assertIdle, tryAlloc, bytes, free }),
     hasFunction({ name }: { name: string }): boolean {

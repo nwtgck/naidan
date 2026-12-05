@@ -1,18 +1,31 @@
 import { storageService } from '@/storage/service';
 import { parseRuntimeOptions, parsePerformanceRuntimeOptions } from './profile-policy';
-import type { RuntimeOptions, GenerateInput } from '@/features/llama-cpp-browser/types';
+import { mayUseQwen4Optimization, type RuntimeOptions, type GenerateInput } from '@/features/llama-cpp-browser/types';
+
+function needsTextSettings({ options }: { options: RuntimeOptions }): boolean {
+  return options.contextTokens === undefined
+    || (mayUseQwen4Optimization({ profile: options.profile }) && options.architectureOptimizations?.qwen4 === undefined);
+}
 
 /** Capture the chat allocation request before entering the native lane. Audio
  * uses its own bounded context; never apply this preference to audio requests.
  * Explicit caller options (including measurements) override the stored value. */
 function captureOptions({ options, parse, image }: { options: RuntimeOptions, parse: typeof parseRuntimeOptions, image: 'needed' | 'deferred' }): Promise<RuntimeOptions> {
   const accepted = parse({ options });
-  const needsRead = accepted.contextTokens === undefined || (image === 'needed' && accepted.visionBf16Storage === undefined);
+  const needsRead = needsTextSettings({ options: accepted }) || (image === 'needed' && accepted.visionBf16Storage === undefined);
   const pending = !needsRead ? Promise.resolve(accepted) : storageService.loadSettings().then(settings => {
     const stored = settings?.experimental?.llamaCppBrowser;
     const contextTokens = accepted.contextTokens ?? stored?.contextTokens;
     const visionBf16Storage = accepted.visionBf16Storage ?? stored?.visionBf16Storage;
-    return parse({ options: { ...accepted, ...(contextTokens === undefined ? {} : { contextTokens }), ...(visionBf16Storage === undefined ? {} : { visionBf16Storage }) } });
+    const qwen4 = accepted.architectureOptimizations?.qwen4 ?? stored?.architectureOptimizations?.qwen4;
+    return parse({
+      options: {
+        ...accepted,
+        ...(contextTokens === undefined ? {} : { contextTokens }),
+        ...(visionBf16Storage === undefined ? {} : { visionBf16Storage }),
+        ...(qwen4 === undefined ? {} : { architectureOptimizations: { ...accepted.architectureOptimizations, qwen4 } }),
+      },
+    });
   });
   // Acceptance can be superseded by a cancelled/skipped warmup. Its storage
   // read still settles; the lane owner observes errors when it awaits pending.
@@ -53,7 +66,7 @@ function imagePolicy({ messages }: { messages: GenerateInput['messages'] }): 'ne
 }
 
 export function captureChatInputOptions({ options, messages }: { options: RuntimeOptions, messages: GenerateInput['messages'] }): Promise<RuntimeOptions> {
-  return captureOptions({ options, parse: parseRuntimeOptions, image: options.contextTokens === undefined || options.visionBf16Storage !== undefined ? 'deferred' : imagePolicy({ messages }) });
+  return captureOptions({ options, parse: parseRuntimeOptions, image: needsTextSettings({ options }) || options.visionBf16Storage !== undefined ? 'deferred' : imagePolicy({ messages }) });
 }
 
 /** One owner, no global settings cache. Capture absence/default as well as explicit values. */
@@ -70,8 +83,8 @@ export function createOperationOptionsCapture({ options, kind }: { options: Runt
   })();
   const accepted = parse({ options });
   const initial = captureOptions({ options: accepted, parse, image: 'deferred' });
-  // The existing context read already captures the storage preference, including undefined.
-  let imageOptions = accepted.contextTokens === undefined || accepted.visionBf16Storage !== undefined ? initial : undefined;
+  // An existing settings read also captures the projector preference, including undefined.
+  let imageOptions = needsTextSettings({ options: accepted }) || accepted.visionBf16Storage !== undefined ? initial : undefined;
   return {
     initial,
     forMessages({ messages }: { messages: GenerateInput['messages'] }): Promise<RuntimeOptions> {

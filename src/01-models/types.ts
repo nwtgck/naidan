@@ -422,12 +422,17 @@ export type BrowserInferenceWorkerModes = Partial<Record<BrowserInferenceWorkerE
 export type LlamaCppBrowserModelPlacement = 'per_engine' | 'per_model';
 
 export type LlamaCppBrowserSettings = {
+  architectureOptimizations?: { qwen4?: 'enabled' | 'disabled' },
   visionBf16Storage?: 'legacy-expand' | 'retain-checked',
   contextTokens?: number,
   modelPlacement?: LlamaCppBrowserModelPlacement,
   maxResidentModels?: number | 'unlimited',
   modelDownloadDestination?: { kind: 'opfs' } | { kind: 'host', directoryId: HostModelDirectoryId },
 };
+
+export const DEFAULT_LLAMA_CPP_BROWSER_ARCHITECTURE_OPTIMIZATIONS = {
+  qwen4: 'enabled',
+} as const satisfies Required<NonNullable<LlamaCppBrowserSettings['architectureOptimizations']>>;
 
 export type BrowserImageGenerationSettings = {
   width?: number,

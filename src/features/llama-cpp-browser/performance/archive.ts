@@ -161,7 +161,9 @@ JSON strings, ZIP output chunks and final Blob can coexist while exporting.
 summary.modelExecution and summary.performance.modelExecution are observations of
 actual execution: nativeArchitecture or registeredModelGraph. Missing evidence
 means unknown, including old archives. A graph observation includes its source
-SHA-256, format, architecture and native extension schema identity. Registration
+SHA-256, format, architecture and native extension schema identity. For an
+observed Qwen4 native model, the requested and selected optimization columns
+describe model-level admission. Per-graph fallback can still occur. Registration
 labels are display names, not compatibility proofs. summary.json partitions by
 implementation and graph identity; before/after comparisons reject different
 identities. Matching unknown identities remain explicitly unconfirmed.
@@ -789,6 +791,7 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
             runtimeSegment: trial.runtimeSegment,
             requestedProfile: trial.options.profile,
             observedProfile: trial.summary?.profile,
+            modelExecution: observedModelExecution({ summary: trial.summary }),
             observationStatus: trial.summary?.performance?.gpuProfile?.status ?? 'missing',
             observation: trial.summary?.performance?.gpuProfile,
             memoryCheckpoints: memoryCheckpoints.length === 0 ? undefined : memoryCheckpoints,
@@ -838,6 +841,7 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
         'input_context_slots', 'remaining_context_slots', 'effective_maximum_output_tokens', 'media_input_tokens', 'output_tokens', 'reused_input_percent',
         'wasm_end_bytes', 'wasm_max_observed_bytes',
         'webgpu_memory_status', 'webgpu_buffer_bytes', 'webgpu_weights_bytes', 'webgpu_state_bytes', 'webgpu_kv_cache_bytes', 'webgpu_compute_bytes', 'webgpu_projector_bytes',
+        'qwen4_optimization_requested', 'qwen4_optimization_selected',
       ]];
       if (snapshot.plan.visionFixture) {
         await add({ name: 'vision-fixture.json', text: json({ value: { ...snapshot.plan.visionFixture, imageBytesIncluded: false, decodedRgbIdentity: 'not-observed', storagePolicy: 'see-trial-vision-storage', storageComparison: 'unavailable', pureLmPrefill: 'unavailable', physicalMemoryPeak: 'unavailable' } }) });
@@ -852,10 +856,11 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
         const webGpu = trial.residentMemory?.webGpu;
         const capacity = webGpu?.status === 'measured' || webGpu?.status === 'partial' ? webGpu : undefined;
         const execution = observedModelExecution({ summary: trial.summary });
-        const graph = (() => {
+        const { graph, qwen4Optimization } = (() => {
           switch (execution?.kind) {
-          case undefined: case 'nativeArchitecture': return undefined;
-          case 'registeredModelGraph': return execution;
+          case undefined: return {};
+          case 'nativeArchitecture': return { qwen4Optimization: execution.qwen4Optimization };
+          case 'registeredModelGraph': return { graph: execution };
           default: {
             const exhaustive: never = execution;
             throw new Error(String(exhaustive));
@@ -884,7 +889,8 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
           usage?.inputContextSlots, usage === undefined ? undefined : usage.contextCapacityTokens - usage.inputContextSlots,
           usage?.maximumOutputTokens, usage?.mediaInputTokens, usage?.outputTokens, usage === undefined ? undefined : usage.reusedInputTokens * 100 / usage.inputTokens,
           trial.residentMemory?.wasmCapacityBytes, wasmCapacityMaxObserved({ trial }), webGpu?.status,
-          capacity?.trackedBytes, capacity?.weightsBytes, capacity?.stateBytes, capacity?.kvCacheBytes, capacity?.computeBytes, capacity?.projectorBytes]);
+          capacity?.trackedBytes, capacity?.weightsBytes, capacity?.stateBytes, capacity?.kvCacheBytes, capacity?.computeBytes, capacity?.projectorBytes,
+          qwen4Optimization?.requested, qwen4Optimization?.selected]);
         const output = trial.output === undefined ? undefined : { ...trial.output, contextUsage: usage };
         await add({ name: `outputs/${trial.id}.json`, text: json({ value: { attemptId: trial.id, status: trial.status, interruption: trial.interruption, runtimeSegment: trial.runtimeSegment, input: trial.input, tools: trial.tools, vision: trial.vision, output, partialText: trial.partialText, partialReasoning: trial.partialReasoning } }) });
       }

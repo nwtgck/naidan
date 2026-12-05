@@ -46,7 +46,7 @@ describe('persisted llama.cpp browser destination preferences', () => {
     const restored = await reopenedProvider.loadSettings();
 
     expect(restored).not.toBeNull();
-    expect(restored?.experimental?.llamaCppBrowser).toStrictEqual({ modelDownloadDestination, contextTokens: undefined, visionBf16Storage: undefined, modelPlacement: undefined, maxResidentModels: undefined });
+    expect(restored?.experimental?.llamaCppBrowser).toStrictEqual({ modelDownloadDestination, contextTokens: undefined, architectureOptimizations: undefined, visionBf16Storage: undefined, modelPlacement: undefined, maxResidentModels: undefined });
     expect(restored?.experimental?.browserImageGeneration).toMatchObject(settings.experimental!.browserImageGeneration!);
     expect(restored?.experimental?.hostModelDirectories).toStrictEqual(settings.experimental!.hostModelDirectories);
     expect(restored?.experimental?.locale).toBe('ja');
@@ -62,21 +62,21 @@ describe('persisted experimental chat capacity', () => {
     localStorage.clear();
   });
 
-  it('round-trips the context target without replacing other experimental fields', async () => {
+  it('round-trips the context target and Qwen4 preference without replacing other experimental fields', async () => {
     const settings: Settings = {
       ...DEFAULT_SETTINGS,
       endpoint: { type: 'llama_cpp_browser' },
       storageType: 'local',
       experimental: {
         locale: 'ja',
-        llamaCppBrowser: { contextTokens: 131072, modelDownloadDestination: { kind: 'opfs' } },
+        llamaCppBrowser: { contextTokens: 131072, modelDownloadDestination: { kind: 'opfs' }, architectureOptimizations: { qwen4: 'disabled' } },
         browserImageGeneration: { width: 768 },
       },
     };
     const provider = new LocalStorageProvider();
     await provider.saveSettings({ settings });
     const raw = localStorage.getItem(settingsKey)!;
-    expect(JSON.parse(raw).experimental.llamaCppBrowser).toStrictEqual({ contextTokens: 131072, modelDownloadDestination: { kind: 'opfs' } });
+    expect(JSON.parse(raw).experimental.llamaCppBrowser).toStrictEqual({ contextTokens: 131072, modelDownloadDestination: { kind: 'opfs' }, architectureOptimizations: { qwen4: 'disabled' } });
     const reopened = new LocalStorageProvider();
     const restored = await reopened.loadSettings();
     expect(restored?.experimental?.llamaCppBrowser).toStrictEqual({ ...settings.experimental!.llamaCppBrowser, visionBf16Storage: undefined, modelPlacement: undefined, maxResidentModels: undefined });
@@ -137,6 +137,7 @@ it('leaves default inference preferences absent after rewriting an older setting
   expect(restored.experimental?.browserInferenceWorkers).toBeUndefined();
   expect(restored.experimental?.llamaCppBrowser?.modelPlacement).toBeUndefined();
   expect(restored.experimental?.llamaCppBrowser?.maxResidentModels).toBeUndefined();
+  expect(restored.experimental?.llamaCppBrowser?.architectureOptimizations).toBeUndefined();
   await reopened.saveSettings({
     settings: { ...restored, experimental: { ...restored.experimental, debugPanelTab: 'engine_resources' } },
   });

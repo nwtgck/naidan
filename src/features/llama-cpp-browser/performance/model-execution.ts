@@ -16,7 +16,11 @@ export function modelExecutionIdentity({ execution }: { execution: ModelExecutio
     return 'unobserved';
   }
   switch (execution.kind) {
-  case 'nativeArchitecture': return 'nativeArchitecture';
+  case 'nativeArchitecture': {
+    const { qwen4Optimization } = execution;
+    return qwen4Optimization === undefined
+      ? 'nativeArchitecture' : `nativeArchitecture:qwen4:${qwen4Optimization.requested}:${qwen4Optimization.selected}`;
+  }
   case 'registeredModelGraph': {
     const { kind, architecture, format, definitionSha256, nativeExtensionSha256, label: _label, registrationId: _registrationId, ...rest } = execution;
     rest satisfies Record<PropertyKey, never>;

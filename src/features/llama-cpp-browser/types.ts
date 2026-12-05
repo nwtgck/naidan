@@ -33,14 +33,23 @@ export const defaultChatContextTokens = 32768;
 export const defaultMaxResidentModels = 2;
 export const maxResidentModelsSchema = z.union([z.number().int().positive(), z.literal('unlimited')]);
 export const visionBf16StorageSchema = z.enum(['legacy-expand', 'retain-checked']);
+export const architectureOptimizationPreferenceSchema = z.enum(['enabled', 'disabled']);
 
 export const runtimeOptionsSchema = z.object({
   // An omitted override selects the projector's storage mode automatically.
   visionBf16Storage: visionBf16StorageSchema.optional(),
   contextTokens: chatContextTokensSchema.optional(),
+  architectureOptimizations: z.object({
+    qwen4: architectureOptimizationPreferenceSchema.optional(),
+  }).strict().optional(),
   profile: z.union([z.literal('auto'), profileSchema]),
 }).strict();
 export type RuntimeOptions = z.infer<typeof runtimeOptionsSchema>;
+
+export function mayUseQwen4Optimization({ profile }: { profile: RuntimeOptions['profile'] }): boolean {
+  return profile === 'auto' || profile === 'webgpu-wasm64-jspi' || profile === gpuProfilingProfile;
+}
+
 /** The public selection value crosses data boundaries unchanged. Operations
  * resolve its meaning against the current model files. */
 export const modelIdSchema = z.string();

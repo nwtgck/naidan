@@ -212,6 +212,9 @@ export const ExperimentalBrowserImageModelSelectionDtoSchema = dtozod.object({
   })),
 });
 export const ExperimentalLlamaCppBrowserSettingsDtoSchema = resolveMissingAsUndefined(dtozod.object({
+  architectureOptimizations: missingAsUndefined(resolveMissingAsUndefined(dtozod.object({
+    qwen4: missingAsUndefined(dtozod.enum(['enabled', 'disabled'])),
+  }))),
   visionBf16Storage: missingAsUndefined(dtozod.enum(['legacy-expand', 'retain-checked'])),
   contextTokens: missingAsUndefined(dtozod.number()),
   modelPlacement: missingAsUndefined(dtozod.enum(['per_engine', 'per_model'])),

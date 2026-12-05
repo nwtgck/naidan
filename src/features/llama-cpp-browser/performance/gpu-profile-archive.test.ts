@@ -63,6 +63,26 @@ function profile() {
 }
 
 describe('GPU profiling archive attribution and quality', () => {
+  it('keeps an observed profiling runtime out of ordinary rates even without timing observations', async () => {
+    const source = snapshot();
+    const trial = source.trials[0]!;
+    trial.options.profile = 'webgpu-wasm64-jspi';
+    trial.summary!.profile = gpuProfilingProfile;
+    trial.summary!.modelExecution = { kind: 'nativeArchitecture', qwen4Optimization: { requested: 'enabled', selected: 'disabled' } };
+    expect(summarizePerformance({ snapshot: source })).toEqual([]);
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    const runtime = {
+      requestedProfile: 'webgpu-wasm64-jspi',
+      observedProfile: gpuProfilingProfile,
+      observationStatus: 'missing',
+    };
+    expect(JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string'))).toMatchObject(runtime);
+    expect(summarizeGpuProfiles({ snapshot: source })).toMatchObject([runtime]);
+    const [header, row] = (await zip.file('summary.csv')!.async('string')).trim().split('\r\n');
+    expect(header).toMatch(/"qwen4_optimization_requested","qwen4_optimization_selected"$/);
+    expect(row).toMatch(/"enabled","disabled"$/);
+  });
+
   it.each([
     { name: 'confirmed', input: 17001, decode: 48, rankPhase: 'decode', interrupted: false, status: 'confirmed', reason: undefined },
     { name: 'padding alone', input: 16000, decode: 48, rankPhase: 'decode', interrupted: false, status: 'unconfirmed', reason: 'input-below-target' },

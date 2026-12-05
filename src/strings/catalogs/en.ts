@@ -1584,6 +1584,9 @@ import { LanguageSelector__language } from '@/strings/messages/LanguageSelector_
 import { LauncherSettings__could_not_save_display_settings } from '@/strings/messages/LauncherSettings__could_not_save_display_settings/en';
 import { LauncherSettings__only_changes_visibility_on_home_and_in_the_launcher } from '@/strings/messages/LauncherSettings__only_changes_visibility_on_home_and_in_the_launcher/en';
 import { LauncherSettings__show_unimplemented_launcher_entries } from '@/strings/messages/LauncherSettings__show_unimplemented_launcher_entries/en';
+import { LlamaCppBrowserArchitectureSettings__applies_on_next_qwen4_use } from '@/strings/messages/LlamaCppBrowserArchitectureSettings__applies_on_next_qwen4_use/en';
+import { LlamaCppBrowserArchitectureSettings__could_not_save_optimization_settings } from '@/strings/messages/LlamaCppBrowserArchitectureSettings__could_not_save_optimization_settings/en';
+import { LlamaCppBrowserArchitectureSettings__optimize_qwen4_inference } from '@/strings/messages/LlamaCppBrowserArchitectureSettings__optimize_qwen4_inference/en';
 import { LlamaCppBrowserDeletionDialog__also_delete_shared_multimodal_files } from '@/strings/messages/LlamaCppBrowserDeletionDialog__also_delete_shared_multimodal_files/en';
 import { LlamaCppBrowserDeletionDialog__other_variants_will_lose_multimodal_support } from '@/strings/messages/LlamaCppBrowserDeletionDialog__other_variants_will_lose_multimodal_support/en';
 import { LlamaCppBrowserDownloadDestination__browser_storage } from '@/strings/messages/LlamaCppBrowserDownloadDestination__browser_storage/en';
@@ -6247,6 +6250,9 @@ export const catalog = {
   LauncherSettings__could_not_save_display_settings,
   LauncherSettings__only_changes_visibility_on_home_and_in_the_launcher,
   LauncherSettings__show_unimplemented_launcher_entries,
+  LlamaCppBrowserArchitectureSettings__applies_on_next_qwen4_use,
+  LlamaCppBrowserArchitectureSettings__could_not_save_optimization_settings,
+  LlamaCppBrowserArchitectureSettings__optimize_qwen4_inference,
   LlamaCppBrowserDeletionDialog__also_delete_shared_multimodal_files,
   LlamaCppBrowserDeletionDialog__other_variants_will_lose_multimodal_support,
   LlamaCppBrowserDownloadDestination__browser_storage,

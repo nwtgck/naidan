@@ -53,7 +53,7 @@ export function summarizePerformance({ snapshot }: { snapshot: PerformanceSnapsh
       runtimeRestarted: trial.warnings.includes('runtime-restarted'),
       scenario: step.vision ? `image-${step.vision.residency}` : step.scenario,
       position: step.position,
-      profile: trial.options.profile,
+      profile: trial.summary?.profile ?? trial.options.profile,
       workerMode: trial.workerMode,
       contextTokens: metrics?.contextTokens,
       batchTokens: metrics?.prefillBatchTokens,

@@ -394,6 +394,27 @@ describe('multiple native resident models', () => {
   });
 });
 
+describe('Qwen4 model optimization preference', () => {
+  it.each(['qwen4exp', 'gemma4'] as const)('applies the next preference only to a resident %s model when eligible', async architecture => {
+    using _profile = vi.spyOn(profileModule, 'resolveRuntimeProfile').mockResolvedValue('webgpu-wasm64-jspi');
+    using _architecture = vi.spyOn(loadedModelDescriptorModule, 'readLoadedModelArchitecture').mockResolvedValue(architecture);
+    const apply = vi.fn();
+    const qwen4 = architecture === 'qwen4exp';
+    host.core!.qwen4ModelOptimization = { request: apply, read: vi.fn().mockReturnValueOnce(qwen4).mockReturnValue(false) };
+    const generation = request({ debug: 'off' });
+    const args = { request: generation, signal: undefined, onProgress: () => {} };
+    const first = await prepareGenerationSession(args);
+    expect(first.qwen4Optimization).toEqual(qwen4 ? { requested: 'enabled', selected: 'enabled' } : undefined);
+
+    generation.options.architectureOptimizations = { qwen4: 'disabled' };
+    const next = await prepareGenerationSession(args);
+    expect(next.qwen4Optimization).toEqual(qwen4 ? { requested: 'disabled', selected: 'disabled' } : undefined);
+    expect(next.cache === first.cache).toBe(!qwen4);
+    expect(apply.mock.calls.map(([{ enabled }]) => enabled)).toEqual(qwen4 ? [true, false] : [true]);
+    expect(host.core!.api.llama_model_free).toHaveBeenCalledTimes(qwen4 ? 1 : 0);
+  });
+});
+
 describe('bounded output storage for WebGPU chat', () => {
   it.each([1, 2])('loads %i model shards with the physical microbatch limit and reuses an OOM recovery', async count => {
     using profile = vi.spyOn(profileModule, 'resolveRuntimeProfile').mockResolvedValue('webgpu-wasm64-jspi');
