@@ -42,7 +42,7 @@ function snapshot(): PerformanceSnapshot {
 }
 
 describe('portable performance results', () => {
-  it.each(['standard', 'gpu-profile'] as const)('preserves prefill batches and retained model reads in %s ZIPs', async mode => {
+  it.each(['standard', 'gpu-profile'] as const)('preserves worker measurements in %s ZIPs', async mode => {
     const source = snapshot();
     const trial = source.trials[0]!;
     if (mode === 'gpu-profile') {
@@ -61,11 +61,17 @@ describe('portable performance results', () => {
       generation: { requests: 2, deliveredBytes: 192, sourceCalls: 1, sourceBytes: 128 },
     };
     trial.summary!.performance!.retainedModelReads = retainedModelReads;
+    const qwen4DecodePair = mode === 'standard' ? { attempts: 12, tickets: 7, accepted: 4, rejected: 2, discarded: 1 } : undefined;
+    trial.summary!.performance!.qwen4DecodePair = qwen4DecodePair;
     const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
     const raw: { summary: unknown, gpuProfileFile?: string } = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
-    expect(diagnosticSchema.parse(raw.summary).performance).toMatchObject({ prefillBatches, retainedModelReads });
+    const performance = diagnosticSchema.parse(raw.summary).performance;
+    expect(performance).toMatchObject({ prefillBatches, retainedModelReads });
+    expect(performance?.qwen4DecodePair).toEqual(qwen4DecodePair);
     expect(raw.gpuProfileFile).toBe(mode === 'gpu-profile' ? 'gpu-profile.jsonl' : undefined);
-    expect(await zip.file('README.md')!.async('string')).toContain('summary.performance.prefillBatches');
+    const readme = await zip.file('README.md')!.async('string');
+    expect(readme).toContain('summary.performance.prefillBatches');
+    expect(readme).toContain('summary.performance.qwen4DecodePair');
   });
 
   it('exports Q2 speed and placement observations with distinct arm identifiers', async () => {

@@ -4633,9 +4633,11 @@ describe('measurement contracts with supplied native Wasm', () => {
     }
   }, 30000);
 
-  it.each(['accept', 'retry', 'stop', 'cancel', 'native-cancel', 'invalid', 'decode-throw', 'device-blocked', 'delivery-failure'] as const)('settles a Qwen4 decode pair before reusing the cache: %s', async mode => {
+  it.each(['accept', 'ordinary', 'retry', 'stop', 'cancel', 'native-cancel', 'invalid', 'decode-throw', 'device-blocked', 'delivery-failure'] as const)('settles a Qwen4 decode pair before reusing the cache: %s', async mode => {
     host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
     const input = { ...request({ messages: [{ role: 'user', content: 'English fixture' }] }), debug: 'off' as const, maxTokens: 7 };
+    const measured = mode !== 'ordinary';
+    const accept = mode === 'accept' || mode === 'ordinary';
     const { core, cache } = await prepareSession({ request: input, signal: undefined, onProgress: () => {} });
     const retireQwen4PairContext = vi.fn(async () => {});
     const prepare = sessionModule.prepareGenerationSession;
@@ -4690,7 +4692,7 @@ describe('measurement contracts with supplied native Wasm', () => {
       // The fixture always samples A, so the retained batch can stand in for
       // the native kernel's previously dispatched candidate on acceptance.
       expect(sampled).toBe(65 + 3);
-      if (mode === 'accept') {
+      if (accept) {
         expect(await decode(context, batch)).toBe(0);
         return 1;
       }
@@ -4709,7 +4711,7 @@ describe('measurement contracts with supplied native Wasm', () => {
     });
     const reports: Diagnostic[] = [];
     const generated = generate({
-      request: { ...input, measurement: { sequence: 'fresh' } },
+      request: measured ? { ...input, measurement: { sequence: 'fresh' } } : input,
       signal: controller.signal,
       onEvent: async ({ event }) => {
         await Promise.resolve();
@@ -4737,20 +4739,34 @@ describe('measurement contracts with supplied native Wasm', () => {
       expect(cache.validity).toBe('invalid');
     } else {
       const result = await generated;
-      const performance = diagnosticSchema.parse(reports[0]).performance!;
       expect(cache.validity).toBe('valid');
-      expect(cache.tokens).toHaveLength(performance.promptTokens! + performance.decodedTokens);
       expect(await sequencePosition()).toBe(cache.tokens.length - 1);
-      expect(direct.mock.calls.length - performance.prefillDecodeCalls + decodePair.mock.calls.length + Number(mode === 'accept')).toBe(performance.decodedTokens);
+      if (measured) {
+        const performance = diagnosticSchema.parse(reports[0]).performance!;
+        expect(cache.tokens).toHaveLength(performance.promptTokens! + performance.decodedTokens);
+        expect(direct.mock.calls.length - performance.prefillDecodeCalls + decodePair.mock.calls.length + Number(accept)).toBe(performance.decodedTokens);
+        if (mode !== 'stop') {
+          expect(performance.decodedTokens).toBe(input.maxTokens - 1);
+        }
+      }
       if (mode === 'stop') {
         expect(result.finishReason).toBe('stop');
         expect(finish.mock.calls[0]![0].sampled).toBe(2);
       } else {
         expect(result.content).toBe('A'.repeat(input.maxTokens));
-        expect(performance.decodedTokens).toBe(input.maxTokens - 1);
       }
     }
     const hasTicket = mode !== 'decode-throw' && mode !== 'device-blocked';
+    expect(reports).toHaveLength(Number(measured));
+    if (measured) {
+      expect(diagnosticSchema.parse(reports[0]).performance?.qwen4DecodePair).toEqual({
+        attempts: decodePair.mock.calls.length,
+        tickets: Number(hasTicket),
+        accepted: Number(accept),
+        rejected: Number(mode === 'retry' || mode === 'delivery-failure'),
+        discarded: Number(mode === 'stop' || mode === 'cancel' || mode === 'native-cancel'),
+      });
+    }
     expect(finish).toHaveBeenCalledTimes(Number(hasTicket));
     if (hasTicket) {
       expect(finish.mock.calls[0]![0].continuing).toBe(mode !== 'stop' && mode !== 'cancel');

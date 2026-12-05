@@ -156,6 +156,7 @@ export function createGenerationPerformance({ enabled, now }: { enabled: boolean
     prefillBatchTokens: undefined as number | undefined,
     runtimeAssetBaseURL: undefined as string | undefined,
     decodedTokens: 0,
+    qwen4DecodePair: undefined as PerformanceSummary['qwen4DecodePair'],
     promptLookup: undefined as PerformanceSummary['promptLookup'],
     prefillDecodedTokens: 0,
     prefillDecodeCalls: 0,

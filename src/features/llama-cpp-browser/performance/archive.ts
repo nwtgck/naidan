@@ -501,6 +501,12 @@ including sampler preparation. A zero source count can reflect reads served by
 the native or mounted cache. sourceReadMs is present only when the retained
 cache already times source reads. Source bytes count browser API reads,
 including read-ahead.
+In trials.jsonl, summary.performance.qwen4DecodePair counts calls to paired
+decode and calls that wrote a nonzero ticket. An accepted ticket supplied the
+next decode. Rejection leaves the worker to evaluate the sampled token normally.
+Tickets discarded on stop or cancellation did not supply the next decode.
+Attempts without a ticket include any native fallback. Unresolved tickets on
+failed trials are counted without a recorded resolution.
 memoryObservation describes WebAssembly linear-heap capacity and retained native
 checkpoint bytes. Neither is GPU allocation, resident physical memory, or pressure.
 Each referenced memory file includes the original Wasm instance/profile/checkpoint and

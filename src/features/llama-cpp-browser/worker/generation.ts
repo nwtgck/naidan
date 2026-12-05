@@ -895,7 +895,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       && !verification && pairSampler !== undefined ? core.qwen4Pair : undefined;
     const ticketOut = nativePair && maximum >= 3 ? core.tryAlloc({ bytes: 8 }) : undefined;
     let pendingTicket = 0n;
-    const finishDecodePair = nativePair && ticketOut !== undefined ? async ({ sampled, continuing }: { sampled: number, continuing: boolean }) => {
+    let finishDecodePair = nativePair && ticketOut !== undefined ? async ({ sampled, continuing }: { sampled: number, continuing: boolean }) => {
       try {
         const status = await nativePair.finish({ context, ticket: pendingTicket, sampled, continuing });
         if (status === 2 || (continuing && (status === 0 || status === 1))) {
@@ -910,7 +910,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         throw error;
       }
     } : undefined;
-    const decodePair = nativePair && pairSampler !== undefined && ticketOut !== undefined ? async () => {
+    let decodePair = nativePair && pairSampler !== undefined && ticketOut !== undefined ? async () => {
       try {
         core.bytes({ pointer: ticketOut, length: 8 }).fill(0);
         let status: number;
@@ -931,11 +931,41 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         throw error;
       }
     } : undefined;
+    if (request.measurement && decodePair && finishDecodePair) {
+      const counts = measurements.counters.qwen4DecodePair = { attempts: 0, tickets: 0, accepted: 0, rejected: 0, discarded: 0 };
+      const decode = decodePair;
+      const finish = finishDecodePair;
+      decodePair = async () => {
+        counts.attempts++;
+        try {
+          return await decode();
+        } finally {
+          counts.tickets += Number(pendingTicket !== 0n);
+        }
+      };
+      finishDecodePair = async ({ sampled, continuing }) => {
+        const status = await finish({ sampled, continuing });
+        switch (status) {
+        case 1: counts.accepted++;
+          break;
+        case 0: counts.rejected++;
+          break;
+        case 2: counts.discarded++;
+          break;
+        default: {
+          const exhaustive: never = status;
+          throw new Error(`Unexpected Qwen4 decode pair status: ${exhaustive}`);
+        }
+        }
+        return status;
+      };
+    }
     if (ticketOut !== undefined && finishDecodePair) {
       allocations.push(ticketOut);
+      const finish = finishDecodePair;
       discardDecodePair = async ({ sampled }) => {
         if (pendingTicket !== 0n) {
-          await finishDecodePair({ sampled, continuing: false });
+          await finish({ sampled, continuing: false });
         }
       };
     }
