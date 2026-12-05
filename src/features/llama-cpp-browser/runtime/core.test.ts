@@ -28,6 +28,10 @@ describe('native call adaptation', () => {
 
   afterEach(() => vi.restoreAllMocks());
 
+  it('recognizes the declared context initialization callback ABI on the installed Wasm core', () => {
+    expect(core.contextInitializationAbortSupported).toBe(true);
+  });
+
   it('selects a Q2 expert from a real metadata-only GGUF using the installed Wasm ABI', async () => {
     const { api, module } = core;
     const params = core.allocRecord({ name: 'ggml_init_params' });

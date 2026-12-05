@@ -2,6 +2,8 @@
 import { parseGenerationMetrics } from '../../01-models/generation-metrics.ts';
 // eslint-disable-next-line local-rules-imports/prefer-root-alias-imports -- Vite configuration imports these schemas before application aliases are available.
 import { parseContextUsage } from '../../01-models/context-usage.ts';
+// eslint-disable-next-line local-rules-imports/prefer-root-alias-imports -- Vite configuration imports these schemas before application aliases are available.
+import { LLAMA_CPP_BROWSER_MEMORY_POLICIES } from '../../01-models/llama-cpp-browser-memory-policy.ts';
 import { z } from 'zod';
 import { errorDetails, maximumErrorDetailsLength } from './error-details.ts';
 import { chatProfileSchema } from './chat-profiles.ts';
@@ -34,11 +36,13 @@ export const defaultMaxResidentModels = 2;
 export const maxResidentModelsSchema = z.union([z.number().int().positive(), z.literal('unlimited')]);
 export const visionBf16StorageSchema = z.enum(['legacy-expand', 'retain-checked']);
 export const architectureOptimizationPreferenceSchema = z.enum(['enabled', 'disabled']);
+export const memoryPolicySchema = z.enum(LLAMA_CPP_BROWSER_MEMORY_POLICIES);
 
 export const runtimeOptionsSchema = z.object({
   // An omitted override selects the projector's storage mode automatically.
   visionBf16Storage: visionBf16StorageSchema.optional(),
   contextTokens: chatContextTokensSchema.optional(),
+  memoryPolicy: memoryPolicySchema.optional(),
   architectureOptimizations: z.object({
     qwen4: architectureOptimizationPreferenceSchema.optional(),
   }).strict().optional(),

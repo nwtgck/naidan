@@ -15,6 +15,8 @@ import type { ModelGraphNativeExports } from '@/features/llama-cpp-browser/model
 import type { Q8DiagnosticFunctions } from 'llama-cpp-browser-core/llama-cpp/api/extensions';
 import { attachVisionBf16Diagnostics } from './vision-bf16-diagnostics';
 import { attachWebGpuMemoryReader } from './webgpu-memory';
+import { attachModelMemoryPlacementReader } from './model-memory-placement';
+import type { LlamaCppBrowserMemoryPolicy } from '@/01-models/llama-cpp-browser-memory-policy';
 
 // Direct access is limited to metadata, allocation and fixed optional extensions.
 // C calls use the shared marshaler; correlated Embind handles use chat-bindings.
@@ -88,6 +90,21 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     const entry = schema.functions.find(fn => fn.name === name);
     return entry !== undefined && typeof Reflect.get(module, entry.export) === 'function';
   };
+  const contextInitializationAbortSupported = (() => {
+    const record = schema.records.find(entry => entry.name === 'llama_context_params');
+    const callbackField = record?.fields.find(field => field.name === 'abort_callback');
+    const dataField = record?.fields.find(field => field.name === 'abort_callback_data');
+    const callback = schema.callbacks?.find(entry => entry.name === 'ggml_abort_callback');
+    const dataParameter = callback?.parameters[0];
+    const clear = schema.functions.find(entry => entry.name === 'llama_set_abort_callback');
+    return callbackField?.kind === 'pointer' && callbackField.size === pointerBytes && callbackField.abiType.callback === callback?.name
+      && dataField?.kind === 'pointer' && dataField.size === pointerBytes && dataField.cType === 'void *'
+      && callback?.returnKind === 'boolean' && callback.parameters.length === 1
+      && dataParameter?.kind === 'pointer' && dataParameter.cType === 'void *' && dataParameter.abiType.bits === pointerBytes * 8
+      && clear?.returnKind === 'void' && clear.parameters.length === 3
+      && clear.parameters[1]?.abiType.callback === callback.name && clear.parameters[2]?.cType === 'void *'
+      && hasExport({ name: clear.name }) && typeof module.addFunction === 'function' && typeof module.removeFunction === 'function';
+  })();
   type BatchPointer = Parameters<typeof api.llama_decode>[1];
   type SamplerPointer = Exclude<Parameters<typeof api.llama_sampler_sample>[0], 0n>;
   const samplerDecodeName = 'llama_decode_bicore_with_sampler';
@@ -292,6 +309,24 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     }
     return value as LlamaConstant<Name>;
   }
+  const setModelMemoryPolicy = (() => {
+    const name = 'llama_model_params';
+    const policy = 'bicore_memory_policy';
+    const constants = {
+      'memory-saving': 'LLAMA_BICORE_MEMORY_POLICY_SAVE_MEMORY',
+      balanced: 'LLAMA_BICORE_MEMORY_POLICY_BALANCED',
+      'speed-priority': 'LLAMA_BICORE_MEMORY_POLICY_PREFER_SPEED',
+    } as const satisfies Record<LlamaCppBrowserMemoryPolicy, string>;
+    const layout = records.get(name)?.fields.find(entry => entry.name === policy);
+    if (layout?.kind !== 'unsigned' || layout.size !== 4 || Object.values(constants).some(key => !schema.constants.includes(key))) {
+      return undefined;
+    }
+    return ({ params, requested }: { params: LlamaRecordAllocation<'llama_model_params'>, requested: LlamaCppBrowserMemoryPolicy }): void => {
+      assertIdle();
+      const { view } = field({ name, pointer: params, field: policy });
+      view.setUint32(0, constant({ name: constants[requested] }), true);
+    };
+  })();
   const qwen4ModelOptimization = (() => {
     const flagName = 'LLAMA_BICORE_ARCH_OPTIMIZATION_QWEN4';
     const paramsName = 'llama_model_params';
@@ -452,6 +487,9 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     qwen4Pair,
     qwen4Window,
     qwen4ModelOptimization,
+    contextInitializationAbortSupported,
+    setModelMemoryPolicy,
+    readModelMemoryPlacement: attachModelMemoryPlacementReader({ schema, module, call: calls.call, tryAlloc, bytes, free }),
     visionBf16Diagnostics: attachVisionBf16Diagnostics({ schema, module, invoker: calls.invoker, assertIdle, alloc, bytes, free }),
     readWebGpuMemory: attachWebGpuMemoryReader({ schema, module, callSync: calls.callSync, assertIdle, tryAlloc, bytes, free }),
     hasFunction({ name }: { name: string }): boolean {

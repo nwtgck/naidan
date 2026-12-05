@@ -4567,6 +4567,33 @@ describe('measurement contracts with supplied native Wasm', () => {
     await releaseSession({ releaseRuntime: true });
   });
 
+  it.each(['available', 'failed'] as const)('reads native model memory placement only during measurement after context initialization (%s)', async mode => {
+    host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
+    const input = { ...request({ messages: [{ role: 'user', content: 'English fixture' }] }), debug: 'off' as const };
+    const args = { signal: undefined, onEvent: () => {}, onProgress: () => {} };
+    const { core } = await prepareSession({ request: input, ...args });
+    const placement = { requestedPolicy: 'speed-priority', plePlacement: 'file-backed', reason: 'device-limits', pleBytes: '0' } as const;
+    const read = vi.fn<NonNullable<Core['readModelMemoryPlacement']>>(async ({ model }) => {
+      expect(sessionTesting.residentContext()).toBeTruthy();
+      expect(sessionTesting.residentModel()).toBe(model);
+      if (mode === 'failed') {
+        throw new Error('placement query failed');
+      }
+      return placement;
+    });
+    core.readModelMemoryPlacement = read;
+    await generate({ request: input, ...args });
+    expect(read).not.toHaveBeenCalled();
+    const reports: Diagnostic[] = [];
+    await generate({
+      request: { ...input, measurement: { sequence: 'fresh' } },
+      ...args,
+      onSummary: ({ diagnostic }) => reports.push(diagnostic),
+    });
+    expect(read).toHaveBeenCalledOnce();
+    expect(diagnosticSchema.parse(reports[0]).performance?.modelMemoryPlacement).toEqual(mode === 'available' ? placement : undefined);
+  }, 30000);
+
   it.each(['selected', 'disabled', 'unavailable', 'verification', 'grammar', 'lazy', 'reasoning'] as const)('uses the borrowed sampler only for eligible direct decode: %s', async mode => {
     host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
     const input = { ...request({ messages: [{ role: 'user', content: 'English fixture' }] }), debug: 'off' as const, maxTokens: 5 };

@@ -174,6 +174,12 @@ Registered graph timing separates build, allocation, input upload, computation
 and logits readback. These are host wall intervals, not GPU kernel timings.
 Definition source and execution approvals are not exported in diagnostic archives.
 
+The measurement plan records the requested model memory preference. When the
+runtime supplies a placement report, summary.performance.modelMemoryPlacement
+records the preference accepted by the model, PLE placement and the reason.
+pleBytes counts the additional static GPU payload for those rows. It does not
+measure peak memory, KV caches or the whole model.
+
 When plan.settings.qwen4Comparison is present, each selected profile runs both
 optimization settings in the recorded order. Text steps with a sampling entry
 in plan.json use default chat temperature and top-p with the same seed in both

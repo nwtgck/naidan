@@ -1693,6 +1693,12 @@ import { LlamaCppBrowserLocalFiles__save_in_browser } from '@/strings/messages/L
 import { LlamaCppBrowserLocalFiles__start_now_and_save_in_background } from '@/strings/messages/LlamaCppBrowserLocalFiles__start_now_and_save_in_background/de';
 import { LlamaCppBrowserLocalFiles__start_without_copying_and_save_later } from '@/strings/messages/LlamaCppBrowserLocalFiles__start_without_copying_and_save_later/de';
 import { LlamaCppBrowserLocalFiles__use_until_page_closes } from '@/strings/messages/LlamaCppBrowserLocalFiles__use_until_page_closes/de';
+import { LlamaCppBrowserMemorySettings__applies_when_a_model_loads } from '@/strings/messages/LlamaCppBrowserMemorySettings__applies_when_a_model_loads/de';
+import { LlamaCppBrowserMemorySettings__balanced } from '@/strings/messages/LlamaCppBrowserMemorySettings__balanced/de';
+import { LlamaCppBrowserMemorySettings__could_not_save_memory_preference } from '@/strings/messages/LlamaCppBrowserMemorySettings__could_not_save_memory_preference/de';
+import { LlamaCppBrowserMemorySettings__memory_saving } from '@/strings/messages/LlamaCppBrowserMemorySettings__memory_saving/de';
+import { LlamaCppBrowserMemorySettings__model_memory_preference } from '@/strings/messages/LlamaCppBrowserMemorySettings__model_memory_preference/de';
+import { LlamaCppBrowserMemorySettings__speed_priority } from '@/strings/messages/LlamaCppBrowserMemorySettings__speed_priority/de';
 import { LlamaCppBrowserModelAction__create_a_chat_close_settings_and_open_it } from '@/strings/messages/LlamaCppBrowserModelAction__create_a_chat_close_settings_and_open_it/de';
 import { LlamaCppBrowserModelAction__create_chat_group } from '@/strings/messages/LlamaCppBrowserModelAction__create_chat_group/de';
 import { LlamaCppBrowserModelAction__model_actions } from '@/strings/messages/LlamaCppBrowserModelAction__model_actions/de';
@@ -6360,6 +6366,12 @@ export const catalog = {
   LlamaCppBrowserLocalFiles__start_now_and_save_in_background,
   LlamaCppBrowserLocalFiles__start_without_copying_and_save_later,
   LlamaCppBrowserLocalFiles__use_until_page_closes,
+  LlamaCppBrowserMemorySettings__applies_when_a_model_loads,
+  LlamaCppBrowserMemorySettings__balanced,
+  LlamaCppBrowserMemorySettings__could_not_save_memory_preference,
+  LlamaCppBrowserMemorySettings__memory_saving,
+  LlamaCppBrowserMemorySettings__model_memory_preference,
+  LlamaCppBrowserMemorySettings__speed_priority,
   LlamaCppBrowserModelAction__create_a_chat_close_settings_and_open_it,
   LlamaCppBrowserModelAction__create_chat_group,
   LlamaCppBrowserModelAction__model_actions,

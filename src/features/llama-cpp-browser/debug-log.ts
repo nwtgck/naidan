@@ -8,6 +8,7 @@ import { prefillBatchTraceSchema } from './performance/prefill-batch-schema';
 import { loadedModelDescriptorSchema } from './loaded-model-descriptor';
 import { checkpointPerformanceSchema } from './performance/checkpoint-schema';
 import { backendCensusSchema } from './performance/backend-census-schema';
+import { modelMemoryPlacementSchema } from './runtime/model-memory-placement';
 import { z } from 'zod';
 import { errorCode, errorCodeSchema, profileSchema } from './types';
 import { errorDetails, maximumErrorDetailsLength, recordNativeErrorContext } from './error-details';
@@ -114,6 +115,7 @@ export const diagnosticSchema = z.object({
   }).strict().optional(),
   performance: z.object({
     modelExecution: modelExecutionSchema.optional(),
+    modelMemoryPlacement: modelMemoryPlacementSchema.optional(),
     registeredGraphTiming: registeredGraphTimingSchema.optional(),
     visionStorage: visionBf16StorageObservationSchema.optional(),
     vision: visionDiagnosticSchema.optional(),

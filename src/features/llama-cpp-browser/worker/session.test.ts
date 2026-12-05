@@ -127,6 +127,27 @@ describe('multiple native resident models', () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it('reloads only the selected resident when its model memory preference changes', async () => {
+    const core = host.core!;
+    const requestPolicy = vi.fn<NonNullable<Core['setModelMemoryPolicy']>>();
+    core.setModelMemoryPolicy = requestPolicy;
+    const first = await prepare({ modelId: 'A' });
+    vi.mocked(core.api.llama_model_load_from_file).mockResolvedValueOnce(secondModel);
+    const other = await prepare({ modelId: 'B' });
+    const input = inputFor({ modelId: 'A' });
+    const args = { request: input, signal: undefined, onProgress: () => {} };
+    input.options.memoryPolicy = 'balanced';
+    expect((await prepareGenerationSession(args)).cache).toBe(first.cache);
+
+    input.options.memoryPolicy = 'speed-priority';
+    const reloaded = await prepareGenerationSession(args);
+    expect(reloaded.cache).not.toBe(first.cache);
+    expect((await prepareGenerationSession(args)).cache).toBe(reloaded.cache);
+    expect((await prepare({ modelId: 'B' })).cache).toBe(other.cache);
+    expect(core.api.llama_model_free).toHaveBeenCalledExactlyOnceWith(first.model);
+    expect(requestPolicy.mock.calls.map(([{ requested }]) => requested)).toEqual(['balanced', 'balanced', 'speed-priority']);
+  });
+
   it.each([
     { maxResidentModels: undefined, limit: 2 },
     { maxResidentModels: 4, limit: 4 },
@@ -489,6 +510,138 @@ describe('single-output context reservation for WebGPU text generation', () => {
     return vi.mocked(host.core!.setField).mock.calls.flatMap(([entry]) =>
       entry.name === 'llama_context_params' && entry.field === field ? [entry.value] : []);
   }
+
+  it.each(['success', 'cancelled', 'retry', 'trapped', 'detach-failed', 'destroy-failed'] as const)('owns the temporary speed-priority initialization callback through %s', async mode => {
+    const core = host.core!;
+    using _architecture = vi.spyOn(loadedModelDescriptorModule, 'readLoadedModelArchitecture').mockResolvedValue('qwen4exp');
+    core.qwen4ModelOptimization = { request: vi.fn(), read: vi.fn(() => true) };
+    core.qwen4Pair = { decode: vi.fn(async () => 0), finish: vi.fn(async () => 2) };
+    core.setModelMemoryPolicy = vi.fn();
+    core.contextInitializationAbortSupported = true;
+    core.pointerBytes = 8;
+    nativeDefaults.setUint32(20, 1, true);
+    const args = { request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} };
+    args.request.options.memoryPolicy = 'speed-priority';
+    const controller = new AbortController();
+    const entered = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    let onAbort: (() => number) | undefined;
+    const callbackIndex = 17;
+    vi.mocked(core.module.addFunction).mockImplementation((callback, signature) => {
+      if (signature !== 'ij') {
+        return 1;
+      }
+      onAbort = callback;
+      return callbackIndex;
+    });
+    const clear = vi.fn<typeof core.api.llama_set_abort_callback>();
+    core.api.llama_set_abort_callback = clear;
+    const failedDetachment = mode === 'detach-failed' || mode === 'destroy-failed';
+    if (failedDetachment) {
+      clear.mockRejectedValueOnce(new Error('detachment failed'));
+      vi.mocked(core.api.llama_free).mockImplementationOnce(async () => {
+        expect(core.module.removeFunction).not.toHaveBeenCalledWith(callbackIndex);
+        if (mode === 'destroy-failed') {
+          throw new Error('destructor failed');
+        }
+      });
+    }
+    const exit = vi.mocked(core.api.llama_init_from_model);
+    exit.mockImplementationOnce(async () => {
+      entered.resolve();
+      await resume.promise;
+      expect(onAbort?.()).toBe(mode === 'cancelled' ? 1 : 0);
+      expect(core.module.removeFunction).not.toHaveBeenCalledWith(callbackIndex);
+      if (mode === 'trapped') {
+        throw new WebAssembly.RuntimeError('context trap');
+      }
+      return mode === 'retry' ? 0n : firstContext;
+    });
+    const operation = prepareGenerationSession({ ...args, signal: controller.signal });
+    void operation.catch(() => {});
+    await entered.promise;
+    expect(contextParamWrites({ field: 'abort_callback' })).toEqual([BigInt(callbackIndex)]);
+    expect(contextParamWrites({ field: 'abort_callback_data' })).toEqual([0n]);
+    expect(onAbort?.()).toBe(0);
+    if (mode === 'cancelled') {
+      controller.abort();
+    }
+    resume.resolve();
+    if (mode === 'cancelled' || mode === 'trapped' || failedDetachment) {
+      await expect(operation).rejects.toThrow(mode === 'cancelled' ? 'aborted' : mode === 'trapped' ? 'context trap' : 'runtime-error');
+    } else {
+      expect((await operation).context).toBe(firstContext);
+    }
+    const remove = vi.mocked(core.module.removeFunction);
+    const removed = remove.mock.calls.findIndex(([pointer]) => pointer === callbackIndex);
+    expect(removed !== -1).toBe(mode !== 'destroy-failed');
+    if (mode !== 'trapped') {
+      expect(clear).toHaveBeenCalledExactlyOnceWith(firstContext, 0n, 0n);
+      if (mode !== 'destroy-failed') {
+        const finalRemoval = remove.mock.calls.findLastIndex(([pointer]) => pointer === callbackIndex);
+        expect(clear.mock.invocationCallOrder[0]).toBeLessThan(remove.mock.invocationCallOrder[finalRemoval]!);
+      }
+    }
+    if (mode === 'cancelled') {
+      expect(core.api.llama_free).toHaveBeenCalledExactlyOnceWith(firstContext);
+      expect(remove.mock.invocationCallOrder[removed]).toBeLessThan(vi.mocked(core.api.llama_free).mock.invocationCallOrder[0]!);
+    }
+    if (failedDetachment) {
+      expect(core.api.llama_free).toHaveBeenCalledExactlyOnceWith(firstContext);
+      expect(core.api.llama_backend_free).toHaveBeenCalledOnce();
+    }
+  });
+
+  it.each(['balanced', 'missing-native-fields', 'unsupported-policy'] as const)('keeps the established initialization when %s', async mode => {
+    const core = host.core!;
+    using _architecture = vi.spyOn(loadedModelDescriptorModule, 'readLoadedModelArchitecture').mockResolvedValue('qwen4exp');
+    core.qwen4ModelOptimization = { request: vi.fn(), read: vi.fn(() => true) };
+    core.qwen4Pair = { decode: vi.fn(async () => 0), finish: vi.fn(async () => 2) };
+    core.setModelMemoryPolicy = mode === 'unsupported-policy' ? undefined : vi.fn();
+    core.contextInitializationAbortSupported = mode !== 'missing-native-fields';
+    nativeDefaults.setUint32(20, 1, true);
+    const input = request({ debug: 'off' });
+    input.options.memoryPolicy = mode === 'balanced' ? 'balanced' : 'speed-priority';
+    await prepareGenerationSession({ request: input, signal: new AbortController().signal, onProgress: () => {} });
+    expect(contextParamWrites({ field: 'bicore_qwen4_pair' })).toEqual([1]);
+    expect(contextParamWrites({ field: 'abort_callback' })).toEqual([]);
+    expect(core.module.addFunction).toHaveBeenCalledOnce(); // Model-load progress callback.
+  });
+
+  it.each(['speed-priority', 'balanced', 'older-package'] as const)('defers fresh tool contexts only for supported speed priority: %s', async mode => {
+    const core = host.core!;
+    using _architecture = vi.spyOn(loadedModelDescriptorModule, 'readLoadedModelArchitecture').mockResolvedValue('qwen4exp');
+    core.qwen4ModelOptimization = { request: vi.fn(), read: vi.fn(() => true) };
+    core.qwen4Pair = { decode: vi.fn(async () => 0), finish: vi.fn(async () => 2) };
+    core.setModelMemoryPolicy = mode === 'older-package' ? undefined : vi.fn();
+    core.contextInitializationAbortSupported = true;
+    core.api.llama_set_abort_callback = vi.fn();
+    nativeDefaults.setUint32(20, 1, true);
+    let context = 19n;
+    vi.mocked(core.api.llama_init_from_model).mockImplementation(async () => ++context as LlamaContext);
+    const input = request({ debug: 'off' });
+    input.options.memoryPolicy = mode === 'balanced' ? 'balanced' : 'speed-priority';
+    const toolRequest: WorkerGenerateInput = {
+      ...input,
+      tools: [{ type: 'function', function: { name: 'lookup', description: 'Lookup', parameters: {} } }],
+    };
+    const args = { signal: new AbortController().signal, onProgress: () => {} };
+    const first = await prepareGenerationSession({ ...args, request: toolRequest });
+    expect(contextParamWrites({ field: 'bicore_qwen4_pair' })).toEqual(mode === 'speed-priority' ? [] : [1]);
+    expect(core.module.addFunction).toHaveBeenCalledOnce(); // Model-load progress callback.
+    const text = await prepareGenerationSession({ ...args, request: input });
+    expect(text.context === first.context).toBe(mode !== 'speed-priority');
+    expect(contextParamWrites({ field: 'bicore_qwen4_pair' })).toEqual([1]);
+    expect((await prepareGenerationSession({ ...args, request: toolRequest })).cache).toBe(text.cache);
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledOnce();
+
+    if (mode === 'speed-priority') {
+      expect(core.api.llama_set_abort_callback).toHaveBeenCalledExactlyOnceWith(text.context, 0n, 0n);
+      const resize = { ...toolRequest, options: { ...toolRequest.options, contextTokens: 512 } };
+      expect((await prepareGenerationSession({ ...args, request: resize })).context).not.toBe(text.context);
+      expect(contextParamWrites({ field: 'bicore_qwen4_pair' })).toEqual([1]);
+    }
+  });
 
   it('reserves a Qwen4 decode pair only for compatible text contexts', async () => {
     const core = host.core!;

@@ -135,6 +135,7 @@ export function createGenerationPerformance({ enabled, now }: { enabled: boolean
   }
   const counters = {
     modelExecution: undefined as PerformanceSummary['modelExecution'],
+    modelMemoryPlacement: undefined as PerformanceSummary['modelMemoryPlacement'],
     registeredGraphTiming: undefined as PerformanceSummary['registeredGraphTiming'],
     visionStorage: undefined as PerformanceSummary['visionStorage'],
     gpuProfile: undefined as PerformanceSummary['gpuProfile'],

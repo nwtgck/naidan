@@ -25,6 +25,7 @@ const ProviderProfilesTab = defineAsyncComponentAndLoadOnMounted({ loader: () =>
 const LlamaCppBrowserManager = defineAsyncComponentAndLoadOnMounted({ loader: () => import('@/features/llama-cpp-browser/components/LlamaCppBrowserManager.vue') });
 const LlamaCppBrowserDiagnosticsEntry = defineAsyncComponent(() => import('@/features/llama-cpp-browser/components/LlamaCppBrowserDiagnosticsEntry.vue'));
 const LlamaCppBrowserArchitectureSettings = defineAsyncComponent(() => import('@/features/llama-cpp-browser/components/LlamaCppBrowserArchitectureSettings.vue'));
+const LlamaCppBrowserMemorySettings = defineAsyncComponent(() => import('@/features/llama-cpp-browser/components/LlamaCppBrowserMemorySettings.vue'));
 const TransformersJsManager = defineAsyncComponentAndLoadOnMounted({ loader: () => import('@/features/transformers-js/components/TransformersJsManager.vue') });
 const StorageTab = defineAsyncComponentAndLoadOnMounted({ loader: () => import('./StorageTab.vue') });
 const BinaryObjectsTab = defineAsyncComponentAndLoadOnMounted({ loader: () => import('./BinaryObjectsTab.vue') });
@@ -429,6 +430,7 @@ defineExpose({
                 <LlamaCppBrowserManager presentation="settings" :suspended="props.suspended" :default-model="{ endpoint: settings.endpoint, modelId: settings.defaultModelId }" :apply-default-model="applyLocalDefaultModel" :create-chat-group="createLocalModelChatGroup" />
                 <LlamaCppBrowserDiagnosticsEntry :loading="diagnosticsLoading" :error="diagnosticsError" tw-class="mt-5" @open="openDiagnostics" />
                 <LlamaCppBrowserArchitectureSettings :suspended="props.suspended" tw-class="mt-5" />
+                <LlamaCppBrowserMemorySettings :suspended="props.suspended" tw-class="mt-5" />
               </div>
 
               <!-- Recipes Tab -->

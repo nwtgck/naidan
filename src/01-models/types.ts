@@ -2,6 +2,7 @@ import type { Secret } from '@/utils/secret';
 import type { ImageInferenceLocationPreference, RemoteImageModelEditorPreference } from './image-generation-preferences';
 import type { NaidanRpcRegistrationId } from '@/01-models/ids';
 import type { VolumeSettings, WeshToolSettings } from './experimental-settings';
+import type { LlamaCppBrowserMemoryPolicy } from './llama-cpp-browser-memory-policy';
 /**
  * Domain Definitions (Single Source of Truth)
  *
@@ -423,6 +424,7 @@ export type LlamaCppBrowserModelPlacement = 'per_engine' | 'per_model';
 
 export type LlamaCppBrowserSettings = {
   architectureOptimizations?: { qwen4?: 'enabled' | 'disabled' },
+  memoryPolicy?: LlamaCppBrowserMemoryPolicy,
   visionBf16Storage?: 'legacy-expand' | 'retain-checked',
   contextTokens?: number,
   modelPlacement?: LlamaCppBrowserModelPlacement,

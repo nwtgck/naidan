@@ -20,7 +20,7 @@ export const llamaCppBrowserSettingsToDomain = ({ dto }: { dto: LlamaCppBrowserS
   if (dto === undefined) {
     return undefined;
   }
-  const { modelDownloadDestination, contextTokens, architectureOptimizations, visionBf16Storage, modelPlacement, maxResidentModels, ...unhandled } = dto;
+  const { modelDownloadDestination, contextTokens, architectureOptimizations, memoryPolicy, visionBf16Storage, modelPlacement, maxResidentModels, ...unhandled } = dto;
   unhandled satisfies Record<PropertyKey, never>;
 
   const destination = (() => {
@@ -45,14 +45,14 @@ export const llamaCppBrowserSettingsToDomain = ({ dto }: { dto: LlamaCppBrowserS
     }
   })();
 
-  return exactObject<LlamaCppBrowserSettings>()({ modelDownloadDestination: destination, contextTokens, architectureOptimizations: copyArchitectureOptimizations({ value: architectureOptimizations }), visionBf16Storage, modelPlacement, maxResidentModels });
+  return exactObject<LlamaCppBrowserSettings>()({ modelDownloadDestination: destination, contextTokens, architectureOptimizations: copyArchitectureOptimizations({ value: architectureOptimizations }), memoryPolicy, visionBf16Storage, modelPlacement, maxResidentModels });
 };
 
 export const llamaCppBrowserSettingsToDto = ({ domain }: { domain: LlamaCppBrowserSettings | undefined }): LlamaCppBrowserSettingsDto | undefined => {
   if (domain === undefined) {
     return undefined;
   }
-  const { modelDownloadDestination, contextTokens, architectureOptimizations, visionBf16Storage, modelPlacement, maxResidentModels, ...unhandled } = domain;
+  const { modelDownloadDestination, contextTokens, architectureOptimizations, memoryPolicy, visionBf16Storage, modelPlacement, maxResidentModels, ...unhandled } = domain;
   unhandled satisfies Record<PropertyKey, never>;
 
   const destination = (() => {
@@ -77,7 +77,7 @@ export const llamaCppBrowserSettingsToDto = ({ domain }: { domain: LlamaCppBrows
     }
   })();
 
-  return exactObject<LlamaCppBrowserSettingsDto>()({ modelDownloadDestination: destination, contextTokens, architectureOptimizations: copyArchitectureOptimizations({ value: architectureOptimizations }), visionBf16Storage, modelPlacement, maxResidentModels });
+  return exactObject<LlamaCppBrowserSettingsDto>()({ modelDownloadDestination: destination, contextTokens, architectureOptimizations: copyArchitectureOptimizations({ value: architectureOptimizations }), memoryPolicy, visionBf16Storage, modelPlacement, maxResidentModels });
 };
 
 export const TEST_ONLY = {

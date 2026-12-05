@@ -338,13 +338,16 @@ describe('in-app llama Diagnostics page', () => {
     expect(wrapper.get('[data-testid="llama-performance-qwen4-result"]').text()).toBe('Standard Qwen4 path');
   });
 
-  it('shows that automatic CPU selection cannot use Qwen4 optimization', async () => {
+  it('shows that automatic CPU selection cannot use Qwen4 optimization and still waits for the memory preference', async () => {
     diagnosticSettingsReady.value = false;
     mocks.probeProfiles.mockResolvedValue({ recommended: 'cpu-wasm32', profiles: [{ profile: 'cpu-wasm32', status: 'available' }] });
     await router.replace('/llama-cpp-browser/diagnostics?mode=standard');
     wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
     await flushPromises();
     expect(wrapper.get('[data-testid="llama-performance-qwen4-plan"]').text()).toBe('Qwen4 optimization is off for this runtime profile');
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-start"]').element.disabled).toBe(true);
+    diagnosticSettingsReady.value = true;
+    await flushPromises();
     expect(wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-start"]').element.disabled).toBe(false);
   });
 
@@ -1075,6 +1078,7 @@ describe('Diagnostics page URL contract', () => {
 
   it('passes optional runtime fields to the frozen plan, and exports the same conditions shown by the controls', async () => {
     await router.replace(path + '?model=user%2Fm0&mode=standard&repeats=2&maxTokens=16&timeoutMinutes=1&placement=0&contextTokens=4096&visionBf16Storage=retain-checked&unknown=x');
+    diagnosticSettings.value = { experimental: { llamaCppBrowser: { memoryPolicy: 'speed-priority' } } };
     wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: undefined } });
     await flushPromises();
     expect(wrapper.get<HTMLInputElement>('[data-testid="llama-diagnostics-context"]').element.value).toBe('4096');
@@ -1082,9 +1086,9 @@ describe('Diagnostics page URL contract', () => {
     await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
     await saveManually();
     const saved = mocks.archive.mock.calls[0]![0].snapshot;
-    expect(saved.plan.options).toMatchObject({ contextTokens: 4096, visionBf16Storage: 'retain-checked' });
+    expect(saved.plan.options).toMatchObject({ contextTokens: 4096, visionBf16Storage: 'retain-checked', memoryPolicy: 'speed-priority' });
     expect(saved.plan.settings).toMatchObject({ mode: 'standard', repeats: 2, maxTokens: 16, timeoutMs: 60000, diagnostics: 'none' });
-    expect(mocks.runPerformanceOperation.mock.calls[0]![0].options).toMatchObject({ contextTokens: 4096, visionBf16Storage: 'retain-checked' });
+    expect(mocks.runPerformanceOperation.mock.calls[0]![0].options).toMatchObject({ contextTokens: 4096, visionBf16Storage: 'retain-checked', memoryPolicy: 'speed-priority' });
   });
 
   it('keeps unsent model text while editing other fields and writes its committed IDs before starting', async () => {

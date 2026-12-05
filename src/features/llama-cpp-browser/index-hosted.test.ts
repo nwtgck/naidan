@@ -1873,12 +1873,13 @@ describe('stored chat allocation targets', () => {
     expect(worker.generate.mock.calls.map(([call]) => call.request.options.contextTokens)).toEqual([65536, 65536, 131072]);
   });
 
-  it('passes explicit capacity and architecture settings through the worker boundary without loading preferences', async () => {
-    service.setOptions({ options: { profile: 'auto', contextTokens: 131072, architectureOptimizations: { qwen4: 'disabled' } } });
+  it('passes explicit model preferences through the worker boundary without loading settings', async () => {
+    service.setOptions({ options: { profile: 'auto', contextTokens: 131072, architectureOptimizations: { qwen4: 'disabled' }, memoryPolicy: 'speed-priority' } });
     await service.generate({ input: input(), onEvent: () => {}, signal: undefined });
     expect(worker.generate.mock.calls[0]?.[0].request.options).toMatchObject({
       contextTokens: 131072,
       architectureOptimizations: { qwen4: 'disabled' },
+      memoryPolicy: 'speed-priority',
     });
     expect(storage.loadSettings).not.toHaveBeenCalled();
   });

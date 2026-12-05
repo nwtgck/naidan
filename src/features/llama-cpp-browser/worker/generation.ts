@@ -210,6 +210,10 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         kind: 'nativeArchitecture',
         qwen4Optimization: session.qwen4Optimization,
       };
+      // A runtime may choose placement while initializing the context.
+      try {
+        measurements.counters.modelMemoryPlacement = await session.core.readModelMemoryPlacement?.({ model: session.model });
+      } catch { /* An unavailable placement snapshot should not interrupt generation. */ }
     }
     graphCounters = request.measurement ? createNativeGraphCounters({ core: session.core, context: session.context }) : undefined;
     if (measurementsEnabled && session.retainedModelReads) {

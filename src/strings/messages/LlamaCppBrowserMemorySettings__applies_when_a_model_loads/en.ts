@@ -1,0 +1,1 @@
+export const LlamaCppBrowserMemorySettings__applies_when_a_model_loads = (): string => 'Applies when a model loads. The effect depends on the model and device. To apply a change immediately, unload and reload the model.';

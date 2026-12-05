@@ -7,6 +7,7 @@ import { computed, onScopeDispose, ref, shallowRef } from 'vue';
 import { nanoid } from 'nanoid';
 import { llamaCppBrowserService as service } from '@/features/llama-cpp-browser';
 import { DEFAULT_LLAMA_CPP_BROWSER_ARCHITECTURE_OPTIMIZATIONS } from '@/01-models/types';
+import { DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY } from '@/01-models/llama-cpp-browser-memory-policy';
 import { useSettings } from '@/composables/useSettings';
 import { getDownloadQueue, jobIsBusy } from '@/features/llama-cpp-browser/hugging-face/download-queue';
 import { gpuProfilingProfile, mayUseQwen4Optimization, type LocalModel, type RuntimeOptions, runtimeOptionsSchema, usesWebGpu } from '@/features/llama-cpp-browser/types';
@@ -163,7 +164,7 @@ export function useLlamaCppDiagnostics() {
     && protocolSchema.safeParse({ mode: mode.value, repeats: repeats.value, maxTokens: maxTokens.value, timeoutMs: timeoutMinutes.value * 60000 }).success);
   const canStart = computed(() => inventoryReady.value && !running.value && !exporting.value && !loading.value && !otherWork.value && valid.value
     && (includeText.value || includeImages.value)
-    && (qwen4Comparison.value !== undefined || !qwen4ProfileSupported.value || initialized.value)
+    && initialized.value
     && qwen4ComparisonSupported.value
     && (comparing.value || mode.value === 'standard' || profilingSupported.value));
   const callCount = computed(() => {
@@ -400,6 +401,7 @@ export function useLlamaCppDiagnostics() {
       ? (includeImages.value ? createCombinedPerformancePlan : createPerformancePlan)
       : createVisionPerformancePlan;
     const qwen4 = qwen4Comparison.value === undefined ? requestedQwen4.value : undefined;
+    const memoryPolicy = settings.value.experimental?.llamaCppBrowser?.memoryPolicy ?? DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY;
     let plan = createPlan({
       id: nanoid(),
       createdAt: new Date().toISOString(),
@@ -415,7 +417,7 @@ export function useLlamaCppDiagnostics() {
         ...(swaCache.value === undefined ? {} : { swaCache: swaCache.value }),
         ...(qwen4Comparison.value === undefined ? {} : { qwen4Comparison: qwen4Comparison.value }),
       },
-      options: { profile: profile.value, ...(contextTokens.value !== undefined ? { contextTokens: contextTokens.value } : {}), ...(visionBf16Storage.value !== undefined ? { visionBf16Storage: visionBf16Storage.value } : {}), ...(qwen4 === undefined ? {} : { architectureOptimizations: { qwen4 } }) },
+      options: { profile: profile.value, memoryPolicy, ...(contextTokens.value !== undefined ? { contextTokens: contextTokens.value } : {}), ...(visionBf16Storage.value !== undefined ? { visionBf16Storage: visionBf16Storage.value } : {}), ...(qwen4 === undefined ? {} : { architectureOptimizations: { qwen4 } }) },
       notes: notes.value,
     });
     const environment: PerformanceSnapshot['environment'] = {

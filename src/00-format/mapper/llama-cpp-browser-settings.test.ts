@@ -17,12 +17,12 @@ describe('llama.cpp browser model download destination settings', () => {
   });
 
   it('materializes a missing nested destination as undefined without selecting a default', () => {
-    expect(ExperimentalLlamaCppBrowserSettingsDtoSchema.parse({})).toStrictEqual({ modelDownloadDestination: undefined, contextTokens: undefined, architectureOptimizations: undefined, visionBf16Storage: undefined, modelPlacement: undefined, maxResidentModels: undefined });
+    expect(ExperimentalLlamaCppBrowserSettingsDtoSchema.parse({})).toStrictEqual({ modelDownloadDestination: undefined, contextTokens: undefined, architectureOptimizations: undefined, memoryPolicy: undefined, visionBf16Storage: undefined, modelPlacement: undefined, maxResidentModels: undefined });
     const dto = SettingsDtoSchema.parse({ ...settingsToDto({ domain: base }), experimental: { llamaCppBrowser: {} } });
     const read = settingsToDomain({ dto });
 
-    expect(read.experimental?.llamaCppBrowser).toStrictEqual({ modelDownloadDestination: undefined, contextTokens: undefined, architectureOptimizations: undefined, visionBf16Storage: undefined, modelPlacement: undefined, maxResidentModels: undefined });
-    expect(settingsToDto({ domain: read }).experimental?.llamaCppBrowser).toStrictEqual({ modelDownloadDestination: undefined, contextTokens: undefined, architectureOptimizations: undefined, visionBf16Storage: undefined, modelPlacement: undefined, maxResidentModels: undefined });
+    expect(read.experimental?.llamaCppBrowser).toStrictEqual({ modelDownloadDestination: undefined, contextTokens: undefined, architectureOptimizations: undefined, memoryPolicy: undefined, visionBf16Storage: undefined, modelPlacement: undefined, maxResidentModels: undefined });
+    expect(settingsToDto({ domain: read }).experimental?.llamaCppBrowser).toStrictEqual({ modelDownloadDestination: undefined, contextTokens: undefined, architectureOptimizations: undefined, memoryPolicy: undefined, visionBf16Storage: undefined, modelPlacement: undefined, maxResidentModels: undefined });
   });
 
   it.each<LlamaCppBrowserSettings['modelDownloadDestination']>([
@@ -47,8 +47,8 @@ describe('llama.cpp browser model download destination settings', () => {
     const parsed = SettingsDtoSchema.parse(JSON.parse(JSON.stringify(saved)));
     const restored = settingsToDomain({ dto: parsed });
 
-    expect(saved.experimental?.llamaCppBrowser).toStrictEqual({ modelDownloadDestination, contextTokens: undefined, architectureOptimizations: undefined, visionBf16Storage: undefined, modelPlacement: undefined, maxResidentModels: undefined });
-    expect(restored.experimental?.llamaCppBrowser).toStrictEqual({ modelDownloadDestination, contextTokens: undefined, architectureOptimizations: undefined, visionBf16Storage: undefined, modelPlacement: undefined, maxResidentModels: undefined });
+    expect(saved.experimental?.llamaCppBrowser).toStrictEqual({ modelDownloadDestination, contextTokens: undefined, architectureOptimizations: undefined, memoryPolicy: undefined, visionBf16Storage: undefined, modelPlacement: undefined, maxResidentModels: undefined });
+    expect(restored.experimental?.llamaCppBrowser).toStrictEqual({ modelDownloadDestination, contextTokens: undefined, architectureOptimizations: undefined, memoryPolicy: undefined, visionBf16Storage: undefined, modelPlacement: undefined, maxResidentModels: undefined });
     expect(restored.experimental?.browserImageGeneration?.modelDownloadDestination).toStrictEqual({ kind: 'host', directoryId: imageDirectoryId });
     expect(restored.experimental?.browserImageGeneration?.width).toBe(512);
     expect(restored.experimental?.locale).toBe('ja');
@@ -69,6 +69,7 @@ describe('llama.cpp browser model download destination settings', () => {
       modelDownloadDestination: { kind: 'host', directoryId: 'stable-registration-id' },
       contextTokens: undefined,
       architectureOptimizations: undefined,
+      memoryPolicy: undefined,
       visionBf16Storage: undefined,
       modelPlacement: undefined,
       maxResidentModels: undefined,
@@ -92,6 +93,7 @@ describe('llama.cpp browser model download destination settings', () => {
       modelDownloadDestination: { kind: 'host', directoryId: toHostModelDirectoryId({ raw: 'linked-models' }) },
       contextTokens: undefined,
       architectureOptimizations: undefined,
+      memoryPolicy: undefined,
       visionBf16Storage: undefined,
       modelPlacement: undefined,
       maxResidentModels: undefined,
@@ -134,7 +136,7 @@ describe('experimental chat context persistence', () => {
   it.each([65536, 131072, 0, -1, 1.5])('roundtrips numeric target %s structurally, independently from runtime validation', contextTokens => {
     const saved = settingsToDto({ domain: { ...base, experimental: { llamaCppBrowser: { contextTokens, modelDownloadDestination: { kind: 'opfs' } }, locale: 'ja' } } });
     const restored = settingsToDomain({ dto: SettingsDtoSchema.parse(JSON.parse(JSON.stringify(saved))) });
-    expect(restored.experimental?.llamaCppBrowser).toStrictEqual({ contextTokens, architectureOptimizations: undefined, visionBf16Storage: undefined, modelPlacement: undefined, maxResidentModels: undefined, modelDownloadDestination: { kind: 'opfs' } });
+    expect(restored.experimental?.llamaCppBrowser).toStrictEqual({ contextTokens, architectureOptimizations: undefined, memoryPolicy: undefined, visionBf16Storage: undefined, modelPlacement: undefined, maxResidentModels: undefined, modelDownloadDestination: { kind: 'opfs' } });
     expect(restored.experimental?.locale).toBe('ja');
     expect(settingsToDto({ domain: restored })).toStrictEqual(saved);
   });
@@ -177,4 +179,15 @@ it.each([undefined, 'enabled', 'disabled'] as const)('roundtrips the optional Qw
   expect(disk.experimental.llamaCppBrowser.architectureOptimizations).toStrictEqual(qwen4 === undefined ? {} : { qwen4 });
   expect(restored.experimental?.llamaCppBrowser?.contextTokens).toBe(8192);
   expect(restored.experimental?.locale).toBe('ja');
+});
+
+it.each([undefined, 'memory-saving', 'balanced', 'speed-priority'] as const)('roundtrips the model memory preference %s', memoryPolicy => {
+  const domain = { ...base, experimental: { llamaCppBrowser: { memoryPolicy, architectureOptimizations: { qwen4: 'disabled' } } } } as const;
+  const disk = JSON.parse(JSON.stringify(settingsToDto({ domain })));
+  expect(disk.experimental.llamaCppBrowser).toEqual({
+    architectureOptimizations: { qwen4: 'disabled' },
+    ...(memoryPolicy === undefined ? {} : { memoryPolicy }),
+  });
+  const restored = settingsToDomain({ dto: SettingsDtoSchema.parse(disk) });
+  expect(restored.experimental?.llamaCppBrowser?.memoryPolicy).toBe(memoryPolicy);
 });

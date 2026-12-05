@@ -217,6 +217,7 @@ export const ExperimentalLlamaCppBrowserSettingsDtoSchema = resolveMissingAsUnde
   architectureOptimizations: missingAsUndefined(resolveMissingAsUndefined(dtozod.object({
     qwen4: missingAsUndefined(dtozod.enum(['enabled', 'disabled'])),
   }))),
+  memoryPolicy: missingAsUndefined(dtozod.enum(['memory-saving', 'balanced', 'speed-priority'])),
   visionBf16Storage: missingAsUndefined(dtozod.enum(['legacy-expand', 'retain-checked'])),
   contextTokens: missingAsUndefined(dtozod.number()),
   modelPlacement: missingAsUndefined(dtozod.enum(['per_engine', 'per_model'])),
