@@ -469,13 +469,14 @@ describe('single-output context reservation for WebGPU text generation', () => {
     vi.spyOn(core, 'fieldLayout').mockImplementation(args => {
       switch (args.field) {
       case 'n_seq_max': return { offset: 12n, kind: 'unsigned', size: 4 };
+      case 'n_rs_seq': return { offset: 16n, kind: 'unsigned', size: 4 };
       case 'n_outputs_max': return { offset: 20n, kind: 'unsigned', size: 4 };
       default: return ordinaryLayout(args);
       }
     });
     const ordinaryBytes = core.bytes;
     vi.spyOn(core, 'bytes').mockImplementation(args => {
-      if ((args.pointer === params + 12n || args.pointer === params + 20n) && args.length === 4) {
+      if ((args.pointer === params + 12n || args.pointer === params + 16n || args.pointer === params + 20n) && args.length === 4) {
         return new Uint8Array(nativeDefaults.buffer, Number(args.pointer - params), 4);
       }
       return ordinaryBytes(args);
@@ -488,6 +489,35 @@ describe('single-output context reservation for WebGPU text generation', () => {
     return vi.mocked(host.core!.setField).mock.calls.flatMap(([entry]) =>
       entry.name === 'llama_context_params' && entry.field === field ? [entry.value] : []);
   }
+
+  it('reserves a Qwen4 decode pair only for compatible text contexts', async () => {
+    const core = host.core!;
+    using _architecture = vi.spyOn(loadedModelDescriptorModule, 'readLoadedModelArchitecture').mockResolvedValue('qwen4exp');
+    using _descriptor = vi.spyOn(loadedModelDescriptorModule, 'readLoadedModelDescriptor')
+      .mockResolvedValue({ source: 'loaded-model-native-api', architecture: 'qwen4exp' });
+    core.qwen4ModelOptimization = { request: vi.fn(), read: vi.fn(() => true) };
+    core.qwen4Pair = { decode: vi.fn(async () => 0), finish: vi.fn(async () => 2) };
+    nativeDefaults.setUint32(20, 1, true);
+    const args = { request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} };
+    let context = 19n;
+    vi.mocked(core.api.llama_init_from_model).mockImplementation(async () => ++context as LlamaContext);
+    const text = await prepareGenerationSession(args);
+    expect(text.retireQwen4PairContext).toBeTypeOf('function');
+    expect((await prepareGenerationSession(args)).context).toBe(text.context);
+    expect(contextParamWrites({ field: 'bicore_qwen4_pair' })).toEqual([1]);
+    expect(contextParamWrites({ field: 'qsa_compact_pool' })).toEqual([1]);
+
+    const lookup = await prepareGenerationSession({ ...args, request: { ...args.request, measurement: { sequence: 'fresh', promptLookup: 'verify' } } });
+    expect(lookup.context).not.toBe(text.context);
+    expect(lookup.retireQwen4PairContext).toBeUndefined();
+    nativeDefaults.setUint32(16, 1, true);
+    const rollback = await prepareGenerationSession(args);
+    expect(rollback.context).not.toBe(lookup.context);
+    expect(rollback.retireQwen4PairContext).toBeUndefined();
+    expect(contextParamWrites({ field: 'bicore_qwen4_pair' })).toEqual([1]);
+    expect(vi.mocked(core.api.llama_free).mock.calls).toEqual([[text.context], [lookup.context]]);
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledOnce();
+  });
 
   it('keeps token batching, reuses the text context, and creates a standard context before image generation', async () => {
     const input = { request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} };

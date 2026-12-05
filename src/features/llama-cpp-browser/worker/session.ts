@@ -37,12 +37,12 @@ export type PromptCache = { tokens: number[], validity: 'valid' | 'invalid', che
 };
 
 type SwaCacheMode = NonNullable<WorkerGenerateInput['measurement']>['swaCacheMode'];
-type ResidentChatMetadata = { requestedContextTokens: number, vocab: LlamaVocabulary, contextTokens: number, memory: LlamaMemory, nativeRollbackTokens: number, prefillBatchTokens: number, promptLookupCandidates?: PromptLookupCandidateLimit };
+type ResidentChatMetadata = { requestedContextTokens: number, vocab: LlamaVocabulary, contextTokens: number, memory: LlamaMemory, nativeRollbackTokens: number, prefillBatchTokens: number, promptLookupCandidates?: PromptLookupCandidateLimit, retireQwen4PairContext?: () => Promise<void> };
 type RetainedModelReads = {
   shardOrdinal: number,
   counters: Readonly<ReturnType<typeof createModelReadCache>['counters']>,
 };
-type ResidentModel = { modelAllocation: BrowserInferenceAllocationIdentity, releaseFiles: (() => void) | undefined, retainedModelReads?: RetainedModelReads, descriptor?: LoadedModelDescriptor, qwen4Optimization?: Qwen4ModelOptimization, census?: ReturnType<typeof createBackendCensus>, model: LlamaModel, context: LlamaContext | 0n, sequenceRemoval: SequenceRemoval | undefined, slidingWindow: number, cache: PromptCache, modelId: string, sourceId: string | undefined, files: ModelFile[], projector: ResidentProjector | undefined, chatMetadata: ResidentChatMetadata | undefined, contextProjector: 'absent' | 'present' | undefined, contextSwaCacheMode: SwaCacheMode, contextPromptLookup?: PromptLookupMode | undefined, q2Placement: NonNullable<WorkerGenerateInput['measurement']>['q2Placement'], outputColumnLimit: number | undefined };
+type ResidentModel = { modelAllocation: BrowserInferenceAllocationIdentity, releaseFiles: (() => void) | undefined, retainedModelReads?: RetainedModelReads, descriptor?: LoadedModelDescriptor, qwen4Optimization?: Qwen4ModelOptimization, census?: ReturnType<typeof createBackendCensus>, model: LlamaModel, context: LlamaContext | 0n, sequenceRemoval: SequenceRemoval | undefined, slidingWindow: number, cache: PromptCache, modelId: string, sourceId: string | undefined, files: ModelFile[], projector: ResidentProjector | undefined, chatMetadata: ResidentChatMetadata | undefined, contextProjector: 'absent' | 'present' | undefined, contextSwaCacheMode: SwaCacheMode, contextPromptLookup?: PromptLookupMode | undefined, contextQwen4Pair?: boolean, q2Placement: NonNullable<WorkerGenerateInput['measurement']>['q2Placement'], outputColumnLimit: number | undefined };
 type ResidentSlot = { resident: ResidentModel | undefined, mountDirectory: string | undefined, sourceScopeId: string | undefined };
 type ResidencyMode = 'single' | 'multiple';
 let runtime: { core: Core, profile: LlamaCppProfile, requestedProfile: RuntimeOptions['profile'], assetBaseURL: string | undefined } | undefined;
@@ -499,6 +499,7 @@ async function releaseResidentContext({ core, current }: { core: Core, current: 
   current.contextProjector = undefined;
   current.contextSwaCacheMode = undefined;
   current.contextPromptLookup = undefined;
+  delete current.contextQwen4Pair;
   current.sequenceRemoval = undefined;
   current.slidingWindow = 0;
   current.cache.checkpoint = undefined;
@@ -519,7 +520,7 @@ async function releaseResidentContext({ core, current }: { core: Core, current: 
   }
 }
 
-function optionalContextField({ core, field }: { core: Core, field: 'n_outputs_max' | 'n_seq_max' | 'n_rs_seq' | 'qsa_compact_pool' }): ReturnType<Core['fieldLayout']> | undefined {
+function optionalContextField({ core, field }: { core: Core, field: 'n_outputs_max' | 'n_seq_max' | 'n_rs_seq' | 'qsa_compact_pool' | 'bicore_qwen4_pair' }): ReturnType<Core['fieldLayout']> | undefined {
   try {
     return core.fieldLayout({ name: 'llama_context_params', field });
   } catch {
@@ -1126,8 +1127,15 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     && purpose.projector === 'defer' && current.descriptor?.architecture === 'qwen4exp'
     && request.measurement?.observation === undefined && q2Placement === undefined && swaCacheMode === undefined
     ? requestedPromptLookup : undefined;
+  const textContext = purpose.kind === 'chat' && (purpose.projector === 'defer' || !directory.projectorFile) && !current.projector;
+  const pairField = textContext && profile === 'webgpu-wasm64-jspi' && core.qwen4Pair !== undefined
+    && current.qwen4Optimization?.requested === 'enabled' && current.qwen4Optimization.selected === 'enabled'
+    && requestedPromptLookup === undefined && request.measurement?.observation === undefined
+    && q2Placement === undefined && swaCacheMode === undefined ? optionalContextField({ core, field: 'bicore_qwen4_pair' }) : undefined;
+  const wantsQwen4Pair = pairField?.kind === 'boolean' && pairField.size === 1;
   const changedContext = purpose.kind === 'chat' && (current.chatMetadata?.requestedContextTokens !== requestedChatContext
-    || current.contextSwaCacheMode !== swaCacheMode || current.contextPromptLookup !== promptLookupMode);
+    || current.contextSwaCacheMode !== swaCacheMode || current.contextPromptLookup !== promptLookupMode
+    || (textContext && Boolean(current.contextQwen4Pair) !== wantsQwen4Pair));
   if (current.context !== 0n && (Boolean(current.census) !== wantsCensus || changedContext)) {
     // A diagnostic callback belongs to a context, not to all future requests.
     // Keep the loaded model when the context size, SWA mode, or callback changes.
@@ -1292,15 +1300,17 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
       }
       const textOnlyContext = purpose.kind === 'chat' && !current.projector
         && request.measurement?.observation !== 'vision';
+      let compactPoolEnabled = false;
       if (textOnlyContext && (purpose.projector === 'defer' || !directory.projectorFile)) {
         const compactPool = optionalContextField({ core, field: 'qsa_compact_pool' });
         // The engine checks the actual architecture and cache layout. A later
         // projector load already releases this context before image input.
         if (compactPool?.kind === 'boolean' && compactPool.size === 1) {
           core.setField({ name: 'llama_context_params', pointer: cp, field: 'qsa_compact_pool', value: 1 });
+          compactPoolEnabled = true;
         }
       }
-      if (promptLookupCandidates === undefined && textOnlyContext && purpose.projector === 'defer' && usesWebGpu({ profile })
+      if (promptLookupCandidates === undefined && textOnlyContext && (purpose.projector === 'defer' || wantsQwen4Pair) && usesWebGpu({ profile })
         && readContextUint32({ core, params: cp, field: 'n_seq_max' }) === 1) {
         const outputs = readContextUint32({ core, params: cp, field: 'n_outputs_max' });
         if (outputs !== undefined && outputs !== 1) {
@@ -1315,6 +1325,13 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
             }
           }
         }
+      }
+      let qwen4PairEnabled = wantsQwen4Pair && compactPoolEnabled
+        && readContextUint32({ core, params: cp, field: 'n_outputs_max' }) === 1
+        && readContextUint32({ core, params: cp, field: 'n_seq_max' }) === 1
+        && readContextUint32({ core, params: cp, field: 'n_rs_seq' }) === 0;
+      if (qwen4PairEnabled) {
+        core.setField({ name: 'llama_context_params', pointer: cp, field: 'bicore_qwen4_pair', value: 1 });
       }
       while (true) {
         core.setField({ name: "llama_context_params", pointer: cp, field: "n_batch", value: configuredPrefillBatchTokens });
@@ -1353,6 +1370,10 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
               checkCancelled();
             }
             core.setField({ name: 'llama_context_params', pointer: cp, field: 'n_outputs_max', value: defaultOutputs });
+            if (qwen4PairEnabled) {
+              core.setField({ name: 'llama_context_params', pointer: cp, field: 'bicore_qwen4_pair', value: 0 });
+              qwen4PairEnabled = false;
+            }
             defaultOutputs = undefined;
             continue;
           }
@@ -1363,6 +1384,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
           current.contextProjector = current.projector ? 'present' : 'absent';
           current.contextSwaCacheMode = swaCacheMode;
           current.contextPromptLookup = promptLookupMode;
+          current.contextQwen4Pair = wantsQwen4Pair;
           break;
         }
         // Preserve context capacity before sacrificing it for a performance-only
@@ -1412,7 +1434,20 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         }
         const canVerify = promptLookupCandidates !== undefined && memory !== 0n && current.sequenceRemoval === 'bounded' && current.slidingWindow === 0
           && nativeRollbackTokens >= promptLookupCandidates && nativeBatchTokens > promptLookupCandidates;
-        current.chatMetadata = { requestedContextTokens: requestedChatContext!, vocab, contextTokens, memory, nativeRollbackTokens, prefillBatchTokens: Math.min(configuredPrefillBatchTokens, nativeBatchTokens), ...(canVerify && { promptLookupCandidates }) };
+        const pairContext = current.context;
+        const retireQwen4PairContext = qwen4PairEnabled && memory !== 0n && nativeRollbackTokens === 0 ? async () => {
+          if (current.context === pairContext) {
+            try {
+              await releaseResidentContext({ core, current });
+            } catch (error) {
+              try {
+                await retireFailedSlot({ slot });
+              } catch { /* Preserve the context destructor failure. */ }
+              throw error;
+            }
+          }
+        } : undefined;
+        current.chatMetadata = { requestedContextTokens: requestedChatContext!, vocab, contextTokens, memory, nativeRollbackTokens, prefillBatchTokens: Math.min(configuredPrefillBatchTokens, nativeBatchTokens), ...(canVerify && { promptLookupCandidates }), ...(retireQwen4PairContext && { retireQwen4PairContext }) };
         // The probe's finally block completed both clear and synchronize. Do
         // not infer this from sequence-removal support or an empty token list.
         current.cache.initialMemoryState = memory === 0n ? 'unknown' : 'probe-cleared';

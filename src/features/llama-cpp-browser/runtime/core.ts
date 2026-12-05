@@ -84,16 +84,35 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
   // The typed invoker owns one completion Promise through native decoding and
   // gate release. The generated facade returns that Promise without wrapping it.
   const api = createLowLevelFunctions({ invoker: calls.invoker });
+  const hasExport = ({ name }: { name: string }) => {
+    const entry = schema.functions.find(fn => fn.name === name);
+    return entry !== undefined && typeof Reflect.get(module, entry.export) === 'function';
+  };
+  type BatchPointer = Parameters<typeof api.llama_decode>[1];
+  type SamplerPointer = Exclude<Parameters<typeof api.llama_sampler_sample>[0], 0n>;
+  const samplerDecodeName = 'llama_decode_bicore_with_sampler';
+  const decodeWithSampler = hasExport({ name: samplerDecodeName })
+    ? ({ context, batch, sampler }: { context: LlamaContext, batch: BatchPointer, sampler: SamplerPointer }) =>
+      calls.invoker.number({ name: samplerDecodeName, args: [context, batch, sampler] })
+    : undefined;
+  const pairDecodeName = 'llama_decode_bicore_qwen4_pair';
+  const pairFinishName = 'llama_finish_bicore_qwen4_pair';
+  const qwen4Pair = hasExport({ name: pairDecodeName }) && hasExport({ name: pairFinishName })
+    ? {
+      decode({ context, batch, sampler, ticket }: { context: LlamaContext, batch: BatchPointer, sampler: SamplerPointer, ticket: bigint }) {
+        return calls.invoker.number({ name: pairDecodeName, args: [context, batch, sampler, ticket] });
+      },
+      finish({ context, ticket, sampled, continuing }: { context: LlamaContext, ticket: bigint, sampled: number, continuing: boolean }) {
+        return calls.invoker.number({ name: pairFinishName, args: [context, ticket, sampled, Number(continuing)] });
+      },
+    }
+    : undefined;
   const expertStorageRecovery = (() => {
     const initialize = 'llama_init_from_model_with_allocation_status';
     const reload = 'llama_model_load_without_optional_expert_storage';
     const loadWithOutputLimit = 'llama_model_load_with_output_limit';
     const retryStatus = 'LLAMA_CONTEXT_INIT_RETRY_WITHOUT_OPTIONAL_EXPERT_STORAGE';
     const terminalStatus = 'LLAMA_CONTEXT_INIT_WEBGPU_ALLOCATION_FAILED';
-    const hasExport = ({ name }: { name: string }) => {
-      const entry = schema.functions.find(fn => fn.name === name);
-      return entry !== undefined && typeof Reflect.get(module, entry.export) === 'function';
-    };
     if (!hasExport({ name: initialize }) || !hasExport({ name: reload }) || ![retryStatus, terminalStatus].every(name => schema.constants.includes(name))) {
       return undefined;
     }
@@ -366,6 +385,8 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     recordSize,
     fieldLayout,
     expertStorageRecovery,
+    decodeWithSampler,
+    qwen4Pair,
     qwen4ModelOptimization,
     visionBf16Diagnostics: attachVisionBf16Diagnostics({ schema, module, invoker: calls.invoker, assertIdle, alloc, bytes, free }),
     readWebGpuMemory: attachWebGpuMemoryReader({ schema, module, callSync: calls.callSync, assertIdle, tryAlloc, bytes, free }),

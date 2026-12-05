@@ -4567,6 +4567,203 @@ describe('measurement contracts with supplied native Wasm', () => {
     await releaseSession({ releaseRuntime: true });
   });
 
+  it.each(['selected', 'disabled', 'unavailable', 'verification', 'grammar', 'lazy', 'reasoning'] as const)('uses the borrowed sampler only for eligible direct decode: %s', async mode => {
+    host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
+    const input = { ...request({ messages: [{ role: 'user', content: 'English fixture' }] }), debug: 'off' as const, maxTokens: 5 };
+    const { core } = await prepareSession({ request: input, signal: undefined, onProgress: () => {} });
+    const direct = core.api.llama_decode;
+    const hint = vi.fn<NonNullable<Core['decodeWithSampler']>>(({ context, batch }) => direct(context, batch));
+    core.decodeWithSampler = mode === 'unavailable' ? undefined : hint;
+    const prepare = sessionModule.prepareGenerationSession;
+    const selected = mode === 'disabled' ? 'disabled' : 'enabled';
+    using _session = vi.spyOn(sessionModule, 'prepareGenerationSession').mockImplementation(async args => ({
+      ...await prepare(args),
+      qwen4Optimization: { requested: selected, selected },
+    }));
+    if (mode === 'grammar' || mode === 'lazy' || mode === 'reasoning') {
+      const prepareChat = core.chat.prepare;
+      vi.spyOn(core.chat, 'prepare').mockImplementation(args => {
+        const chat = prepareChat(args);
+        chat.params.grammar = 'root ::= [^\\x00]*';
+        chat.params.grammar_lazy = mode !== 'grammar';
+        if (mode === 'reasoning') {
+          // A starts reasoning, the next two tokens end it, then A starts it again.
+          chat.params.thinking_start_tag = 'A';
+          const endTags = new core.module.string_vector();
+          try {
+            endTags.push_back('AA');
+            chat.params.thinking_end_tags = endTags;
+          } finally {
+            endTags.delete();
+          }
+        }
+        return chat;
+      });
+    }
+    using decode = vi.spyOn(core.api, 'llama_decode');
+    using sample = vi.spyOn(core.api, 'llama_sampler_sample');
+    using add = vi.spyOn(core.api, 'llama_sampler_chain_add');
+    using remove = vi.spyOn(core.api, 'llama_sampler_chain_remove');
+    const reports: Diagnostic[] = [];
+    const result = await generate({
+      request: {
+        ...input,
+        measurement: mode === 'verification' ? { sequence: 'fresh', promptLookup: 'verify' } : { sequence: 'fresh' },
+      },
+      signal: undefined,
+      onEvent: () => {},
+      onProgress: () => {},
+      onSummary: ({ diagnostic }) => reports.push(diagnostic),
+    });
+    const performance = diagnosticSchema.parse(reports[0]).performance!;
+    expect(result.content).toBe('A'.repeat(input.maxTokens));
+    expect(sample).toHaveBeenCalledTimes(input.maxTokens);
+    expect(performance.decodedTokens).toBe(input.maxTokens - 1);
+    const hintedSteps = mode === 'reasoning' ? [0, 1, 3] : mode === 'selected' || mode === 'lazy' ? [0, 1, 2, 3] : [];
+    expect(hint).toHaveBeenCalledTimes(hintedSteps.length);
+    expect(decode).toHaveBeenCalledTimes(performance.prefillDecodeCalls + performance.decodedTokens - hintedSteps.length);
+    const sampledWith = sample.mock.calls[0]?.[0];
+    const plainChain = mode === 'reasoning' ? add.mock.calls.filter(([owner]) => owner === sampledWith)[1]?.[1] : sampledWith;
+    expect(remove).toHaveBeenCalledTimes(mode === 'reasoning' ? 3 : 0);
+    for (const [index, step] of hintedSteps.entries()) {
+      const { context, sampler } = hint.mock.calls[index]![0];
+      expect(sample.mock.calls[step + 1]).toEqual([sampledWith, context, -1]);
+      expect(sampler).toBe(plainChain);
+      expect(hint.mock.invocationCallOrder[index]!).toBeLessThan(sample.mock.invocationCallOrder[step + 1]!);
+    }
+  }, 30000);
+
+  it.each(['accept', 'retry', 'stop', 'cancel', 'native-cancel', 'invalid', 'decode-throw', 'device-blocked', 'delivery-failure'] as const)('settles a Qwen4 decode pair before reusing the cache: %s', async mode => {
+    host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
+    const input = { ...request({ messages: [{ role: 'user', content: 'English fixture' }] }), debug: 'off' as const, maxTokens: 7 };
+    const { core, cache } = await prepareSession({ request: input, signal: undefined, onProgress: () => {} });
+    const retireQwen4PairContext = vi.fn(async () => {});
+    const prepare = sessionModule.prepareGenerationSession;
+    using _session = vi.spyOn(sessionModule, 'prepareGenerationSession').mockImplementation(async args => ({
+      ...await prepare(args),
+      qwen4Optimization: { requested: 'enabled', selected: 'enabled' },
+      retireQwen4PairContext,
+    }));
+    const controller = new AbortController();
+    const decode = core.api.llama_decode;
+    const sample = core.api.llama_sampler_sample;
+    let delivered = false;
+    let issued = false;
+    let heldBatch: Parameters<typeof decode>[1] | undefined;
+    const confirmStarted = Promise.withResolvers<void>();
+    const deliverFailed = Promise.withResolvers<void>();
+    if (mode === 'delivery-failure') {
+      const createPacing = pacingModule.createOutputPacing;
+      vi.spyOn(pacingModule, 'createOutputPacing').mockImplementation(args => createPacing({ ...args, mode: 'per-token' }));
+      const createDelivery = deliveryDecodeModule.createDeliveryDecode;
+      vi.spyOn(deliveryDecodeModule, 'createDeliveryDecode').mockImplementation(args => createDelivery({ ...args, mode: 'overlap' }));
+    }
+    const ticketValue = (1n << 55n) + 17n;
+    const decodePair = vi.fn<NonNullable<Core['qwen4Pair']>['decode']>(async ({ context, batch, ticket }) => {
+      expect(delivered).toBe(true);
+      const status = await decode(context, batch);
+      if (mode === 'decode-throw') {
+        throw new Error('paired decode trapped before returning a ticket');
+      }
+      if (mode === 'device-blocked') {
+        return -3;
+      }
+      if (status === 0 && !issued) {
+        issued = true;
+        heldBatch = batch;
+        const bytes = core.bytes({ pointer: ticket, length: 8 });
+        new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).setBigUint64(0, ticketValue, true);
+        if (mode === 'cancel') {
+          controller.abort();
+        }
+      }
+      return status;
+    });
+    const finish = vi.fn<NonNullable<Core['qwen4Pair']>['finish']>(async ({ context, ticket, sampled, continuing }) => {
+      expect(ticket).toBe(ticketValue);
+      const batch = heldBatch!;
+      expect(batch).toBeDefined();
+      heldBatch = undefined;
+      if (!continuing || mode === 'native-cancel') {
+        return 2;
+      }
+      // The fixture always samples A, so the retained batch can stand in for
+      // the native kernel's previously dispatched candidate on acceptance.
+      expect(sampled).toBe(65 + 3);
+      if (mode === 'accept') {
+        expect(await decode(context, batch)).toBe(0);
+        return 1;
+      }
+      if (mode === 'delivery-failure') {
+        confirmStarted.resolve();
+        await deliverFailed.promise;
+      }
+      return mode === 'invalid' ? -1 : 0;
+    });
+    core.qwen4Pair = { decode: decodePair, finish };
+    using direct = vi.spyOn(core.api, 'llama_decode');
+    using setAbortCallback = vi.spyOn(core.api, 'llama_set_abort_callback');
+    using _sample = vi.spyOn(core.api, 'llama_sampler_sample').mockImplementation(async (...args) => {
+      const token = await sample(...args);
+      return mode === 'stop' && heldBatch !== undefined ? 2 : token;
+    });
+    const reports: Diagnostic[] = [];
+    const generated = generate({
+      request: { ...input, measurement: { sequence: 'fresh' } },
+      signal: controller.signal,
+      onEvent: async ({ event }) => {
+        await Promise.resolve();
+        if (mode === 'delivery-failure' && heldBatch !== undefined) {
+          await confirmStarted.promise;
+          deliverFailed.resolve();
+          throw new Error('consumer failed while finishing a pair');
+        }
+        if (event.type === 'text' || event.type === 'reasoning') {
+          delivered = true;
+        }
+      },
+      onProgress: () => {},
+      onSummary: ({ diagnostic }) => reports.push(diagnostic),
+    });
+    if (mode === 'delivery-failure') {
+      await expect(generated).rejects.toThrow('consumer failed while finishing a pair');
+      expect(cache.validity).toBe('invalid');
+      expect(decodePair).toHaveBeenCalledOnce();
+    } else if (mode === 'decode-throw') {
+      await expect(generated).rejects.toThrow('paired decode trapped before returning a ticket');
+      expect(cache.validity).toBe('invalid');
+    } else if (mode === 'cancel' || mode === 'native-cancel' || mode === 'invalid' || mode === 'device-blocked') {
+      await expect(generated).rejects.toThrow(mode === 'cancel' || mode === 'native-cancel' ? 'aborted' : 'runtime-error');
+      expect(cache.validity).toBe('invalid');
+    } else {
+      const result = await generated;
+      const performance = diagnosticSchema.parse(reports[0]).performance!;
+      expect(cache.validity).toBe('valid');
+      expect(cache.tokens).toHaveLength(performance.promptTokens! + performance.decodedTokens);
+      expect(await sequencePosition()).toBe(cache.tokens.length - 1);
+      expect(direct.mock.calls.length - performance.prefillDecodeCalls + decodePair.mock.calls.length + Number(mode === 'accept')).toBe(performance.decodedTokens);
+      if (mode === 'stop') {
+        expect(result.finishReason).toBe('stop');
+        expect(finish.mock.calls[0]![0].sampled).toBe(2);
+      } else {
+        expect(result.content).toBe('A'.repeat(input.maxTokens));
+        expect(performance.decodedTokens).toBe(input.maxTokens - 1);
+      }
+    }
+    const hasTicket = mode !== 'decode-throw' && mode !== 'device-blocked';
+    expect(finish).toHaveBeenCalledTimes(Number(hasTicket));
+    if (hasTicket) {
+      expect(finish.mock.calls[0]![0].continuing).toBe(mode !== 'stop' && mode !== 'cancel');
+    }
+    expect(heldBatch).toBeUndefined();
+    const contextFailed = mode === 'invalid' || !hasTicket;
+    expect(retireQwen4PairContext).toHaveBeenCalledTimes(Number(contextFailed));
+    if (contextFailed) {
+      expect(setAbortCallback.mock.lastCall?.slice(1)).toEqual([0n, 0n]);
+      expect(setAbortCallback.mock.invocationCallOrder.at(-1)!).toBeLessThan(retireQwen4PairContext.mock.invocationCallOrder[0]!);
+    }
+  }, 30000);
+
   it.each(['attention', 'recurrent'] as const)('measures fresh and continued %s inference without changing output or logits', async kind => {
     const deliveryFactory = vi.spyOn(deliveryDecodeModule, 'createDeliveryDecode');
     host.bytes = Uint8Array.from(kind === 'attention'

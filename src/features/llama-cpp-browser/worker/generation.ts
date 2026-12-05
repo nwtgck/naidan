@@ -244,6 +244,8 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
   let tokenRenderer: ReturnType<typeof createTokenRenderer> | undefined;
   let prefillOutputs: ReturnType<typeof createPrefillOutputs> | undefined;
   let verification: ReturnType<typeof createPromptLookupVerification> | undefined;
+  let discardDecodePair: (({ sampled }: { sampled: number }) => Promise<void>) | undefined;
+  let pairContextFailed = false;
   const allocations: bigint[] = [];
   let sampler: LlamaSampler | 0n = 0n;
   let abortCallback: number | bigint | undefined;
@@ -261,7 +263,16 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     try {
       try {
         try {
-          await api.llama_set_abort_callback(context, 0n, 0n);
+          try {
+            if (discardDecodePair && !pairContextFailed) {
+              await discardDecodePair({ sampled: 0 });
+            }
+          } catch (error) {
+            // Retire the context below, retaining the original turn failure.
+            logFailure({ stage: 'cleanup', error });
+          } finally {
+            await api.llama_set_abort_callback(context, 0n, 0n);
+          }
         } finally {
           if (chatSampler) {
             await chatSampler.dispose();
@@ -719,7 +730,14 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     }
     const samplingChain = sampler;
     sampler = 0n;
-    chatSampler = await createChatSampler({ core, vocab, chain: samplingChain, params: chat.params });
+    const activeChatSampler = await createChatSampler({ core, vocab, chain: samplingChain, params: chat.params });
+    chatSampler = activeChatSampler;
+    const decodeWithSampler = !multimodal && session.qwen4Optimization?.requested === 'enabled' && session.qwen4Optimization.selected === 'enabled'
+      && request.measurement?.promptLookup === undefined ? core.decodeWithSampler : undefined;
+    const optimizedDecode = decodeWithSampler ? () => {
+      const decodeSampler = activeChatSampler.decodeSampler();
+      return decodeSampler === undefined ? api.llama_decode(context, batch) : decodeWithSampler({ context, batch, sampler: decodeSampler });
+    } : undefined;
     const output = createChatOutput({ stops: [...request.stop, ...chat.additionalStops] });
     let content = '';
     let reasoning = '';
@@ -751,6 +769,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     };
     let deliveryFailed = false;
     let deliveryDecodeActive = false;
+    let deliveredToken = false;
     const deliveryDecode = createDeliveryDecode({
       mode: usesWebGpu({ profile: request.options.profile }) && !multimodal && !request.tools?.length ? 'overlap' : 'serial',
       signal,
@@ -775,6 +794,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         streaming.deliveredEvents++;
         outputPacing.delivered();
         if (event.type === 'text' || event.type === 'reasoning') {
+          deliveredToken = true;
           measurements.delivered();
         }
       } catch (error) {
@@ -870,6 +890,55 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       }
       measurements.counters.promptLookup = verification?.counters ?? { enabled: false, batches: 0, proposed: 0, accepted: 0, discarded: 0 };
     }
+    const pairSampler = activeChatSampler.pairSampler;
+    const nativePair = session.retireQwen4PairContext && !multimodal && !request.tools?.length
+      && !verification && pairSampler !== undefined ? core.qwen4Pair : undefined;
+    const ticketOut = nativePair && maximum >= 3 ? core.tryAlloc({ bytes: 8 }) : undefined;
+    let pendingTicket = 0n;
+    const finishDecodePair = nativePair && ticketOut !== undefined ? async ({ sampled, continuing }: { sampled: number, continuing: boolean }) => {
+      try {
+        const status = await nativePair.finish({ context, ticket: pendingTicket, sampled, continuing });
+        if (status === 2 || (continuing && (status === 0 || status === 1))) {
+          pendingTicket = 0n;
+          return status;
+        }
+        throw new LlamaCppBrowserError({ code: 'runtime-error', details: 'Invalid speculative decode completion.' });
+      } catch (error) {
+        // The native sequence may still have a held token. Retire the context
+        // after removing the callback and freeing request-owned resources.
+        pairContextFailed = true;
+        throw error;
+      }
+    } : undefined;
+    const decodePair = nativePair && pairSampler !== undefined && ticketOut !== undefined ? async () => {
+      try {
+        core.bytes({ pointer: ticketOut, length: 8 }).fill(0);
+        let status: number;
+        try {
+          status = await nativePair.decode({ context, batch, sampler: pairSampler, ticket: ticketOut });
+        } finally {
+          // The call can grow Wasm memory or fail after writing a ticket.
+          const bytes = core.bytes({ pointer: ticketOut, length: 8 });
+          pendingTicket = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(0, true);
+        }
+        // llama_decode defines statuses below -1 as fatal. A blocked device
+        // can return one without a ticket and leave this context unusable.
+        pairContextFailed = status < -1 && pendingTicket === 0n;
+        return status;
+      } catch (error) {
+        // Without a ticket, a trap leaves no way to resolve an unknown suffix.
+        pairContextFailed = pendingTicket === 0n;
+        throw error;
+      }
+    } : undefined;
+    if (ticketOut !== undefined && finishDecodePair) {
+      allocations.push(ticketOut);
+      discardDecodePair = async ({ sampled }) => {
+        if (pendingTicket !== 0n) {
+          await finishDecodePair({ sampled, continuing: false });
+        }
+      };
+    }
     logDiagnostic({ diagnostic: { event: 'generation-start', modelExecution: measurements.counters.modelExecution ?? { kind: 'nativeArchitecture' }, imageCount: chat.images.length, tokens: tokenCount, pointerBytes: core.pointerBytes, toolCount: request.tools?.length ?? 0 } });
     // Cooperation is independent of parse pacing: enabling tool-preview
     // coalescing later must not also relax the task-yield policy implicitly.
@@ -888,6 +957,30 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       }
       if (!deliveryDecodeActive) {
         setStage({ value: 'generation-decode' });
+      }
+      if (finishDecodePair && pendingTicket !== 0n) {
+        if (deliveryDecodeActive) {
+          // Keep the same delivery rejection boundary as the reused batch below.
+          await Promise.resolve();
+          await Promise.resolve();
+          checkCancelled();
+          if (deliveryFailed) {
+            return;
+          }
+        }
+        const status = await finishDecodePair({ sampled: token, continuing: true });
+        if (status === 2) {
+          throw new LlamaCppBrowserError({ code: 'aborted' });
+        }
+        checkCancelled();
+        if (status === 1) {
+          sampleMemoryDiagnostics({ core, checkpoint: 'decode' });
+          measurements.counters.decodedTokens++;
+          return;
+        }
+        if (deliveryFailed) {
+          return;
+        }
       }
       if (verification && promptLookupCandidates !== undefined) {
         const evaluated = await verification.decode({
@@ -930,12 +1023,13 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       if (gpuProfile) {
         gpuProfile.beginDecodeStep();
         try {
-          status = await api.llama_decode(context, batch);
+          status = await (optimizedDecode ? optimizedDecode() : api.llama_decode(context, batch));
         } finally {
           gpuProfile.endDecodeStep({ succeeded: status === 0 });
         }
       } else {
-        status = await api.llama_decode(context, batch);
+        status = await (decodePair && deliveredToken && generated + 2 < maximum
+          ? decodePair() : optimizedDecode ? optimizedDecode() : api.llama_decode(context, batch));
       }
       sampleMemoryDiagnostics({ core, checkpoint: 'decode' });
       if (status === 0) {
@@ -1030,6 +1124,10 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         await emitParsed({ parsed: partial });
         checkCancelled();
       }
+      if (terminal && discardDecodePair && pendingTicket !== 0n) {
+        await discardDecodePair({ sampled: token });
+        checkCancelled();
+      }
       if (matchedStop || endOfGeneration) {
         const stop = output.getMatchedStop();
         finishReason = stop !== undefined && request.stop.includes(stop) ? 'stop_sequence' : 'stop';
@@ -1081,6 +1179,10 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       }
     }
     checkCancelled();
+    if (discardDecodePair && pendingTicket !== 0n) {
+      await discardDecodePair({ sampled: 0 });
+      checkCancelled();
+    }
     let discardedPendingSuffix = false;
     if (verification) {
       // A sampled stop token can end the turn before the staged suffix is used.
@@ -1150,6 +1252,14 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       await cleanup();
     } finally {
       try {
+        if (pairContextFailed && session.retireQwen4PairContext) {
+          graphCounters = undefined;
+          try {
+            await session.retireQwen4PairContext();
+          } catch (error) {
+            logFailure({ stage: 'cleanup', error });
+          }
+        }
         if (graphCounters) {
           await graphCounters.capture({ point: 'after' });
         }
