@@ -182,6 +182,15 @@ export const diagnosticSchema = z.object({
       rejected: z.number().int().nonnegative(),
       discarded: z.number().int().nonnegative(),
     }).optional(),
+    qwen4DecodeWindow: z.strictObject({
+      capacity: z.number().int().min(0).max(3),
+      attempts: z.number().int().nonnegative(),
+      tickets: z.number().int().nonnegative(),
+      evaluated: z.number().int().nonnegative(),
+      accepted: z.number().int().nonnegative(),
+      maximumAccepted: z.number().int().min(0).max(3),
+      discarded: z.number().int().nonnegative(),
+    }).optional(),
     promptLookup: z.strictObject({
       enabled: z.boolean(),
       batches: z.number().int().nonnegative(),

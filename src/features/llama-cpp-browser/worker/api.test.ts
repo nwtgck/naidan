@@ -470,7 +470,7 @@ it('releases a visible idle model from another port at a native boundary and res
   calls.generate.mockImplementationOnce(async ({ onNativeIdle, signal }) => {
     reachedNative.resolve();
     await allowBoundary.promise;
-    await onNativeIdle?.();
+    await onNativeIdle?.({ beforeRelease: undefined });
     expect(signal?.aborted).toBe(false);
     resumed();
     await finishNative.promise;

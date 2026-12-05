@@ -28,6 +28,8 @@ import { createChatSampler, type LlamaSampler } from './chat-sampler';
 import { capturePromptCheckpoint, disposePromptCheckpoint, promptCheckpointBoundary, restorePromptCheckpoint } from './prompt-checkpoint';
 import { createPromptLookupVerification } from './prompt-lookup-verification';
 import { replayPromptLookup } from './prompt-lookup-replay';
+import type { IdleModelReleaseBoundary } from './idle-model-release';
+import { createQwen4DecodeWindow } from './qwen4-decode-window';
 
 /** Cancellation describes the actual error, not merely a concurrently set
  * signal. This keeps native failures visible to diagnostics and recovery. */
@@ -53,7 +55,7 @@ export async function generate({ request, onSummary, signal, onEvent, onProgress
   signal: AbortSignal | undefined,
   onEvent: GenerationCallback,
   onProgress: ({ progress }: { progress: Progress }) => void,
-  onNativeIdle?: () => Promise<void> | undefined,
+  onNativeIdle?: IdleModelReleaseBoundary,
 }): Promise<GenerationResult> {
   if (request.options.profile === gpuProfilingProfile && !request.measurement) {
     throw new LlamaCppBrowserError({ code: 'unavailable' });
@@ -246,6 +248,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
   let verification: ReturnType<typeof createPromptLookupVerification> | undefined;
   let discardDecodePair: (({ sampled }: { sampled: number }) => Promise<void>) | undefined;
   let pairContextFailed = false;
+  let qwen4Window: ReturnType<typeof createQwen4DecodeWindow> | undefined;
   const allocations: bigint[] = [];
   let sampler: LlamaSampler | 0n = 0n;
   let abortCallback: number | bigint | undefined;
@@ -266,6 +269,9 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
           try {
             if (discardDecodePair && !pairContextFailed) {
               await discardDecodePair({ sampled: 0 });
+            }
+            if (qwen4Window) {
+              await qwen4Window.settle({ commit: false });
             }
           } catch (error) {
             // Retire the context below, retaining the original turn failure.
@@ -679,7 +685,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
           prefillYield.yielded();
           if (onNativeIdle) {
             checkCancelled();
-            const release = onNativeIdle();
+            const release = onNativeIdle({ beforeRelease: undefined });
             if (release) {
               await release;
             }
@@ -897,6 +903,36 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     const pairSampler = activeChatSampler.pairSampler;
     const nativePair = session.retireQwen4PairContext && !multimodal && !request.tools?.length
       && !verification && pairSampler !== undefined ? core.qwen4Pair : undefined;
+    const nativeWindow = nativePair && request.temperature === 0 && request.presencePenalty === 0
+      && request.frequencyPenalty === 0 && request.measurement?.promptLookup === undefined ? core.qwen4Window : undefined;
+    if (nativeWindow && pairSampler !== undefined && maximum >= 3) {
+      const reportedCapacity = await nativeWindow.capacity({ context, sampler: pairSampler });
+      checkCancelled();
+      const capacity = Number.isInteger(reportedCapacity) && reportedCapacity > 0 && reportedCapacity <= 3 ? reportedCapacity : 0;
+      const observation = measurementsEnabled
+        ? measurements.counters.qwen4DecodeWindow = { capacity, attempts: 0, tickets: 0, evaluated: 0, accepted: 0, maximumAccepted: 0, discarded: 0 }
+        : undefined;
+      const windowOut = capacity > 0 ? core.tryAlloc({ bytes: nativeWindow.resultSize }) : undefined;
+      if (windowOut !== undefined) {
+        allocations.push(windowOut);
+        qwen4Window = createQwen4DecodeWindow({
+          core,
+          native: nativeWindow,
+          context,
+          batch,
+          sampler: pairSampler,
+          output: windowOut,
+          capacity,
+          checkCancelled,
+          observation,
+          publish({ tokens }) {
+            cache.tokens.push(...tokens);
+            nextPosition += tokens.length;
+            measurements.counters.decodedTokens += tokens.length;
+          },
+        });
+      }
+    }
     const ticketOut = nativePair && maximum >= 3 ? core.tryAlloc({ bytes: 8 }) : undefined;
     let pendingTicket = 0n;
     const nativeContinuePair = request.presencePenalty === 0 && request.frequencyPenalty === 0 ? nativePair?.finishAndContinue : undefined;
@@ -1023,6 +1059,8 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       if (!deliveryDecodeActive) {
         setStage({ value: 'generation-decode' });
       }
+      const window = qwen4Window;
+      const readyWindow = window?.shouldStart() ? window : undefined;
       if (finishDecodePair && pendingTicket !== 0n) {
         if (deliveryDecodeActive) {
           // Keep the same delivery rejection boundary as the reused batch below.
@@ -1033,7 +1071,9 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
             return;
           }
         }
-        const status = continueDecodePair && deliveredToken && generated + 2 < maximum
+        // Let an active pair finish but stop rearming it when the window's
+        // cooldown has elapsed, so the next token can try the wider route.
+        const status = continueDecodePair && !readyWindow && deliveredToken && generated + 2 < maximum
           ? await continueDecodePair({ sampled: token }) : await finishDecodePair({ sampled: token, continuing: true });
         if (status === 2) {
           throw new LlamaCppBrowserError({ code: 'aborted' });
@@ -1094,8 +1134,11 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
           gpuProfile.endDecodeStep({ succeeded: status === 0 });
         }
       } else {
-        status = await (decodePair && deliveredToken && generated + 2 < maximum
-          ? decodePair() : optimizedDecode ? optimizedDecode() : api.llama_decode(context, batch));
+        const canSpeculate = deliveredToken && generated + 2 < maximum;
+        status = await (canSpeculate && readyWindow
+          ? readyWindow.decode({ maximumEvaluated: maximum - generated - 2 })
+          : canSpeculate && decodePair ? decodePair()
+            : optimizedDecode ? optimizedDecode() : api.llama_decode(context, batch));
       }
       sampleMemoryDiagnostics({ core, checkpoint: 'decode' });
       if (status === 0) {
@@ -1152,7 +1195,8 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     for (; generated < maximum; generated++) {
       checkCancelled();
       setStage({ value: 'native-sample' });
-      const token = await chatSampler.sample({ context, index: verification?.sampleIndex() });
+      const candidate = qwen4Window?.candidate();
+      const token = candidate ?? await chatSampler.sample({ context, index: verification?.sampleIndex() });
       const sampledAt = performance.now();
       const throughput = measurements.sampled();
       if (throughput) {
@@ -1183,12 +1227,19 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         streaming.skippedPartialParses++;
       }
       const terminal = matchedStop || endOfGeneration || (!multimodal && generated + 1 === maximum);
-      const pair = partial !== undefined && !terminal && !multimodal && !verification && !request.tools?.length
+      const pair = candidate === undefined && partial !== undefined && !terminal && !multimodal && !verification && !request.tools?.length
         && partial.toolCalls.length === 0 && pendingCalls === 0
         && (partial.content.length > content.length || partial.reasoningContent.length > reasoning.length);
       if (partial && !pair) {
         await emitParsed({ parsed: partial });
         checkCancelled();
+      }
+      let staged = false;
+      if (candidate !== undefined && qwen4Window) {
+        staged = qwen4Window.consume({ continuing: !terminal });
+        if (!staged) {
+          await qwen4Window.settle({ commit: true });
+        }
       }
       if (terminal && discardDecodePair && pendingTicket !== 0n) {
         await discardDecodePair({ sampled: token });
@@ -1219,15 +1270,17 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         } finally {
           deliveryDecodeActive = false;
         }
-      } else {
+      } else if (!staged) {
         await decodeToken({ token });
       }
       checkCancelled();
       // Sampled stop/EOG tokens are deliberately excluded until actually decoded.
-      if (!multimodal) {
-        cache.tokens.push(token);
+      if (!staged) {
+        if (!multimodal) {
+          cache.tokens.push(token);
+        }
+        nextPosition++;
       }
-      nextPosition++;
       progress({ phase: 'generating', completed: generated + 1, total: maximum });
       checkCancelled();
       if (generationYield.shouldYield()) {
@@ -1237,7 +1290,10 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         await new Promise<void>(resolve => setTimeout(resolve, 0));
         generationYield.yielded();
         checkCancelled();
-        const release = onNativeIdle?.();
+        const window = qwen4Window;
+        const release = onNativeIdle?.({
+          beforeRelease: window?.candidate() !== undefined ? () => window.settle({ commit: true }) : undefined,
+        });
         if (release) {
           await release;
           checkCancelled();
@@ -1318,7 +1374,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       await cleanup();
     } finally {
       try {
-        if (pairContextFailed && session.retireQwen4PairContext) {
+        if ((pairContextFailed || qwen4Window?.contextFailed) && session.retireQwen4PairContext) {
           graphCounters = undefined;
           try {
             await session.retireQwen4PairContext();

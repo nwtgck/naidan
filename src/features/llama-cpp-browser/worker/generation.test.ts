@@ -4633,6 +4633,228 @@ describe('measurement contracts with supplied native Wasm', () => {
     }
   }, 30000);
 
+  it.each(['full', 'stop', 'miss', 'mid-miss', 'idle', 'no-ticket', 'unavailable', 'cancel', 'cancel-before-ticket', 'finish-cancel', 'delivery', 'invalid-completion'] as const)('publishes only confirmed Qwen4 window tokens: %s', async mode => {
+    host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
+    const input: WorkerGenerateInput = {
+      ...request({ messages: [{ role: 'user', content: 'English fixture' }] }),
+      maxTokens: 12,
+      measurement: { sequence: 'fresh' },
+    };
+    const { core, cache } = await prepareSession({ request: input, signal: undefined, onProgress: () => {} });
+    const retireQwen4PairContext = vi.fn(async () => {});
+    const prepare = sessionModule.prepareGenerationSession;
+    using _session = vi.spyOn(sessionModule, 'prepareGenerationSession').mockImplementation(async args => ({
+      ...await prepare(args),
+      qwen4Optimization: { requested: 'enabled', selected: 'enabled' },
+      retireQwen4PairContext,
+    }));
+    const createPacing = pacingModule.createOutputPacing;
+    using _pacing = vi.spyOn(pacingModule, 'createOutputPacing').mockImplementation(args => createPacing({ ...args, mode: 'per-token' }));
+    const createYieldPacing = yieldModule.createGenerationYieldPacing;
+    using _yield = vi.spyOn(yieldModule, 'createGenerationYieldPacing').mockImplementation(args =>
+      createYieldPacing(mode === 'idle' ? { ...args, mode: 'per-token' } : args));
+    using sample = vi.spyOn(core.api, 'llama_sampler_sample');
+    const controller = new AbortController();
+    const decode = core.api.llama_decode;
+    type Batch = Parameters<typeof decode>[1];
+    type NativeWindow = NonNullable<Core['qwen4Window']>;
+    let nextTicket = (1n << 55n) + 17n;
+    let pending: { batch: Batch, base: number, evaluated: number, ids: number[] } | undefined;
+    type NativePair = NonNullable<Core['qwen4Pair']>;
+    let legacyBatch: Batch | undefined;
+    const writePairTicket = ({ pointer, batch }: { pointer: bigint, batch: Batch }) => {
+      const bytes = core.bytes({ pointer, length: 8 });
+      new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).setBigUint64(0, ++nextTicket, true);
+      legacyBatch = batch;
+    };
+    const ordinaryPair = vi.fn<NativePair['decode']>(async ({ context, batch, ticket }) => {
+      const status = await decode(context, batch);
+      if (status === 0 && mode === 'no-ticket') {
+        writePairTicket({ pointer: ticket, batch });
+      }
+      return status;
+    });
+    const finishPair = vi.fn<NativePair['finish']>(async ({ context, ticket, continuing }) => {
+      expect(ticket).toBe(nextTicket);
+      const batch = legacyBatch!;
+      legacyBatch = undefined;
+      if (continuing) {
+        expect(await decode(context, batch)).toBe(0);
+        return 1;
+      }
+      return 2;
+    });
+    const continuePair = vi.fn<NonNullable<NativePair['finishAndContinue']>>(async ({ context, ticket, sampled, nextTicket }) => {
+      const batch = legacyBatch!;
+      await finishPair({ context, ticket, sampled, continuing: true });
+      writePairTicket({ pointer: nextTicket, batch });
+      return 1;
+    });
+    core.qwen4Pair = { decode: ordinaryPair, finish: finishPair, finishAndContinue: continuePair };
+    const view = ({ output }: { output: bigint }) => {
+      const bytes = core.bytes({ pointer: output, length: 32 });
+      return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    };
+    const capacity = vi.fn<NativeWindow['capacity']>(async () => mode === 'unavailable' ? 0 : 3);
+    const start = vi.fn<NativeWindow['decode']>(async ({ context, batch, limit, output }) => {
+      expect(pending).toBeUndefined();
+      expect(await decode(context, batch)).toBe(0);
+      if (mode === 'no-ticket') {
+        return 0;
+      }
+      if (mode === 'cancel-before-ticket') {
+        controller.abort();
+        return 2;
+      }
+      const evaluated = mode === 'miss' && start.mock.calls.length === 1 ? 0
+        : mode === 'mid-miss' && limit === 3 ? 1 : limit;
+      const ids = Array.from({ length: evaluated + 1 }, (_, index) => mode === 'stop' && limit === 3 && index === 1 ? 2 : 68);
+      pending = { batch, base: cache.tokens.length + 1, evaluated, ids };
+      view({ output }).setBigUint64(0, ++nextTicket, true);
+      if (mode === 'cancel') {
+        controller.abort();
+      }
+      return 0;
+    });
+    const finish = vi.fn<NativeWindow['finish']>(async ({ context, ticket, sampled, accepted, commit }) => {
+      expect(ticket).toBe(nextTicket);
+      const staged = pending!;
+      pending = undefined;
+      if (commit) {
+        expect(cache.tokens.length).toBe(staged.base);
+      } else {
+        expect(cache.tokens.length).toBeLessThanOrEqual(staged.base);
+      }
+      expect(accepted).toBeLessThanOrEqual(staged.evaluated);
+      expect(sampled).toBeGreaterThanOrEqual(accepted);
+      expect(sampled).toBeLessThanOrEqual(accepted + 1);
+      if (mode === 'invalid-completion') {
+        return -3;
+      }
+      if (mode === 'finish-cancel') {
+        controller.abort();
+        return -2;
+      }
+      // Replay the accepted prefix with the real one-token batch. The fixture
+      // always samples A, so each accepted input keeps the same token pointer.
+      for (let i = 0; i < accepted; i++) {
+        expect(await decode(context, staged.batch)).toBe(0);
+      }
+      expect(commit || sampled === 0).toBe(true);
+      return accepted;
+    });
+    core.qwen4Window = {
+      resultSize: 32,
+      capacity,
+      decode: start,
+      finish,
+      ticket: ({ output }) => view({ output }).getBigUint64(0, true),
+      read: () => ({ evaluated: pending!.evaluated, ids: pending!.ids }),
+    };
+    const reports: Diagnostic[] = [];
+    let releaseRequested = false;
+    let didRelease = false;
+    const result = generate({
+      request: input,
+      signal: controller.signal,
+      onEvent: async ({ event }) => {
+        if (pending && event.type === 'text') {
+          if (mode === 'delivery') {
+            throw new Error('consumer rejected window output');
+          }
+          if (mode === 'idle' && !didRelease) {
+            releaseRequested = true;
+          }
+        }
+      },
+      onNativeIdle: ({ beforeRelease }) => {
+        if (!releaseRequested) {
+          return undefined;
+        }
+        expect(beforeRelease).toBeDefined();
+        return beforeRelease!().then(() => {
+          expect(pending).toBeUndefined();
+          expect(cache.tokens.at(-1)).toBe(68);
+          releaseRequested = false;
+          didRelease = true;
+        });
+      },
+      onProgress: () => {},
+      onSummary: ({ diagnostic }) => reports.push(diagnostic),
+    });
+    const aborted = mode === 'cancel' || mode === 'cancel-before-ticket' || mode === 'finish-cancel';
+    const fails = aborted || mode === 'delivery' || mode === 'invalid-completion';
+    if (fails) {
+      await expect(result).rejects.toThrow(aborted
+        ? 'aborted' : mode === 'delivery' ? 'consumer rejected window output' : 'Invalid Qwen4 decode window');
+      if (mode === 'cancel-before-ticket') {
+        expect(finish).not.toHaveBeenCalled();
+      } else {
+        expect(finish).toHaveBeenCalledOnce();
+        expect(finish.mock.lastCall![0]).toMatchObject(mode === 'invalid-completion' || mode === 'finish-cancel'
+          ? { commit: true, sampled: 2, accepted: 1 } : { commit: false, sampled: 0, accepted: 0 });
+      }
+      expect(cache.validity).toBe('invalid');
+    } else {
+      const generated = await result;
+      expect(cache.validity).toBe('valid');
+      expect(await sequencePosition()).toBe(cache.tokens.length - 1);
+      const performance = diagnosticSchema.parse(reports[0]).performance!;
+      expect(cache.tokens).toHaveLength(performance.promptTokens! + performance.decodedTokens);
+      expect(generated.content).toBe('A'.repeat(mode === 'stop' ? 6 : input.maxTokens!));
+      switch (mode) {
+      case 'stop':
+        expect(generated.finishReason).toBe('stop');
+        expect(finish.mock.lastCall![0]).toMatchObject({ commit: true, sampled: 2, accepted: 1 });
+        break;
+      case 'full':
+        expect(start.mock.calls.map(([{ limit }]) => limit)).toEqual([1, 1, 3, 2]);
+        expect(finish.mock.calls.map(([{ accepted }]) => accepted)).toEqual([1, 1, 3, 2]);
+        expect(sample.mock.calls.length).toBeLessThan(input.maxTokens!);
+        expect(performance.qwen4DecodeWindow).toEqual({
+          capacity: 3,
+          attempts: 4,
+          tickets: 4,
+          evaluated: 7,
+          accepted: 7,
+          maximumAccepted: 3,
+          discarded: 0,
+        });
+        break;
+      case 'miss':
+        expect(finish.mock.calls[0]![0]).toMatchObject({ commit: true, sampled: 1, accepted: 0 });
+        break;
+      case 'mid-miss':
+        expect(start.mock.calls.map(([{ limit }]) => limit)).toEqual([1, 1, 3, 1, 1]);
+        expect(finish.mock.calls.map(([{ accepted }]) => accepted)).toEqual([1, 1, 1, 1, 1]);
+        break;
+      case 'idle':
+        expect(didRelease).toBe(true);
+        expect(finish.mock.calls[0]![0]).toMatchObject({ commit: true, sampled: 1, accepted: 1 });
+        break;
+      case 'no-ticket':
+        expect(start).toHaveBeenCalledTimes(2);
+        expect(ordinaryPair).toHaveBeenCalled();
+        expect(continuePair).toHaveBeenCalled();
+        expect(finish).not.toHaveBeenCalled();
+        break;
+      case 'unavailable':
+        expect(start).not.toHaveBeenCalled();
+        expect(ordinaryPair).toHaveBeenCalled();
+        expect(performance.qwen4DecodeWindow).toMatchObject({ capacity: 0, attempts: 0 });
+        break;
+      default: {
+        const exhaustive: never = mode;
+        throw new Error(String(exhaustive));
+      }
+      }
+    }
+    expect(capacity).toHaveBeenCalledOnce();
+    expect(pending).toBeUndefined();
+    expect(legacyBatch).toBeUndefined();
+    expect(retireQwen4PairContext).toHaveBeenCalledTimes(Number(fails));
+  }, 30000);
+
   it.each(['accept', 'ordinary', 'retry', 'stop', 'cancel', 'native-cancel', 'invalid', 'decode-throw', 'device-blocked', 'delivery-failure'] as const)('settles a Qwen4 decode pair before reusing the cache: %s', async mode => {
     host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
     const input = { ...request({ messages: [{ role: 'user', content: 'English fixture' }] }), debug: 'off' as const, maxTokens: 7 };
@@ -4717,7 +4939,11 @@ describe('measurement contracts with supplied native Wasm', () => {
     const nativeWithSampler = core.decodeWithSampler;
     const withSampler = nativeWithSampler && vi.fn(nativeWithSampler);
     core.decodeWithSampler = withSampler;
-    using _restoreDecodeWithSampler = { [Symbol.dispose]: () => { core.decodeWithSampler = nativeWithSampler; } };
+    using _restoreDecodeWithSampler = {
+      [Symbol.dispose]: () => {
+        core.decodeWithSampler = nativeWithSampler;
+      },
+    };
     using setAbortCallback = vi.spyOn(core.api, 'llama_set_abort_callback');
     using _sample = vi.spyOn(core.api, 'llama_sampler_sample').mockImplementation(async (...args) => {
       const token = await sample(...args);

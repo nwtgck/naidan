@@ -156,6 +156,48 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
   // request/model pointers here: heap growth and allocator reuse are unrelated
   // to the immutable record layouts. Only known schema entries enter the maps.
   const records = new Map(schema.records.map(entry => [entry.name, entry]));
+  const qwen4Window = (() => {
+    const capacityName = 'llama_bicore_qwen4_window_capacity';
+    const decodeName = 'llama_decode_bicore_qwen4_window';
+    const finishName = 'llama_finish_bicore_qwen4_window';
+    if (callMode !== 'jspi' || pointerBytes !== 8
+      || ![capacityName, decodeName, finishName].every(name => hasExport({ name }))) {
+      return undefined;
+    }
+    const result = records.get('llama_qwen4_window_result');
+    const ticket = result?.fields.find(field => field.name === 'ticket' && field.kind === 'u64' && field.size === 8);
+    const evaluated = result?.fields.find(field => field.name === 'evaluated' && field.kind === 'unsigned' && field.size === 4);
+    const ids = result?.fields.find(field => field.name === 'ids' && field.kind === 'array' && field.size === 16);
+    if (!result || !ticket || !evaluated || !ids) {
+      return undefined;
+    }
+    const view = ({ output }: { output: bigint }) => {
+      const span = bytes({ pointer: output, length: result.size });
+      return new DataView(span.buffer, span.byteOffset, span.byteLength);
+    };
+    return {
+      resultSize: result.size,
+      capacity({ context, sampler }: { context: LlamaContext, sampler: SamplerPointer }) {
+        return calls.invoker.number({ name: capacityName, args: [context, sampler] });
+      },
+      decode({ context, batch, sampler, limit, output }: { context: LlamaContext, batch: BatchPointer, sampler: SamplerPointer, limit: number, output: bigint }) {
+        return calls.invoker.number({ name: decodeName, args: [context, batch, sampler, limit, output] });
+      },
+      finish({ context, ticket, sampled, accepted, commit }: { context: LlamaContext, ticket: bigint, sampled: number, accepted: number, commit: boolean }) {
+        return calls.invoker.number({ name: finishName, args: [context, ticket, sampled, accepted, Number(commit)] });
+      },
+      ticket({ output }: { output: bigint }) {
+        return view({ output }).getBigUint64(ticket.offset, true);
+      },
+      read({ output }: { output: bigint }) {
+        const result = view({ output });
+        return {
+          evaluated: result.getUint32(evaluated.offset, true),
+          ids: Array.from({ length: 4 }, (_, index) => result.getInt32(ids.offset + index * 4, true)),
+        };
+      },
+    };
+  })();
   const recordSizes = new Map<string, number>();
   const fieldLayouts = new Map<string, Map<string, Readonly<{ kind: PublicKind, offset: bigint, size: number }>>>();
   function record({ name }: { name: string }) {
@@ -393,6 +435,7 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     expertStorageRecovery,
     decodeWithSampler,
     qwen4Pair,
+    qwen4Window,
     qwen4ModelOptimization,
     visionBf16Diagnostics: attachVisionBf16Diagnostics({ schema, module, invoker: calls.invoker, assertIdle, alloc, bytes, free }),
     readWebGpuMemory: attachWebGpuMemoryReader({ schema, module, callSync: calls.callSync, assertIdle, tryAlloc, bytes, free }),

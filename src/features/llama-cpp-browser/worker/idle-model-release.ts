@@ -4,7 +4,7 @@ import { runtimeControlNow, type ReleaseLoadedModelResult } from './types';
 
 type ReleaseTarget = { modelId: string, sourceScopeId: string };
 type BoundaryResult = ReleaseLoadedModelResult | 'after-generation';
-type Boundary = () => Promise<void> | undefined;
+export type IdleModelReleaseBoundary = ({ beforeRelease }: { beforeRelease: (() => Promise<void>) | undefined }) => Promise<void> | undefined;
 type PendingRelease = {
   target: ReleaseTarget,
   claim: () => boolean,
@@ -57,14 +57,14 @@ export function createIdleModelRelease() {
   async function run<T>({ model, signal, generate, release, recover }: {
     model: WorkerResolvedModel,
     signal: AbortSignal | undefined,
-    generate: ({ boundary }: { boundary: Boundary }) => Promise<T>,
+    generate: ({ boundary }: { boundary: IdleModelReleaseBoundary }) => Promise<T>,
     release: ({ target }: { target: ReleaseTarget }) => Promise<BoundaryResult>,
     recover: () => Promise<void>,
   }): Promise<T> {
     const generation = { model, pending: new Set<PendingRelease>() };
     current = generation;
     let failed = false;
-    async function drain(): Promise<void> {
+    async function drain({ beforeRelease }: { beforeRelease: (() => Promise<void>) | undefined }): Promise<void> {
       for (const request of [...generation.pending]) {
         if (!generation.pending.has(request)) {
           continue;
@@ -74,6 +74,21 @@ export function createIdleModelRelease() {
         }
         if (!request.claim()) {
           continue;
+        }
+        if (beforeRelease) {
+          try {
+            await beforeRelease();
+          } catch (error) {
+            request.finish({ result: 'after-generation' });
+            throw error;
+          }
+          if (signal?.aborted) {
+            request.finish({ result: 'after-generation' });
+            return;
+          }
+          if (!request.claim()) {
+            continue;
+          }
         }
         try {
           request.completion.resolve(await release({ target: request.target }));
@@ -85,7 +100,7 @@ export function createIdleModelRelease() {
       }
     }
     try {
-      return await generate({ boundary: () => generation.pending.size ? drain() : undefined });
+      return await generate({ boundary: ({ beforeRelease }) => generation.pending.size ? drain({ beforeRelease }) : undefined });
     } finally {
       current = undefined;
       for (const request of generation.pending) {
