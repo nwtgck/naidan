@@ -61,7 +61,7 @@ export const gpuDistributionRecordSchema = z.discriminatedUnion('kind', [
     && (!row.indexed || (!row.unsupported && row.visited > 0 && 4 * row.visible <= 3 * row.visited))),
   z.strictObject({
     kind: z.literal('coverage'),
-    sampleKind: z.enum(['q4k', 'qsa_t1']),
+    sampleKind: z.enum(['q4k', 'qsa_t1', 'qsa_prefill_route']),
     seen: nativeCount.min(1),
     copied: nativeCount.max(4),
     valid: nativeCount.max(4),
@@ -79,7 +79,7 @@ const gpuProfileDistributionsSchema = z.strictObject({
   rows: z.array(z.strictObject({
     phase: gpuProfilePhaseSchema,
     record: gpuDistributionRecordSchema,
-  })).min(1).max(6 * maximumGpuDistributionRowsPerKind),
+  })).min(1).max(7 * maximumGpuDistributionRowsPerKind),
 });
 export type GpuProfileDistributions = z.infer<typeof gpuProfileDistributionsSchema>;
 

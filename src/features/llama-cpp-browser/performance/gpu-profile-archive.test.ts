@@ -248,6 +248,7 @@ describe('GPU profiling archive attribution and quality', () => {
     measurement.enter({ phase: 'prefill' });
     captureGpuDistributionLine({ message: nativeDistributionLines.q4 });
     captureGpuDistributionLine({ message: nativeDistributionLines.prefillRoute });
+    captureGpuDistributionLine({ message: nativeDistributionLines.prefillRouteCoverage });
     measurement.enter({ phase: 'decode' });
     captureGpuDistributionLine({ message: nativeDistributionLines.qsa });
     captureGpuDistributionLine({ message: nativeDistributionLines.topology });
@@ -266,6 +267,7 @@ describe('GPU profiling archive attribution and quality', () => {
     expect(retained.distributions?.rows).toMatchObject([
       { phase: 'prefill', record: { kind: 'q4k', slots: 7 } },
       { phase: 'prefill', record: { kind: 'qsa_prefill_route', visible: 55296, visited: 73728, indexed: true } },
+      { phase: 'prefill', record: { kind: 'coverage', sampleKind: 'qsa_prefill_route', copied: 1, budget: 2, unavailable: 1 } },
       { phase: 'decode', record: { kind: 'qsa_t1', visible: 33 } },
       { phase: 'decode', record: { kind: 'qsa_t1_topology', reported: 16, run: 16, full: true } },
     ]);

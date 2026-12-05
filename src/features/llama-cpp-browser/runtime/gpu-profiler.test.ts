@@ -361,6 +361,7 @@ describe('native WebGPU workload distributions', () => {
     expect(captureGpuDistributionLine({ message: nativeDistributionLines.q4 })).toBe(true);
     expect(captureGpuDistributionLine({ message: nativeDistributionLines.coverage })).toBe(true);
     expect(captureGpuDistributionLine({ message: nativeDistributionLines.prefillRoute })).toBe(true);
+    expect(captureGpuDistributionLine({ message: nativeDistributionLines.prefillRouteCoverage })).toBe(true);
     scope.enter({ phase: 'decode' });
     expect(captureGpuDistributionLine({ message: nativeDistributionLines.qsa })).toBe(true);
     expect(captureGpuDistributionLine({ message: `${nativeDistributionLines.topology}\r\n` })).toBe(true);
@@ -371,6 +372,7 @@ describe('native WebGPU workload distributions', () => {
         { phase: 'prefill', record: { kind: 'q4k', tokens: 128, tile: 32, slots: 7, skipped: 1017, tiles: 2, tilesWithOneToFourSlots: 1, maximumExpertSlots: 5, expertHistogram: [254, 0, 1, 0, 0, 1, 0, 0, 0, 0] } },
         { phase: 'prefill', record: { kind: 'coverage', sampleKind: 'q4k', seen: 4, copied: 2, valid: 2, duplicate: 2, budget: 0, unavailable: 0 } },
         { phase: 'prefill', record: { kind: 'qsa_prefill_route', kv: 8192, tokens: 33, visible: 55296, visited: 73728, unsupported: false, indexed: true } },
+        { phase: 'prefill', record: { kind: 'coverage', sampleKind: 'qsa_prefill_route', seen: 4, copied: 1, valid: 1, duplicate: 0, budget: 2, unavailable: 1 } },
         { phase: 'decode', record: { kind: 'qsa_t1', kv: 16384, tile: 32, visible: 33, empty: 510, mixed: 1, full: 1 } },
         { phase: 'decode', record: { kind: 'qsa_t1_topology', kv: 8192, heads: 8, reported: 16, subgroups: 1, active: 16, firstLane: 0, run: 16, full: true } },
       ],
@@ -388,6 +390,16 @@ describe('native WebGPU workload distributions', () => {
       { phase: 'decode', record: { kind: 'qsa_t1_topology', kv: 32768, heads: 4, reported: 32, subgroups: 2, active: 11, firstLane: 8, run: 8, full: false } },
       { phase: 'prefill', record: { kind: 'qsa_prefill_route', kv: 8192, tokens: 33, visible: 55296, visited: 73728, unsupported: false, indexed: false } },
       { phase: 'prefill', record: { kind: 'qsa_prefill_route', kv: 8192, tokens: 33, visible: 55296, visited: 73728, unsupported: true, indexed: false } },
+    ]);
+  });
+
+  it('retains prefill route coverage when no sample copy was available', () => {
+    using scope = createMeasurementFixture();
+    scope.enter({ phase: 'prefill' });
+    const message = 'webgpu_distribution_v1 coverage kind=qsa_prefill_route seen=2 copied=0 valid=0 duplicate=0 budget=0 unavailable=2';
+    expect(captureGpuDistributionLine({ message })).toBe(true);
+    expect(scope.finish().distributions?.rows).toEqual([
+      { phase: 'prefill', record: { kind: 'coverage', sampleKind: 'qsa_prefill_route', seen: 2, copied: 0, valid: 0, duplicate: 0, budget: 0, unavailable: 2 } },
     ]);
   });
 
@@ -420,6 +432,11 @@ describe('native WebGPU workload distributions', () => {
       nativeDistributionLines.prefillRoute.replace('visible=55296', 'visible=55297'),
       nativeDistributionLines.prefillRoute.replace('unsupported=0', 'unsupported=1'),
       nativeDistributionLines.prefillRoute.replace('indexed=1', 'indexed=2'),
+      nativeDistributionLines.prefillRouteCoverage.replace('seen=4', 'seen=5'),
+      nativeDistributionLines.prefillRouteCoverage.replace('valid=1', 'valid=2'),
+      nativeDistributionLines.prefillRouteCoverage.replace('copied=1 valid=1 duplicate=0 budget=2', 'copied=2 valid=1 duplicate=0 budget=1'),
+      nativeDistributionLines.prefillRouteCoverage.replace('duplicate=0 budget=2', 'duplicate=1 budget=1'),
+      nativeDistributionLines.prefillRouteCoverage.replace(' duplicate=0', ''),
       `${nativeDistributionLines.q4}\n${nativeDistributionLines.qsa}`,
     ]) {
       expect(captureGpuDistributionLine({ message })).toBe(true);
@@ -430,8 +447,8 @@ describe('native WebGPU workload distributions', () => {
   it('bounds each record category independently and closes interrupted measurements', () => {
     using interrupted = createMeasurementFixture();
     interrupted.enter({ phase: 'prefill' });
-    const { q4, coverage, qsa, qsaCoverage, topology, prefillRoute } = nativeDistributionLines;
-    for (const message of [q4, coverage, prefillRoute]) {
+    const { q4, coverage, qsa, qsaCoverage, topology, prefillRoute, prefillRouteCoverage } = nativeDistributionLines;
+    for (const message of [q4, coverage, prefillRoute, prefillRouteCoverage]) {
       for (let i = 0; i <= maximumGpuDistributionRowsPerKind; i++) {
         captureGpuDistributionLine({ message });
       }
@@ -443,10 +460,14 @@ describe('native WebGPU workload distributions', () => {
       }
     }
     const result = interrupted.finish();
-    expect(result.distributions?.droppedRows).toBe(6);
-    expect(result.distributions?.rows).toHaveLength(6 * maximumGpuDistributionRowsPerKind);
+    expect(result.distributions?.droppedRows).toBe(7);
+    expect(result.distributions?.rows).toHaveLength(7 * maximumGpuDistributionRowsPerKind);
     for (const kind of ['q4k', 'qsa_t1', 'qsa_t1_topology', 'qsa_prefill_route']) {
       expect(result.distributions?.rows.filter(row => row.record.kind === kind)).toHaveLength(maximumGpuDistributionRowsPerKind);
+    }
+    for (const sampleKind of ['q4k', 'qsa_t1', 'qsa_prefill_route']) {
+      expect(result.distributions?.rows.filter(({ record }) => record.kind === 'coverage' && record.sampleKind === sampleKind))
+        .toHaveLength(maximumGpuDistributionRowsPerKind);
     }
     expect(result.distributions?.rows.at(-1)).toMatchObject({ phase: 'decode', record: { kind: 'qsa_t1_topology' } });
     expect(captureGpuDistributionLine({ message: nativeDistributionLines.coverage })).toBe(true);
