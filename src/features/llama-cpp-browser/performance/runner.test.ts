@@ -9,18 +9,24 @@ import { maximumExecutionIntervals, planSchema, snapshotSchema, type Measurement
 import { summarizePerformance, performanceFindings } from './summary';
 import type { Q8DiagnosticClient } from './q8-diagnostic-worker-types';
 
-function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, q2Placement, swaCache }: { repeats?: number, models?: number, diagnostics?: 'none' | 'placement', mode?: MeasurementMode, workload?: 'baseline' | 'tool-continuation', q2Placement?: 'ab', swaCache?: 'ab' } = {}) {
+function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, q2Placement, swaCache, promptLookup }: { repeats?: number, models?: number, diagnostics?: 'none' | 'placement', mode?: MeasurementMode, workload?: 'baseline' | 'tool-continuation', q2Placement?: 'ab', swaCache?: 'ab', promptLookup?: true } = {}) {
   const original = performancePlan({ models, diagnostics, mode, repeats, workload });
-  const plan = q2Placement === undefined && swaCache === undefined ? original : createPerformancePlan({ ...original, settings: { ...original.settings, q2Placement, swaCache } });
+  const selected = promptLookup ? original.models.map(model => ({ ...model, modelId: `user/Qwen4-${model.modelId}` })) : original.models;
+  const plan = q2Placement === undefined && swaCache === undefined && !promptLookup ? original
+    : createPerformancePlan({ ...original, models: selected, settings: { ...original.settings, q2Placement, swaCache } });
   const order: string[] = [];
   let clock = 0, hidden = false;
-  const generate = vi.fn<LlamaCppPerformanceScope['generate']>(async ({ input, sequence, onEvent, onSummary }) => {
+  const generate = vi.fn<LlamaCppPerformanceScope['generate']>(async ({ input, sequence, promptLookup, onEvent, onSummary }) => {
     order.push(input.modelId);
     clock += 100;
     await onEvent({ event: { type: 'reasoning', text: 'reasoning' } });
     clock += 100;
     await onEvent({ event: { type: 'text', text: 'answer' } });
-    onSummary({ diagnostic: performanceReport({ reused: sequence === 'fresh' ? 0 : 32 }) });
+    const diagnostic = performanceReport({ reused: sequence === 'fresh' ? 0 : 32 });
+    if (promptLookup !== undefined && diagnostic.performance) {
+      diagnostic.performance.promptLookup = { enabled: true, batches: 1, proposed: 2, accepted: 2, discarded: 0 };
+    }
+    onSummary({ diagnostic });
     return { content: 'answer', reasoningContent: 'reasoning', toolCalls: [], finishReason: 'stop' };
   });
   const service = {
@@ -70,6 +76,43 @@ function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, 
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+it('sends each prompt lookup mode only for its matching verification request', async () => {
+  const test = setup({ promptLookup: true });
+  await test.start();
+  const calls = test.generate.mock.calls.map(([{ promptLookup, input, sequence }]) => ({ promptLookup, input, sequence }));
+  const baseline = calls.at(-3)!;
+  expect(baseline.sequence).toBe('fresh');
+  expect(calls.at(-2)).toEqual({ ...baseline, promptLookup: 'verify' });
+  expect(calls.at(-1)).toEqual({ ...baseline, promptLookup: 'verify-wide' });
+  expect(calls.slice(0, -2).every(call => call.promptLookup === undefined)).toBe(true);
+  const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  expect(summarizePerformance({ snapshot }).flatMap(row => row.promptLookup ?? [])).toEqual(['baseline', 'verify', 'verify-wide']);
+});
+
+it('keeps the ordinary fallback in the raw trial and excludes it from wide verification speeds', async () => {
+  const test = setup({ promptLookup: true });
+  const generate = test.generate.getMockImplementation()!;
+  test.generate.mockImplementation(args => generate({
+    ...args,
+    onSummary: ({ diagnostic }) => {
+      const lookup = diagnostic.performance?.promptLookup;
+      if (args.promptLookup === 'verify-wide' && lookup !== undefined) {
+        Object.assign(lookup, { enabled: false, batches: 0, proposed: 0, accepted: 0, discarded: 0 });
+      }
+      args.onSummary({ diagnostic });
+    },
+  }));
+  await test.start();
+  const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  const wide = snapshot.plan.steps.find(step => step.promptLookup === 'verify-wide')!;
+  expect(snapshot.trials.find(trial => trial.stepId === wide.id)).toMatchObject({
+    status: 'succeeded',
+    exclusion: ['prompt-lookup-unavailable'],
+    output: { content: 'answer' },
+  });
+  expect(summarizePerformance({ snapshot }).flatMap(row => row.promptLookup ?? [])).toEqual(['baseline', 'verify']);
 });
 
 it('isolates SWA cache capacity by scope and measures the real long-prompt continuation in each arm', async () => {
@@ -194,6 +237,40 @@ describe('tool result continuation measurement', () => {
     });
     expect(summarizePerformance({ snapshot }).map(group => group.scenario)).toContain('tool-continuation');
     expect(summarizePerformance({ snapshot }).map(group => group.scenario)).not.toContain('tool-call');
+  });
+
+  it('uses the matching tool call from each runtime lane in the paired result measurements', async () => {
+    const test = setup({ mode: 'both', workload: 'tool-continuation' });
+    const ordinary = test.generate.getMockImplementation()!;
+    const generated = ['ordinary', 'profiled'].map(lane => ({
+      ...call,
+      function: { ...call.function, arguments: rawArguments.replace('Text in the archive.', `Text in the ${lane} archive.`) },
+    }));
+    let preparations = 0;
+    test.generate.mockImplementation(async args => {
+      const output = await ordinary(args);
+      return args.input.tools && args.sequence === 'fresh'
+        ? { ...output, toolCalls: [generated[preparations++]!] }
+        : output;
+    });
+
+    await test.start();
+
+    expect(test.service.runPerformanceOperation.mock.calls.map(([{ options }]) => options.profile)).toEqual([
+      'webgpu-wasm64-jspi', 'webgpu-wasm64-jspi-gpu-profile',
+    ]);
+    const snapshot = snapshotSchema.parse(test.runner.snapshot());
+    const results = snapshot.trials.filter(trial => trial.input.at(-1)?.role === 'tool');
+    expect(results.map(trial => ({ lane: trial.lane, profile: trial.options.profile, status: trial.status }))).toEqual([
+      { lane: 'standard', profile: 'webgpu-wasm64-jspi', status: 'succeeded' },
+      { lane: 'gpu-profile', profile: 'webgpu-wasm64-jspi-gpu-profile', status: 'succeeded' },
+    ]);
+    expect(results.map(trial => trial.input[1])).toMatchObject(generated.map(toolCall => ({
+      role: 'assistant',
+      tool_calls: [{ ...toolCall, id: 'perfcall1' }],
+    })));
+    expect(results[1]?.exclusion).toContain('instrumented');
+    expect(summarizePerformance({ snapshot }).filter(group => group.scenario === 'tool-continuation')).toHaveLength(1);
   });
 
   it.each(['no call', 'invalid arguments', 'unfinished call'] as const)('preserves baseline trials and skips the result for %s', async kind => {

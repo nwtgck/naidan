@@ -14,7 +14,7 @@ import { createPrefillOutputs } from './prefill-outputs';
 import { createTokenRenderer } from './token-renderer';
 import { createOutputPacing } from './output-pacing';
 import { createPrefillYieldPacing } from './prefill-yield-pacing';
-import { createGenerationPerformance } from './generation-performance';
+import { createGenerationPerformance, observeRetainedModelReads } from './generation-performance';
 import { encodeChatPrompt, tokenizeChatPrompt, type EncodedPromptPart, type TokenizedPromptPart } from './tokenize-chat-prompt';
 import { allocNativeTokenBuffer } from './tokenize-prompt';
 import { prepareMultimodal } from './multimodal';
@@ -26,6 +26,8 @@ import { prepareGenerationSession } from './session';
 import { prepareChat } from './native-chat';
 import { createChatSampler, type LlamaSampler } from './chat-sampler';
 import { capturePromptCheckpoint, disposePromptCheckpoint, promptCheckpointBoundary, restorePromptCheckpoint } from './prompt-checkpoint';
+import { createPromptLookupVerification } from './prompt-lookup-verification';
+import { replayPromptLookup } from './prompt-lookup-replay';
 
 /** Cancellation describes the actual error, not merely a concurrently set
  * signal. This keeps native failures visible to diagnostics and recovery. */
@@ -45,12 +47,13 @@ function failureOutcome({ error }: { error: unknown }): 'aborted' | 'failed' {
 }
 
 /** Reuse only a verified decoded prefix; sampling and parsing stay request-local. */
-export async function generate({ request, onSummary, signal, onEvent, onProgress }: {
+export async function generate({ request, onSummary, signal, onEvent, onProgress, onNativeIdle }: {
   request: WorkerGenerateInput,
   onSummary?: ({ diagnostic }: { diagnostic: Diagnostic }) => void,
   signal: AbortSignal | undefined,
   onEvent: GenerationCallback,
   onProgress: ({ progress }: { progress: Progress }) => void,
+  onNativeIdle?: () => Promise<void> | undefined,
 }): Promise<GenerationResult> {
   if (request.options.profile === gpuProfilingProfile && !request.measurement) {
     throw new LlamaCppBrowserError({ code: 'unavailable' });
@@ -58,7 +61,7 @@ export async function generate({ request, onSummary, signal, onEvent, onProgress
   const gpuProfile = request.options.profile === gpuProfilingProfile
     ? (await import('@/features/llama-cpp-browser/runtime/gpu-profiler')).beginGpuProfileMeasurement() : undefined;
   try {
-    return await generateInternal({ input: { request, onSummary, signal, onEvent, onProgress }, gpuProfile });
+    return await generateInternal({ input: { request, onSummary, signal, onEvent, onProgress, ...(onNativeIdle && { onNativeIdle }) }, gpuProfile });
   } finally {
     // Finish is idempotent. Clear request attribution even when preparation or
     // cleanup throws before a diagnostic can be delivered.
@@ -68,7 +71,7 @@ export async function generate({ request, onSummary, signal, onEvent, onProgress
   }
 }
 
-async function generateInternal({ input: { request, onEvent, onProgress, signal, onSummary }, gpuProfile }: {
+async function generateInternal({ input: { request, onEvent, onProgress, signal, onSummary, onNativeIdle }, gpuProfile }: {
   input: Parameters<typeof generate>[0],
   gpuProfile: GpuProfileMeasurement | undefined,
 }): Promise<GenerationResult> {
@@ -76,6 +79,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
   let stage: DiagnosticStage = 'session';
   let session: Awaited<ReturnType<typeof prepareGenerationSession>> | undefined;
   let graphCounters: ReturnType<typeof createNativeGraphCounters> | undefined;
+  let retainedReads: ReturnType<typeof observeRetainedModelReads> | undefined;
   const measurementsEnabled = request.debug === 'on' || request.measurement !== undefined;
   const measurements = createGenerationPerformance({ enabled: measurementsEnabled, now: () => performance.now() });
   const checkpointObservation = measurementsEnabled ? createCheckpointPerformance({ now: () => performance.now() }) : undefined;
@@ -155,12 +159,26 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         }
       }
       measurements.counters.checkpoint = checkpointObservation?.snapshot();
+      measurements.counters.retainedModelReads = retainedReads?.snapshot();
       const diagnostic = measurements.finish({ outcome, profile: request.options.profile });
       if (diagnostic) {
         if (request.measurement) {
-          const performance = firstLogits && diagnostic.performance
-            ? { ...diagnostic.performance, firstLogits }
-            : diagnostic.performance;
+          let performance = diagnostic.performance;
+          if (performance && firstLogits) {
+            performance = { ...performance, firstLogits };
+          }
+          if (gpuProfile && session && performance?.outcome === 'completed' && performance.input === 'text'
+            && performance.promptTokens !== undefined && performance.maximumTokens !== undefined) {
+            const promptLookupReplay = replayPromptLookup({
+              tokens: session.cache.tokens,
+              promptTokens: performance.promptTokens,
+              decodedTokens: performance.decodedTokens,
+              maximumTokens: performance.maximumTokens,
+            });
+            if (promptLookupReplay) {
+              performance = { ...performance, promptLookupReplay };
+            }
+          }
           onSummary?.({ diagnostic: { ...diagnostic, ...failure, performance } });
         }
         switch (request.debug) {
@@ -186,6 +204,9 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
   try {
     session = await prepareGenerationSession({ request, onProgress, signal });
     graphCounters = request.measurement ? createNativeGraphCounters({ core: session.core, context: session.context }) : undefined;
+    if (measurementsEnabled && session.retainedModelReads) {
+      retainedReads = observeRetainedModelReads(session.retainedModelReads);
+    }
   } catch (error) {
     outcome = failureOutcome({ error });
     recordFailure({ error, stage });
@@ -216,6 +237,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
   let chatSampler: Awaited<ReturnType<typeof createChatSampler>> | undefined;
   let tokenRenderer: ReturnType<typeof createTokenRenderer> | undefined;
   let prefillOutputs: ReturnType<typeof createPrefillOutputs> | undefined;
+  let verification: ReturnType<typeof createPromptLookupVerification> | undefined;
   const allocations: bigint[] = [];
   let sampler: LlamaSampler | 0n = 0n;
   let abortCallback: number | bigint | undefined;
@@ -245,8 +267,14 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       } finally {
         try {
           try {
-            if (multimodal) {
-              await multimodal.dispose();
+            try {
+              if (verification) {
+                await verification.dispose();
+              }
+            } finally {
+              if (multimodal) {
+                await multimodal.dispose();
+              }
             }
           } finally {
             try {
@@ -572,8 +600,10 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     if (!multimodal) {
       prefillOutputs = createPrefillOutputs({ core, mode: memory === 0n ? 'per-batch' : 'final-only' });
       measurements.counters.prefillOutputs = prefillOutputs.counters;
+      measurements.prefillBatches?.observe();
     }
     const prefillYield = createPrefillYieldPacing({ now: () => performance.now() });
+    retainedReads?.beginPrefill();
     setStage({ value: 'prefill-decode' });
     if (multimodal || reusedTokens < tokenCount) {
       setWorkerModelActivity({ model: request.resolvedModel, phase: 'running' });
@@ -591,33 +621,52 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         const count = Math.min(prefillBatchTokens, tokenCount - offset, boundaryLimit);
         const first = (tokens + BigInt(offset * 4)) as LlamaTokenBuffer;
         await api.llama_batch_get_one(batch, first, count);
-      prefillOutputs!.configure({ batch, count, final: offset + count === tokenCount });
-      const status = await api.llama_decode(context, batch);
-      sampleMemoryDiagnostics({ core, checkpoint: 'decode' });
-      measurements.counters.prefillDecodeCalls++;
-      measurements.counters.maximumPrefillBatchTokens = Math.max(measurements.counters.maximumPrefillBatchTokens, count);
-      if (status === 0) {
-        measurements.counters.prefillDecodedTokens += count;
-      }
-      if (status === 2) {
+        const final = offset + count === tokenCount;
+        const logits = prefillOutputs!.configure({ batch, count, final });
+        const startAt = measurements.prefillBatches?.startBatch() ?? 0;
+        const status = await api.llama_decode(context, batch);
+        measurements.prefillBatches?.completeBatch({
+          startAt,
+          tokenOffset: offset,
+          tokenCount: count,
+          checkpointSplit: count < Math.min(prefillBatchTokens, tokenCount - offset),
+          final,
+          logits,
+          status,
+        });
+        sampleMemoryDiagnostics({ core, checkpoint: 'decode' });
+        measurements.counters.prefillDecodeCalls++;
+        measurements.counters.maximumPrefillBatchTokens = Math.max(measurements.counters.maximumPrefillBatchTokens, count);
+        if (status === 0) {
+          measurements.counters.prefillDecodedTokens += count;
+        }
+        if (status === 2) {
+          checkCancelled();
+        }
+        if (status !== 0) {
+          logDiagnostic({ diagnostic: { event: 'failed', stage, reason: 'decode-status' } });
+          throw new LlamaCppBrowserError({ code: 'runtime-error' });
+        }
         checkCancelled();
-      }
-      if (status !== 0) {
-        logDiagnostic({ diagnostic: { event: 'failed', stage, reason: 'decode-status' } });
-        throw new LlamaCppBrowserError({ code: 'runtime-error' });
-      }
-      checkCancelled();
-      cache.tokens.push(...promptTokens.slice(offset, offset + count));
-      offset += count;
-      await captureAtBoundary({ offset });
-      progress({ phase: 'prefill', completed: offset, total: tokenCount });
-      if (prefillYield.shouldYield({ decodedTokens: count })) {
-        setStage({ value: 'event-loop-yield' });
-        await new Promise<void>(resolve => setTimeout(resolve, 0));
-        prefillYield.yielded();
-      }
+        cache.tokens.push(...promptTokens.slice(offset, offset + count));
+        offset += count;
+        await captureAtBoundary({ offset });
+        progress({ phase: 'prefill', completed: offset, total: tokenCount });
+        if (prefillYield.shouldYield({ decodedTokens: count })) {
+          setStage({ value: 'event-loop-yield' });
+          await new Promise<void>(resolve => setTimeout(resolve, 0));
+          prefillYield.yielded();
+          if (onNativeIdle) {
+            checkCancelled();
+            const release = onNativeIdle();
+            if (release) {
+              await release;
+            }
+          }
+        }
       }
     }
+    retainedReads?.finishPrefill();
     checkCancelled();
     progress({ phase: 'prefill', completed: tokenCount, total: tokenCount });
     checkCancelled();
@@ -808,6 +857,13 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     const remaining = capacity - inputContextSlots;
     const maximum = request.maxTokens === undefined ? remaining : Math.min(request.maxTokens, remaining);
     measurements.counters.maximumTokens = maximum;
+    const promptLookupCandidates = session.promptLookupCandidates;
+    if (request.measurement?.promptLookup !== undefined) {
+      if (promptLookupCandidates !== undefined && !multimodal && request.temperature === 0) {
+        verification = createPromptLookupVerification({ core, context, memory, checkCancelled });
+      }
+      measurements.counters.promptLookup = verification?.counters ?? { enabled: false, batches: 0, proposed: 0, accepted: 0, discarded: 0 };
+    }
     logDiagnostic({ diagnostic: { event: 'generation-start', modelExecution: { kind: 'nativeArchitecture' }, imageCount: chat.images.length, tokens: tokenCount, pointerBytes: core.pointerBytes, toolCount: request.tools?.length ?? 0 } });
     // Cooperation is independent of parse pacing: enabling tool-preview
     // coalescing later must not also relax the task-yield policy implicitly.
@@ -816,6 +872,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       now: () => performance.now(),
     });
     measurements.counters.generationYield = generationYield.counters;
+    let generationBatchReady = false;
     const decodeToken = async ({ token }: { token: number }): Promise<void> => {
       // A synchronous delivery failure/cancellation can be known before the
       // pair helper observes its nested promise. Do not start work then.
@@ -826,9 +883,31 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       if (!deliveryDecodeActive) {
         setStage({ value: 'generation-decode' });
       }
+      if (verification && promptLookupCandidates !== undefined) {
+        const evaluated = await verification.decode({
+          tokens: cache.tokens,
+          token,
+          nextPosition,
+          limit: Math.min(promptLookupCandidates, maximum - generated - 2),
+        });
+        checkCancelled();
+        if (evaluated) {
+          measurements.counters.decodedTokens++;
+          return;
+        }
+      }
       const tokenBytes = core.bytes({ pointer: nextToken, length: 4 });
       new DataView(tokenBytes.buffer, tokenBytes.byteOffset, 4).setInt32(0, token, true);
-      await api.llama_batch_get_one(batch, nextToken, 1);
+      // The bridge passes the header by value. After prefill, the pointers and
+      // count stay fixed. Initialize only when there is a token to decode.
+      if (!generationBatchReady) {
+        await api.llama_batch_get_one(batch, nextToken, 1);
+      } else if (deliveryDecodeActive) {
+        // Preserve the ABI invoker's await and the caller's await so a delivery
+        // failure already queued during the pair is seen before native decode.
+        await Promise.resolve();
+        await Promise.resolve();
+      }
       checkCancelled();
       if (deliveryFailed) {
         return;
@@ -836,9 +915,22 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       if (position !== undefined) {
         const bytes = core.bytes({ pointer: position, length: 4 });
         new DataView(bytes.buffer, bytes.byteOffset, 4).setInt32(0, nextPosition, true);
-        core.setField({ name: 'llama_batch', pointer: batch, field: 'pos', value: position });
+        if (!generationBatchReady) {
+          core.setField({ name: 'llama_batch', pointer: batch, field: 'pos', value: position });
+        }
       }
-      const status = await api.llama_decode(context, batch);
+      generationBatchReady = true;
+      let status: number | undefined;
+      if (gpuProfile) {
+        gpuProfile.beginDecodeStep();
+        try {
+          status = await api.llama_decode(context, batch);
+        } finally {
+          gpuProfile.endDecodeStep({ succeeded: status === 0 });
+        }
+      } else {
+        status = await api.llama_decode(context, batch);
+      }
       sampleMemoryDiagnostics({ core, checkpoint: 'decode' });
       if (status === 0) {
         measurements.counters.decodedTokens++;
@@ -894,7 +986,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     for (; generated < maximum; generated++) {
       checkCancelled();
       setStage({ value: 'native-sample' });
-      const token = await chatSampler.sample({ context });
+      const token = await chatSampler.sample({ context, index: verification?.sampleIndex() });
       const sampledAt = performance.now();
       const throughput = measurements.sampled();
       if (throughput) {
@@ -925,7 +1017,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         streaming.skippedPartialParses++;
       }
       const terminal = matchedStop || endOfGeneration || (!multimodal && generated + 1 === maximum);
-      const pair = partial !== undefined && !terminal && !multimodal && !request.tools?.length
+      const pair = partial !== undefined && !terminal && !multimodal && !verification && !request.tools?.length
         && partial.toolCalls.length === 0 && pendingCalls === 0
         && (partial.content.length > content.length || partial.reasoningContent.length > reasoning.length);
       if (partial && !pair) {
@@ -975,9 +1067,22 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         await new Promise<void>(resolve => setTimeout(resolve, 0));
         generationYield.yielded();
         checkCancelled();
+        const release = onNativeIdle?.();
+        if (release) {
+          await release;
+          checkCancelled();
+        }
       }
     }
     checkCancelled();
+    let discardedPendingSuffix = false;
+    if (verification) {
+      // A sampled stop token can end the turn before the staged suffix is used.
+      // Removing it leaves the previous logits rows stale. An identical
+      // future prompt must evaluate before sampling again.
+      discardedPendingSuffix = await verification.discard();
+      checkCancelled();
+    }
     output.finish({ text: renderer.finish() });
     setStage({ value: 'final-parse' });
     const parsed = parseOutput({ partial: finishReason !== 'stop' });
@@ -1000,7 +1105,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     flushPartial = undefined;
     sampleMemoryDiagnostics({ core, checkpoint: 'generation-complete' });
     logDiagnostic({ diagnostic: { event: 'generation-complete', tokens: generated, elapsedMs: performance.now() - started } });
-    cache.validity = !multimodal && memory !== 0n ? 'valid' : 'invalid';
+    cache.validity = !multimodal && memory !== 0n && !discardedPendingSuffix ? 'valid' : 'invalid';
     outcome = 'completed';
     const generationMetrics = speedTracker.finish();
     // Report the existing inference counts once at completion. The display

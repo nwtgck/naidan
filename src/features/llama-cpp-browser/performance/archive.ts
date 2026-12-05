@@ -8,8 +8,14 @@ import { summarizePerformance, performanceFindings, trialRates } from './summary
 import { combinedProtocol, visionProtocol } from './vision-plan';
 import { swaCacheProtocol } from './swa-cache';
 import { gpuProfileMemoryCheckpoints, performanceContextUsage, wasmCapacityMaxObserved } from './observations';
+import { observeLongContext } from './long-context';
 
-function archiveReadme({ protocol, q2Placement }: { protocol: PerformanceSnapshot['plan']['protocol'], q2Placement: PerformanceSnapshot['plan']['settings']['q2Placement'] }): string {
+function archiveReadme({ protocol, q2Placement, longContext, hasPromptLookup }: {
+  protocol: PerformanceSnapshot['plan']['protocol'],
+  q2Placement: PerformanceSnapshot['plan']['settings']['q2Placement'],
+  longContext: PerformanceSnapshot['plan']['settings']['longContext'],
+  hasPromptLookup: boolean,
+}): string {
   const combined = protocol === combinedProtocol;
   const swaCache = protocol === swaCacheProtocol;
   const textSchedule = protocol !== visionProtocol && q2Placement === undefined && !swaCache;
@@ -38,6 +44,19 @@ function archiveReadme({ protocol, q2Placement }: { protocol: PerformanceSnapsho
   partial results; the canonical shader/phase/grid timestamp observations.
 - gpu-profile-summary.json: per-request/per-phase shader rankings, not a model
   speed benchmark or a cross-request average.
+- computePassTimeline in both GPU profile entries uses the GPU clock. It reports
+  the span between the first and last captured pass per phase. Coverage is
+  available when completed intervals arrive in order of their start times.
+  Phase spans can overlap. Gaps can contain copies, other GPU work, timestamp
+  quantization, or host-side delays.
+- decodeTimeline in both GPU profile entries lists the first 128 direct
+  single-token decode calls and the total number of such calls. It reports
+  captured compute spans and the interval between consecutive successful
+  calls when both have all observed passes measured on one device and the
+  encoder observer detected no timestamped passes between them. The records
+  cover ordinary decode calls, including single-token fallback after
+  verification. GPU clock intervals can include copies, other GPU work,
+  host-side delays, and profiler readback.
 - q8-kernel-diagnostic.json, when present: a separate, bounded synthetic kernel
   comparison after the model trials. Never include it in model throughput.
 - outputs/: actual input, output, and reasoning for each attempt.
@@ -83,6 +102,18 @@ as joint wall time, not decode-only or GPU time. Neither closure boundary proves
 completed native call: failed/aborted cleanup can also cause stage-transition. Truncated
 flags mark the capture limits. Nonzero clockAnomalies invalidates timing precision;
 exceptional, non-finite or backward clock reads retain the last valid timestamp.
+
+GPU Profile text trials may include promptLookupReplay in
+summary.performance. It replays two candidate widths using up to the first 512
+already decoded tokens. The recent policy requires corroboration after a
+rejection. The corroborated policy requires it on every round. The replay
+contains proposed, accepted and round counts, with a native batch width of
+proposed + 1 per bucket. Subtract pendingCandidates from the proposed total
+before computing acceptance among observed candidates. The end of generation
+or the replay cap can leave candidates pending.
+Replay predicts proposal coverage. Separate verification attempts measure the
+native cost and outcome. Replay runs after Worker inference timing ends and can
+increase the elapsed time of the surrounding GPU Profile trial.
 
 Optional firstLogits counts finite scores, NaNs and both signs of infinity in
 the vocabulary row before the first native sample. It also records the finite
@@ -175,6 +206,25 @@ its context-ready event by contextAttempt. Check both arm errors and the effecti
 context size, SWA window, microbatch, and Flash Attention setting before drawing
 comparisons. GPU buffer requests do not measure peak physical GPU memory.
 
+` : ''}${hasPromptLookup ? `Qwen4 prompt lookup uses matched fresh text steps in plan.json.
+The ordinary baseline runs first. The verify and verify-wide steps use up to
+three and seven candidates respectively, plus one seed row. Each verification
+width allocates its rollback context and serializes delivery with decode.
+Compare outputs and finish reasons
+in outputs/<id>.json, and check context capacity, runtime segment and exclusions.
+Verification attempts in trials.jsonl report summary.performance.promptLookup.
+If the native context cannot verify, prompt-lookup-unavailable excludes the
+attempt from aggregate speeds and the archive keeps its individual results.
+Require enabled=true and batches>0 for evidence of batched verification. Check
+timing.verificationByRows for the widths actually used and timing.rollback for
+the cost of discarding a suffix and how many batches were successfully
+evaluated from a corrected token after rollback. The proposed, accepted and discarded
+counters count draft tokens only. The repeated input favors matching history.
+It estimates performance for that workload.
+In 16K comparisons, the long steps use the library records as background for
+the copying workload. Check the effective input size and the short-batch
+QSA shader labels in the GPU profile to establish which path ran.
+
 ` : ''}GPU-profile attempts, including their ordinary-looking generation rates, are
 instrumented and excluded from summary.json and findings.json. summary.csv keeps
 those rates only in explicitly instrumented columns. GPU pass sums are NOT
@@ -235,9 +285,42 @@ Late readbacks cannot modify a closed request or contaminate its successor.
 No hardware performance counters, physical GPU residency, swap, bandwidth
 utilization or per-instruction timings are collected.
 
+Supported cores can include an optional observation.distributions field in
+gpu-profile.jsonl. Q4_K histogram bins represent experts assigned 0, 1, 2, 3, 4,
+5-8, 9-16, 17-32, 33-64 or 65+ routed slots. QSA records count visible KV rows
+and empty, mixed or full mask tiles. Coverage rows describe native sampling
+for the reported shapes, and droppedRows counts records beyond the archive
+limit of 64 per sample or coverage kind. The phase is the measurement phase
+when the observation was received. Rows contain aggregate counts.
+
+Supported cores can include observation.nativePhases in gpu-profile.jsonl.
+Sampler rows group calls by native route and sum host wall times in microseconds.
+Grammar times are part of the surrounding sampler work. Logits rows group
+requests by measurement phase and host or device source. requestUs includes the
+existing output retrieval and any blocking waits it performs. Interpret it as
+host wall time. Up to 4096 records contribute to the
+aggregates. Invalid and dropped records are counted separately. Older profiles
+may omit the field.
+
+${longContext === undefined ? '' : `## Long-context trial
+This plan replaces the usual long input with the versioned prompt named in
+plan.json. Its output limit is at most 64. If enabled, placement uses the usual
+12-week input.
+The longContext record in trials.jsonl distinguishes effective capacity,
+tokenized input, occupied input slots and the maximum padded KV row count
+sampled from single-token ranked QSA decode graphs. Padded rows include inactive
+slots. Decode-phase GPU timings cover the first and later decode calls. A call
+can process several tokens in a prompt lookup verification attempt.
+Confirmation requires at least 16,384 input tokens and occupied slots, a fresh
+prefill and at least 16 successfully decoded tokens. A model can complete normally
+with an unconfirmed long-context result. Ranked QSA is additional evidence when
+the runtime and model report it. See gpu-profile.jsonl for shader labels and raw
+distribution coverage.
+
+`}
 ${textSchedule ? `## Text measurement schedule
 The baseline is one block: initial short (up to 8 output tokens), short before
-(up to 64), its real continuation (up to 16), long input (up to 8), and the
+(up to 64), its real continuation (up to 16), long input (up to ${longContext === undefined ? 8 : 64}), and the
 same fresh short input after (up to 64). The initial call doubles as warm-up;
 there is no additional full-length warm-up or regenerated continuation parent.
 The placement diagnostic runs by default and generates up to 2 tokens. The
@@ -252,11 +335,11 @@ The input is English. Results are not interchangeable with standard-text-v1
 
 ` : ''}${toolRoundTrip ? `
 ## Tool result continuation
-One additional pair per selected model runs after the baseline in its lane.
-In paired mode the tool requests run in the standard lane. ${combined ? '' : `The default
-text schedule has 8 planned calls per model in one lane and
-14 in paired mode.
-`}The first request gives the model a synthetic tool and asks it to generate a call
+One additional pair per selected model runs after the baseline in each lane that
+schedules the pair. Current paired runs include both lanes. Earlier paired plans
+scheduled tool requests in the standard lane. See plan.json for the actual
+steps in this archive.
+The first request gives the model a synthetic tool and asks it to generate a call
 with a long argument. Its output ceiling is 512 tokens. The next request uses the
 same runtime and tool definition, with the real generated call and a fixed short
 tool result. The result request generates up to 32 tokens. The diagnostic does not
@@ -389,6 +472,27 @@ Input rate uses actually decoded tokens and excludes reused tokens.
 sampleWindows groups up to 16 already-timestamped samples per window, adding no
 per-token clock reads. Each window's rate uses its own first/last sample interval;
 partial windows and gaps between windows must not be silently averaged together.
+In trials.jsonl, summary.performance.prefillBatches records the first and last 64
+returned native text decode calls in prompt order, with omittedBatches counting
+any skipped middle records. tokenOffset is zero-based in the full prompt and
+includes reused positions. checkpointSplit marks a batch shortened to save a
+checkpoint. final marks the end of the prompt, and logits shows whether an output
+was actually requested. status is the returned llama_decode status, where 0 is
+success. A thrown call has no result to record. An empty trace means the text loop
+was reached without a returned decode. Media and registered graph calls have no
+trace. startMs uses the same worker start as firstSampleMs. elapsedMs measures wall
+time awaiting llama_decode, inside the prefill-decode stage, and excludes batch
+preparation and checkpoint capture. It is not GPU kernel time.
+In trials.jsonl, summary.performance.retainedModelReads reports reads of the
+model shard retained for inference. Each phase shows requests to the mounted
+read cache, bytes delivered from it, attempts to read the source, and bytes
+returned by the source. The first snapshot is taken after model loading and
+prompt preparation, just before evaluating new prompt tokens. The generation
+phase, when present, spans the end of prompt evaluation through request cleanup,
+including sampler preparation. A zero source count can reflect reads served by
+the native or mounted cache. sourceReadMs is present only when the retained
+cache already times source reads. Source bytes count browser API reads,
+including read-ahead.
 memoryObservation describes WebAssembly linear-heap capacity and retained native
 checkpoint bytes. Neither is GPU allocation, resident physical memory, or pressure.
 Each referenced memory file includes the original Wasm instance/profile/checkpoint and
@@ -634,7 +738,15 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
   const json = ({ value }: { value: unknown }) => JSON.stringify(value, undefined, 2) + '\n';
   const completed = (async () => {
     try {
-      await add({ name: 'README.md', text: archiveReadme({ protocol: snapshot.plan.protocol, q2Placement: snapshot.plan.settings.q2Placement }) });
+      await add({
+        name: 'README.md',
+        text: archiveReadme({
+          protocol: snapshot.plan.protocol,
+          q2Placement: snapshot.plan.settings.q2Placement,
+          longContext: snapshot.plan.settings.longContext,
+          hasPromptLookup: snapshot.plan.steps.some(step => step.promptLookup !== undefined),
+        }),
+      });
       await add({
         name: 'manifest.json',
         text: json({
@@ -700,12 +812,14 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
             return { samples: samples.length, droppedSamples, nativeAllocations: nativeAllocations.length, droppedNativeAllocations, nativeSettings: nativeSettings.length, droppedNativeSettings };
           })();
           const gpuProfile = record.summary?.performance?.gpuProfile;
-          const { rows: _gpuRows, ...gpuCoverage } = gpuProfile ?? {};
+          const { rows: _gpuRows, distributions: _gpuDistributions, nativePhases: _gpuNativePhases,
+            computePassTimeline: _gpuTimeline, decodeTimeline: _gpuDecodeTimeline, ...gpuCoverage } = gpuProfile ?? {};
           const summary = record.summary?.performance && gpuProfile ? { ...record.summary, performance: { ...record.summary.performance, gpuProfile: undefined } } : record.summary;
           return JSON.stringify({
             ...record,
             summary,
             contextUsage: performanceContextUsage({ contextUsage: output?.contextUsage }),
+            longContext: observeLongContext({ step: stepsById.get(trial.stepId), trial }),
             wasmCapacityMaxObservedBytes: wasmCapacityMaxObserved({ trial }),
             gpuProfileFile: isGpuProfileTrial({ trial, snapshot, stepsById }) ? 'gpu-profile.jsonl' : undefined,
             gpuProfileCoverage: gpuProfile ? gpuCoverage : undefined,

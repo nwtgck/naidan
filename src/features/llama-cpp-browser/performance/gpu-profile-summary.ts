@@ -29,6 +29,8 @@ export function summarizeGpuProfiles({ snapshot }: { snapshot: PerformanceSnapsh
       runtimeSegment: trial.runtimeSegment,
       observationStatus: profile?.status ?? 'missing',
       readbacks: profile?.readbacks,
+      computePassTimeline: profile?.computePassTimeline,
+      decodeTimeline: profile?.decodeTimeline,
       phases: gpuProfilePhaseSchema.options.map(phase => {
         const rows = profile?.rows.filter(row => row.phase === phase) ?? [];
         const retainedGpuMs = rows.reduce((sum, row) => sum + row.totalGpuMs, 0);

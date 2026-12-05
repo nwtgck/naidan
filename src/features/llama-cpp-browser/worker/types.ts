@@ -1,6 +1,7 @@
 import { webGpuBufferCapacitySchema } from '@/01-models/browser-inference-resources';
 import { modelGraphRequestRegistrationsSchema } from '@/features/llama-cpp-browser/model-graph/request-registry';
 import { FILE_SYSTEM_HANDLE_CLONING_REQUIRES_SUCCESSFUL_RUNTIME_FEATURE_DETECTION } from '@/utils/worker-transport-capabilities';
+import { promptLookupModes } from '@/features/llama-cpp-browser/prompt-lookup-mode';
 import type { LiveRequest, LiveResult, LiveEvent, LiveEventHandler } from '@/features/llama-cpp-browser/live-types';
 import type { VisionAdmission } from '@/features/llama-cpp-browser/performance/vision-admission-schema';
 import { workerResolvedModelSchema, type PortableModelRequest } from './model-transport-schema';
@@ -114,10 +115,15 @@ const workerMeasurementSchema = z.object({
   observation: z.enum(['placement', 'vision']).optional(),
   q2Placement: z.enum(['baseline', 'gpu']).optional(),
   swaCacheMode: z.enum(['full', 'compact']).optional(),
+  promptLookup: z.enum(promptLookupModes).optional(),
 }).strict().refine(({ swaCacheMode, observation, q2Placement }) =>
   swaCacheMode === undefined || (observation !== 'vision' && q2Placement === undefined), {
   path: ['swaCacheMode'],
   error: 'SWA cache measurements cannot run alongside vision or Q2 placement measurements.',
+}).refine(({ promptLookup, observation, q2Placement, swaCacheMode }) =>
+  promptLookup === undefined || (observation === undefined && q2Placement === undefined && swaCacheMode === undefined), {
+  path: ['promptLookup'],
+  error: 'Prompt lookup requires a regular text measurement.',
 });
 
 const workerGenerateBaseSchema = generateInputSchema.extend({ options: runtimeOptionsSchema.extend({ profile: profileSchema }), measurement: workerMeasurementSchema.optional(), assetBaseURL: z.url().optional(), resolvedModel: workerResolvedModelSchema, modelGraphRegistrations: modelGraphRequestRegistrationsSchema.optional(), maxResidentModels: maxResidentModelsSchema.optional() }).strict();
@@ -198,6 +204,7 @@ export interface LlamaCppWorkerClient {
   inspectRuntimeMemory?(): Promise<ClientRuntimeMemory | undefined>;
   releaseLoadedModel?({ modelId }: { modelId: string }): Promise<ReleaseLoadedModelResult>;
   releaseSharedLoadedModel?({ modelId }: { modelId: string }): Promise<ReleaseLoadedModelResult>;
+  getDedicatedLoadedModels?(): WorkerLoadedModels | undefined;
   listModelEntries({ signal }: { signal: AbortSignal | undefined }): Promise<LocalModel[]>;
   importModel({ file, onProgress, signal }: { file: File, onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined }): Promise<LocalModel>;
   importDirectory({ directory, onProgress, signal }: { directory: ModelDirectoryInput, onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined }): Promise<LocalModel>;

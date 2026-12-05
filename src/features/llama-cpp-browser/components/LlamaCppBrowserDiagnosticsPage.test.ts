@@ -4,6 +4,7 @@ import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { flushPromises, mount } from '@vue/test-utils';
 import { shallowRef } from 'vue';
 import type { LlamaCppBrowserService } from '@/features/llama-cpp-browser/service-contract';
+import type { PerformanceSnapshot } from '@/features/llama-cpp-browser/performance/types';
 import { performancePlan, performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
 import LlamaCppBrowserDiagnosticsPage from './LlamaCppBrowserDiagnosticsPage.vue';
 
@@ -489,18 +490,39 @@ describe('profiling modes and safe result actions', () => {
     expect(mocks.archive.mock.calls[0]![0].snapshot.trials).toHaveLength(10);
   });
 
+  it('runs a 16K fixture with one Start from its URL and shows unconfirmed evidence without hiding successful generation', async () => {
+    available();
+    await router.push('/llama-cpp-browser/diagnostics?longContext=16k&contextTokens=24576');
+    await open();
+    expect(wrapper!.get<HTMLInputElement>('[data-testid="llama-performance-long-context"]').element.checked).toBe(true);
+    expect(mocks.runPerformanceOperation).not.toHaveBeenCalled();
+    await wrapper!.get('[data-testid="llama-performance-start"]').trigger('click');
+    await saveManually();
+    const plan = mocks.archive.mock.calls[0]![0].snapshot.plan;
+    expect(plan.settings.longContext).toBe('16k');
+    expect(plan.options.contextTokens).toBe(24576);
+    expect(plan.steps).toEqual(expect.arrayContaining([
+      expect.objectContaining({ scenario: 'long', promptFixture: 'public-library-16k-en-v1', maxTokens: 64 }),
+      expect.objectContaining({ vision: expect.anything() }),
+    ]));
+    expect(wrapper!.get('[data-testid="llama-performance-long-context-result"]').text()).toContain('16K decode unconfirmed');
+  });
+
   it.each(['standard', 'both'] as const)('allows %s and runs exactly the selected lanes', async mode => {
     available();
     await open();
     await wrapper!.get(`[data-testid="llama-performance-mode-${mode}"]`).setValue(true);
     await flushPromises();
-    const expected = mode === 'both' ? 18 : 10;
+    const expected = mode === 'both' ? 20 : 10;
     expect(wrapper!.text()).toContain(`1 models · ${expected} generations including preparation`);
     await wrapper!.get('[data-testid="llama-performance-start"]').trigger('click');
     await saveManually();
     expect(mocks.runPerformanceOperation.mock.calls.map(([args]) => args.options.profile)).toEqual(mode === 'both' ? ['webgpu-wasm64-jspi', 'webgpu-wasm64-jspi-gpu-profile', 'webgpu-wasm64-jspi-gpu-profile'] : ['webgpu-wasm64-jspi']);
-    expect(mocks.archive.mock.calls[0]![0].snapshot.trials).toHaveLength(expected);
-    expect(mocks.archive.mock.calls[0]![0].snapshot.plan.settings.mode).toBe(mode);
+    const snapshot: PerformanceSnapshot = mocks.archive.mock.calls[0]![0].snapshot;
+    expect(snapshot.trials).toHaveLength(expected);
+    expect(snapshot.plan.settings.mode).toBe(mode);
+    expect(snapshot.plan.steps.filter(step => step.scenario === 'tool-continuation').map(step => step.lane))
+      .toEqual(mode === 'both' ? ['standard', 'gpu-profile'] : ['standard']);
   });
 
   it('offers ordinary measurement with an explanation when the artifact is absent', async () => {

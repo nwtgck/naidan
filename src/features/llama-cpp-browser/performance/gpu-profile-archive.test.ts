@@ -3,12 +3,14 @@ import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
 import { performanceEnvironment, performancePlan, performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
 import { gpuProfilingProfile } from '@/features/llama-cpp-browser/types';
-import { createGpuProfileFixture, createMeasurementFixture } from '@/features/llama-cpp-browser/runtime/gpu-profiler.test-support';
+import { captureGpuDistributionLine } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
+import { createGpuProfileFixture, createMeasurementFixture, nativeDistributionLines } from '@/features/llama-cpp-browser/runtime/gpu-profiler.test-support';
 import { performanceArchive } from './archive';
 import { summarizePerformance } from './summary';
 import { summarizeGpuProfiles } from './gpu-profile-summary';
 import { gpuProfileSchema, maximumGpuProfileGroups } from './gpu-profile-schema';
 import { planSchema, type PerformanceSnapshot } from './types';
+import { createPerformancePlan } from './plan';
 
 function snapshot(): PerformanceSnapshot {
   const plan = performancePlan();
@@ -41,29 +43,130 @@ function snapshot(): PerformanceSnapshot {
 function profile() {
   using gpu = createGpuProfileFixture();
   using measurement = createMeasurementFixture();
-  for (const { phase, shader, end } of [
-    { phase: 'prefill', shader: 'mul_mat_q4_K', end: 9000000n },
-    { phase: 'decode', shader: 'mul_mat_vec_q4_K', end: 3000000n },
-    { phase: 'decode', shader: 'mul_mat_vec_q6_K', end: 7000000n },
+  for (const { phase, shader, start, end } of [
+    { phase: 'prefill', shader: 'mul_mat_q4_K', start: 1000000n, end: 9000000n },
+    { phase: 'decode', shader: 'mul_mat_vec_q4_K', start: 10000000n, end: 12000000n },
+    { phase: 'decode', shader: 'mul_mat_vec_q6_K', start: 15000000n, end: 21000000n },
   ] as const) {
     measurement.enter({ phase });
-    const querySet = gpu.query({ values: [1000000n, end] });
+    if (phase === 'decode') {
+      measurement.beginDecodeStep();
+    }
+    const querySet = gpu.query({ values: [start, end] });
     gpu.pass({ querySet, shader }).end();
     gpu.read({ querySet });
+    if (phase === 'decode') {
+      measurement.endDecodeStep({ succeeded: true });
+    }
   }
   return measurement.finish();
 }
 
 describe('GPU profiling archive attribution and quality', () => {
+  it.each([
+    { name: 'confirmed', input: 17001, decode: 48, rankPhase: 'decode', interrupted: false, status: 'confirmed', reason: undefined },
+    { name: 'padding alone', input: 16000, decode: 48, rankPhase: 'decode', interrupted: false, status: 'unconfirmed', reason: 'input-below-target' },
+    { name: 'early EOS', input: 17001, decode: 3, rankPhase: 'decode', interrupted: false, status: 'unconfirmed', reason: 'insufficient-decode' },
+    { name: 'prefill sample only', input: 17001, decode: 48, rankPhase: 'prefill', interrupted: false, status: 'confirmed', reason: undefined },
+    { name: 'older core or no ranked attention', input: 17001, decode: 48, rankPhase: undefined, interrupted: false, status: 'confirmed', reason: undefined },
+    { name: 'interrupted', input: 17001, decode: 48, rankPhase: 'decode', interrupted: true, status: 'unconfirmed', reason: 'trial-incomplete' },
+  ] as const)('reports long-context evidence separately from trial status for $name', async ({ input, decode, rankPhase, interrupted, status, reason }) => {
+    const source = snapshot();
+    source.plan = createPerformancePlan({
+      ...source.plan,
+      options: { ...source.plan.options, contextTokens: 32768 },
+      settings: { ...source.plan.settings, mode: 'gpu-profile', longContext: '16k' },
+    });
+    const trial = source.trials[0]!;
+    trial.stepId = source.plan.steps.find(step => step.promptFixture !== undefined)!.id;
+    trial.options.contextTokens = 32768;
+    using measurement = createMeasurementFixture();
+    if (rankPhase) {
+      measurement.enter({ phase: rankPhase });
+      captureGpuDistributionLine({ message: nativeDistributionLines.qsa.replace('kv=16384', 'kv=17408').replace('empty=510', 'empty=542') });
+    }
+    const metrics = trial.summary!.performance!;
+    Object.assign(metrics, { contextTokens: 24576, promptTokens: input, prefillDecodedTokens: input, reusedTokens: 0, decodedTokens: decode, gpuProfile: measurement.finish() });
+    if (interrupted) {
+      trial.status = 'interrupted';
+      trial.output = undefined;
+      trial.interruption = { reason: 'user-skip', requestedMs: 10, settledMs: 20, recovery: 'new-scope' };
+    } else {
+      trial.output!.contextUsage = {
+        inputTokens: input,
+        inputContextSlots: input,
+        contextCapacityTokens: 24576,
+        maximumOutputTokens: 64,
+        reusedInputTokens: 0,
+        outputTokens: decode,
+      };
+    }
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    const raw = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
+    expect(raw.status).toBe(interrupted ? 'interrupted' : 'succeeded');
+    expect(raw.longContext).toMatchObject({
+      fixtureId: 'public-library-16k-en-v1',
+      status,
+      requestedContextTokens: 32768,
+      effectiveContextTokens: 24576,
+      promptTokens: input,
+      prefillDecodedTokens: input,
+      decodedTokens: decode,
+    });
+    expect(raw.longContext.reason).toBe(reason);
+    expect(raw.longContext.inputContextSlots).toBe(interrupted ? undefined : input);
+    expect(raw.longContext.qsaPaddedKvRows).toBe(rankPhase === 'decode' ? 17408 : undefined);
+    expect((await zip.file('README.md')!.async('string'))).toContain('Decode-phase GPU timings cover the first and later decode calls');
+  });
+
+  it('confirms a successful standard-lane 16K decode without GPU profiling evidence', async () => {
+    const source = snapshot();
+    source.plan = createPerformancePlan({ ...source.plan, settings: { ...source.plan.settings, mode: 'standard', longContext: '16k' } });
+    const trial = source.trials[0]!;
+    trial.stepId = source.plan.steps.find(step => step.promptFixture !== undefined)!.id;
+    trial.lane = 'standard';
+    trial.options.profile = 'webgpu-wasm64-jspi';
+    Object.assign(trial.summary!.performance!, { prefillDecodedTokens: 17001, reusedTokens: 0, decodedTokens: 48 });
+    trial.output!.contextUsage = {
+      inputTokens: 17001,
+      inputContextSlots: 17001,
+      contextCapacityTokens: 24576,
+      maximumOutputTokens: 64,
+      reusedInputTokens: 0,
+      outputTokens: 48,
+    };
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    const raw = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
+    expect(raw.longContext.status).toBe('confirmed');
+    expect(raw.longContext.qsaPaddedKvRows).toBeUndefined();
+    expect(raw.gpuProfileFile).toBeUndefined();
+  });
+
   it('exports real timestamp observations with phase rankings, counts and raw records exactly once', async () => {
     const source = snapshot();
+    const computePassTimeline = [
+      { phase: 'prefill', measuredPasses: 1, spanMs: 8, coveredMs: 8 },
+      { phase: 'decode', measuredPasses: 2, spanMs: 11, coveredMs: 8 },
+    ];
     source.trials[0]!.summary!.performance!.gpuProfile = profile();
     const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
     const raw = JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string'));
     expect(raw.attemptId).toBe('gpu_attempt');
     expect(raw.observation.rows).toHaveLength(3);
     expect(raw.observation).toMatchObject({ status: 'complete', totalGpuMs: 16, measuredPasses: 3, pendingPasses: 0 });
+    expect(raw.observation.computePassTimeline).toEqual(computePassTimeline);
+    const decodeTimeline = {
+      calls: 2,
+      firstCalls: [
+        { succeeded: true, observedPasses: 1, measuredPasses: 1, spanMs: 2, coveredMs: 2 },
+        { succeeded: true, observedPasses: 1, measuredPasses: 1, spanMs: 6, coveredMs: 6, previousGapMs: 3 },
+      ],
+    };
+    expect(raw.observation.decodeTimeline).toEqual(decodeTimeline);
+    expect(gpuProfileSchema.parse(raw.observation)).not.toHaveProperty('distributions');
     const summary = JSON.parse(await zip.file('gpu-profile-summary.json')!.async('string'));
+    expect(summary[0].computePassTimeline).toEqual(computePassTimeline);
+    expect(summary[0].decodeTimeline).toEqual(decodeTimeline);
     const decode = summary[0].phases.find((phase: { phase: string }) => phase.phase === 'decode');
     expect(decode.retainedGpuMs).toBe(8);
     expect(decode.rows.map((row: { shader: string }) => row.shader)).toEqual(['mul_mat_vec_q6_K', 'mul_mat_vec_q4_K']);
@@ -73,6 +176,8 @@ describe('GPU profiling archive attribution and quality', () => {
     expect(record.summary.performance.gpuProfile).toBeUndefined();
     expect(record.gpuProfileFile).toBe('gpu-profile.jsonl');
     expect(record.gpuProfileCoverage.measuredPasses).toBe(3);
+    expect(record.gpuProfileCoverage).not.toHaveProperty('computePassTimeline');
+    expect(record.gpuProfileCoverage).not.toHaveProperty('decodeTimeline');
     expect(JSON.parse(await zip.file('summary.json')!.async('string'))).toEqual([]);
     // The missing exclusion flag cannot accidentally publish profiled throughput
     // as ordinary speed; requested runtime identity is a second boundary.
@@ -116,6 +221,44 @@ describe('GPU profiling archive attribution and quality', () => {
     expect(raw.observationStatus).toBe('missing');
     expect(raw.observation).toBeUndefined();
     expect(JSON.parse(await zip.file('gpu-profile-summary.json')!.async('string'))[0].observationStatus).toBe('missing');
+  });
+
+  it('preserves aggregate distributions already observed when a diagnostic is interrupted', async () => {
+    using measurement = createMeasurementFixture();
+    measurement.enter({ phase: 'prefill' });
+    captureGpuDistributionLine({ message: nativeDistributionLines.q4 });
+    measurement.enter({ phase: 'decode' });
+    captureGpuDistributionLine({ message: nativeDistributionLines.qsa });
+    const observation = measurement.finish();
+    const source = snapshot();
+    const trial = source.trials[0]!;
+    trial.status = 'interrupted';
+    trial.interruption = { reason: 'user-skip', requestedMs: 10, settledMs: 20, recovery: 'new-scope' };
+    trial.summary!.performance!.gpuProfile = observation;
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    const text = await zip.file('gpu-profile.jsonl')!.async('string');
+    const raw = JSON.parse(text);
+    const retained = gpuProfileSchema.parse(raw.observation);
+    expect(raw.status).toBe('interrupted');
+    expect(retained.distributions).toEqual(observation.distributions);
+    expect(retained.distributions?.rows).toMatchObject([
+      { phase: 'prefill', record: { kind: 'q4k', slots: 7 } },
+      { phase: 'decode', record: { kind: 'qsa_t1', visible: 33 } },
+    ]);
+    expect(text).not.toContain(nativeDistributionLines.q4);
+    const trialRecord = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
+    expect(trialRecord.summary.performance).not.toHaveProperty('gpuProfile');
+    expect(trialRecord.gpuProfileCoverage).not.toHaveProperty('distributions');
+    const distributions = retained.distributions!;
+    expect(gpuProfileSchema.safeParse({
+      ...retained,
+      distributions: {
+        ...distributions,
+        rows: [
+          { ...distributions.rows[0], record: { ...distributions.rows[0]!.record, expertIds: [1] } },
+        ],
+      },
+    }).success).toBe(false);
   });
 
   it('ranks only retained rows and preserves partial coverage rather than pretending all GPU time was attributed', () => {

@@ -19,6 +19,84 @@ describe('bounded Q8 benchmark wire contract', () => {
     expect(q8KernelBenchmarkSchema.parse(JSON.parse(JSON.stringify(value)))).toEqual(value);
   });
 
+  it.each([256, 260])('accepts an individual AUTO launch report for K8192/M%s with one subgroup', rows => {
+    const base = createQ8BenchmarkWireFixture().shapes[3]!.variants[0]!.prepare.report;
+    const report = {
+      ...base,
+      algorithm: 'independent',
+      workgroupSize: 32,
+      logicalSubgroupSize: 32,
+      realMinSubgroupSize: 32,
+      realMaxSubgroupSize: 32,
+      rowsPerTile: 4,
+      outputsPerWorkgroup: 4,
+      cooperativeSubgroupReduction: false,
+      grid: { x: Math.ceil(rows / 4), y: 1, z: 1 },
+    };
+    expect(q8KernelNativeReportSchema.parse(report)).toEqual(report);
+  });
+
+  it('roundtrips provider revision 1 AUTO one-subgroup and eight-row launch evidence', () => {
+    const value = createQ8BenchmarkWireFixture();
+    for (const [index, workgroup, subgroup, minimum, rows, outputs, grid] of [
+      [3, 32, 32, 32, 4, 4, 80],
+      [6, 128, 32, 8, 8, 32, 320],
+    ] as const) {
+      const shape = value.shapes[index]!;
+      const reports = [...shape.variants.flatMap(row => [row.prepare.report, ...(row.warmup ? [row.warmup.call.report] : [])]), ...shape.samples.map(row => row.report)];
+      for (const report of reports) {
+        if (report.variant === 'auto') {
+          Object.assign(report, {
+            algorithm: 'independent',
+            workgroupSize: workgroup,
+            logicalSubgroupSize: subgroup,
+            realMinSubgroupSize: minimum,
+            realMaxSubgroupSize: subgroup,
+            rowsPerTile: rows,
+            outputsPerWorkgroup: outputs,
+            cooperativeSubgroupReduction: false,
+            grid: { x: grid, y: 1, z: 1 },
+          });
+        }
+      }
+      for (const sample of shape.samples.filter(sample => sample.variant === 'auto')) {
+        const { x, y, z } = sample.report.grid;
+        for (const row of sample.gpuProfile.rows) {
+          row.workgroups = [x, y, z];
+        }
+      }
+    }
+    expect(q8KernelBenchmarkSchema.parse(JSON.parse(JSON.stringify(value)))).toEqual(value);
+  });
+
+  it.each([
+    { variant: 'independent-wg128-r4' },
+    { algorithm: 'cooperative', logicalSubgroupSize: 0, outputsPerWorkgroup: 8 },
+    { workgroupSize: 32, outputsPerWorkgroup: 8 },
+    { realMinSubgroupSize: 4 },
+    { realMaxSubgroupSize: 64 },
+    { logicalSubgroupSize: 8, realMaxSubgroupSize: 8, outputsPerWorkgroup: 128 },
+    { outputsPerWorkgroup: 16 },
+    { cooperativeSubgroupReduction: true },
+    { grid: { x: 0, y: 1, z: 1 } },
+  ])('rejects noncontract revision 1 eight-row evidence: %j', change => {
+    const base = createQ8BenchmarkWireFixture().shapes[6]!.variants[0]!.prepare.report;
+    const report = {
+      ...base,
+      algorithm: 'independent',
+      workgroupSize: 128,
+      logicalSubgroupSize: 32,
+      realMinSubgroupSize: 8,
+      realMaxSubgroupSize: 32,
+      rowsPerTile: 8,
+      outputsPerWorkgroup: 32,
+      cooperativeSubgroupReduction: false,
+      grid: { x: 320, y: 1, z: 1 },
+      ...change,
+    };
+    expect(q8KernelNativeReportSchema.safeParse(report).success).toBe(false);
+  });
+
   it.each([4, 8, 16].flatMap(minimum => [16, 32, 64, 128].map(maximum => ({ minimum, maximum }))))('roundtrips revision 2 AUTO benchmark evidence with advertised range $minimum..$maximum', ({ minimum, maximum }) => {
     const value = createQ8BenchmarkWireFixture();
     for (const shape of value.shapes) {

@@ -11,9 +11,16 @@ import { performanceArchive } from './archive';
 import { visionAdmission } from './vision.test-support';
 import { trialRates, summarizePerformance } from './summary';
 
-function setup({ mode, models, workload }: { mode: 'standard' | 'gpu-profile', models: number, workload?: 'combined' }) {
+function setup({ mode, models, workload, longContext, contextTokens }: {
+  mode: 'standard' | 'gpu-profile', models: number, workload?: 'combined', longContext?: '16k', contextTokens?: number,
+}) {
   const createPlan = workload === 'combined' ? createCombinedPerformancePlan : createVisionPerformancePlan;
-  const plan = createPlan(performancePlan({ repeats: 2, mode, models }));
+  const source = performancePlan({ repeats: longContext === undefined ? 2 : 1, mode, models });
+  const plan = createPlan({
+    ...source,
+    settings: { ...source.settings, ...(longContext === undefined ? {} : { longContext, diagnostics: 'placement' }) },
+    options: { ...source.options, ...(contextTokens === undefined ? {} : { contextTokens }) },
+  });
   const generate = vi.fn<LlamaCppPerformanceScope['generate']>(async ({ onSummary, onEvent }) => {
     const report = performanceReport();
     report.performance!.input = 'multimodal';
@@ -149,8 +156,8 @@ describe('image workload through the ordinary generation scope', () => {
   });
 });
 
-function setupCombined({ models }: { models: number }) {
-  const test = setup({ mode: 'standard', models, workload: 'combined' });
+function setupCombined({ models, longContext, contextTokens }: { models: number, longContext?: '16k', contextTokens?: number }) {
+  const test = setup({ mode: 'standard', models, workload: 'combined', longContext, contextTokens });
   const imageCounts = new Map<string, number>();
   test.generate.mockImplementation(async ({ input, sequence, observation, onSummary, onVisionAdmission }) => {
     const report = performanceReport({ reused: sequence === 'continue' ? 16 : 0 });
@@ -284,6 +291,37 @@ describe('combined text and image workload', () => {
     expect(images).toHaveLength(3);
     expect(images.every(trial => trial.status === 'succeeded' && trial.runtimeSegment === 1)).toBe(true);
     expect(images[0]?.warnings).toContain('runtime-restarted');
+  });
+
+  it.each([8192, 24576])('records an oversized 16K fixture and continues independent text and images with requested context %i', async contextTokens => {
+    const test = setupCombined({ models: 1, longContext: '16k', contextTokens });
+    const ordinary = test.generate.getMockImplementation()!;
+    const long = test.plan.steps.find(step => step.promptFixture !== undefined)!;
+    test.generate.mockImplementation(async args => {
+      if (args.input.messages.at(-1)?.content === long.prompt) {
+        const report = performanceReport({ outcome: 'failed' });
+        report.performance!.contextTokens = 8192;
+        args.onSummary({ diagnostic: report });
+        throw new LlamaCppBrowserError({ code: 'context-full' });
+      }
+      return ordinary(args);
+    });
+    await test.start();
+    expect(test.service.runPerformanceOperation).toHaveBeenCalledTimes(2);
+    const snapshot = snapshotSchema.parse(test.runner.snapshot());
+    expect(snapshot.status).toBe('completed');
+    expect(snapshot.modelErrors).toEqual([]);
+    const index = test.plan.steps.indexOf(long);
+    expect(snapshot.trials.map(trial => trial.stepId)).toEqual(test.plan.steps.map(step => step.id));
+    expect(snapshot.trials[index]).toMatchObject({
+      status: 'failed',
+      error: 'context-full',
+      runtimeSegment: 0,
+      summary: { performance: { contextTokens: 8192 } },
+    });
+    expect(snapshot.trials[index + 1]?.warnings).toContain('runtime-restarted');
+    expect(snapshot.trials.slice(index + 1).every(trial => trial.status === 'succeeded' && trial.runtimeSegment === 1)).toBe(true);
+    expect(test.plan.steps.slice(index + 1).map(step => step.scenario)).toEqual(['short', 'placement', 'tool-call', 'tool-continuation', 'initial', 'short']);
   });
 
   it('keeps remaining images skipped when the image itself exceeds the context', async () => {

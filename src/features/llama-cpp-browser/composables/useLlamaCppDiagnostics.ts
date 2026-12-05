@@ -27,6 +27,7 @@ export function useLlamaCppDiagnostics() {
   });
   const includeText = ref(true), includeImages = ref(true);
   const repeats = ref(1), maxTokens = ref(64), timeoutMinutes = ref(15), notes = ref('');
+  const longContext = ref<DiagnosticsQueryConfig['longContext']>();
   const modelDraft = ref('');
   const diagnostics = ref(true);
   const q2Placement = ref<DiagnosticsQueryConfig['q2Placement']>();
@@ -53,6 +54,7 @@ export function useLlamaCppDiagnostics() {
     repeats: 1,
     maxTokens: 64,
     timeoutMinutes: 15,
+    longContext: undefined,
     placement: true,
     modelFilter: '',
     profile: defaultProfile,
@@ -62,7 +64,7 @@ export function useLlamaCppDiagnostics() {
   }));
   function applyConfiguration({ config }: { config: DiagnosticsQueryConfig }): void {
     const { modelIds: _modelIds, allModels: _allModels, modelFilter, includeText: text, includeImages: images, mode: measurementMode, repeats: count, maxTokens: limit,
-      timeoutMinutes: timeout, placement, q2Placement: placementComparison, swaCache: cacheComparison, profile: preference, contextTokens: context, visionBf16Storage: storage, notes: memo, ...unhandled } = config;
+      timeoutMinutes: timeout, longContext: contextWorkload, placement, q2Placement: placementComparison, swaCache: cacheComparison, profile: preference, contextTokens: context, visionBf16Storage: storage, notes: memo, ...unhandled } = config;
     unhandled satisfies Record<PropertyKey, never>;
     modelSelection.value = diagnosticsModelSelection({ config });
     query.value = modelFilter ?? defaults.value.modelFilter;
@@ -76,6 +78,7 @@ export function useLlamaCppDiagnostics() {
     repeats.value = count ?? defaults.value.repeats;
     maxTokens.value = limit ?? defaults.value.maxTokens;
     timeoutMinutes.value = timeout ?? defaults.value.timeoutMinutes;
+    longContext.value = contextWorkload;
     diagnostics.value = cacheComparison === undefined && (placement ?? defaults.value.placement);
     profile.value = preference ?? defaults.value.profile;
     profileExplicit.value = preference !== undefined;
@@ -130,9 +133,8 @@ export function useLlamaCppDiagnostics() {
     }
     const text = includeText.value ? 1 + repeats.value * 4 + Number(diagnostics.value) : 0;
     const images = includeImages.value ? 1 + repeats.value : 0;
-    // The tool call and its continuation run once per model, in the first lane.
     const toolCalls = includeText.value && !comparing.value ? 2 : 0;
-    return selectedModels.value.length * (lanes * (text + images) + toolCalls);
+    return selectedModels.value.length * lanes * (text + images + toolCalls);
   });
   const runner = createPerformanceRunner({
     service,
@@ -349,6 +351,7 @@ export function useLlamaCppDiagnostics() {
         maxTokens: maxTokens.value,
         timeoutMs: timeoutMinutes.value * 60000,
         diagnostics: diagnostics.value ? 'placement' : 'none',
+        ...(!includeText.value || comparing.value || longContext.value === undefined ? {} : { longContext: longContext.value }),
         ...(q2Placement.value === undefined ? {} : { q2Placement: q2Placement.value }),
         ...(swaCache.value === undefined ? {} : { swaCache: swaCache.value }),
       },
@@ -487,6 +490,7 @@ export function useLlamaCppDiagnostics() {
     repeats,
     maxTokens,
     timeoutMinutes,
+    longContext,
     notes,
     profile,
     running,

@@ -12,6 +12,7 @@ import { canReportModelId, type WorkerResolvedModel } from './model-transport-sc
 import { modelReleaseAdmissionMs, releaseLoadedModelRequestSchema, runtimeControlNow, sharedLiveStopSchema, sharedRuntimeActivitySchema, sharedRuntimeStopSchema, workerLoadedModelsNoticeSchema, workerModelActivityNoticeSchema, type LlamaCppWorkerApi, type ReleaseLoadedModelResult, type SharedProfileSnapshot, type SharedResourceSnapshot } from './types';
 import { createLoadedModelsPublisher, subscribeWorkerLoadedModelsChanged } from './loaded-model-events';
 import { readWorkerModelActivity, subscribeWorkerModelActivity } from './model-activity';
+import type { IdleModelRelease } from './idle-model-release';
 
 export interface LlamaCppSharedWorkerApi extends LlamaCppWorkerApi {
   probeSnapshot({ file }: { file: File }): Promise<SharedProfileSnapshot>;
@@ -60,11 +61,12 @@ function forwardCallback<T>({ callback, connection, signal }: {
   return (value: T) => acknowledge({ deliver: () => callback(value), connection, signal });
 }
 
-export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScope, onActivity }: {
+export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScope, onActivity, idleModelRelease }: {
   api: WorkerServerApi<LlamaCppWorkerApi>,
   retire: () => void,
   releaseTemporarySourceScope: ({ sourceScopeId }: { sourceScopeId: string }) => Promise<void>,
   onActivity?: ({ busy, resident }: { busy: boolean, resident: boolean }) => void,
+  idleModelRelease?: IdleModelRelease,
 }) {
   let active: { connection: SharedWorkerServerConnection, generationId: number, stop: AbortController, settled: Promise<void>, cancelableModel: WorkerResolvedModel | undefined } | undefined;
   let live: { connection: SharedWorkerServerConnection, sessionId: string, model: WorkerResolvedModel } | undefined;
@@ -429,6 +431,19 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
       if (work) {
         if (targetsModel({ model: work.cancelableModel })) {
           stopWork({ work });
+        } else {
+          const pending = idleModelRelease?.enqueue({ modelId, sourceScopeId, expiresAt: deadline, signal: connection.signal });
+          if (pending) {
+            const result = await pending;
+            switch (result) {
+            case 'released': case 'idle': case 'busy': return result;
+            case 'after-generation': break;
+            default: {
+              const exhaustive: never = result;
+              throw new Error(String(exhaustive));
+            }
+            }
+          }
         }
         if (!await waitForBoundary({ pending: work.settled })) {
           return 'busy';

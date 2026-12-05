@@ -136,7 +136,7 @@ export async function createChatSampler({ core, vocab, chain, params }: { core: 
     return {
       dispose,
       preservedTokens,
-      async sample({ context }: { context: LlamaContext }): Promise<number> {
+      async sample({ context, index }: { context: LlamaContext, index?: number | undefined }): Promise<number> {
         let stage: DiagnosticStage = 'reasoning-state';
         try {
           const apply = grammarShouldApply();
@@ -156,7 +156,7 @@ export async function createChatSampler({ core, vocab, chain, params }: { core: 
             }
           }
           stage = 'native-sample';
-          const token = await api.llama_sampler_sample(outer || chain, context, -1);
+          const token = await api.llama_sampler_sample(outer || chain, context, index ?? -1);
           if (budget) {
             stage = 'reasoning-accept';
             await api.llama_sampler_accept(budget, token);

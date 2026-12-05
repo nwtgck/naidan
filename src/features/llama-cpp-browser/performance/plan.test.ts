@@ -45,6 +45,68 @@ it('keeps the bounded baseline and adds a tool round trip once per model', () =>
   ]);
 });
 
+it('compares both prompt lookup widths with one fresh Qwen4 text baseline in each lane', () => {
+  const source = performancePlan({ models: 2, repeats: 1, mode: 'both' });
+  const selected = { ...source.models[0]!, modelId: 'host/ggml-org/Qwen4-35B-A3B-GGUF/Q4_K_M' };
+  const plan = createCombinedPerformancePlan({ ...source, models: [selected, source.models[1]!] });
+  const lookup = plan.steps.filter(step => step.promptLookup !== undefined);
+  expect(lookup.map(step => [step.modelIndex, step.lane, step.promptLookup])).toEqual([
+    [0, 'standard', 'baseline'], [0, 'standard', 'verify'], [0, 'standard', 'verify-wide'],
+    [0, 'gpu-profile', 'baseline'], [0, 'gpu-profile', 'verify'], [0, 'gpu-profile', 'verify-wide'],
+  ]);
+  expect(new Set(lookup.map(step => step.prompt)).size).toBe(1);
+  expect(lookup.every(step => step.sequence === 'fresh' && step.vision === undefined)).toBe(true);
+  expect(planSchema.safeParse({ ...plan, steps: plan.steps.filter(step => step !== lookup[1]) }).success).toBe(false);
+  expect(planSchema.safeParse({ ...plan, steps: plan.steps.filter(step => step.promptLookup !== 'verify-wide') }).success).toBe(true);
+  const short = createCombinedPerformancePlan({ ...source, models: plan.models, settings: { ...source.settings, maxTokens: 8 } });
+  expect(short.steps.filter(step => step.promptLookup !== undefined).map(step => step.promptLookup))
+    .toEqual(['baseline', 'verify', 'baseline', 'verify']);
+});
+
+it('exercises both prompt lookup widths using the same long input when 16K is selected', () => {
+  const source = performancePlan({ repeats: 1, mode: 'both' });
+  const models = [{ ...source.models[0]!, modelId: 'host/ggml-org/Qwen4-35B-A3B-GGUF/Q4_K_M' }];
+  const short = createPerformancePlan({ ...source, models, settings: { ...source.settings, maxTokens: 128 } });
+  const long = createPerformancePlan({ ...source, models, settings: { ...short.settings, longContext: '16k' } });
+  const shortLookup = short.steps.filter(step => step.promptLookup !== undefined);
+  const longLookup = long.steps.filter(step => step.promptLookup !== undefined);
+  expect(longLookup).toHaveLength(shortLookup.length);
+  expect(longLookup).toHaveLength(6);
+  for (const [index, step] of longLookup.entries()) {
+    expect(step).toMatchObject({ scenario: 'long', maxTokens: 64, promptFixture: 'public-library-16k-en-v1' });
+    expect(step.prompt).toContain('Week 176:');
+    expect(step.prompt.endsWith(shortLookup[index]!.prompt)).toBe(true);
+  }
+  const previousArchive = long.steps.map(step => shortLookup.find(shortStep => shortStep.id === step.id) ?? step);
+  expect(planSchema.safeParse({ ...long, steps: previousArchive }).success).toBe(true);
+  const mixed = long.steps.map(step => step.id === longLookup[1]!.id ? shortLookup[1]! : step);
+  expect(planSchema.safeParse({ ...long, steps: mixed }).success).toBe(false);
+});
+
+it('replaces only the regular long text trial and keeps the paired lanes, placement and images', () => {
+  const source = performancePlan({ models: 2, repeats: 2, mode: 'both', diagnostics: 'placement' });
+  const base = createCombinedPerformancePlan({ ...source, settings: { ...source.settings, maxTokens: 128 } });
+  const settings = { ...base.settings, longContext: '16k' as const };
+  const plan = createCombinedPerformancePlan({ ...source, settings });
+  expect(plan.settings.longContext).toBe('16k');
+  const long = plan.steps.filter(step => step.scenario === 'long');
+  expect(long).toHaveLength(8);
+  expect(new Set(long.map(step => step.prompt)).size).toBe(1);
+  for (const step of long) {
+    expect(step).toMatchObject({ promptFixture: 'public-library-16k-en-v1', sequence: 'fresh', maxTokens: 64 });
+    expect(step.prompt).toContain('Week 176:');
+  }
+  expect(plan.steps.filter(step => step.scenario !== 'long')).toEqual(base.steps.filter(step => step.scenario !== 'long'));
+  const image = createVisionPerformancePlan({ ...source, settings });
+  expect(image.settings.longContext).toBeUndefined();
+  expect(image.steps.every(step => step.vision && !step.promptFixture)).toBe(true);
+  for (const comparison of [{ q2Placement: 'ab' as const }, { swaCache: 'ab' as const }]) {
+    const plan = createPerformancePlan({ ...source, settings: { ...settings, ...comparison } });
+    expect(plan.settings.longContext).toBeUndefined();
+    expect(plan.steps.some(step => step.promptFixture)).toBe(false);
+  }
+});
+
 describe('standard and profiling workload lanes', () => {
   it.each(['standard', 'gpu-profile', 'both'] as const)('builds complete identical workloads for %s', mode => {
     const plan = performancePlan({ models: 2, repeats: 3, diagnostics: 'placement', mode });
@@ -106,17 +168,43 @@ it('compares both SWA modes with identical ordered long inputs and lane-local co
   expect(planSchema.safeParse({ ...plan, settings: { ...plan.settings, q2Placement: 'ab' } }).success).toBe(false);
 });
 
-it.each(['standard', 'gpu-profile', 'both'] as const)('keeps the tool result adjacent to its real call and in one lane in %s mode', mode => {
+it.each(['standard', 'gpu-profile', 'both'] as const)('keeps the tool result adjacent to its real call in each selected %s lane', mode => {
   const plan = performancePlan({ models: 2, repeats: 3, mode, workload: 'tool-continuation' });
   const pairs = plan.steps.filter(step => step.scenario === 'tool-call' || step.scenario === 'tool-continuation');
-  const lane = mode === 'gpu-profile' ? 'gpu-profile' : 'standard';
-  expect(pairs).toMatchObject([
-    { modelIndex: 0, lane, scenario: 'tool-call' },
-    { modelIndex: 0, lane, scenario: 'tool-continuation', dependsOn: pairs[0]!.id },
-    { modelIndex: 1, lane, scenario: 'tool-call' },
-    { modelIndex: 1, lane, scenario: 'tool-continuation', dependsOn: pairs[2]!.id },
-  ]);
-  expect(planSchema.safeParse({ ...plan, steps: plan.steps.filter(step => step.id !== pairs[3]!.id) }).success).toBe(false);
+  const lanes = mode === 'both' ? ['standard', 'gpu-profile'] : [mode];
+  expect(pairs.map(step => [step.modelIndex, step.lane, step.scenario])).toEqual([0, 1].flatMap(modelIndex =>
+    lanes.flatMap(lane => ['tool-call', 'tool-continuation'].map(scenario => [modelIndex, lane, scenario]))));
+  expect(new Set(pairs.map(step => step.id)).size).toBe(pairs.length);
+  for (const step of pairs.filter(step => step.scenario === 'tool-continuation')) {
+    expect(step.dependsOn).toBe(plan.steps[plan.steps.indexOf(step) - 1]?.id);
+  }
+  const lastContinuation = pairs.at(-1)!;
+  expect(planSchema.safeParse({ ...plan, steps: plan.steps.filter(step => step.id !== lastContinuation.id) }).success).toBe(false);
+});
+
+it.each([
+  { name: 'text', create: createPerformancePlan },
+  { name: 'combined', create: createCombinedPerformancePlan },
+])('reads earlier paired $name plans and requires complete ordered profiling tool pairs in new plans', ({ create }) => {
+  const plan = create(performancePlan({ models: 2, mode: 'both' }));
+  const isProfilingTool = (step: typeof plan.steps[number]) => step.lane === 'gpu-profile' && (step.scenario === 'tool-call' || step.scenario === 'tool-continuation');
+  const legacy = plan.steps.filter(step => !isProfilingTool(step));
+  expect(planSchema.safeParse({ ...plan, steps: legacy }).success).toBe(true);
+  expect(planSchema.safeParse({ ...plan, steps: plan.steps.filter(step => !(step.modelIndex === 1 && isProfilingTool(step))) }).success).toBe(false);
+  const standardCall = plan.steps.find(step => step.lane === 'standard' && step.scenario === 'tool-call')!;
+  const [profileCall, profileContinuation] = plan.steps.filter(isProfilingTool);
+  expect(planSchema.safeParse({
+    ...plan,
+    steps: plan.steps.map(step => step === profileContinuation ? { ...step, dependsOn: standardCall.id } : step),
+  }).success).toBe(false);
+  expect(planSchema.safeParse({
+    ...plan,
+    steps: plan.steps.map(step => step === profileCall ? { ...step, id: standardCall.id } : step),
+  }).success).toBe(false);
+  const firstProfileStep = plan.steps.findIndex(step => step.lane === 'gpu-profile');
+  const reordered = plan.steps.filter(step => step !== profileCall && step !== profileContinuation);
+  reordered.splice(firstProfileStep, 0, profileCall!, profileContinuation!);
+  expect(planSchema.safeParse({ ...plan, steps: reordered }).success).toBe(false);
 });
 
 it('combines the normal text and image steps in the same model-lane order', () => {

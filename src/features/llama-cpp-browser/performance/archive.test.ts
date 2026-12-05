@@ -10,6 +10,8 @@ import { createBlobZipSource, createWebZipCompressionCodec, StreamingZipReader }
 import type { PerformanceSnapshot } from './types';
 import { performanceTools } from './tool-continuation';
 import { createPerformancePlan } from './plan';
+import { gpuProfilingProfile } from '@/features/llama-cpp-browser/types';
+import { beginGpuProfileMeasurement } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
 
 function snapshot(): PerformanceSnapshot {
   const plan = performancePlan();
@@ -40,6 +42,32 @@ function snapshot(): PerformanceSnapshot {
 }
 
 describe('portable performance results', () => {
+  it.each(['standard', 'gpu-profile'] as const)('preserves prefill batches and retained model reads in %s ZIPs', async mode => {
+    const source = snapshot();
+    const trial = source.trials[0]!;
+    if (mode === 'gpu-profile') {
+      trial.options = { ...trial.options, profile: gpuProfilingProfile };
+      trial.summary!.profile = gpuProfilingProfile;
+      trial.summary!.performance!.gpuProfile = beginGpuProfileMeasurement().finish();
+    }
+    const prefillBatches = {
+      records: [{ tokenOffset: 4, tokenCount: 28, checkpointSplit: false, final: true, logits: 'requested' as const, status: 0, startMs: 12, elapsedMs: 45 }],
+      omittedBatches: 0,
+    };
+    trial.summary!.performance!.prefillBatches = prefillBatches;
+    const retainedModelReads = {
+      shardOrdinal: 2,
+      prefill: { requests: 4, deliveredBytes: 512, sourceCalls: 4, sourceBytes: 512 },
+      generation: { requests: 2, deliveredBytes: 192, sourceCalls: 1, sourceBytes: 128 },
+    };
+    trial.summary!.performance!.retainedModelReads = retainedModelReads;
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    const raw: { summary: unknown, gpuProfileFile?: string } = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
+    expect(diagnosticSchema.parse(raw.summary).performance).toMatchObject({ prefillBatches, retainedModelReads });
+    expect(raw.gpuProfileFile).toBe(mode === 'gpu-profile' ? 'gpu-profile.jsonl' : undefined);
+    expect(await zip.file('README.md')!.async('string')).toContain('summary.performance.prefillBatches');
+  });
+
   it('exports Q2 speed and placement observations with distinct arm identifiers', async () => {
     const source = snapshot();
     const ordinary = source.trials[0]!;
@@ -266,9 +294,7 @@ ordinary chat tok/s`);
     const readme = await zip.file('README.md')!.async('string');
     expect(readme).toContain('cacheReuse records the cache decision before prefill');
     expect(readme).toContain('## Tool result continuation');
-    expect(readme).toContain(`\
-8 planned calls per model in one lane and
-14 in paired mode`);
+    expect(readme).toContain('Current paired runs include both lanes.');
     expect(readme).toContain('generation-overlap includes delivery and decode');
   });
 
@@ -669,6 +695,14 @@ describe('interrupted observations in the actual ZIP', () => {
         maximumPassMs: 12.5,
         zeroDurationPasses: 0,
       }],
+      nativePhases: {
+        source: 'webgpu_phase_v1',
+        capturedRecords: 2,
+        invalidRecords: 0,
+        droppedRecords: 0,
+        samples: [{ route: 'full', calls: 1, syncUs: 1, prepareUs: 2, applyUs: 3, acceptUs: 4, grammarApplyUs: 2, grammarAcceptUs: 1, grammarCalls: 1 }],
+        logits: [{ phase: 'decode', host: false, calls: 1, bytes: 993280, requestUs: 20 }],
+      },
     };
     trial.memoryDiagnostics = {
       samples: [{ kind: 'naidan-llama-cpp-memory', instanceId: 'interrupted-core', profile: 'webgpu-wasm64-jspi-gpu-profile', checkpoint: 'generation-interrupted', capacityBytes: 65536, timestamp: 190 }],
@@ -682,11 +716,12 @@ describe('interrupted observations in the actual ZIP', () => {
     const record = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
     expect(record).toMatchObject({ status: 'interrupted', interruption: trial.interruption, runtimeSegment: 0, gpuProfileCoverage: { status: 'partial', pendingPasses: 1 } });
     expect(record.summary.performance.gpuProfile).toBeUndefined();
+    expect(record.gpuProfileCoverage.nativePhases).toBeUndefined();
     const output = JSON.parse(await zip.file(`outputs/${trial.id}.json`)!.async('string'));
     expect(output).toMatchObject({ status: 'interrupted', interruption: trial.interruption, partialText: 'partial answer', partialReasoning: 'partial reasoning' });
     expect(output.output).toBeUndefined();
     expect(JSON.parse(await zip.file(`memory/${trial.id}.json`)!.async('string'))).toMatchObject({ status: 'interrupted', interruption: trial.interruption, ...trial.memoryDiagnostics });
-    expect(JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string'))).toMatchObject({ status: 'interrupted', interruption: trial.interruption, observation: { totalGpuMs: 12.5, status: 'partial' } });
+    expect(JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string'))).toMatchObject({ status: 'interrupted', interruption: trial.interruption, observation: { totalGpuMs: 12.5, status: 'partial', nativePhases: trial.summary.performance!.gpuProfile.nativePhases } });
     expect(JSON.parse(await zip.file('gpu-profile-summary.json')!.async('string'))).toMatchObject([{ status: 'interrupted', interruption: trial.interruption, runtimeSegment: 0, observationStatus: 'partial' }]);
     expect(JSON.parse(await zip.file('summary.json')!.async('string'))).toEqual([]);
     const csv = await zip.file('summary.csv')!.async('string');

@@ -166,6 +166,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
           while (remaining.length && !control.signal.aborted) {
             let interrupted: PerformanceTrial | undefined;
             let textContextFull = false;
+            let longContextFull = false;
             let restartAfterMemoryFailure = false;
             try {
               await visible({ modelIndex, lane, runtimeSegment });
@@ -346,10 +347,21 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                           notify();
                           // The first publish may already request interruption.
                           local.signal.throwIfAborted();
+                          const promptLookup = (() => {
+                            switch (step.promptLookup) {
+                            case 'verify': case 'verify-wide': return step.promptLookup;
+                            case 'baseline': case undefined: return undefined;
+                            default: {
+                              const exhaustive: never = step.promptLookup;
+                              throw new Error(String(exhaustive));
+                            }
+                            }
+                          })();
                           trial.output = await scope.generate({
                             input,
                             ...(q2Placement === undefined ? {} : { q2Placement }),
                             ...(swaCacheMode === undefined ? {} : { swaCacheMode }),
+                            ...(promptLookup === undefined ? {} : { promptLookup }),
                             sequence: step.sequence,
                             observation,
                             onVisionAdmission: ({ admission }) => {
@@ -427,6 +439,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                         } catch (error) {
                           const code = errorCode({ error });
                           textContextFull = !step.vision && code === 'context-full' && !local.signal.aborted;
+                          longContextFull = textContextFull && step.promptFixture !== undefined;
                           if (toolWorkload && code === 'template-unsupported' && !local.signal.aborted) {
                             toolSkip = 'tool-template-unsupported';
                           }
@@ -526,6 +539,11 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                             }
                             }
                           }
+                          if (metrics?.outcome === 'completed'
+                            && (step.promptLookup === 'verify' || step.promptLookup === 'verify-wide')
+                            && metrics.promptLookup?.enabled !== true) {
+                            trial.exclusion.push('prompt-lookup-unavailable');
+                          }
                           const admissionObservation = trial.visionAdmission?.diagnostic;
                           if (step.vision?.residency === 'warm' && (metrics?.sessionPreparation?.projector !== 'reused'
                             || admissionObservation?.captureStatus !== 'observed'
@@ -611,6 +629,14 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                 interrupted.interruption.recovery = 'not-needed';
                 notify();
                 break;
+              }
+              if (longContextFull && !control.signal.aborted && errorCode({ error }) === 'context-full') {
+                // The oversized fixture is already recorded as failed. A new scope
+                // can still run fresh requests. Continuations verify their segment.
+                remaining = steps.filter(step => !trialsByStep.has(step.id));
+                runtimeSegment++;
+                notify();
+                continue;
               }
               for (const trial of [interrupted, resuming]) {
                 if (trial?.interruption) {

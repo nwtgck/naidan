@@ -21,12 +21,13 @@ import * as deliveryDecodeModule from './delivery-decode';
 import * as yieldModule from './generation-yield-pacing';
 import * as renderingModule from './token-renderer';
 import * as prefillOutputsModule from './prefill-outputs';
+import { prefillBatchTraceEdge } from '@/features/llama-cpp-browser/performance/prefill-batch-schema';
 import { allocNativeTokenBuffer, tokenizePrompt } from './tokenize-prompt';
 import { createInputSensitiveByteBpeGguf, createInputSensitiveGguf, createPositionSensitiveGguf, createSyntheticGguf } from './test-utils/synthetic-gguf.test-support';
 import { createTinyByteBpeLfm2Gguf, createTinyLfm2Gguf } from './test-utils/tiny-lfm2-gguf.test-support';
 import type { WorkerGenerateInput } from './types';
 import type { ResolvedModel } from '@/features/llama-cpp-browser/runtime/model-directory';
-import { profileSchema, type GenerationEvent, type GenerationResult } from '@/features/llama-cpp-browser/types';
+import { gpuProfilingProfile, profileSchema, type GenerationEvent, type GenerationResult } from '@/features/llama-cpp-browser/types';
 import { diagnosticSchema, subscribeDiagnostics, type Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import { createProjectorTrace } from './projector-trace';
 import { MemoryStorageProvider } from '@/storage/service/memory-storage';
@@ -165,6 +166,23 @@ async function readNativeLogits(): Promise<number[]> {
   const bytes = core.bytes({ pointer, length: count * 4 });
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   return Array.from({ length: count }, (_, index) => view.getFloat32(index * 4, true));
+}
+
+function captureNativeDecodeTokens({ core, batches }: { core: Core, batches: number[][] }) {
+  const { offset: countOffset } = core.fieldLayout({ name: 'llama_batch', field: 'n_tokens' });
+  const { offset: tokenOffset } = core.fieldLayout({ name: 'llama_batch', field: 'token' });
+  const recordSize = core.recordSize({ name: 'llama_batch' });
+  const decode = core.api.llama_decode;
+  return vi.spyOn(core.api, 'llama_decode').mockImplementation(async (context, batch) => {
+    const header = core.bytes({ pointer: batch, length: recordSize });
+    const fields = new DataView(header.buffer, header.byteOffset, header.byteLength);
+    const count = fields.getInt32(Number(countOffset), true);
+    const pointer = core.pointerBytes === 8 ? fields.getBigUint64(Number(tokenOffset), true) : BigInt(fields.getUint32(Number(tokenOffset), true));
+    const bytes = core.bytes({ pointer, length: count * 4 });
+    const tokens = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    batches.push(Array.from({ length: count }, (_, index) => tokens.getInt32(index * 4, true)));
+    return decode(context, batch);
+  });
 }
 
 describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
@@ -847,7 +865,7 @@ describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
     };
     const warm = await generate({ request: next, signal: undefined, onEvent: () => {}, onProgress: () => {} });
     expect(clear).not.toHaveBeenCalled();
-    expect(batch.mock.calls.map(call => call[2])).toEqual([7, 1, 1, 1, 1]);
+    expect(batch.mock.calls.map(call => call[2])).toEqual([7, 1]);
     const warmAccepted = accept.mock.calls.map(call => call[1]);
     expect(readDiagnostics({ calls: debug.mock.calls })).toContainEqual(expect.objectContaining({ event: 'cache-reuse', reusedTokens: frontier + 1, evaluatedTokens: 7, reason: 'prefix-match' }));
     const warmPosition = await sequencePosition();
@@ -858,7 +876,7 @@ describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
     const cold = await generate({ request: next, signal: undefined, onEvent: () => {}, onProgress: () => {} });
     expectSameGenerationResult({ actual: cold, expected: warm });
     expect(await sequencePosition()).toBe(warmPosition);
-    expect(batch.mock.calls.map(call => call[2])).toEqual([frontier + 8, 1, 1, 1, 1]);
+    expect(batch.mock.calls.map(call => call[2])).toEqual([frontier + 8, 1]);
     expect(accept.mock.calls.map(call => call[1])).toEqual(warmAccepted);
   }, 30000);
 
@@ -1274,21 +1292,11 @@ user:Q ;assistant: R
     // are derived from the explicit prompt, not from native tokenizer output.
     const expectedTokens = [1, ...Array.from(new TextEncoder().encode(expectedPrompt.replaceAll(' ', '▁')), byte => byte + 3)];
     const batches: number[][] = [];
-    const nativeBatch = core.api.llama_batch_get_one;
-    const batch = vi.spyOn(core.api, 'llama_batch_get_one').mockImplementation(async (...args) => {
-      const count = Number(args[2]);
-      const bytes = core.bytes({ pointer: BigInt(args[1]!), length: count * 4 });
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      batches.push(Array.from({ length: count }, (_, index) => view.getInt32(index * 4, true)));
-      return nativeBatch(...args);
-    });
-    const decode = vi.spyOn(core.api, 'llama_decode');
+    using decode = captureNativeDecodeTokens({ core, batches });
     const clear = vi.spyOn(core.api, 'llama_memory_clear');
     const debug = vi.spyOn(console, 'log').mockImplementation(() => {});
     using _cleanupResource = {
       [Symbol.dispose]() {
-        batch.mockRestore();
-        decode.mockRestore();
         clear.mockRestore();
         debug.mockRestore();
       },
@@ -1782,13 +1790,7 @@ describe('native tool history and BPE cache contracts', () => {
     const parts = chat.promptParts.map(part => ({ ...part }));
     chat.dispose();
     const batches: number[][] = [];
-    const nativeBatch = core.api.llama_batch_get_one;
-    const batch = vi.spyOn(core.api, 'llama_batch_get_one').mockImplementation(async (destination, pointer, count) => {
-      const bytes = core.bytes({ pointer, length: count * 4 });
-      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      batches.push(Array.from({ length: count }, (_, index) => view.getInt32(index * 4, true)));
-      return nativeBatch(destination, pointer, count);
-    });
+    using _decode = captureNativeDecodeTokens({ core, batches });
     const clear = vi.spyOn(core.api, 'llama_memory_clear');
     const remove = vi.spyOn(core.api, 'llama_memory_seq_rm');
     const capture = vi.spyOn(core.api, 'llama_state_seq_get_data_ext');
@@ -1804,7 +1806,6 @@ describe('native tool history and BPE cache contracts', () => {
     });
     using _cleanup = {
       [Symbol.dispose]() {
-        batch.mockRestore();
         clear.mockRestore();
         remove.mockRestore();
         capture.mockRestore();
@@ -2044,6 +2045,19 @@ describe('native inference across batching and cache lifecycle transitions', () 
     expect(decode).toHaveBeenCalledTimes(metrics.prefillDecodeCalls);
     expect(metrics.decodedTokens).toBe(0);
     expect(metrics.prefillDecodedTokens).toBe(promptTokens - reusedTokens);
+    const batches = metrics.prefillBatches!;
+    expect(batches.records.length + batches.omittedBatches).toBe(metrics.prefillDecodeCalls);
+    let nextOffset = reusedTokens;
+    for (const [index, batch] of batches.records.entries()) {
+      if (index === prefillBatchTraceEdge && batches.omittedBatches > 0) {
+        expect(batch.tokenOffset).toBeGreaterThan(nextOffset);
+        nextOffset = batch.tokenOffset;
+      }
+      expect(batch).toMatchObject({ tokenOffset: nextOffset, status: 0 });
+      expect(batch.elapsedMs).toBeGreaterThanOrEqual(0);
+      nextOffset += batch.tokenCount;
+    }
+    expect(nextOffset).toBe(promptTokens);
     expect(session.cache.validity).toBe('valid');
     const position = await sequencePosition();
     expect(position).toBe(session.cache.tokens.length - 1);
@@ -3378,6 +3392,12 @@ describe('final-only prefill outputs with real native decoding', () => {
     expect(report.prefillOutputs!.skippedLogits).toBeGreaterThan(0);
     expect(beforeReport.prefillOutputs!.requestedLogits).toBe(report.prefillDecodeCalls);
     const prompt = observed.selections.slice(0, report.prefillDecodeCalls);
+    expect(report.prefillBatches?.records.map(batch => ({ count: batch.tokenCount, logits: batch.logits, final: batch.final }))).toEqual(
+      prompt.map((selection, index) => ({ count: selection.count, logits: selection.logits === undefined ? 'requested' : 'skipped', final: index === prompt.length - 1 })),
+    );
+    expect(report.prefillBatches?.records.some(batch => batch.checkpointSplit)).toBe(
+      kind === 'hybrid' && prompt.slice(0, -1).some(batch => batch.count < report.prefillBatchTokens!),
+    );
     for (const selection of prompt.slice(0, -1)) {
       expect(selection.logits).toEqual(Array(selection.count).fill(0));
     }
@@ -3468,7 +3488,14 @@ describe('final-only prefill outputs with real native decoding', () => {
       }
       return failure === 'decode-status' ? -1 : status;
     });
-    const result = generate({ request: req, signal: controller.signal, onProgress: () => {}, onEvent: () => {} });
+    const reports: Diagnostic[] = [];
+    const result = generate({
+      request: { ...req, measurement: { sequence: 'continue' } },
+      signal: controller.signal,
+      onProgress: () => {},
+      onEvent: () => {},
+      onSummary: ({ diagnostic }) => reports.push(diagnostic),
+    });
     const rejection = expect(result).rejects.toThrow(failure === 'cancel' ? 'aborted' : failure === 'decode-trap' ? 'injected decode trap' : 'runtime-error');
     await entered.promise;
     try {
@@ -3483,6 +3510,10 @@ describe('final-only prefill outputs with real native decoding', () => {
       release.resolve();
     }
     await rejection;
+    const report = diagnosticSchema.parse(reports[0]).performance!;
+    expect(report.outcome).toBe(failure === 'cancel' ? 'aborted' : 'failed');
+    expect(report.prefillDecodeCalls).toBe(failure === 'decode-trap' ? 0 : 1);
+    expect(report.prefillBatches?.records.map(batch => batch.status)).toEqual(failure === 'decode-trap' ? [] : [failure === 'cancel' ? 0 : -1]);
     expect(free.mock.calls.filter(([args]) => args.pointer === flags)).toHaveLength(1);
     expect(pending).toHaveBeenCalledOnce(); // Never replay a potentially mutating failure.
     expect(sample).not.toHaveBeenCalled();
@@ -4241,6 +4272,41 @@ describe('bounded delivery/decode overlap through the native generation loop', (
     expect(report.deliveryDecode!.pairedSteps).toBe(0);
   }, 30000);
 
+  it('does not start another decode when the second paired delivery rejects after two continuations', async () => {
+    const req = workload();
+    const { core, cache } = await prepareSession({ request: req, signal: undefined, onProgress: () => {} });
+    using sample = vi.spyOn(core.api, 'llama_sampler_sample');
+    const decode = core.api.llama_decode;
+    let generationDecodes = 0;
+    using _observe = vi.spyOn(core.api, 'llama_decode').mockImplementation(async (...args) => {
+      if (sample.mock.calls.length) {
+        generationDecodes++;
+      }
+      return decode(...args);
+    });
+    let deliveries = 0;
+    let decodesBeforeFailure = 0;
+    await expect(generate({
+      request: req,
+      signal: undefined,
+      onProgress: () => {},
+      async onEvent({ event }) {
+        if (event.type !== 'text' || ++deliveries !== 2) {
+          return;
+        }
+        decodesBeforeFailure = generationDecodes;
+        await Promise.resolve();
+        await Promise.resolve();
+        throw new Error('controlled delayed delivery failure');
+      },
+    })).rejects.toThrow('controlled delayed delivery failure');
+    expect(deliveries).toBe(2);
+    expect(decodesBeforeFailure).toBeGreaterThan(0);
+    expect(generationDecodes).toBe(decodesBeforeFailure);
+    expect(sample).toHaveBeenCalledTimes(generationDecodes + 1);
+    expect(cache.validity).toBe('invalid');
+  }, 30000);
+
   it('does not pair tool-enabled generation even if the helper is configured for overlap', async () => {
     const req = { ...workload(), tools: [{ type: 'function' as const, function: { name: 'lookup', description: 'Lookup', parameters: { type: 'object', properties: {} } } }] };
     await generate({ request: req, signal: undefined, onProgress: () => {}, onEvent: () => {} });
@@ -4550,6 +4616,9 @@ describe('measurement contracts with supplied native Wasm', () => {
     }
     }
     expect(first.metrics.prefillDecodedTokens).toBe(first.metrics.promptTokens);
+    expect(first.metrics.promptLookupReplay).toBeUndefined();
+    expect(first.metrics.prefillBatches?.records[0]).toMatchObject({ tokenOffset: 0, status: 0 });
+    expect(first.metrics.prefillBatches?.records.at(-1)).toMatchObject({ logits: 'requested', final: true, status: 0 });
     expect(first.metrics.nonEogTokens).toBeGreaterThan(0);
     expect(first.metrics.nonEogTokens).toBeLessThanOrEqual(8);
     expect(first.metrics.memoryReset?.requestedClears).toBe(1);
@@ -4566,6 +4635,7 @@ describe('measurement contracts with supplied native Wasm', () => {
     };
     const continued = await runMeasured({ input: followup, sequence: 'continue' });
     expect(continued.metrics.reusedTokens).toBeGreaterThan(0);
+    expect(continued.metrics.prefillBatches?.records[0]?.tokenOffset).toBe(continued.metrics.reusedTokens);
     const continuedLogits = await readNativeLogits();
     const full = await runMeasured({ input: followup, sequence: 'fresh' });
     expectSameGenerationResult({ actual: full.output, expected: continued.output });
@@ -4576,6 +4646,36 @@ describe('measurement contracts with supplied native Wasm', () => {
     }
     expect(full.metrics.reusedTokens).toBe(0);
     expect(readDiagnostics({ calls: vi.mocked(console.log).mock.calls }).some(item => item.event === 'generation-performance')).toBe(false);
+  }, 30000);
+
+  it('reports text prefill batches through the GPU Profile measurement request', async () => {
+    // The test loader supplies CPU-backed native Wasm for this request as well.
+    // This checks Worker attribution without requiring a GPU adapter.
+    host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
+    const reports: Diagnostic[] = [];
+    await generate({
+      request: {
+        ...request({ messages: [{ role: 'user', content: 'English fixture' }] }),
+        debug: 'off',
+        options: { profile: gpuProfilingProfile },
+        measurement: { sequence: 'fresh' },
+      },
+      signal: undefined,
+      onEvent: () => {},
+      onProgress: () => {},
+      onSummary: ({ diagnostic }) => reports.push(diagnostic),
+    });
+    const report = diagnosticSchema.parse(reports[0]);
+    expect(report.profile).toBe(gpuProfilingProfile);
+    expect(report.performance?.gpuProfile).toBeDefined();
+    expect(report.performance?.prefillBatches?.records).toMatchObject([{ tokenOffset: 0, final: true, status: 0 }]);
+    const replay = report.performance?.promptLookupReplay;
+    expect(replay?.decodedTokens).toBe(report.performance?.decodedTokens);
+    expect(replay?.policies).toHaveLength(4);
+    expect(diagnosticSchema.safeParse({
+      ...report,
+      performance: { ...report.performance, promptLookupReplay: { ...replay, decodedTokens: replay!.replayedTokens - 1 } },
+    }).success).toBe(false);
   }, 30000);
 
   it('keeps checkpoint clocks out of ordinary chat and observes explicit recurrent measurements', async () => {
@@ -4670,6 +4770,62 @@ describe('measurement contracts with supplied native Wasm', () => {
     expect(counters.sourceBytes).toBeGreaterThan(0);
     expect(counters.sourceReadMs).toBeUndefined();
     expect(diagnosticSchema.parse(reports[0]).performance?.outcome).toBe('completed');
+    expect(diagnosticSchema.parse(reports[0]).performance?.retainedModelReads).toBeUndefined();
+  }, 30000);
+
+  it('reports only this turn’s retained file reads, split at the end of prefill', async () => {
+    host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
+    const req = { ...request({ messages: [{ role: 'user', content: 'Retained file fixture' }] }), maxTokens: 2 };
+    const initial = await prepareSession({ request: req, signal: undefined, onProgress: () => {} });
+    const { core } = initial;
+    const cache = modelReadModule.createModelReadCache({ mode: 'direct', now: undefined });
+    const mounted = cache.wrap({ source: { size: 256, read: ({ destination }) => destination.length } });
+    const read = ({ bytes }: { bytes: number }) => mounted.read({ destination: new Uint8Array(bytes), offset: 0 });
+    read({ bytes: 200 }); // An earlier model load or turn.
+    const prepare = sessionModule.prepareGenerationSession;
+    using _retain = vi.spyOn(sessionModule, 'prepareGenerationSession').mockImplementation(async args => ({
+      ...await prepare(args),
+      retainedModelReads: { shardOrdinal: 2, counters: cache.counters },
+    }));
+    const decode = core.api.llama_decode;
+    const countOffset = core.fieldLayout({ name: 'llama_batch', field: 'n_tokens' }).offset;
+    using decodeReads = vi.spyOn(core.api, 'llama_decode').mockImplementation(async (context, batch) => {
+      const bytes = core.bytes({ pointer: batch + BigInt(countOffset), length: 4 });
+      const tokens = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getInt32(0, true);
+      read({ bytes: tokens === 1 ? 32 : 88 });
+      return decode(context, batch);
+    });
+    const reports: Diagnostic[] = [];
+    const callbacks = {
+      onSummary: ({ diagnostic }: { diagnostic: Diagnostic }) => {
+        reports.push(diagnostic);
+      },
+      onEvent: () => {},
+      onProgress: () => {},
+      signal: undefined,
+    };
+    await generate({ request: req, ...callbacks });
+    expect(reports).toHaveLength(0);
+    read({ bytes: 175 });
+    for (let turn = 0; turn < 2; turn++) {
+      await generate({ request: { ...req, measurement: { sequence: 'fresh' } }, ...callbacks });
+      const performance = diagnosticSchema.parse(reports[turn]).performance!;
+      expect(performance.prefillDecodeCalls).toBe(1);
+      expect(performance.retainedModelReads).toEqual({
+        shardOrdinal: 2,
+        prefill: { requests: 1, deliveredBytes: 88, sourceCalls: 1, sourceBytes: 88, sourceReadMs: undefined },
+        generation: { requests: 1, deliveredBytes: 32, sourceCalls: 1, sourceBytes: 32, sourceReadMs: undefined },
+      });
+    }
+    decodeReads.mockImplementationOnce(async () => {
+      read({ bytes: 16 });
+      return 1;
+    });
+    await expect(generate({ request: { ...req, measurement: { sequence: 'fresh' } }, ...callbacks })).rejects.toThrow('runtime-error');
+    const failure = diagnosticSchema.parse(reports[2]).performance!;
+    expect(failure.outcome).toBe('failed');
+    expect(failure.retainedModelReads?.prefill).toMatchObject({ requests: 1, sourceCalls: 1, sourceBytes: 16 });
+    expect(failure.retainedModelReads?.generation).toBeUndefined();
   }, 30000);
 });
 

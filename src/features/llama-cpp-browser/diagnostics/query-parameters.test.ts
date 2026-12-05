@@ -57,6 +57,7 @@ describe('disposable diagnostics URL configuration', () => {
       repeats: 5,
       maxTokens: 512,
       timeoutMinutes: 60,
+      longContext: '16k' as const,
       placement: false,
       q2Placement: 'ab' as const,
       swaCache: 'ab' as const,
@@ -70,6 +71,14 @@ line 1
     expect(Object.keys(diagnosticsQueryParameters)).toHaveLength(Object.keys(config).length + 1);
     expect(parseDiagnosticsQuery({ query: parseQuery(stringifyQuery(serializeDiagnosticsQuery({ config }))) })).toEqual(config);
     expect(parseDiagnosticsQuery({ query: { contextTokens: '511', visionBf16Storage: 'old' } })).toEqual({});
+  });
+
+  it('accepts a single long-context setting without changing the image default', () => {
+    expect(parseDiagnosticsQuery({ query: parseQuery('longContext=16k&model=a&model=b') }))
+      .toEqual({ longContext: '16k', modelIds: ['a', 'b'] });
+    for (const query of ['longContext', 'longContext=16384', 'longContext=16K', 'longContext=16k&longContext=16k']) {
+      expect(parseDiagnosticsQuery({ query: parseQuery(query) })).toEqual({});
+    }
   });
 
   it.each(['q2Placement', 'swaCache'] as const)('accepts only one explicit A/B value for %s', key => {

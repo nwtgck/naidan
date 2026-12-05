@@ -23,6 +23,7 @@ import type { generate } from "./generation";
 import type { createLiveSessionController } from './live-session';
 import type { SharedWorkerServerConnection } from '@/utils/shared-worker-connection';
 import { createSharedLlamaOwner } from './shared-owner';
+import { createIdleModelRelease } from './idle-model-release';
 import { notifyWorkerLoadedModelsChanged } from './loaded-model-events';
 import { clearWorkerModelActivity, setWorkerModelActivity } from './model-activity';
 import type { WorkerResolvedModel } from './model-transport-schema';
@@ -32,6 +33,7 @@ import { modelGraphRequestRegistrations } from '@/features/llama-cpp-browser/mod
 import { llamaGraphFixture } from '@/features/llama-cpp-browser/model-graph/fixtures.test-support';
 const graphCalls = vi.hoisted(() => ({ prepare: vi.fn(), generate: vi.fn(), release: vi.fn() }));
 const readModelMemory = vi.hoisted(() => vi.fn<typeof readNativeModelMemory>(() => []));
+const releaseNativeLoadedModel = vi.hoisted(() => vi.fn<typeof import('./session').releaseNativeLoadedModel>());
 vi.mock('../model-graph/worker-router', () => ({ prepare: graphCalls.prepare, generateWithRegisteredGraph: graphCalls.generate, releaseRegisteredGraph: graphCalls.release, readRegisteredGraphModel: () => undefined, readRegisteredGraphMemory: () => undefined }));
 
 const visionCreated = vi.hoisted(() => vi.fn());
@@ -68,6 +70,7 @@ vi.mock("./session", () => ({
   invalidateStoredModel: calls.release,
   readNativeLoadedModels: () => ({ loadedModelCount: 1, modelIds: ['user/local.gguf'] }),
   readNativeModelMemory: readModelMemory,
+  releaseNativeLoadedModel,
   readRuntimeMemory: () => ({ wasmCapacityBytes: 2 ** 30, runtimeProfiles: ['cpu-wasm32'] }),
   releaseSession: calls.releaseSession,
   releaseMediaSession: () => calls.releaseSession({ releaseRuntime: false }),
@@ -430,6 +433,64 @@ it.each(['target', 'different', 'private'] as const)('preserves ownership bounda
   if (kind !== 'target') {
     expect(cancelGeneration).not.toHaveBeenCalled();
   }
+});
+
+it('releases a visible idle model from another port at a native boundary and resumes the same generation', async () => {
+  const active = new AbortController();
+  const observer = new AbortController();
+  const reachedNative = Promise.withResolvers<void>();
+  const allowBoundary = Promise.withResolvers<void>();
+  const finishNative = Promise.withResolvers<void>();
+  const nativeRelease = Promise.withResolvers<boolean>();
+  using _cleanup = {
+    [Symbol.dispose]: () => {
+      allowBoundary.resolve();
+      nativeRelease.resolve(true);
+      finishNative.resolve();
+      active.abort();
+      observer.abort();
+    },
+  };
+  const idleModelRelease = createIdleModelRelease();
+  const enqueue = vi.spyOn(idleModelRelease, 'enqueue');
+  const api = createWorkerApi({ idleModelRelease });
+  const retire = vi.fn();
+  const target = 'user/idle.gguf';
+  const observerId = '00000000-0000-4000-8000-000000000002';
+  const owner = createSharedLlamaOwner({
+    api: { ...api, readLoadedModels: async () => ({ loadedModelCount: 1, modelIds: [target] }) },
+    retire,
+    idleModelRelease,
+    releaseTemporarySourceScope: async () => {},
+  });
+  const page = owner.forConnection({ connection: testConnection({ connectionId: '00000000-0000-4000-8000-000000000001', lifetime: active, isOwnerAlive: async () => true }) });
+  const resources = owner.forConnection({ connection: testConnection({ connectionId: observerId, lifetime: observer, isOwnerAlive: async () => true }), purpose: 'resources' });
+  const resumed = vi.fn();
+  releaseNativeLoadedModel.mockReturnValueOnce(nativeRelease.promise);
+  calls.generate.mockImplementationOnce(async ({ onNativeIdle, signal }) => {
+    reachedNative.resolve();
+    await allowBoundary.promise;
+    await onNativeIdle?.();
+    expect(signal?.aborted).toBe(false);
+    resumed();
+    await finishNative.promise;
+    return completed();
+  });
+  const generation = page.generate({ ...request({ generationId: 1 }), assetBaseURL: new URL('/profiles/', location.href).href }, async () => {}, async () => {});
+  await reachedNative.promise;
+  const release = resources.releaseLoadedModel({ modelId: target, sourceScopeId: undefined, expiresAt: runtimeControlNow() + modelReleaseAdmissionMs });
+  await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+  expect(releaseNativeLoadedModel).not.toHaveBeenCalled();
+  allowBoundary.resolve();
+  await vi.waitFor(() => expect(releaseNativeLoadedModel).toHaveBeenCalledExactlyOnceWith({ modelId: target, sourceScopeId: observerId, deferFailureCleanup: true }));
+  expect(resumed).not.toHaveBeenCalled();
+  nativeRelease.resolve(true);
+  await expect(release).resolves.toBe('released');
+  await vi.waitFor(() => expect(resumed).toHaveBeenCalledOnce());
+  finishNative.resolve();
+  await expect(generation).resolves.toEqual(completed());
+  expect(calls.releaseSession).not.toHaveBeenCalled();
+  expect(retire).not.toHaveBeenCalled();
 });
 
 it('reports Shared activity to other ports and only reads memory after the native lease drains', async () => {
@@ -947,6 +1008,7 @@ describe('audio RPC ownership', () => {
       projectorStorage: undefined,
       chatMetadata: undefined,
       preparation: { projector: 'reused', releasedTextContext: false },
+      retainedModelReads: undefined,
     });
     const input: WorkerAudioCall = { ...audioRequest({ generationId: 11 }), assetBaseURL: 'https://example.invalid/profiles/', modelGraphRegistrations: registrations };
     await expect(createWorkerApi().generateAudio(input, () => {}, () => {})).resolves.toEqual(audioResult());

@@ -16,6 +16,7 @@ import { useLlamaCppDiagnostics } from '@/features/llama-cpp-browser/composables
 import { selectableProfiles } from '@/features/llama-cpp-browser/runtime/profile-policy';
 import { trialRates } from '@/features/llama-cpp-browser/performance/summary';
 import { isGpuProfileTrial } from '@/features/llama-cpp-browser/performance/gpu-profile-summary';
+import { observeLongContext } from '@/features/llama-cpp-browser/performance/long-context';
 import type { PerformanceTrial } from '@/features/llama-cpp-browser/performance/types';
 
 const workerModeLabels = { dedicated: 'DedicatedWorker', shared: 'SharedWorker' } satisfies Record<NonNullable<PerformanceTrial['workerMode']>, string>;
@@ -23,8 +24,14 @@ const workerModeLabels = { dedicated: 'DedicatedWorker', shared: 'SharedWorker' 
 const props = defineProps<{ defaultModel: string | undefined }>();
 const router = useRouter();
 const view = useLlamaCppDiagnostics();
-const { contextTokens, visionBf16Storage, profileConflict, includeText, includeImages, canInterruptCurrent, interruptionPending, mode, comparing, q2Placement, swaCache, swaCacheConflicts, profilingUnavailableReason, profilingSupported, modelDraft, modelInputError, diagnostics, models, selected, query, repeats, maxTokens, timeoutMinutes, notes, profile, running, stopping, exporting,
+const { contextTokens, visionBf16Storage, profileConflict, includeText, includeImages, canInterruptCurrent, interruptionPending, mode, comparing, q2Placement, swaCache, swaCacheConflicts, profilingUnavailableReason, profilingSupported, modelDraft, modelInputError, diagnostics, models, selected, query, repeats, maxTokens, timeoutMinutes, longContext, notes, profile, running, stopping, exporting,
   loading, error, downloadStarted, pageHidden, snapshot, current, preview, filteredModels, otherWork, canStart, callCount, selectedModels } = view;
+const longContextEnabled = computed({
+  get: () => longContext.value === '16k',
+  set: (enabled: boolean) => {
+    longContext.value = enabled ? '16k' : undefined;
+  },
+});
 const measurementProfile = computed({
   get: () => {
     if (comparing.value) {
@@ -109,6 +116,19 @@ const phaseLabel = computed(() => {
 
 function stepFor({ trial }: { trial: PerformanceTrial }) {
   return stepsById.value.get(trial.stepId);
+}
+
+function longContextResult({ trial }: { trial: PerformanceTrial }): string | undefined {
+  const evidence = observeLongContext({ step: stepFor({ trial }), trial });
+  if (!evidence) {
+    return undefined;
+  }
+  return lazyStrings.llamaCppPerformance__long_context_result({
+    confirmed: evidence.status === 'confirmed',
+    input: String(evidence.promptTokens ?? '—'),
+    capacity: String(evidence.effectiveContextTokens ?? '—'),
+    kv: String(evidence.qsaPaddedKvRows ?? '—'),
+  });
 }
 
 function measurementLaneLabel({ lane }: { lane: PerformanceTrial['lane'] }): string | undefined {
@@ -351,6 +371,10 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: { view } }) || {}) })
               </fieldset>
             </details>
             <fieldset v-if="!comparing" :disabled="preparingRun || running || exporting" tw-class="space-y-2 rounded-xl border border-gray-200/70 bg-white/60 p-3.5 text-sm leading-5 dark:border-gray-800/80 dark:bg-gray-900/20">
+              <label tw-class="flex items-start gap-2.5 rounded-lg px-2.5 py-2 transition-colors hover:bg-gray-50 dark:hover:bg-gray-900/40">
+                <SettingsChoiceControl presentation="checkbox"><input v-model="longContextEnabled" @change="settingsEdited({ patch: { longContext } })" :disabled="!includeText" type="checkbox" data-testid="llama-performance-long-context" /></SettingsChoiceControl>
+                {{ lazyStrings.llamaCppPerformance__use_a_16k_long_context_trial() }}
+              </label>
               <label tw-class="flex items-start gap-2.5 rounded-lg px-2.5 py-2 transition-colors hover:bg-gray-50 dark:hover:bg-gray-800/40"><SettingsChoiceControl presentation="checkbox"><input v-model="operationDiagnostic" @change="settingsEdited({ patch: { placement: diagnostics } })" :disabled="!includeText" type="checkbox" data-testid="llama-performance-diagnostic" /></SettingsChoiceControl>{{ lazyStrings.llamaCppPerformance__operation_diagnostic() }}</label>
               <p tw-class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ lazyStrings.llamaCppPerformance__operation_diagnostic_help() }}</p>
             </fieldset>
@@ -397,7 +421,9 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: { view } }) || {}) })
                 <thead><tr tw-class="border-b border-gray-200 dark:border-gray-800"><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__saved_models() }}</th><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__standard_measurement() }}</th><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__first_received_ms() }}</th><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__generation_tokens_per_second() }}</th><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__elapsed_ms() }}</th><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__gpu_pass_time_ms() }}</th><th tw-class="p-2">{{ lazyStrings.llamaCppPerformance__memory_and_context() }}</th></tr></thead>
                 <tbody><tr v-for="trial in visibleTrials" :key="trial.id" tw-class="border-b border-gray-100 align-top dark:border-gray-900">
                   <td tw-class="max-w-56 break-words p-2">{{ snapshot.plan.models[trial.modelIndex]?.modelId }}<div tw-class="mt-1.5"><ModelExecutionBadge :execution="observedModelExecution({ summary: trial.summary })" /></div></td>
-                  <td tw-class="p-2"><template v-if="stepFor({ trial })">{{ trial.vision ? lazyStrings.llamaCppPerformance__image_residency({ value: trial.vision.residency }) : lazyStrings.llamaCppPerformance__initial_short_long_or_continuation({ value: stepFor({ trial })!.scenario }) }} ({{ stepFor({ trial })!.position }}) · {{ lazyStrings.llamaCppPerformance__preparation_or_measurement({ value: stepFor({ trial })!.role }) }}</template><br />{{ measurementLaneLabel({ lane: trial.lane }) }}<span v-if="trial.workerMode" data-testid="llama-performance-worker-mode"> · {{ workerModeLabels[trial.workerMode] }}</span><br />{{ lazyStrings.llamaCppPerformance__trial_status({ value: trial.status }) }}<span v-if="trial.error || trial.exclusion.length || trial.warnings.length" tw-class="block max-w-64 break-words text-amber-700 dark:text-amber-400">{{ trial.skipReason === 'missing-projector' || trial.skipReason === 'native-no-vision' ? lazyStrings.llamaCppPerformance__image_skip_reason({ value: trial.skipReason }) : trial.error }} {{ trial.exclusion.join(', ') }} {{ trial.warnings.join(', ') }}</span></td>
+                  <td tw-class="p-2"><template v-if="stepFor({ trial })">{{ trial.vision ? lazyStrings.llamaCppPerformance__image_residency({ value: trial.vision.residency }) : lazyStrings.llamaCppPerformance__initial_short_long_or_continuation({ value: stepFor({ trial })!.scenario }) }} ({{ stepFor({ trial })!.position }}) · {{ lazyStrings.llamaCppPerformance__preparation_or_measurement({ value: stepFor({ trial })!.role }) }}</template><br />{{ measurementLaneLabel({ lane: trial.lane }) }}<span v-if="trial.workerMode" data-testid="llama-performance-worker-mode"> · {{ workerModeLabels[trial.workerMode] }}</span><br />{{ lazyStrings.llamaCppPerformance__trial_status({ value: trial.status }) }}
+                    <span v-if="stepFor({ trial })?.promptFixture && trial.status !== 'running'" tw-class="block" data-testid="llama-performance-long-context-result">{{ longContextResult({ trial }) }}</span>
+                    <span v-if="trial.error || trial.exclusion.length || trial.warnings.length" tw-class="block max-w-64 break-words text-amber-700 dark:text-amber-400">{{ trial.skipReason === 'missing-projector' || trial.skipReason === 'native-no-vision' ? lazyStrings.llamaCppPerformance__image_skip_reason({ value: trial.skipReason }) : trial.error }} {{ trial.exclusion.join(', ') }} {{ trial.warnings.join(', ') }}</span></td>
                   <td tw-class="p-2">{{ numberText({ value: trial.firstReceivedMs }) }}</td><td tw-class="p-2">{{ trial.exclusion.includes('instrumented') ? '—' : numberText({ value: trialRates({ trial }).generationTokensPerSecond }) }}</td><td tw-class="p-2">{{ numberText({ value: trial.elapsedMs }) }}</td><td tw-class="p-2">{{ numberText({ value: trial.summary?.performance?.gpuProfile?.status === 'unavailable' ? undefined : trial.summary?.performance?.gpuProfile?.totalGpuMs }) }}</td>
                   <td tw-class="p-2"><PerformanceTrialResources :trial="trial" :gpu-profile="isGpuProfileTrial({ trial, snapshot, stepsById })" /></td>
                 </tr></tbody>
