@@ -895,8 +895,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       && !verification && pairSampler !== undefined ? core.qwen4Pair : undefined;
     const ticketOut = nativePair && maximum >= 3 ? core.tryAlloc({ bytes: 8 }) : undefined;
     let pendingTicket = 0n;
-    const nativeContinuePair = nativePair?.finishAndContinue && request.temperature === 0
-      && request.presencePenalty === 0 && request.frequencyPenalty === 0 ? nativePair.finishAndContinue : undefined;
+    const nativeContinuePair = request.presencePenalty === 0 && request.frequencyPenalty === 0 ? nativePair?.finishAndContinue : undefined;
     let continueDecodePair = nativeContinuePair && ticketOut !== undefined && pairSampler !== undefined ? async ({ sampled }: { sampled: number }) => {
       try {
         const ticket = pendingTicket;

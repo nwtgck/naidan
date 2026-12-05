@@ -4787,7 +4787,10 @@ describe('measurement contracts with supplied native Wasm', () => {
       debug: 'off',
       maxTokens: mode === 'bounded' ? 3 : 8,
       measurement: { sequence: 'fresh' },
-      temperature: mode === 'stochastic' ? 0.001 : 0,
+      // The fixture's dominant token survives top-p alone, so native ranked
+      // sampling stays deterministic while exercising the same chain shape.
+      temperature: mode === 'stochastic' ? 0.8 : 0,
+      topP: 0.8,
       presencePenalty: mode === 'penalty' ? 0.001 : 0,
     };
     const { core, cache } = await prepareSession({ request: input, signal: undefined, onProgress: () => {} });
@@ -4908,10 +4911,10 @@ describe('measurement contracts with supplied native Wasm', () => {
       expect(cache.tokens).toHaveLength(performance.promptTokens! + performance.decodedTokens);
       expect(await sequencePosition()).toBe(cache.tokens.length - 1);
       expect(finish).toHaveBeenLastCalledWith(expect.objectContaining({ continuing: true, ticket: nextId }));
-      if (mode === 'stochastic' || mode === 'penalty') {
+      if (mode === 'penalty') {
         expect(continuePair).not.toHaveBeenCalled();
         expect(finish).toHaveBeenCalledTimes(startPair.mock.calls.length);
-      } else if (mode === 'chain' || mode === 'bounded') {
+      } else if (mode === 'chain' || mode === 'bounded' || mode === 'stochastic') {
         expect(finish).toHaveBeenCalledOnce();
         expect(startPair).toHaveBeenCalledOnce();
         expect(continuePair).toHaveBeenCalledTimes(input.maxTokens! - 3);
