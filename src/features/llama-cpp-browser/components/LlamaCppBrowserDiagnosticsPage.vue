@@ -32,6 +32,12 @@ const longContextEnabled = computed({
     longContext.value = enabled ? '16k' : undefined;
   },
 });
+const qwen4ComparisonEnabled = computed({
+  get: () => qwen4Comparison.value !== undefined,
+  set: (enabled: boolean) => {
+    settingsEdited({ patch: { qwen4Comparison: enabled ? 'ab' : undefined } });
+  },
+});
 const measurementProfile = computed({
   get: () => {
     if (comparing.value || qwen4Comparison.value !== undefined) {
@@ -358,6 +364,10 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: { view } }) || {}) })
               <p v-if="loading" role="status" tw-class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ lazyStrings.llamaCppPerformance__checking_profiling_support() }}</p>
               <p v-else-if="profilingUnavailableText" role="status" data-testid="llama-performance-profiling-unavailable" tw-class="text-xs text-amber-700 dark:text-amber-400">{{ profilingUnavailableText }}</p>
             </fieldset>
+            <label tw-class="inline-flex items-center gap-2 text-sm">
+              <SettingsChoiceControl presentation="checkbox"><input v-model="qwen4ComparisonEnabled" :disabled="preparingRun || running || exporting || loading || comparing" type="checkbox" data-testid="llama-performance-qwen4-comparison" /></SettingsChoiceControl>
+              {{ lazyStrings.llamaCppPerformance__compare_qwen4_optimization() }}
+            </label>
             <p v-if="qwen4Comparison !== undefined" data-testid="llama-performance-qwen4-ab" tw-class="text-sm font-semibold">Qwen4 A/B · {{ qwen4Comparison === 'ab' ? 'disabled → enabled' : 'enabled → disabled' }}</p>
             <p v-if="!loading && !qwen4ComparisonSupported" role="status" data-testid="llama-performance-qwen4-ab-unavailable" tw-class="text-xs text-amber-700 dark:text-amber-400">{{ lazyStrings.llamaCppBrowser__unavailable_feature({ feature: 'webgpu-wasm64-jspi' }) }}</p>
             <p v-if="includeText && !comparing" tw-class="text-sm text-gray-600 dark:text-gray-400">{{ lazyStrings.llamaCppPerformance__standard_measurement_help() }}</p>
@@ -443,7 +453,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: { view } }) || {}) })
         <button v-if="running" :key="current?.id ?? 'inactive-trial'" type="button" :data-trial-id="current?.id" :disabled="!canInterruptCurrent" data-testid="llama-performance-interrupt" tw-class="min-h-10 rounded-lg border border-gray-200 bg-gray-50 px-3.5 py-2 text-sm font-medium text-gray-600 transition-colors hover:border-gray-300 hover:bg-gray-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 disabled:opacity-45 dark:border-gray-700/70 dark:bg-gray-800/40 dark:text-gray-300 dark:hover:bg-gray-800" @click="interruptDisplayed({ event: $event })">{{ lazyStrings.llamaCppPerformance__interrupt_current_and_continue() }}</button>
         <button v-if="running" type="button" :disabled="stopping" data-testid="llama-performance-stop" tw-class="inline-flex min-h-10 items-center gap-2 rounded-lg border border-red-200/70 bg-red-50/50 px-4 py-2 text-sm font-medium text-red-600 transition-colors hover:bg-red-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-400/40 disabled:opacity-45 dark:border-red-900/50 dark:bg-red-500/10 dark:text-red-400 dark:hover:bg-red-500/20" @click="view.stop"><SquareIcon aria-hidden="true" tw-class="h-3.5 w-3.5" />{{ stopping ? lazyStrings.llamaCppPerformance__stopping() : lazyStrings.llamaCppPerformance__stop_measurement() }}</button>
         <button v-else type="button" :disabled="preparingRun || !canStart || syncingQuery || !!queryError" data-testid="llama-performance-start" :tw-class="['inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 disabled:opacity-40', snapshot ? 'border-gray-200 bg-gray-50 text-gray-700 hover:border-gray-300 hover:bg-gray-100 dark:border-gray-700/70 dark:bg-gray-800/50 dark:text-gray-300 dark:hover:bg-gray-800' : 'border-blue-300/80 bg-blue-50/60 text-gray-800 hover:border-blue-400 hover:bg-blue-50 dark:border-blue-500/40 dark:bg-gray-800/90 dark:text-gray-300 dark:hover:border-blue-400/60 dark:hover:bg-gray-800']" @click="start"><PlayIcon aria-hidden="true" tw-class="h-3.5 w-3.5 text-blue-500 dark:text-blue-400" />{{ snapshot ? lazyStrings.llamaCppPerformance__replace_results_and_measure() : lazyStrings.llamaCppPerformance__start_measurement() }}</button>
-        <button v-if="snapshot" type="button" :disabled="preparingRun || running || exporting" data-testid="llama-performance-download" tw-class="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 disabled:opacity-45 border-blue-300/80 bg-blue-50/60 text-gray-800 hover:border-blue-400 hover:bg-blue-50 dark:border-blue-500/40 dark:bg-gray-800/90 dark:text-gray-300 dark:hover:border-blue-400/60 dark:hover:bg-gray-800" @click="view.download"><DownloadIcon aria-hidden="true" tw-class="h-3.5 w-3.5 text-blue-500 dark:text-blue-400" />{{ exporting ? lazyStrings.llamaCppPerformance__creating_zip() : lazyStrings.llamaCppPerformance__save_zip() }}</button>
+        <button v-if="snapshot" type="button" :disabled="exporting || (preparingRun && !running)" data-testid="llama-performance-download" tw-class="inline-flex min-h-10 items-center justify-center gap-2 rounded-lg border px-4 py-2 text-sm font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 disabled:opacity-45 border-blue-300/80 bg-blue-50/60 text-gray-800 hover:border-blue-400 hover:bg-blue-50 dark:border-blue-500/40 dark:bg-gray-800/90 dark:text-gray-300 dark:hover:border-blue-400/60 dark:hover:bg-gray-800" @click="view.download"><DownloadIcon aria-hidden="true" tw-class="h-3.5 w-3.5 text-blue-500 dark:text-blue-400" />{{ exporting ? lazyStrings.llamaCppPerformance__creating_zip() : snapshot.status === 'running' ? lazyStrings.llamaCppPerformance__save_partial_results_zip() : lazyStrings.llamaCppPerformance__save_zip() }}</button>
       </footer>
     </div>
   </section>

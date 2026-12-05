@@ -355,10 +355,46 @@ expect(await zip.file('summary.csv')!.async('string')).toContain('"\'=1+1"');
     await expect(performanceArchive({ snapshot: source })).rejects.toThrow();
   });
 
-  it('does not export a mutating run', async () => {
+  it('exports a point-in-time record while the run continues', async () => {
     const source = snapshot();
     source.status = 'running';
-    await expect(performanceArchive({ snapshot: source })).rejects.toThrow('Stop measurement');
+    source.execution = { startedAt: source.plan.createdAt, intervals: [], visibility: [], droppedVisibilityEvents: 0 };
+    const otherStep = source.plan.steps[1]!;
+    const live: PerformanceSnapshot['trials'][number] = {
+      ...source.trials[0]!,
+      id: 'attempt_live',
+      stepId: otherStep.id,
+      status: 'running',
+      partialText: 'in progress',
+      output: undefined,
+      elapsedMs: undefined,
+      summary: undefined,
+    };
+    source.trials.push(live);
+
+    const capturedAt = new Date('2026-11-20T00:00:00.000Z');
+    const stream = createPerformanceArchiveStream({ snapshot: source, capturedAt, signal: new AbortController().signal });
+    const exporting = new Response(stream).arrayBuffer();
+    live.status = 'succeeded';
+    live.partialText = 'continued after export';
+    source.trials.push({ ...live, id: 'attempt_later', stepId: source.plan.steps[2]!.id });
+    source.status = 'completed';
+    source.execution.finishedAt = source.plan.createdAt;
+
+    const zip = await JSZip.loadAsync(await exporting);
+    const manifest = JSON.parse(await zip.file('manifest.json')!.async('string'));
+    expect(manifest).toMatchObject({ status: 'running', capturedAt: capturedAt.toISOString() });
+    expect(Date.parse(manifest.exportedAt)).toBeGreaterThan(capturedAt.getTime());
+    expect(JSON.parse(await zip.file('execution.json')!.async('string')).finishedAt).toBeUndefined();
+    expect(JSON.parse(await zip.file('plan.json')!.async('string')).steps).toHaveLength(source.plan.steps.length);
+    const trials = (await zip.file('trials.jsonl')!.async('string')).trim().split('\n').map(line => JSON.parse(line));
+    expect(trials).toHaveLength(2);
+    expect(trials).toMatchObject([{ id: 'attempt_one', status: 'succeeded' }, { id: 'attempt_live', status: 'running' }]);
+    expect(JSON.parse(await zip.file('outputs/attempt_live.json')!.async('string'))).toMatchObject({
+      status: 'running',
+      partialText: 'in progress',
+    });
+    expect(zip.file('outputs/attempt_later.json')).toBeNull();
   });
 
   it('uses non-EOG intervals, not event/decode counts; one token and zero duration stay missing', () => {
@@ -781,7 +817,7 @@ describe('Diagnostics streaming archive', () => {
         this.control.abort();
       },
     };
-    const stream = createPerformanceArchiveStream({ snapshot: source, signal: cleanup.control.signal });
+    const stream = createPerformanceArchiveStream({ snapshot: source, capturedAt: undefined, signal: cleanup.control.signal });
     source.trials[0]!.partialText = 'later modification';
     source.trials[0]!.output!.content = 'later output';
     const zip = await JSZip.loadAsync(await new Response(stream).arrayBuffer());
@@ -791,18 +827,18 @@ describe('Diagnostics streaming archive', () => {
   it('rejects an already-aborted export without creating a reader', () => {
     const control = new AbortController();
     control.abort(new DOMException('Stopped export', 'AbortError'));
-    expect(() => createPerformanceArchiveStream({ snapshot: snapshot(), signal: control.signal })).toThrow('Stopped export');
+    expect(() => createPerformanceArchiveStream({ snapshot: snapshot(), capturedAt: undefined, signal: control.signal })).toThrow('Stopped export');
   });
 
   it('cancels a backpressured producer before consuming its ZIP', async () => {
-    const stream = createPerformanceArchiveStream({ snapshot: snapshot(), signal: new AbortController().signal });
+    const stream = createPerformanceArchiveStream({ snapshot: snapshot(), capturedAt: undefined, signal: new AbortController().signal });
     await expect(stream.cancel('download cancelled')).resolves.toBeUndefined();
     expect((await stream.getReader().read()).done).toBe(true);
   });
 
   it('propagates abort to a partially consumed archive rather than returning a truncated successful ZIP', async () => {
     const control = new AbortController();
-    const reader = createPerformanceArchiveStream({ snapshot: snapshot(), signal: control.signal }).getReader();
+    const reader = createPerformanceArchiveStream({ snapshot: snapshot(), capturedAt: undefined, signal: control.signal }).getReader();
     using _cleanup = {
       [Symbol.dispose]() {
         control.abort();
@@ -817,7 +853,7 @@ describe('Diagnostics streaming archive', () => {
   it('retains interval coverage loss separately from complete trial records', async () => {
     const source = snapshot();
     source.execution = { startedAt: source.plan.createdAt, intervals: [], droppedIntervals: 123, visibility: [], droppedVisibilityEvents: 0 };
-    const stream = createPerformanceArchiveStream({ snapshot: source, signal: new AbortController().signal });
+    const stream = createPerformanceArchiveStream({ snapshot: source, capturedAt: undefined, signal: new AbortController().signal });
     const zip = await JSZip.loadAsync(await new Response(stream).arrayBuffer());
     expect(JSON.parse(await zip.file('execution.json')!.async('string')).droppedIntervals).toBe(123);
     expect(JSON.parse(await zip.file('trials.jsonl')!.async('string')).id).toBe('attempt_one');

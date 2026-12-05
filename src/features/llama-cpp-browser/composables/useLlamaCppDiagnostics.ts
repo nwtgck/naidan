@@ -66,6 +66,11 @@ export function useLlamaCppDiagnostics() {
     visionBf16Storage: undefined,
     notes: '',
   }));
+  function applyMeasurementConfiguration({ qwen4Comparison: optimizationComparison, mode: measurementMode, placement }: { qwen4Comparison: DiagnosticsQueryConfig['qwen4Comparison']; mode: DiagnosticsQueryConfig['mode']; placement: boolean | undefined }): void {
+    qwen4Comparison.value = comparing.value ? undefined : optimizationComparison;
+    mode.value = swaCache.value !== undefined ? 'standard' : (measurementMode ?? defaults.value.mode);
+    diagnostics.value = swaCache.value === undefined && qwen4Comparison.value === undefined && (placement ?? defaults.value.placement);
+  }
   function applyConfiguration({ config }: { config: DiagnosticsQueryConfig }): void {
     const { modelIds: _modelIds, allModels: _allModels, modelFilter, includeText: text, includeImages: images, mode: measurementMode, repeats: count, maxTokens: limit,
       timeoutMinutes: timeout, longContext: contextWorkload, placement, q2Placement: placementComparison, swaCache: cacheComparison, qwen4Comparison: optimizationComparison, profile: preference, contextTokens: context, visionBf16Storage: storage, notes: memo, ...unhandled } = config;
@@ -74,17 +79,15 @@ export function useLlamaCppDiagnostics() {
     query.value = modelFilter ?? defaults.value.modelFilter;
     q2Placement.value = placementComparison;
     swaCache.value = cacheComparison;
-    qwen4Comparison.value = comparing.value ? undefined : optimizationComparison;
     swaCacheConflicts.value = conflictingSwaCacheSettings({ config });
     includeText.value = comparing.value || (text ?? defaults.value.includeText);
     includeImages.value = !comparing.value && (images ?? defaults.value.includeImages);
-    mode.value = cacheComparison !== undefined ? 'standard' : (measurementMode ?? defaults.value.mode);
+    applyMeasurementConfiguration({ qwen4Comparison: optimizationComparison, mode: measurementMode, placement });
     modeInitialized = cacheComparison !== undefined || measurementMode !== undefined;
     repeats.value = count ?? defaults.value.repeats;
     maxTokens.value = limit ?? defaults.value.maxTokens;
     timeoutMinutes.value = timeout ?? defaults.value.timeoutMinutes;
     longContext.value = contextWorkload;
-    diagnostics.value = cacheComparison === undefined && qwen4Comparison.value === undefined && (placement ?? defaults.value.placement);
     profile.value = preference ?? defaults.value.profile;
     profileExplicit.value = preference !== undefined;
     contextTokens.value = context;
@@ -92,6 +95,9 @@ export function useLlamaCppDiagnostics() {
     notes.value = memo ?? defaults.value.notes;
   }
   function configurationEdited({ config }: { config: DiagnosticsQueryConfig }): void {
+    if (!comparing.value && config.qwen4Comparison !== qwen4Comparison.value) {
+      applyMeasurementConfiguration({ qwen4Comparison: config.qwen4Comparison, mode: config.mode, placement: config.placement });
+    }
     // Only explicit actions, not probes or inventory updates, establish intent.
     modeInitialized = swaCache.value !== undefined || config.mode !== undefined;
     profileExplicit.value = config.profile !== undefined;
@@ -111,6 +117,7 @@ export function useLlamaCppDiagnostics() {
   let currentLive: PerformanceTrial | undefined;
   let startController: AbortController | undefined;
   let exportController: AbortController | undefined;
+  let partialExportCount = 0;
   const filteredModels = computed(() => models.value.filter(model => model.modelId.toLocaleLowerCase().includes(query.value.trim().toLocaleLowerCase())));
   const draftResolution = computed(() => resolvePerformanceModelInput({ text: modelDraft.value, models: models.value, selected: selected.value }));
   const modelInputError = computed(() => draftResolution.value.errors.join('\n'));
@@ -182,7 +189,7 @@ export function useLlamaCppDiagnostics() {
         return;
       }
       // Trials are append-only; a fresh shell notifies the UI without copying
-      // all previous attempts on each publication. Export is disabled while running.
+      // all previous attempts on each publication. Download takes its own copy.
       snapshot.value = { ...value };
       currentLive = trial;
       current.value = trial ? { ...trial } : undefined;
@@ -252,21 +259,39 @@ export function useLlamaCppDiagnostics() {
   }
   async function download(): Promise<void> {
     const value = snapshot.value;
-    if (!value || running.value || exporting.value || disposed) {
+    if (!value || exporting.value || disposed) {
       return;
     }
     exporting.value = true;
     error.value = '';
     downloadStarted.value = false;
     try {
+      const capturedAt = new Date();
+      let captured: PerformanceSnapshot;
+      let suffix = '';
+      switch (value.status) {
+      case 'running':
+        // Fix the input before the imports or the download can yield. Only a
+        // download of a live run needs a copy of the mutable runner data.
+        captured = structuredClone(value);
+        suffix = `-partial-${++partialExportCount}`;
+        break;
+      case 'completed': case 'cancelled':
+        captured = value;
+        break;
+      default: {
+        const exhaustive: never = value.status;
+        throw new Error(String(exhaustive));
+      }
+      }
       const control = new AbortController();
       exportController = control;
       const { createPerformanceArchiveStream } = await import('@/features/llama-cpp-browser/performance/archive');
       const { downloadReadableStream } = await import('@/utils/stream-download');
       control.signal.throwIfAborted();
       await downloadReadableStream({
-        stream: createPerformanceArchiveStream({ snapshot: value, signal: control.signal }),
-        filename: `naidan-llama-cpp-browser-diagnostics-${value.plan.id}.zip`,
+        stream: createPerformanceArchiveStream({ snapshot: captured, capturedAt, signal: control.signal }),
+        filename: `naidan-llama-cpp-browser-diagnostics-${captured.plan.id}${suffix}.zip`,
         size: undefined,
         signal: control.signal,
       });
@@ -381,6 +406,7 @@ export function useLlamaCppDiagnostics() {
     error.value = '';
     preview.value = '';
     snapshot.value = undefined;
+    partialExportCount = 0;
     const control = new AbortController();
     startController = control;
     let wakeLock: WakeLockSentinel | undefined;

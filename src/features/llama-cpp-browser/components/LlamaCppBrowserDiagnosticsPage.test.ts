@@ -86,7 +86,11 @@ beforeEach(async () => {
 });
 
 async function saveManually(): Promise<void> {
-  await vi.waitFor(() => expect(wrapper!.get<HTMLButtonElement>('[data-testid="llama-performance-download"]').element.disabled).toBe(false));
+  await vi.waitFor(() => {
+    const save = wrapper!.get<HTMLButtonElement>('[data-testid="llama-performance-download"]');
+    expect(save.text()).toBe('Save results ZIP');
+    expect(save.element.disabled).toBe(false);
+  });
   expect(mocks.archive).not.toHaveBeenCalled();
   expect(HTMLAnchorElement.prototype.click).not.toHaveBeenCalled();
   await wrapper!.get('[data-testid="llama-performance-download"]').trigger('click');
@@ -223,6 +227,44 @@ describe('in-app llama Diagnostics page', () => {
     expect(router.currentRoute.value.query).toEqual({ swaCache: 'ab' });
   });
 
+  it('opts into Qwen4 A/B from the form and restores ordinary defaults when unchecked', async () => {
+    mocks.probeProfiles.mockResolvedValue({
+      recommended: 'webgpu-wasm64-jspi',
+      profiles: [
+        { profile: 'webgpu-wasm64-jspi', status: 'available' },
+        { profile: 'webgpu-wasm64-jspi-gpu-profile', status: 'available' },
+      ],
+    });
+    await router.replace('/llama-cpp-browser/diagnostics?image=0&notes=experiment');
+    wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
+    await flushPromises();
+    const comparison = wrapper.get<HTMLInputElement>('[data-testid="llama-performance-qwen4-comparison"]');
+    const ordinary = wrapper.get<HTMLInputElement>('[data-testid="llama-performance-mode-standard"]');
+    const profiling = wrapper.get<HTMLInputElement>('[data-testid="llama-performance-mode-gpu-profile"]');
+    const placement = wrapper.get<HTMLInputElement>('[data-testid="llama-performance-diagnostic"]');
+    expect(comparison.element.checked).toBe(false);
+    expect(profiling.element.checked).toBe(true);
+    expect(placement.element.checked).toBe(true);
+
+    await comparison.setValue(true);
+    await flushPromises();
+    expect(router.currentRoute.value.query).toEqual({ qwen4Comparison: 'ab', image: '0', notes: 'experiment' });
+    expect(ordinary.element.checked).toBe(true);
+    expect(placement.element.disabled).toBe(true);
+    await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
+    await saveManually();
+    expect(mocks.runPerformanceOperation.mock.calls.map(([{ options }]) => [
+      options.profile, options.architectureOptimizations?.qwen4,
+    ])).toEqual([['webgpu-wasm64-jspi', 'disabled'], ['webgpu-wasm64-jspi', 'enabled']]);
+
+    await comparison.setValue(false);
+    await flushPromises();
+    expect(router.currentRoute.value.query).toEqual({ image: '0', notes: 'experiment' });
+    expect(profiling.element.checked).toBe(true);
+    expect(placement.element.disabled).toBe(false);
+    expect(placement.element.checked).toBe(true);
+  });
+
   it('requires Wasm64 WebGPU before starting a Qwen4 comparison', async () => {
     mocks.probeProfiles.mockResolvedValue({ recommended: 'cpu-wasm32', profiles: [{ profile: 'cpu-wasm32', status: 'available' }] });
     await router.replace('/llama-cpp-browser/diagnostics?qwen4Comparison=ab&mode=standard');
@@ -248,6 +290,7 @@ describe('in-app llama Diagnostics page', () => {
     await flushPromises();
 
     expect(wrapper.get('[data-testid="llama-performance-qwen4-ab"]').text()).toBe('Qwen4 A/B · enabled → disabled');
+    expect(wrapper.get<HTMLInputElement>('[data-testid="llama-performance-qwen4-comparison"]').element.checked).toBe(true);
     expect(wrapper.get<HTMLInputElement>('[data-testid="llama-performance-mode-standard"]').element.checked).toBe(true);
     await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
     await saveManually();
@@ -500,6 +543,95 @@ it('never exports on completion, serializes manual saves, and retains results af
   expect(mocks.archive.mock.calls[0]![0].snapshot.plan.id).toBe(mocks.archive.mock.calls[1]![0].snapshot.plan.id);
 });
 
+it.each([false, true])('saves distinct point-in-time ZIPs before a run ends (manual stop: %s)', async stop => {
+  const first = { ready: Promise.withResolvers<void>(), resume: Promise.withResolvers<void>(), download: Promise.withResolvers<void>() };
+  const second = { ready: Promise.withResolvers<void>(), resume: Promise.withResolvers<void>(), download: Promise.withResolvers<void>() };
+  using _resume = {
+    [Symbol.dispose]() {
+      first.resume.resolve();
+      second.resume.resolve();
+      first.download.resolve();
+      second.download.resolve();
+    },
+  };
+  let trialIndex = 0;
+  mocks.runPerformanceOperation.mockImplementationOnce(async ({ options, signal, operation }) => operation({
+    scope: {
+      options,
+      workerMode: 'dedicated',
+      signal: signal!,
+      generate: async ({ onEvent, onSummary }) => {
+        const index = trialIndex++;
+        const paused = [first, second][index];
+        const partial = `trial ${index}`;
+        await onEvent({ event: { type: 'text', text: partial } });
+        if (paused) {
+          paused.ready.resolve();
+          await paused.resume.promise;
+        }
+        await onEvent({ event: { type: 'text', text: ' done' } });
+        onSummary({ diagnostic: performanceReport() });
+        return { content: partial + ' done', reasoningContent: '', toolCalls: [], finishReason: 'stop' };
+      },
+    },
+  }));
+  wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
+  await flushPromises();
+  await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
+  await first.ready.promise;
+  const save = () => wrapper!.get<HTMLButtonElement>('[data-testid="llama-performance-download"]');
+  await vi.waitFor(() => expect(save().text()).toBe('Save partial results ZIP'));
+  expect(save().element.disabled).toBe(false);
+  mocks.download.mockReturnValueOnce(first.download.promise).mockReturnValueOnce(second.download.promise);
+  const firstClick = save().trigger('click');
+  first.resume.resolve();
+  await firstClick;
+  await second.ready.promise;
+  await vi.waitFor(() => expect(mocks.download).toHaveBeenCalledOnce());
+  expect(save().element.disabled).toBe(true);
+  await save().trigger('click');
+  expect(mocks.archive).toHaveBeenCalledOnce();
+  const firstSnapshot: PerformanceSnapshot = mocks.archive.mock.calls[0]![0].snapshot;
+  expect(firstSnapshot.status).toBe('running');
+  expect(firstSnapshot.trials).toHaveLength(1);
+  expect(firstSnapshot.trials[0]).toMatchObject({ status: 'running', partialText: 'trial 0' });
+  const filename = `naidan-llama-cpp-browser-diagnostics-${firstSnapshot.plan.id}`;
+  expect(mocks.download.mock.calls[0]![0].filename).toBe(`${filename}-partial-1.zip`);
+
+  first.download.resolve();
+  await vi.waitFor(() => expect(save().element.disabled).toBe(false));
+  const secondClick = save().trigger('click');
+  if (stop) {
+    await vi.waitFor(() => expect(mocks.download).toHaveBeenCalledTimes(2));
+    const stopButton = wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-stop"]');
+    expect(stopButton.element.disabled).toBe(false);
+    await stopButton.trigger('click');
+    expect(mocks.download.mock.calls[1]![0].signal.aborted).toBe(false);
+  }
+  second.resume.resolve();
+  await secondClick;
+  await vi.waitFor(() => expect(mocks.download).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(wrapper!.find('[data-testid="llama-performance-start"]').exists()).toBe(true));
+  expect(save().element.disabled).toBe(true);
+  const secondSnapshot: PerformanceSnapshot = mocks.archive.mock.calls[1]![0].snapshot;
+  expect(secondSnapshot).toMatchObject({ status: 'running', plan: { id: firstSnapshot.plan.id } });
+  expect(secondSnapshot.trials).toHaveLength(2);
+  expect(secondSnapshot.trials[0]).toMatchObject({ status: 'succeeded', partialText: 'trial 0 done' });
+  expect(secondSnapshot.trials[1]).toMatchObject({ status: 'running', partialText: 'trial 1' });
+  expect(mocks.download.mock.calls[1]![0].filename).toBe(`${filename}-partial-2.zip`);
+
+  second.download.resolve();
+  await vi.waitFor(() => expect(save().text()).toBe('Save results ZIP'));
+  expect(mocks.download).toHaveBeenCalledTimes(2);
+  await save().trigger('click');
+  await vi.waitFor(() => expect(mocks.download).toHaveBeenCalledTimes(3));
+  const final: PerformanceSnapshot = mocks.archive.mock.calls[2]![0].snapshot;
+  expect(final).toMatchObject({ status: stop ? 'cancelled' : 'completed', plan: { id: firstSnapshot.plan.id } });
+  expect(final.trials.length).toBeGreaterThan(secondSnapshot.trials.length);
+  expect(mocks.download.mock.calls[2]![0].filename).toBe(`${filename}.zip`);
+  expect(firstSnapshot.trials[0]).toMatchObject({ status: 'running', partialText: 'trial 0' });
+});
+
 describe('profiling modes and safe result actions', () => {
   function available(): void {
     mocks.probeProfiles.mockResolvedValue({
@@ -664,7 +796,7 @@ describe('current-trial interruption controls', () => {
     expect(wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-interrupt"]').element.disabled).toBe(true);
     expect(wrapper.get('[data-testid="llama-performance-interrupting"]').text()).toContain('Interrupting and preparing the next trial…');
     expect(wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-stop"]').element.disabled).toBe(false);
-    expect(wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-download"]').element.disabled).toBe(true);
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-download"]').element.disabled).toBe(false);
     expect(mocks.runPerformanceOperation).toHaveBeenCalledOnce();
     expect(mocks.archive).not.toHaveBeenCalled();
     released.resolve();
@@ -979,7 +1111,22 @@ describe('Diagnostics page URL contract', () => {
     expect(router.currentRoute.value.query).toEqual({ 'all-models': null, mode: 'standard' });
   });
 
-  it('aborts an in-progress export on page disposal rather than reporting a completed download', async () => {
+  it.each([false, true])('aborts an in-progress export on page disposal with a running measurement: %s', async running => {
+    let measurementSignal: AbortSignal | undefined;
+    if (running) {
+      mocks.runPerformanceOperation.mockImplementationOnce(async ({ options, signal, operation }) => operation({
+        scope: {
+          options,
+          workerMode: 'dedicated',
+          signal: signal!,
+          generate: async ({ signal }) => {
+            measurementSignal = signal;
+            signal.throwIfAborted();
+            return await new Promise<never>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+          },
+        },
+      }));
+    }
     wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
     await flushPromises();
     await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
@@ -988,12 +1135,21 @@ describe('Diagnostics page URL contract', () => {
       signal = args.signal;
       return new Promise<void>((_, reject) => signal!.addEventListener('abort', () => reject(signal!.reason), { once: true }));
     });
-    await saveManually();
+    if (running) {
+      await vi.waitFor(() => expect(measurementSignal?.aborted).toBe(false));
+      await wrapper.get('[data-testid="llama-performance-download"]').trigger('click');
+    } else {
+      await saveManually();
+    }
+    await vi.waitFor(() => expect(mocks.download).toHaveBeenCalledOnce());
     expect(signal?.aborted).toBe(false);
     wrapper.unmount();
     wrapper = undefined;
     await flushPromises();
     expect(signal?.aborted).toBe(true);
+    if (running) {
+      expect(measurementSignal?.aborted).toBe(true);
+    }
   });
 });
 

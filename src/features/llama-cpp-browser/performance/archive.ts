@@ -23,8 +23,11 @@ function archiveReadme({ protocol, q2Placement, longContext, hasPromptLookup }: 
   return `# Naidan llama.cpp browser performance / ${protocol}
 
 ## Start here
-- manifest.json: collection status, export time, and model-level errors; completed
+- manifest.json: collection status, capture and export times, and model-level errors; completed
   means collection ended, not that every model or attempt succeeded.
+- A running archive shows the state captured during collection. Trials with
+  status running can have partial output and no final measurements. Planned
+  steps without an attempt in trials.jsonl had not been recorded at capture.
 - vision-fixture.json, when present: fixed authored image identity and generator conditions; no image bytes.
 - environment.json: browser/build environment and available runtime asset provenance.
 - execution.json: runner wall time and orchestration intervals; null means unavailable.
@@ -708,17 +711,11 @@ function csvCell({ value }: { value: string | number | undefined }): string {
 // not a stable API or persisted application state. Its shape may change each
 // commit: keep the README/field semantics current instead of adding migrations
 // or old-format readers that obscure the evidence from the measured build.
-export function createPerformanceArchiveStream({ snapshot: input, signal }: { snapshot: PerformanceSnapshot, signal: AbortSignal }): ReadableStream<Uint8Array> {
+export function createPerformanceArchiveStream({ snapshot: input, capturedAt, signal }: { snapshot: PerformanceSnapshot, capturedAt: Date | undefined, signal: AbortSignal }): ReadableStream<Uint8Array> {
   signal.throwIfAborted();
+  // Capture the input before yielding to the streaming writer. The runner may
+  // keep appending trials and updating existing records during export.
   const snapshot = snapshotSchema.parse(input);
-  switch (snapshot.status) {
-  case 'running': throw new Error('Stop measurement before exporting');
-  case 'completed': case 'cancelled': break;
-  default: {
-    const exhaustive: never = snapshot.status;
-    throw new Error(String(exhaustive));
-  }
-  }
   const stepsById = new Map(snapshot.plan.steps.map(step => [step.id, step]));
   const trialsByStep = new Map(snapshot.trials.toReversed().map(trial => [trial.stepId, trial]));
   const output = createReadableZipOutput({ highWaterMarkBytes: 256 * 1024 });
@@ -772,6 +769,7 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
             ...(snapshot.plan.settings.swaCache === undefined ? {} : { swaCache: snapshot.plan.settings.swaCache }),
             status: snapshot.status,
             modelErrors: snapshot.modelErrors,
+            capturedAt: (capturedAt ?? modifiedAt).toISOString(),
             exportedAt: modifiedAt.toISOString(),
           },
         }),
@@ -927,7 +925,7 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
 /** Buffered convenience for callers that explicitly need a Blob. The page uses
  * the stream API, so model count is not limited by an archive byte ceiling. */
 export async function performanceArchive({ snapshot }: { snapshot: PerformanceSnapshot }): Promise<Blob> {
-  const reader = createPerformanceArchiveStream({ snapshot, signal: new AbortController().signal }).getReader();
+  const reader = createPerformanceArchiveStream({ snapshot, capturedAt: undefined, signal: new AbortController().signal }).getReader();
   const parts: Uint8Array<ArrayBuffer>[] = [];
   try {
     while (true) {

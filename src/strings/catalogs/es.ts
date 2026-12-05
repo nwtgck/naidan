@@ -3832,6 +3832,7 @@ import { llamaCppPerformance__advanced_conditions } from '@/strings/messages/lla
 import { llamaCppPerformance__back_to_settings } from '@/strings/messages/llamaCppPerformance__back_to_settings/es';
 import { llamaCppPerformance__checking_profiling_support } from '@/strings/messages/llamaCppPerformance__checking_profiling_support/es';
 import { llamaCppPerformance__clear_selection } from '@/strings/messages/llamaCppPerformance__clear_selection/es';
+import { llamaCppPerformance__compare_qwen4_optimization } from '@/strings/messages/llamaCppPerformance__compare_qwen4_optimization/es';
 import { llamaCppPerformance__completed_trials } from '@/strings/messages/llamaCppPerformance__completed_trials/es';
 import { llamaCppPerformance__copy_model_list } from '@/strings/messages/llamaCppPerformance__copy_model_list/es';
 import { llamaCppPerformance__creating_zip } from '@/strings/messages/llamaCppPerformance__creating_zip/es';
@@ -3886,6 +3887,7 @@ import { llamaCppPerformance__replace_results_and_measure } from '@/strings/mess
 import { llamaCppPerformance__result_details } from '@/strings/messages/llamaCppPerformance__result_details/es';
 import { llamaCppPerformance__results_are_memory_only } from '@/strings/messages/llamaCppPerformance__results_are_memory_only/es';
 import { llamaCppPerformance__runtime_profile } from '@/strings/messages/llamaCppPerformance__runtime_profile/es';
+import { llamaCppPerformance__save_partial_results_zip } from '@/strings/messages/llamaCppPerformance__save_partial_results_zip/es';
 import { llamaCppPerformance__save_zip } from '@/strings/messages/llamaCppPerformance__save_zip/es';
 import { llamaCppPerformance__saved_models } from '@/strings/messages/llamaCppPerformance__saved_models/es';
 import { llamaCppPerformance__search_models } from '@/strings/messages/llamaCppPerformance__search_models/es';
@@ -8495,6 +8497,7 @@ export const catalog = {
   llamaCppPerformance__back_to_settings,
   llamaCppPerformance__checking_profiling_support,
   llamaCppPerformance__clear_selection,
+  llamaCppPerformance__compare_qwen4_optimization,
   llamaCppPerformance__completed_trials,
   llamaCppPerformance__copy_model_list,
   llamaCppPerformance__creating_zip,
@@ -8549,6 +8552,7 @@ export const catalog = {
   llamaCppPerformance__result_details,
   llamaCppPerformance__results_are_memory_only,
   llamaCppPerformance__runtime_profile,
+  llamaCppPerformance__save_partial_results_zip,
   llamaCppPerformance__save_zip,
   llamaCppPerformance__saved_models,
   llamaCppPerformance__search_models,
