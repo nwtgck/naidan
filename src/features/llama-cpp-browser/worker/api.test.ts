@@ -1009,6 +1009,7 @@ describe('audio RPC ownership', () => {
       chatMetadata: undefined,
       preparation: { projector: 'reused', releasedTextContext: false },
       retainedModelReads: undefined,
+      qwen4Optimization: undefined,
     });
     const input: WorkerAudioCall = { ...audioRequest({ generationId: 11 }), assetBaseURL: 'https://example.invalid/profiles/', modelGraphRegistrations: registrations };
     await expect(createWorkerApi().generateAudio(input, () => {}, () => {})).resolves.toEqual(audioResult());
