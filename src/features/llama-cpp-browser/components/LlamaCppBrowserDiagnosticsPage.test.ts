@@ -253,10 +253,14 @@ describe('in-app llama Diagnostics page', () => {
     expect(comparison.element.checked).toBe(false);
     expect(profiling.element.checked).toBe(true);
     expect(placement.element.checked).toBe(true);
+    const actions = wrapper.get('[data-testid="llama-diagnostics-actions"]');
+    const runPlan = () => actions.get('#llama-performance-qwen4-run-plan').text();
+    expect(runPlan()).toBe('Qwen4 optimization is on for compatible models');
 
     await comparison.setValue(true);
     await flushPromises();
     expect(router.currentRoute.value.query).toEqual({ qwen4Comparison: 'ab', image: '0', notes: 'experiment' });
+    expect(runPlan()).toBe('Compare Qwen4 optimization (off → on)');
     expect(ordinary.element.checked).toBe(true);
     expect(placement.element.disabled).toBe(true);
     await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
@@ -268,6 +272,7 @@ describe('in-app llama Diagnostics page', () => {
     await comparison.setValue(false);
     await flushPromises();
     expect(router.currentRoute.value.query).toEqual({ image: '0', notes: 'experiment' });
+    expect(runPlan()).toBe('Qwen4 optimization is on for compatible models');
     expect(profiling.element.checked).toBe(true);
     expect(placement.element.disabled).toBe(false);
     expect(placement.element.checked).toBe(true);
@@ -308,6 +313,8 @@ describe('in-app llama Diagnostics page', () => {
     await flushPromises();
     const plan = wrapper.get('[data-testid="llama-performance-qwen4-plan"]');
     const start = wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-start"]');
+    const actions = wrapper.get('[data-testid="llama-diagnostics-actions"]');
+    expect(actions.get(`#${start.attributes('aria-describedby')}`).element.contains(plan.element)).toBe(true);
     expect(plan.text()).toBe('Checking the Qwen4 optimization setting…');
     expect(start.element.disabled).toBe(true);
     diagnosticSettingsReady.value = true;
@@ -315,8 +322,9 @@ describe('in-app llama Diagnostics page', () => {
     expect(plan.text()).toBe('Qwen4 optimization is off for this run');
     diagnosticSettings.value = {};
     await flushPromises();
-    expect(plan.text()).toBe('Qwen4 optimization will be requested for compatible models');
+    expect(plan.text()).toBe('Qwen4 optimization is on for compatible models');
     expect(wrapper.find('[data-testid="llama-performance-qwen4-actual"]').exists()).toBe(false);
+    expect(mocks.runPerformanceOperation).not.toHaveBeenCalled();
 
     await start.trigger('click');
     await vi.waitFor(() => {
@@ -334,7 +342,7 @@ describe('in-app llama Diagnostics page', () => {
     await router.replace('/llama-cpp-browser/diagnostics?mode=standard');
     wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
     await flushPromises();
-    expect(wrapper.get('[data-testid="llama-performance-qwen4-plan"]').text()).toBe('This runtime profile does not support Qwen4 optimization');
+    expect(wrapper.get('[data-testid="llama-performance-qwen4-plan"]').text()).toBe('Qwen4 optimization is off for this runtime profile');
     expect(wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-start"]').element.disabled).toBe(false);
   });
 
@@ -351,7 +359,7 @@ describe('in-app llama Diagnostics page', () => {
     wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
     await flushPromises();
 
-    expect(wrapper.get('[data-testid="llama-performance-qwen4-ab"]').text()).toBe('Qwen4 A/B · enabled → disabled');
+    expect(wrapper.get('[data-testid="llama-performance-qwen4-ab"]').text()).toBe('Compare Qwen4 optimization (on → off)');
     expect(wrapper.get<HTMLInputElement>('[data-testid="llama-performance-qwen4-comparison"]').element.checked).toBe(true);
     expect(wrapper.get<HTMLInputElement>('[data-testid="llama-performance-mode-standard"]').element.checked).toBe(true);
     await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
