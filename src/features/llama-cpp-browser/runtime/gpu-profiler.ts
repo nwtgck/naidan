@@ -3,7 +3,7 @@ import { accumulateGpuNativePhase, nativePhasePrefix } from './gpu-native-phases
 
 type DistributionCapture = {
   result: GpuProfileDistributions,
-  retained: { q4k: number, qsa_t1: number, qsa_t1_topology: number, qsa_prefill_route: number, q4k_coverage: number, qsa_t1_coverage: number, qsa_prefill_route_coverage: number },
+  retained: { q4k: number, qsa_t1: number, qsa_t1_topology: number, qsa_prefill_route: number, q4k_coverage: number, qsa_t1_coverage: number, qsa_t1_topology_coverage: number, qsa_prefill_route_coverage: number },
 };
 
 type PhaseTimestamps = {
@@ -224,7 +224,7 @@ const nativeQ4Distribution = /^q4k tokens=(\d+) tile=(\d+) slots=(\d+) skipped=(
 const nativeQsaDistribution = /^qsa_t1 kv=(\d+) tile=(\d+) visible=(\d+) empty=(\d+) mixed=(\d+) full=(\d+)$/;
 const nativeQsaT1Topology = /^qsa_t1_topology kv=(\d+) heads=(\d+) reported=(\d+) subgroups=(\d+) active=(\d+) first_lane=(\d+) run=(\d+) full=([01])$/;
 const nativeQsaPrefillRoute = /^qsa_prefill_route kv=(\d+) tokens=(\d+) visible=(\d+) visited=(\d+) unsupported=([01]) indexed=([01])$/;
-const nativeDistributionCoverage = /^coverage kind=(q4k|qsa_t1|qsa_prefill_route) seen=(\d+) copied=(\d+) valid=(\d+) duplicate=(\d+) budget=(\d+) unavailable=(\d+)$/;
+const nativeDistributionCoverage = /^coverage kind=(q4k|qsa_t1|qsa_t1_topology|qsa_prefill_route) seen=(\d+) copied=(\d+) valid=(\d+) duplicate=(\d+) budget=(\d+) unavailable=(\d+)$/;
 
 function parseDistributionLine({ line }: { line: string }): GpuDistributionRecord | undefined {
   const q4 = nativeQ4Distribution.exec(line);
@@ -313,7 +313,7 @@ export function captureGpuDistributionLine({ message }: { message: unknown }): b
   if (record) {
     const capture = current.distributions ??= {
       result: { source: 'webgpu_distribution_v1', rows: [], droppedRows: 0 },
-      retained: { q4k: 0, qsa_t1: 0, qsa_t1_topology: 0, qsa_prefill_route: 0, q4k_coverage: 0, qsa_t1_coverage: 0, qsa_prefill_route_coverage: 0 },
+      retained: { q4k: 0, qsa_t1: 0, qsa_t1_topology: 0, qsa_prefill_route: 0, q4k_coverage: 0, qsa_t1_coverage: 0, qsa_t1_topology_coverage: 0, qsa_prefill_route_coverage: 0 },
     };
     let category: keyof DistributionCapture['retained'];
     switch (record.kind) {

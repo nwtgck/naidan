@@ -6,7 +6,9 @@ export const nativeDistributionLines = {
   qsa: 'webgpu_distribution_v1 qsa_t1 kv=16384 tile=32 visible=33 empty=510 mixed=1 full=1',
   coverage: 'webgpu_distribution_v1 coverage kind=q4k seen=4 copied=2 valid=2 duplicate=2 budget=0 unavailable=0',
   qsaCoverage: 'webgpu_distribution_v1 coverage kind=qsa_t1 seen=1 copied=1 valid=1 duplicate=0 budget=0 unavailable=0',
-  topology: 'webgpu_distribution_v1 qsa_t1_topology kv=8192 heads=8 reported=16 subgroups=1 active=16 first_lane=0 run=16 full=1',
+  legacyTopology: 'webgpu_distribution_v1 qsa_t1_topology kv=8192 heads=8 reported=16 subgroups=1 active=16 first_lane=0 run=16 full=1',
+  topology: 'webgpu_distribution_v1 qsa_t1_topology kv=17664 heads=16 reported=32 subgroups=2 active=16 first_lane=0 run=16 full=0',
+  topologyCoverage: 'webgpu_distribution_v1 coverage kind=qsa_t1_topology seen=2 copied=1 valid=1 duplicate=0 budget=1 unavailable=0',
   prefillRoute: 'webgpu_distribution_v1 qsa_prefill_route kv=8192 tokens=33 visible=55296 visited=73728 unsupported=0 indexed=1',
   prefillRouteCoverage: 'webgpu_distribution_v1 coverage kind=qsa_prefill_route seen=4 copied=1 valid=1 duplicate=0 budget=2 unavailable=1',
 };

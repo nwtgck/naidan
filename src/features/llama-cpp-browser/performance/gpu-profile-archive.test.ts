@@ -252,6 +252,7 @@ describe('GPU profiling archive attribution and quality', () => {
     measurement.enter({ phase: 'decode' });
     captureGpuDistributionLine({ message: nativeDistributionLines.qsa });
     captureGpuDistributionLine({ message: nativeDistributionLines.topology });
+    captureGpuDistributionLine({ message: nativeDistributionLines.topologyCoverage });
     const observation = measurement.finish();
     const source = snapshot();
     const trial = source.trials[0]!;
@@ -269,7 +270,8 @@ describe('GPU profiling archive attribution and quality', () => {
       { phase: 'prefill', record: { kind: 'qsa_prefill_route', visible: 55296, visited: 73728, indexed: true } },
       { phase: 'prefill', record: { kind: 'coverage', sampleKind: 'qsa_prefill_route', copied: 1, budget: 2, unavailable: 1 } },
       { phase: 'decode', record: { kind: 'qsa_t1', visible: 33 } },
-      { phase: 'decode', record: { kind: 'qsa_t1_topology', reported: 16, run: 16, full: true } },
+      { phase: 'decode', record: { kind: 'qsa_t1_topology', kv: 17664, heads: 16, reported: 32, subgroups: 2, active: 16, firstLane: 0, run: 16, full: false } },
+      { phase: 'decode', record: { kind: 'coverage', sampleKind: 'qsa_t1_topology', seen: 2, copied: 1, valid: 1, duplicate: 0, budget: 1, unavailable: 0 } },
     ]);
     expect(text).not.toContain(nativeDistributionLines.q4);
     const trialRecord = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
@@ -285,6 +287,18 @@ describe('GPU profiling archive attribution and quality', () => {
         ],
       },
     }).success).toBe(false);
+  });
+
+  it('reads legacy ZIP topology rows with per-workgroup head counts', () => {
+    const distributions = {
+      source: 'webgpu_distribution_v1',
+      droppedRows: 0,
+      rows: [2, 4, 8].map(heads => ({
+        phase: 'decode',
+        record: { kind: 'qsa_t1_topology', kv: 8192, heads, reported: 16, subgroups: 1, active: 16, firstLane: 0, run: 16, full: true },
+      })),
+    };
+    expect(gpuProfileSchema.parse({ ...profile(), distributions }).distributions).toEqual(distributions);
   });
 
   it('ranks only retained rows and preserves partial coverage rather than pretending all GPU time was attributed', () => {

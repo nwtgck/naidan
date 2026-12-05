@@ -365,6 +365,7 @@ describe('native WebGPU workload distributions', () => {
     scope.enter({ phase: 'decode' });
     expect(captureGpuDistributionLine({ message: nativeDistributionLines.qsa })).toBe(true);
     expect(captureGpuDistributionLine({ message: `${nativeDistributionLines.topology}\r\n` })).toBe(true);
+    expect(captureGpuDistributionLine({ message: nativeDistributionLines.topologyCoverage })).toBe(true);
     expect(scope.finish().distributions).toEqual({
       source: 'webgpu_distribution_v1',
       droppedRows: 0,
@@ -374,9 +375,21 @@ describe('native WebGPU workload distributions', () => {
         { phase: 'prefill', record: { kind: 'qsa_prefill_route', kv: 8192, tokens: 33, visible: 55296, visited: 73728, unsupported: false, indexed: true } },
         { phase: 'prefill', record: { kind: 'coverage', sampleKind: 'qsa_prefill_route', seen: 4, copied: 1, valid: 1, duplicate: 0, budget: 2, unavailable: 1 } },
         { phase: 'decode', record: { kind: 'qsa_t1', kv: 16384, tile: 32, visible: 33, empty: 510, mixed: 1, full: 1 } },
-        { phase: 'decode', record: { kind: 'qsa_t1_topology', kv: 8192, heads: 8, reported: 16, subgroups: 1, active: 16, firstLane: 0, run: 16, full: true } },
+        { phase: 'decode', record: { kind: 'qsa_t1_topology', kv: 17664, heads: 16, reported: 32, subgroups: 2, active: 16, firstLane: 0, run: 16, full: false } },
+        { phase: 'decode', record: { kind: 'coverage', sampleKind: 'qsa_t1_topology', seen: 2, copied: 1, valid: 1, duplicate: 0, budget: 1, unavailable: 0 } },
       ],
     });
+  });
+
+  it('retains the native raw ballot run and the WG32 full flag', () => {
+    using scope = createMeasurementFixture();
+    scope.enter({ phase: 'decode' });
+    captureGpuDistributionLine({ message: 'webgpu_distribution_v1 qsa_t1_topology kv=4294967295 heads=16 reported=128 subgroups=2 active=17 first_lane=111 run=17 full=0' });
+    captureGpuDistributionLine({ message: 'webgpu_distribution_v1 qsa_t1_topology kv=8192 heads=16 reported=32 subgroups=1 active=32 first_lane=0 run=32 full=1' });
+    expect(scope.finish().distributions?.rows).toEqual([
+      { phase: 'decode', record: { kind: 'qsa_t1_topology', kv: 4294967295, heads: 16, reported: 128, subgroups: 2, active: 17, firstLane: 111, run: 17, full: false } },
+      { phase: 'decode', record: { kind: 'qsa_t1_topology', kv: 8192, heads: 16, reported: 32, subgroups: 1, active: 32, firstLane: 0, run: 32, full: true } },
+    ]);
   });
 
   it('retains observed partial topology and a prefill route that falls back to stock', () => {
@@ -416,15 +429,25 @@ describe('native WebGPU workload distributions', () => {
       nativeDistributionLines.qsa.replace('visible=33', 'visible=10000000000000000000000000'),
       nativeDistributionLines.coverage.replace('seen=4', 'seen=1'),
       nativeDistributionLines.coverage.replace('valid=2', 'valid=3'),
-      nativeDistributionLines.topology.replace('kv=8192', 'kv=8191'),
-      nativeDistributionLines.topology.replace('heads=8', 'heads=16'),
-      nativeDistributionLines.topology.replace('reported=16', 'reported=64'),
-      nativeDistributionLines.topology.replace('active=16', 'active=17'),
-      nativeDistributionLines.topology.replace('subgroups=1', 'subgroups=2'),
-      nativeDistributionLines.topology.replace('first_lane=0', 'first_lane=1'),
-      nativeDistributionLines.topology.replace('run=16', 'run=12'),
-      nativeDistributionLines.topology.replace('full=1', 'full=0'),
+      nativeDistributionLines.legacyTopology.replace('reported=16', 'reported=64'),
+      nativeDistributionLines.legacyTopology.replace('run=16', 'run=12'),
+      nativeDistributionLines.legacyTopology.replace('full=1', 'full=0'),
+      nativeDistributionLines.topology.replace('kv=17664', 'kv=8191'),
+      nativeDistributionLines.topology.replace('kv=17664', 'kv=4294967296'),
+      nativeDistributionLines.topology.replace('heads=16', 'heads=32'),
+      nativeDistributionLines.topology.replace('reported=32', 'reported=24'),
+      nativeDistributionLines.topology.replace('reported=32', 'reported=256'),
+      nativeDistributionLines.topology.replace('active=16', 'active=33'),
+      nativeDistributionLines.topology.replace('subgroups=2', 'subgroups=33'),
+      nativeDistributionLines.topology.replace('subgroups=2', 'subgroups=1'),
+      nativeDistributionLines.topology.replace('first_lane=0', 'first_lane=17'),
+      nativeDistributionLines.topology.replace('reported=32 subgroups=2 active=16 first_lane=0', 'reported=64 subgroups=2 active=16 first_lane=17'),
+      nativeDistributionLines.topology.replace('run=16', 'run=0'),
+      nativeDistributionLines.topology.replace('full=0', 'full=1'),
+      nativeDistributionLines.topology.replace('subgroups=2 active=16 first_lane=0 run=16', 'subgroups=1 active=32 first_lane=0 run=32'),
       nativeDistributionLines.topology + ' lane_ids=0,1',
+      nativeDistributionLines.topologyCoverage.replace('copied=1 valid=1 duplicate=0 budget=1', 'copied=2 valid=1 duplicate=0 budget=0'),
+      nativeDistributionLines.topologyCoverage.replace('duplicate=0 budget=1', 'duplicate=1 budget=0'),
       nativeDistributionLines.prefillRoute.replace('tokens=33', 'tokens=31'),
       nativeDistributionLines.prefillRoute.replace('tokens=33', 'tokens=32'),
       nativeDistributionLines.prefillRoute.replace('visited=73728', 'visited=55295'),
@@ -447,25 +470,25 @@ describe('native WebGPU workload distributions', () => {
   it('bounds each record category independently and closes interrupted measurements', () => {
     using interrupted = createMeasurementFixture();
     interrupted.enter({ phase: 'prefill' });
-    const { q4, coverage, qsa, qsaCoverage, topology, prefillRoute, prefillRouteCoverage } = nativeDistributionLines;
+    const { q4, coverage, qsa, qsaCoverage, topology, topologyCoverage, prefillRoute, prefillRouteCoverage } = nativeDistributionLines;
     for (const message of [q4, coverage, prefillRoute, prefillRouteCoverage]) {
       for (let i = 0; i <= maximumGpuDistributionRowsPerKind; i++) {
         captureGpuDistributionLine({ message });
       }
     }
     interrupted.enter({ phase: 'decode' });
-    for (const message of [qsa, qsaCoverage, topology]) {
+    for (const message of [qsa, qsaCoverage, topologyCoverage, topology]) {
       for (let i = 0; i <= maximumGpuDistributionRowsPerKind; i++) {
         captureGpuDistributionLine({ message });
       }
     }
     const result = interrupted.finish();
-    expect(result.distributions?.droppedRows).toBe(7);
-    expect(result.distributions?.rows).toHaveLength(7 * maximumGpuDistributionRowsPerKind);
+    expect(result.distributions?.droppedRows).toBe(8);
+    expect(result.distributions?.rows).toHaveLength(8 * maximumGpuDistributionRowsPerKind);
     for (const kind of ['q4k', 'qsa_t1', 'qsa_t1_topology', 'qsa_prefill_route']) {
       expect(result.distributions?.rows.filter(row => row.record.kind === kind)).toHaveLength(maximumGpuDistributionRowsPerKind);
     }
-    for (const sampleKind of ['q4k', 'qsa_t1', 'qsa_prefill_route']) {
+    for (const sampleKind of ['q4k', 'qsa_t1', 'qsa_t1_topology', 'qsa_prefill_route']) {
       expect(result.distributions?.rows.filter(({ record }) => record.kind === 'coverage' && record.sampleKind === sampleKind))
         .toHaveLength(maximumGpuDistributionRowsPerKind);
     }

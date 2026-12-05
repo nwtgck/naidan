@@ -39,16 +39,29 @@ export const gpuDistributionRecordSchema = z.discriminatedUnion('kind', [
   }).refine(row => row.visible <= row.kv && row.empty + row.mixed + row.full === Math.ceil(row.kv / row.tile)),
   z.strictObject({
     kind: z.literal('qsa_t1_topology'),
-    kv: kvRows.min(8192),
-    heads: z.literal([2, 4, 8]),
-    reported: z.literal([16, 32]),
+    kv: nativeCount.min(8192),
+    heads: z.literal([2, 4, 8, 16]),
+    reported: z.literal([1, 2, 4, 8, 16, 32, 64, 128]),
     subgroups: nativeCount.min(1),
     active: count.min(1).max(32),
-    firstLane: count.max(31),
-    run: z.literal([1, 2, 4, 8, 16, 32]),
+    firstLane: count.max(127),
+    run: count.min(1).max(32),
     full: z.boolean(),
-  }).refine(row => row.active <= row.reported && row.run <= row.active && row.firstLane + row.run <= row.reported
-    && row.full === (row.subgroups === 1 && row.active === row.reported && row.firstLane === 0 && row.run === row.reported)),
+  }).refine(row => {
+    if (row.active > row.reported || row.run > row.active || row.firstLane + row.run > row.reported) {
+      return false;
+    }
+    if (row.heads !== 16) {
+      // Older ZIPs store the per-workgroup head count and the power-of-two run.
+      return row.kv <= 32768 && (row.reported === 16 || row.reported === 32) && [1, 2, 4, 8, 16, 32].includes(row.run)
+        && row.full === (row.subgroups === 1 && row.active === row.reported && row.firstLane === 0 && row.run === row.reported);
+    }
+    const otherSubgroups = row.subgroups - 1;
+    const otherInvocations = 32 - row.active;
+    return row.subgroups <= 32 && row.run <= 32 - row.firstLane % 32
+      && otherSubgroups <= otherInvocations && otherInvocations <= otherSubgroups * row.reported
+      && row.full === (row.subgroups === 1 && row.reported === 32);
+  }),
   z.strictObject({
     kind: z.literal('qsa_prefill_route'),
     kv: kvRows.min(8192),
@@ -61,7 +74,7 @@ export const gpuDistributionRecordSchema = z.discriminatedUnion('kind', [
     && (!row.indexed || (!row.unsupported && row.visited > 0 && 4 * row.visible <= 3 * row.visited))),
   z.strictObject({
     kind: z.literal('coverage'),
-    sampleKind: z.enum(['q4k', 'qsa_t1', 'qsa_prefill_route']),
+    sampleKind: z.enum(['q4k', 'qsa_t1', 'qsa_t1_topology', 'qsa_prefill_route']),
     seen: nativeCount.min(1),
     copied: nativeCount.max(4),
     valid: nativeCount.max(4),
@@ -79,7 +92,7 @@ const gpuProfileDistributionsSchema = z.strictObject({
   rows: z.array(z.strictObject({
     phase: gpuProfilePhaseSchema,
     record: gpuDistributionRecordSchema,
-  })).min(1).max(7 * maximumGpuDistributionRowsPerKind),
+  })).min(1).max(8 * maximumGpuDistributionRowsPerKind),
 });
 export type GpuProfileDistributions = z.infer<typeof gpuProfileDistributionsSchema>;
 
