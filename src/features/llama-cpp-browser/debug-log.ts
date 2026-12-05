@@ -162,7 +162,7 @@ export const diagnosticSchema = z.object({
       topP: z.number().finite().min(0).max(1),
       presencePenalty: z.number().finite().min(-2).max(2),
       frequencyPenalty: z.number().finite().min(-2).max(2),
-      // The generated seed is recorded, never overridden by measurement.
+      // Record the effective seed for stochastic generation and paired measurements.
       seed: z.number().int().min(0).max(4294967295).optional(),
     }).strict().optional(),
     preparationEvents: z.array(z.object({

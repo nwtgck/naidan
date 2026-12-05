@@ -3,7 +3,7 @@ import type { ModelExecution } from './model-execution-schema';
 import { isGpuProfileTrial } from './gpu-profile-summary';
 import { q2PlacementForLane } from './plan';
 import { swaCacheModeForLane } from './swa-cache';
-import type { PerformanceSnapshot, PerformanceStep, PerformanceTrial } from './types';
+import { matchesPlannedSampling, type PerformanceSnapshot, type PerformanceStep, type PerformanceTrial } from './types';
 
 export function trialRates({ trial }: { trial: PerformanceTrial }) {
   const metrics = trial.summary?.performance;
@@ -162,6 +162,11 @@ export function performanceFindings({ snapshot }: { snapshot: PerformanceSnapsho
       if (JSON.stringify(before.input) !== JSON.stringify(after.input) || JSON.stringify(before.options) !== JSON.stringify(after.options)) {
         reasons.push('different-input-or-options');
       }
+      if (JSON.stringify(beforeStep.sampling) !== JSON.stringify(afterStep?.sampling)
+        || !matchesPlannedSampling({ planned: beforeStep.sampling, observed: a?.sampling })
+        || !matchesPlannedSampling({ planned: afterStep?.sampling, observed: b?.sampling })) {
+        reasons.push('different-or-unconfirmed-sampling');
+      }
       if (before.output?.content !== after.output?.content || before.output?.reasoningContent !== after.output?.reasoningContent || JSON.stringify(before.output?.toolCalls) !== JSON.stringify(after.output?.toolCalls)) {
         reasons.push('different-generated-output');
       }
@@ -237,7 +242,10 @@ export function summarizeQwen4Comparison({ snapshot }: { snapshot: PerformanceSn
           reasons.push(`different-or-missing-${field}`);
         }
       }
-      if (JSON.stringify(a?.sampling) !== JSON.stringify(b?.sampling)
+      if (JSON.stringify(step.sampling) !== JSON.stringify(other?.sampling)
+        || !matchesPlannedSampling({ planned: step.sampling, observed: a?.sampling })
+        || !matchesPlannedSampling({ planned: other?.sampling, observed: b?.sampling })
+        || JSON.stringify(a?.sampling) !== JSON.stringify(b?.sampling)
         || JSON.stringify(baseline.input) !== JSON.stringify(candidate.input)
         || JSON.stringify(baseline.tools) !== JSON.stringify(candidate.tools)) {
         reasons.push('different-input-or-sampling');
@@ -259,10 +267,12 @@ export function summarizeQwen4Comparison({ snapshot }: { snapshot: PerformanceSn
       position: step.position,
       repetition: step.repetition,
       vision: step.vision?.residency,
+      sampling: step.sampling,
       baselineAttempt: baseline?.id,
       optimizedAttempt: candidate?.id,
       baselineTokensPerSecond: baselineRate,
       optimizedTokensPerSecond: optimizedRate,
+      optimizedDecodeWindow: candidate?.summary?.performance?.qwen4DecodeWindow,
       optimizedToBaselineRatio: !reasons.length && baselineRate !== undefined && optimizedRate !== undefined ? optimizedRate / baselineRate : undefined,
       reasons,
     };

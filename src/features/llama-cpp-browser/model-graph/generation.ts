@@ -142,7 +142,7 @@ export async function generateWithRegisteredGraph({ request, signal, onEvent, on
       await add({ child: await api.llama_sampler_init_top_k(40) });
       await add({ child: await api.llama_sampler_init_top_p(request.topP, 1n) });
       await add({ child: await api.llama_sampler_init_temp(request.temperature) });
-      const seed = crypto.getRandomValues(new Uint32Array(1))[0]!;
+      const seed = request.measurement?.samplingSeed ?? crypto.getRandomValues(new Uint32Array(1))[0]!;
       measured.counters.sampling.seed = seed;
       await add({ child: await api.llama_sampler_init_dist(seed) });
     }

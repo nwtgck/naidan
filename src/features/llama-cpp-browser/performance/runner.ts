@@ -3,7 +3,7 @@ import { optionsForLane, performanceLanes, q2PlacementForLane } from './plan';
 import { nanoid } from 'nanoid';
 import type { LlamaCppBrowserService } from '@/features/llama-cpp-browser/service-contract';
 import { type GenerateInput, type RuntimeOptions, errorCode, RuntimeControlTimeoutError } from '@/features/llama-cpp-browser/types';
-import { maximumExecutionIntervals, planSchema, qwen4OptimizationArms, type PerformanceSnapshot, type PerformanceStep, type PerformanceTrial } from './types';
+import { matchesPlannedSampling, maximumExecutionIntervals, planSchema, qwen4OptimizationArms, type PerformanceSnapshot, type PerformanceStep, type PerformanceTrial } from './types';
 import type { Q8DiagnosticClient } from './q8-diagnostic-worker-types';
 import { q8DiagnosticWorkerResultSchema } from './q8-diagnostic-worker-types';
 import { q8KernelBenchmarkProgressSchema } from './q8-kernel-schema';
@@ -345,8 +345,8 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                           messages: image ? [{ role: 'user', content: [{ type: 'image', blob: image }, { type: 'text', text: step.prompt }] }] : messages,
                           ...(tools === undefined ? {} : { tools }),
                           debug: 'off',
-                          temperature: 0,
-                          topP: 1,
+                          temperature: step.sampling?.temperature ?? 0,
+                          topP: step.sampling?.topP ?? 1,
                           maxTokens: step.maxTokens,
                           presencePenalty: 0,
                           frequencyPenalty: 0,
@@ -372,6 +372,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                             ...(q2Placement === undefined ? {} : { q2Placement }),
                             ...(swaCacheMode === undefined ? {} : { swaCacheMode }),
                             ...(promptLookup === undefined ? {} : { promptLookup }),
+                            ...(step.sampling === undefined ? {} : { samplingSeed: step.sampling.seed }),
                             sequence: step.sequence,
                             observation,
                             onVisionAdmission: ({ admission }) => {
@@ -563,6 +564,9 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                             const observed = observedQwen4Optimization({ summary: trial.summary });
                             if (observed?.requested !== qwen4Optimization || observed.selected !== qwen4Optimization) {
                               trial.exclusion.push('qwen4-optimization-unconfirmed');
+                            }
+                            if (!matchesPlannedSampling({ planned: step.sampling, observed: metrics?.sampling })) {
+                              trial.exclusion.push('sampling-unconfirmed');
                             }
                           }
                           const admissionObservation = trial.visionAdmission?.diagnostic;

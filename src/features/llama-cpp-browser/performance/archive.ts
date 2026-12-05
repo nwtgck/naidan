@@ -175,9 +175,12 @@ and logits readback. These are host wall intervals, not GPU kernel timings.
 Definition source and execution approvals are not exported in diagnostic archives.
 
 When plan.settings.qwen4Comparison is present, each selected profile runs both
-optimization settings in the recorded order. qwen4-comparison.json pairs the
-same ordinary-runtime workload by attempt ID. Its ratios require confirmed
-model admission and matching inputs, generated output and effective work.
+optimization settings in the recorded order. Text steps with a sampling entry
+in plan.json use default chat temperature and top-p with the same seed in both
+arms. Tool and image steps use greedy sampling. qwen4-comparison.json pairs the
+same ordinary-runtime workload by attempt ID and includes the optimized
+decode-window counters when measured. Its ratios require confirmed model
+admission and matching inputs, sampling, generated output and effective work.
 GPU-profiling durations remain in the independent profiling records.
 
 ## Measurement modes and GPU timestamp boundaries

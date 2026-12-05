@@ -731,7 +731,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       await addSampler({ child: await api.llama_sampler_init_top_k(40) });
       await addSampler({ child: await api.llama_sampler_init_top_p(request.topP, 1n) });
       await addSampler({ child: await api.llama_sampler_init_temp(request.temperature) });
-      const seed = crypto.getRandomValues(new Uint32Array(1))[0];
+      const seed = request.measurement?.samplingSeed ?? crypto.getRandomValues(new Uint32Array(1))[0];
       if (seed === undefined) {
         throw new LlamaCppBrowserError({ code: 'runtime-error' });
       }

@@ -4,7 +4,7 @@ import type { ResolvedModel, ModelDirectory } from '@/features/llama-cpp-browser
 import type { ModelFile } from '@/logic/model-file-system';
 import { modelDirectorySchema, resolvedModelSchema } from '@/features/llama-cpp-browser/runtime/resolved-model-schema';
 import { defaultAudioParameters } from '@/features/audio-generation/types';
-import { workerAudioInputSchema, workerGenerateInputSchema, workerPrepareInputSchema } from './types';
+import { workerAudioInputSchema, workerGenerateCallSchema, workerGenerateInputSchema, workerPrepareInputSchema } from './types';
 import { resolvedModelFixture } from './test-utils/resolved-model.test-support';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -99,5 +99,25 @@ describe('captured model transport', () => {
     expect(workerPrepareInputSchema.safeParse({ ...prepare, resolvedModel }).success).toBe(false);
     expect(workerGenerateInputSchema.safeParse({ ...generate, resolvedModel }).success).toBe(false);
     expect(workerAudioInputSchema.safeParse({ ...audio, resolvedModel }).success).toBe(false);
+  });
+
+  it('validates the fixed seed at the worker call boundary', () => {
+    const modelId = 'user/Model';
+    const call = {
+      generationId: 1,
+      modelId,
+      resolvedModel: resolvedModelFixture({ modelId }),
+      options: { profile: 'cpu-wasm32' },
+      messages: [{ role: 'user', content: 'hello' }],
+      temperature: 0.7,
+      topP: 0.95,
+      presencePenalty: 0,
+      frequencyPenalty: 0,
+      stop: [],
+      measurement: { sequence: 'fresh', samplingSeed: 0 },
+    };
+    expect(workerGenerateCallSchema.parse(call).measurement?.samplingSeed).toBe(0);
+    expect(workerGenerateCallSchema.safeParse({ ...call, temperature: 0 }).success).toBe(false);
+    expect(workerGenerateCallSchema.safeParse({ ...call, measurement: { ...call.measurement, samplingSeed: 0xffffffff } }).success).toBe(false);
   });
 });

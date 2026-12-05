@@ -159,7 +159,7 @@ it.each([createPerformancePlan, createCombinedPerformancePlan, createVisionPerfo
     const side = steps.length / 2;
     expect(steps.slice(0, side).map(step => step.qwen4Optimization)).toEqual(Array<string>(side).fill('enabled'));
     expect(steps.slice(side).map(step => step.qwen4Optimization)).toEqual(Array<string>(side).fill('disabled'));
-    const workload = steps.map(step => [step.prompt, step.maxTokens, step.scenario, step.position, step.vision]);
+    const workload = steps.map(step => [step.prompt, step.maxTokens, step.scenario, step.position, step.vision, step.sampling]);
     expect(workload.slice(0, side)).toEqual(workload.slice(side));
     expect(optionsForLane({ plan, lane, qwen4Optimization: 'disabled' })).toMatchObject({
       profile: lane === 'standard' ? 'webgpu-wasm64-jspi' : 'webgpu-wasm64-jspi-gpu-profile',
@@ -168,6 +168,18 @@ it.each([createPerformancePlan, createCombinedPerformancePlan, createVisionPerfo
   }
   const modified = { ...plan, steps: plan.steps.map((step, index) => index === 0 ? { ...step, prompt: 'changed input' } : step) };
   expect(planSchema.safeParse(modified).success).toBe(false);
+  for (const step of plan.steps) {
+    const seeded = step.vision === undefined && step.scenario !== 'tool-call' && step.scenario !== 'tool-continuation';
+    expect(step.sampling).toEqual(seeded ? { temperature: 0.7, topP: 0.95, seed: 8 + step.repetition } : undefined);
+  }
+  const changedSeed = {
+    ...plan,
+    steps: plan.steps.map((step, index) =>
+      index === 0 && step.sampling ? { ...step, sampling: { ...step.sampling, seed: 1 } } : step),
+  };
+  expect(planSchema.safeParse(changedSeed).success).toBe(plan.steps[0]?.sampling === undefined);
+  const previousArchive = { ...plan, steps: plan.steps.map(({ sampling: _sampling, ...step }) => step) };
+  expect(planSchema.safeParse(previousArchive).success).toBe(true);
 });
 
 it('compares both SWA modes with identical ordered long inputs and lane-local continuations', () => {

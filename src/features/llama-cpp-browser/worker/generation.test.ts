@@ -4643,7 +4643,7 @@ describe('measurement contracts with supplied native Wasm', () => {
       ...request({ messages: [{ role: 'user', content: 'English fixture' }] }),
       temperature: ranked ? 0.7 : 0,
       maxTokens: 12,
-      measurement: { sequence: 'fresh' },
+      measurement: { sequence: 'fresh', ...(ranked && { samplingSeed: 0 }) },
     };
     const { core, cache } = await prepareSession({ request: input, signal: undefined, onProgress: () => {} });
     const retireQwen4PairContext = vi.fn(async () => {});
@@ -4659,6 +4659,7 @@ describe('measurement contracts with supplied native Wasm', () => {
     using _yield = vi.spyOn(yieldModule, 'createGenerationYieldPacing').mockImplementation(args =>
       createYieldPacing(releaseWhileStaged ? { ...args, mode: 'per-token' } : args));
     using sample = vi.spyOn(core.api, 'llama_sampler_sample');
+    using seedSampler = vi.spyOn(core.api, 'llama_sampler_init_dist');
     const controller = new AbortController();
     const decode = core.api.llama_decode;
     type Batch = Parameters<typeof decode>[1];
@@ -4883,6 +4884,8 @@ describe('measurement contracts with supplied native Wasm', () => {
     }
     expect(capacity).toHaveBeenCalledOnce();
     if (ranked) {
+      expect(seedSampler).toHaveBeenCalledExactlyOnceWith(0);
+      expect(diagnosticSchema.parse(reports[0]).performance?.sampling?.seed).toBe(0);
       expect(rankedDraw).toHaveBeenCalled();
       expect(greedyDecode).not.toHaveBeenCalled();
     }

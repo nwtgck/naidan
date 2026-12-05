@@ -92,6 +92,7 @@ it('runs independent Qwen4 optimization arms and keeps an unconfirmed route out 
   const succeeded = snapshot.trials.filter(trial => trial.status === 'succeeded');
   expect(succeeded.length).toBeGreaterThan(0);
   expect(succeeded.every(trial => trial.exclusion.includes('qwen4-optimization-unconfirmed'))).toBe(true);
+  expect(succeeded.some(trial => trial.exclusion.includes('sampling-unconfirmed'))).toBe(true);
   expect(summarizePerformance({ snapshot })).toEqual([]);
 });
 
@@ -103,11 +104,30 @@ it('pairs the same confirmed Qwen4 workloads and leaves mismatched results witho
     preference = args.options.architectureOptimizations?.qwen4 ?? 'disabled';
     return runScope(args);
   });
-  test.generate.mockImplementation(async ({ sequence, onSummary }) => {
+  test.generate.mockImplementation(async ({ sequence, input, samplingSeed, onSummary }) => {
     const diagnostic = performanceReport({ reused: sequence === 'fresh' ? 0 : 32 });
     diagnostic.modelExecution = { kind: 'nativeArchitecture', qwen4Optimization: { requested: preference, selected: preference } };
+    diagnostic.performance!.sampling = {
+      temperature: input.temperature,
+      topP: input.topP,
+      presencePenalty: input.presencePenalty,
+      frequencyPenalty: input.frequencyPenalty,
+      seed: samplingSeed,
+    };
     if (preference === 'enabled') {
       diagnostic.performance!.lastNonEogSampleMs! -= 50;
+      if (samplingSeed !== undefined) {
+        diagnostic.performance!.qwen4DecodeWindow = {
+          capacity: 3,
+          attempts: 2,
+          tickets: 1,
+          evaluated: 2,
+          accepted: 1,
+          maximumAccepted: 1,
+          discarded: 0,
+          ranked: { mismatches: 1 },
+        };
+      }
     }
     onSummary({ diagnostic });
     return { content: 'same answer', reasoningContent: '', toolCalls: [], finishReason: 'stop' };
@@ -117,7 +137,20 @@ it('pairs the same confirmed Qwen4 workloads and leaves mismatched results witho
   const row = summarizeQwen4Comparison({ snapshot })?.pairs.find(pair => pair.position === 'before');
   expect(row?.reasons).toEqual([]);
   expect(row?.optimizedToBaselineRatio).toBe(2);
+  expect(row?.sampling).toEqual({ temperature: 0.7, topP: 0.95, seed: 9 });
+  expect(row?.optimizedDecodeWindow).toMatchObject({ accepted: 1, ranked: { mismatches: 1 } });
+  const regular = test.generate.mock.calls.filter(([{ input }]) => input.tools === undefined);
+  const toolCalls = test.generate.mock.calls.filter(([{ input }]) => input.tools !== undefined);
+  expect(regular.length).toBeGreaterThan(0);
+  expect(regular.every(([{ input, samplingSeed }]) => input.temperature === 0.7 && input.topP === 0.95 && samplingSeed !== undefined)).toBe(true);
+  expect(toolCalls.length).toBeGreaterThan(0);
+  expect(toolCalls.every(([{ input, samplingSeed }]) => input.temperature === 0 && input.topP === 1 && samplingSeed === undefined)).toBe(true);
   const trial = snapshot.trials.find(value => value.id === row?.optimizedAttempt)!;
+  trial.summary!.performance!.sampling!.seed = 10;
+  const changedSeed = summarizeQwen4Comparison({ snapshot })?.pairs.find(pair => pair.position === 'before');
+  expect(changedSeed?.reasons).toContain('different-input-or-sampling');
+  expect(changedSeed?.optimizedToBaselineRatio).toBeUndefined();
+  trial.summary!.performance!.sampling!.seed = 9;
   trial.output!.content = 'unmatched answer';
   const rejected = summarizeQwen4Comparison({ snapshot })?.pairs.find(pair => pair.position === 'before');
   expect(rejected?.reasons).toContain('different-generated-output');

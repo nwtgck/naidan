@@ -161,6 +161,9 @@ export const generationEventSchema = z.discriminatedUnion('type', [
 export type GenerationEvent = z.infer<typeof generationEventSchema>;
 export type GenerationCallback = ({ event }: { event: GenerationEvent }) => void | Promise<void>;
 export type GenerationResult = z.infer<typeof generationResultSchema>;
+export const defaultLlamaCppSampling = { temperature: 0.7, topP: 0.95 } as const;
+// llama.cpp treats UINT32_MAX as a request for a random seed.
+export const measurementSamplingSeedSchema = z.number().int().min(0).max(0xfffffffe);
 export type GenerateInput = z.infer<typeof generateInputSchema>;
 export const generateInputSchema = z.object({
   debug: z.enum(['off', 'on']).optional(),

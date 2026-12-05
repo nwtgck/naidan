@@ -381,6 +381,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: { view } }) || {}) })
               <SettingsChoiceControl presentation="checkbox"><input v-model="qwen4ComparisonEnabled" :disabled="preparingRun || running || exporting || loading || comparing" type="checkbox" data-testid="llama-performance-qwen4-comparison" /></SettingsChoiceControl>
               {{ lazyStrings.llamaCppPerformance__compare_qwen4_optimization() }}
             </label>
+            <p v-if="qwen4ComparisonEnabled && includeText" data-testid="llama-performance-qwen4-sampling" tw-class="text-sm text-gray-600 dark:text-gray-400">{{ lazyStrings.llamaCppPerformance__qwen4_comparison_uses_matched_sampling() }}</p>
             <p v-if="!loading && !qwen4ComparisonSupported" role="status" data-testid="llama-performance-qwen4-ab-unavailable" tw-class="text-xs text-amber-700 dark:text-amber-400">{{ lazyStrings.llamaCppBrowser__unavailable_feature({ feature: 'webgpu-wasm64-jspi' }) }}</p>
             <p v-if="includeText && !comparing" tw-class="text-sm text-gray-600 dark:text-gray-400">{{ lazyStrings.llamaCppPerformance__standard_measurement_help() }}</p>
             <details data-testid="llama-diagnostics-conditions" tw-class="group/performance-conditions rounded-xl border border-gray-200/70 bg-white/60 p-3.5 dark:border-gray-800/80 dark:bg-gray-900/20">

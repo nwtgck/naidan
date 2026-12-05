@@ -1,5 +1,5 @@
 import { combinedProtocol, visionFixture, visionPrompt, visionProtocol } from './vision-plan';
-import { gpuProfilingProfile, type RuntimeOptions } from '@/features/llama-cpp-browser/types';
+import { defaultLlamaCppSampling, gpuProfilingProfile, type RuntimeOptions } from '@/features/llama-cpp-browser/types';
 import { measurementLanes, performanceProtocol, planSchema, qwen4OptimizationArms, type MeasurementLane, type MeasurementMode, type PerformancePlan, type PerformanceStep } from './types';
 import { toolCallPrompt, toolCallTokenLimit, toolContinuationTokenLimit, toolResult } from './tool-continuation';
 import { swaCacheProtocol, swaCacheSteps } from './swa-cache';
@@ -59,6 +59,9 @@ function createTextPlan({ input, protocol }: {
     const scope = { modelIndex, lane, ...(qwen4Optimization === undefined ? {} : { qwen4Optimization }) };
     const add = ({ scenario, position, repetition, dependsOn, prompt, maxTokens }: { scenario: PerformanceStep['scenario'], position: PerformanceStep['position'], repetition: PerformanceStep['repetition'], dependsOn?: PerformanceStep['dependsOn'], prompt: PerformanceStep['prompt'], maxTokens: PerformanceStep['maxTokens'] }): string => {
       const id = `m${modelIndex}-${baselineIndex++}`;
+      // Use the same draw sequence across arms and before/after runs. Vary it
+      // between repetitions so the benchmark does not measure one answer only.
+      const sampling = qwen4Optimization === undefined ? undefined : { ...defaultLlamaCppSampling, seed: 8 + repetition };
       steps.push({
         id,
         ...scope,
@@ -70,6 +73,7 @@ function createTextPlan({ input, protocol }: {
         prompt,
         maxTokens,
         sequence: dependsOn === undefined ? 'fresh' : 'continue',
+        ...(sampling === undefined ? {} : { sampling }),
         ...(scenario === 'long' && longContext !== undefined ? { promptFixture: longContextFixture.id } : {}),
       });
       return id;

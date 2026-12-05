@@ -261,6 +261,7 @@ describe('in-app llama Diagnostics page', () => {
     await flushPromises();
     expect(router.currentRoute.value.query).toEqual({ qwen4Comparison: 'ab', image: '0', notes: 'experiment' });
     expect(runPlan()).toBe('Compare Qwen4 optimization (off → on)');
+    expect(wrapper.get('[data-testid="llama-performance-qwen4-sampling"]').text()).toContain('same random seed');
     expect(ordinary.element.checked).toBe(true);
     expect(placement.element.disabled).toBe(true);
     await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
@@ -273,6 +274,7 @@ describe('in-app llama Diagnostics page', () => {
     await flushPromises();
     expect(router.currentRoute.value.query).toEqual({ image: '0', notes: 'experiment' });
     expect(runPlan()).toBe('Qwen4 optimization is on for compatible models');
+    expect(wrapper.find('[data-testid="llama-performance-qwen4-sampling"]').exists()).toBe(false);
     expect(profiling.element.checked).toBe(true);
     expect(placement.element.disabled).toBe(false);
     expect(placement.element.checked).toBe(true);

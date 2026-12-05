@@ -14,7 +14,7 @@ import type { DeletionPlan, DeletionResult } from '@/features/llama-cpp-browser/
 import type { Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import { z } from 'zod';
 import { profileCapabilitiesSchema, type ProfileCapabilities } from '@/features/llama-cpp-browser/runtime/profile-capabilities';
-import { generateInputSchema, maxResidentModelsSchema, profileSchema, runtimeOptionsSchema } from '@/features/llama-cpp-browser/types';
+import { generateInputSchema, maxResidentModelsSchema, measurementSamplingSeedSchema, profileSchema, runtimeOptionsSchema } from '@/features/llama-cpp-browser/types';
 import type { WorkerProxy, WorkerCapability } from '@/utils/worker-transport';
 import type { ModelDirectoryInput, GenerateInput, GenerationResult, GenerationCallback, GenerationEvent, LocalModel, Progress, RuntimeOptions } from '@/features/llama-cpp-browser/types';
 
@@ -117,6 +117,7 @@ const workerMeasurementSchema = z.object({
   q2Placement: z.enum(['baseline', 'gpu']).optional(),
   swaCacheMode: z.enum(['full', 'compact']).optional(),
   promptLookup: z.enum(promptLookupModes).optional(),
+  samplingSeed: measurementSamplingSeedSchema.optional(),
 }).strict().refine(({ swaCacheMode, observation, q2Placement }) =>
   swaCacheMode === undefined || (observation !== 'vision' && q2Placement === undefined), {
   path: ['swaCacheMode'],
@@ -128,7 +129,11 @@ const workerMeasurementSchema = z.object({
 });
 
 const workerGenerateBaseSchema = generateInputSchema.extend({ options: runtimeOptionsSchema.extend({ profile: profileSchema }), measurement: workerMeasurementSchema.optional(), assetBaseURL: z.url().optional(), resolvedModel: workerResolvedModelSchema, modelGraphRegistrations: modelGraphRequestRegistrationsSchema.optional(), maxResidentModels: maxResidentModelsSchema.optional() }).strict();
-export const workerGenerateInputSchema = workerGenerateBaseSchema.refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' });
+export const workerGenerateInputSchema = workerGenerateBaseSchema.refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' })
+  .refine(({ temperature, measurement }) => measurement?.samplingSeed === undefined || temperature > 0, {
+    path: ['measurement', 'samplingSeed'],
+    error: 'A fixed seed requires nonzero temperature',
+  });
 export type WorkerGenerateInput = z.infer<typeof workerGenerateInputSchema>;
 
 const workerPrepareBaseSchema = workerGenerateBaseSchema.pick({ modelId: true, options: true, debug: true, assetBaseURL: true, resolvedModel: true, modelGraphRegistrations: true, maxResidentModels: true }).strict();
@@ -137,7 +142,7 @@ export type WorkerPrepareInput = z.infer<typeof workerPrepareInputSchema>;
 export const workerPrepareCallSchema = workerPrepareBaseSchema.extend({ generationId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' });
 export type WorkerPrepareCall = z.infer<typeof workerPrepareCallSchema>;
 
-export const workerGenerateCallSchema = workerGenerateBaseSchema.extend({ generationId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' });
+export const workerGenerateCallSchema = workerGenerateInputSchema.safeExtend({ generationId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) });
 export type WorkerGenerateCall = z.infer<typeof workerGenerateCallSchema>;
 
 const workerAudioBaseSchema = audioGenerationInputSchema.extend({ options: runtimeOptionsSchema.extend({ profile: profileSchema }), assetBaseURL: z.url().optional(), resolvedModel: workerResolvedModelSchema, modelGraphRegistrations: modelGraphRequestRegistrationsSchema.optional(), maxResidentModels: maxResidentModelsSchema.optional() }).strict();

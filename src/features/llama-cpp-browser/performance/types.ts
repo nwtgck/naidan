@@ -4,8 +4,8 @@ import { memoryDiagnosticsSchema, trialResidentMemorySchema } from './memory-sch
 import { q8DiagnosticObservationSchema } from './q8-diagnostic-observation';
 import { qwen4ModelOptimizationSchema } from './model-execution-schema';
 import { z } from 'zod';
-import { diagnosticSchema } from '@/features/llama-cpp-browser/debug-log';
-import { architectureOptimizationPreferenceSchema, generateInputSchema, generationResultSchema, gpuProfilingProfile, modelSchema, progressSchema, runtimeOptionsSchema, toolCallSchema } from '@/features/llama-cpp-browser/types';
+import { diagnosticSchema, type Diagnostic } from '@/features/llama-cpp-browser/debug-log';
+import { architectureOptimizationPreferenceSchema, generateInputSchema, generationResultSchema, gpuProfilingProfile, measurementSamplingSeedSchema, modelSchema, progressSchema, runtimeOptionsSchema, toolCallSchema } from '@/features/llama-cpp-browser/types';
 import { toolCallPrompt, toolCallTokenLimit, toolContinuationTokenLimit, toolResult } from './tool-continuation';
 import { swaCacheLanes, swaCacheProtocol, swaCacheSteps } from './swa-cache';
 import { longContextFixture } from './text-prompts';
@@ -73,6 +73,20 @@ const textMessageSchema = z.discriminatedUnion('role', [
   z.object({ role: z.literal('assistant'), content: z.string(), reasoning_content: z.string().optional(), tool_calls: z.array(toolCallSchema).optional() }).strict(),
   z.object({ role: z.literal('tool'), content: z.string(), tool_call_id: z.string(), name: z.string() }).strict(),
 ]);
+const pairedSamplingSchema = z.strictObject({
+  temperature: generateInputSchema.shape.temperature.positive(),
+  topP: generateInputSchema.shape.topP,
+  seed: measurementSamplingSeedSchema,
+});
+
+export function matchesPlannedSampling({ planned, observed }: {
+  planned: z.infer<typeof pairedSamplingSchema> | undefined,
+  observed: NonNullable<Diagnostic['performance']>['sampling'],
+}): boolean {
+  return planned === undefined || (observed?.seed === planned.seed && observed.temperature === planned.temperature
+    && observed.topP === planned.topP && observed.presencePenalty === 0 && observed.frequencyPenalty === 0);
+}
+
 export const stepSchema = z.object({
   id: idSchema,
   modelIndex: z.number().int().nonnegative(),
@@ -89,6 +103,7 @@ export const stepSchema = z.object({
   vision: visionTrialSchema.optional(),
   promptLookup: z.enum(['baseline', ...promptLookupModes]).optional(),
   qwen4Optimization: architectureOptimizationPreferenceSchema.optional(),
+  sampling: pairedSamplingSchema.optional(),
 }).strict();
 export const planSchema = z.object({
   version: z.literal(1),
@@ -256,15 +271,20 @@ export const planSchema = z.object({
   const lookupPairs = new Set<string>();
   let lookupBaseline: PerformanceStep | undefined;
   let previous: PerformanceStep | undefined;
-  const comparisonWorkloads = new Map<string, { prompt: string, maxTokens: number }>();
+  const comparisonWorkloads = new Map<string, { prompt: string, maxTokens: number, sampling: string | undefined }>();
   for (const step of plan.steps) {
+    if (step.sampling !== undefined && (qwen4Comparison === undefined || step.vision !== undefined
+      || step.promptLookup !== undefined || step.scenario === 'placement' || step.scenario === 'tool-call' || step.scenario === 'tool-continuation')) {
+      context.addIssue({ code: 'custom', message: 'Fixed sampling requires a Qwen4 text comparison' });
+    }
     if (qwen4Comparison !== undefined && step.qwen4Optimization !== undefined && step.promptLookup === undefined) {
       const key = JSON.stringify([step.modelIndex, step.lane, step.scenario, step.position, step.repetition, step.vision]);
       const first = comparisonWorkloads.get(key);
-      if (first !== undefined && (first.prompt !== step.prompt || first.maxTokens !== step.maxTokens)) {
-        context.addIssue({ code: 'custom', message: 'Qwen4 comparison requires the same prompt and output limit in both arms' });
+      const sampling = JSON.stringify(step.sampling);
+      if (first !== undefined && (first.prompt !== step.prompt || first.maxTokens !== step.maxTokens || first.sampling !== sampling)) {
+        context.addIssue({ code: 'custom', message: 'Qwen4 comparison requires the same prompt, output limit and sampling in both arms' });
       }
-      comparisonWorkloads.set(key, { prompt: step.prompt, maxTokens: step.maxTokens });
+      comparisonWorkloads.set(key, { prompt: step.prompt, maxTokens: step.maxTokens, sampling });
     } else if (qwen4Comparison !== undefined || step.qwen4Optimization !== undefined) {
       context.addIssue({ code: 'custom', message: 'Unexpected Qwen4 comparison workload' });
     }
@@ -427,7 +447,7 @@ export const trialSchema = z.object({
   residentMemory: trialResidentMemorySchema.optional(),
   error: z.string().optional(),
   warnings: z.array(z.enum(['incomplete-parent', 'placement-layout-only', 'placement-missing', 'placement-incomplete', 'gpu-profile-missing', 'gpu-profile-incomplete', 'runtime-restarted', 'vision-residency-unconfirmed', 'memory-worker-unresponsive'])),
-  exclusion: z.array(z.enum(['page-hidden', 'missing-summary', 'incomplete-summary', 'unexpected-reuse', 'incomplete-output', 'failed', 'instrumented', 'interrupted', 'dependency-unavailable', 'residency-unconfirmed', 'prompt-lookup-unavailable', 'qwen4-optimization-unconfirmed'])),
+  exclusion: z.array(z.enum(['page-hidden', 'missing-summary', 'incomplete-summary', 'unexpected-reuse', 'incomplete-output', 'failed', 'instrumented', 'interrupted', 'dependency-unavailable', 'residency-unconfirmed', 'prompt-lookup-unavailable', 'qwen4-optimization-unconfirmed', 'sampling-unconfirmed'])),
 }).strict();
 const intervalSchema = z.object({
   runtimeSegment: z.number().int().nonnegative().optional(),
