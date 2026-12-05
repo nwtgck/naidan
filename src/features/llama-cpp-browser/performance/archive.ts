@@ -505,7 +505,8 @@ the native or mounted cache. sourceReadMs is present only when the retained
 cache already times source reads. Source bytes count browser API reads,
 including read-ahead.
 In trials.jsonl, summary.performance.qwen4DecodePair counts calls to paired
-decode and calls that wrote a nonzero ticket. An accepted ticket supplied the
+decode, successful finish-and-continue requests for a successor, and how many
+of those attempts issued a nonzero ticket. An accepted ticket supplied the
 next decode. Rejection leaves the worker to evaluate the sampled token normally.
 Tickets discarded on stop or cancellation did not supply the next decode.
 Attempts without a ticket include any native fallback. Unresolved tickets on

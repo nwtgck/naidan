@@ -895,6 +895,27 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       && !verification && pairSampler !== undefined ? core.qwen4Pair : undefined;
     const ticketOut = nativePair && maximum >= 3 ? core.tryAlloc({ bytes: 8 }) : undefined;
     let pendingTicket = 0n;
+    const nativeContinuePair = nativePair?.finishAndContinue && request.temperature === 0
+      && request.presencePenalty === 0 && request.frequencyPenalty === 0 ? nativePair.finishAndContinue : undefined;
+    let continueDecodePair = nativeContinuePair && ticketOut !== undefined && pairSampler !== undefined ? async ({ sampled }: { sampled: number }) => {
+      try {
+        const ticket = pendingTicket;
+        core.bytes({ pointer: ticketOut, length: 8 }).fill(0);
+        const status = await nativeContinuePair({ context, ticket, sampled, sampler: pairSampler, nextTicket: ticketOut });
+        // Native may grow memory. Claim its successor before checking abort or
+        // delivery, so cleanup resolves the new ticket rather than the old one.
+        const bytes = core.bytes({ pointer: ticketOut, length: 8 });
+        pendingTicket = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(0, true);
+        if ((status === 1 && pendingTicket !== ticket) || ((status === 0 || status === 2) && pendingTicket === 0n)) {
+          return status;
+        }
+        throw new LlamaCppBrowserError({ code: 'runtime-error', details: 'Invalid speculative decode continuation.' });
+      } catch (error) {
+        // An ambiguous completion cannot safely resolve either native ticket.
+        pairContextFailed = true;
+        throw error;
+      }
+    } : undefined;
     let finishDecodePair = nativePair && ticketOut !== undefined ? async ({ sampled, continuing }: { sampled: number, continuing: boolean }) => {
       try {
         const status = await nativePair.finish({ context, ticket: pendingTicket, sampled, continuing });
@@ -935,16 +956,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       const counts = measurements.counters.qwen4DecodePair = { attempts: 0, tickets: 0, accepted: 0, rejected: 0, discarded: 0 };
       const decode = decodePair;
       const finish = finishDecodePair;
-      decodePair = async () => {
-        counts.attempts++;
-        try {
-          return await decode();
-        } finally {
-          counts.tickets += Number(pendingTicket !== 0n);
-        }
-      };
-      finishDecodePair = async ({ sampled, continuing }) => {
-        const status = await finish({ sampled, continuing });
+      const recordFinish = ({ status }: { status: 0 | 1 | 2 }) => {
         switch (status) {
         case 1: counts.accepted++;
           break;
@@ -959,6 +971,26 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         }
         return status;
       };
+      decodePair = async () => {
+        counts.attempts++;
+        try {
+          return await decode();
+        } finally {
+          counts.tickets += Number(pendingTicket !== 0n);
+        }
+      };
+      finishDecodePair = async ({ sampled, continuing }) => recordFinish({ status: await finish({ sampled, continuing }) });
+      const continuePair = continueDecodePair;
+      if (continuePair) {
+        continueDecodePair = async ({ sampled }) => {
+          const status = await continuePair({ sampled });
+          if (status === 1) {
+            counts.attempts++;
+            counts.tickets += Number(pendingTicket !== 0n);
+          }
+          return recordFinish({ status });
+        };
+      }
     }
     if (ticketOut !== undefined && finishDecodePair) {
       allocations.push(ticketOut);
@@ -998,7 +1030,8 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
             return;
           }
         }
-        const status = await finishDecodePair({ sampled: token, continuing: true });
+        const status = continueDecodePair && deliveredToken && generated + 2 < maximum
+          ? await continueDecodePair({ sampled: token }) : await finishDecodePair({ sampled: token, continuing: true });
         if (status === 2) {
           throw new LlamaCppBrowserError({ code: 'aborted' });
         }

@@ -97,6 +97,11 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     : undefined;
   const pairDecodeName = 'llama_decode_bicore_qwen4_pair';
   const pairFinishName = 'llama_finish_bicore_qwen4_pair';
+  const pairContinueName = 'llama_finish_bicore_qwen4_pair_and_continue';
+  const finishAndContinue = callMode === 'jspi' && hasExport({ name: pairContinueName })
+    ? ({ context, ticket, sampled, sampler, nextTicket }: { context: LlamaContext, ticket: bigint, sampled: number, sampler: SamplerPointer, nextTicket: bigint }) =>
+      calls.invoker.number({ name: pairContinueName, args: [context, ticket, sampled, sampler, nextTicket] })
+    : undefined;
   const qwen4Pair = hasExport({ name: pairDecodeName }) && hasExport({ name: pairFinishName })
     ? {
       decode({ context, batch, sampler, ticket }: { context: LlamaContext, batch: BatchPointer, sampler: SamplerPointer, ticket: bigint }) {
@@ -105,6 +110,7 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
       finish({ context, ticket, sampled, continuing }: { context: LlamaContext, ticket: bigint, sampled: number, continuing: boolean }) {
         return calls.invoker.number({ name: pairFinishName, args: [context, ticket, sampled, Number(continuing)] });
       },
+      ...(finishAndContinue && { finishAndContinue }),
     }
     : undefined;
   const expertStorageRecovery = (() => {

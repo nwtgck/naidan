@@ -4780,6 +4780,158 @@ describe('measurement contracts with supplied native Wasm', () => {
     }
   }, 30000);
 
+  it.each(['chain', 'no-successor', 'reject', 'bounded', 'stochastic', 'penalty', 'cancel', 'native-cancel', 'delivery-failure', 'invalid'] as const)('continues accepted Qwen4 pairs without publishing the successor early: %s', async mode => {
+    host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
+    const input: WorkerGenerateInput = {
+      ...request({ messages: [{ role: 'user', content: 'English fixture' }] }),
+      debug: 'off',
+      maxTokens: mode === 'bounded' ? 3 : 8,
+      measurement: { sequence: 'fresh' },
+      temperature: mode === 'stochastic' ? 0.001 : 0,
+      presencePenalty: mode === 'penalty' ? 0.001 : 0,
+    };
+    const { core, cache } = await prepareSession({ request: input, signal: undefined, onProgress: () => {} });
+    const retireQwen4PairContext = vi.fn(async () => {});
+    const prepare = sessionModule.prepareGenerationSession;
+    using _session = vi.spyOn(sessionModule, 'prepareGenerationSession').mockImplementation(async args => ({
+      ...await prepare(args),
+      qwen4Optimization: { requested: 'enabled', selected: 'enabled' },
+      retireQwen4PairContext,
+    }));
+    if (mode === 'delivery-failure') {
+      const createPacing = pacingModule.createOutputPacing;
+      vi.spyOn(pacingModule, 'createOutputPacing').mockImplementation(args => createPacing({ ...args, mode: 'per-token' }));
+      const createDelivery = deliveryDecodeModule.createDeliveryDecode;
+      vi.spyOn(deliveryDecodeModule, 'createDeliveryDecode').mockImplementation(args => createDelivery({ ...args, mode: 'overlap' }));
+    }
+    const controller = new AbortController();
+    const confirmStarted = Promise.withResolvers<void>();
+    const deliverFailed = Promise.withResolvers<void>();
+    const decode = core.api.llama_decode;
+    type Batch = Parameters<typeof decode>[1];
+    let held: { ticket: bigint, batch: Batch } | undefined;
+    const ticketBase = (1n << 55n) + 17n;
+    let nextId = ticketBase;
+    let combinedAccepted = 0;
+    let delivered = false;
+    const issueTicket = ({ pointer, batch }: { pointer: bigint, batch: Batch }) => {
+      held = { ticket: ++nextId, batch };
+      const bytes = core.bytes({ pointer, length: 8 });
+      new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).setBigUint64(0, held.ticket, true);
+    };
+    const consumeTicket = ({ value }: { value: bigint }): Batch => {
+      const previous = held;
+      expect(previous?.ticket).toBe(value);
+      held = undefined;
+      return previous!.batch;
+    };
+    const startPair = vi.fn<NonNullable<Core['qwen4Pair']>['decode']>(async ({ context, batch, ticket }) => {
+      expect(delivered).toBe(true);
+      expect(await decode(context, batch)).toBe(0);
+      issueTicket({ pointer: ticket, batch });
+      return 0;
+    });
+    const finish = vi.fn<NonNullable<Core['qwen4Pair']>['finish']>(async ({ context, ticket, sampled, continuing }) => {
+      const batch = consumeTicket({ value: ticket });
+      if (!continuing) {
+        return 2;
+      }
+      expect(sampled).toBe(65 + 3);
+      expect(await decode(context, batch)).toBe(0);
+      return 1;
+    });
+    const continuePair = vi.fn<NonNullable<NonNullable<Core['qwen4Pair']>['finishAndContinue']>>(async ({ context, ticket, sampled, sampler, nextTicket }) => {
+      expect(sampled).toBe(65 + 3);
+      expect(sampler).toBe(startPair.mock.calls[0]![0].sampler);
+      const batch = consumeTicket({ value: ticket });
+      const first = continuePair.mock.calls.length === 1;
+      if (mode === 'native-cancel') {
+        return 2;
+      }
+      if (mode === 'reject' && first) {
+        return 0;
+      }
+      if (mode === 'delivery-failure') {
+        confirmStarted.resolve();
+        await deliverFailed.promise;
+      }
+      // All fixture tokens are A. Its saved batch stands in for the token
+      // committed when a readback accepts B, without evaluating C in the mock.
+      expect(await decode(context, batch)).toBe(0);
+      combinedAccepted++;
+      if (mode === 'invalid') {
+        return -3;
+      }
+      if (mode !== 'no-successor' || !first) {
+        issueTicket({ pointer: nextTicket, batch });
+      }
+      if (mode === 'cancel') {
+        controller.abort();
+      }
+      return 1;
+    });
+    core.qwen4Pair = { decode: startPair, finish, finishAndContinue: continuePair };
+    using sample = vi.spyOn(core.api, 'llama_sampler_sample');
+    const reports: Diagnostic[] = [];
+    const generated = generate({
+      request: input,
+      signal: controller.signal,
+      onEvent: async ({ event }) => {
+        await Promise.resolve();
+        if (mode === 'delivery-failure' && held !== undefined) {
+          await confirmStarted.promise;
+          deliverFailed.resolve();
+          throw new Error('consumer rejected a token during continued decode');
+        }
+        if (event.type === 'text' || event.type === 'reasoning') {
+          delivered = true;
+        }
+      },
+      onProgress: () => {},
+      onSummary: ({ diagnostic }) => reports.push(diagnostic),
+    });
+    const errors = { 'cancel': 'aborted', 'native-cancel': 'aborted', 'delivery-failure': 'consumer rejected a token during continued decode', 'invalid': 'runtime-error' };
+    if (mode in errors) {
+      await expect(generated).rejects.toThrow(errors[mode as keyof typeof errors]);
+      expect(cache.validity).toBe('invalid');
+      if (mode === 'cancel' || mode === 'delivery-failure') {
+        expect(finish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ continuing: false, ticket: ticketBase + 2n }));
+      } else {
+        expect(finish).not.toHaveBeenCalled();
+      }
+    } else {
+      expect((await generated).content).toBe('A'.repeat(input.maxTokens!));
+      expect(sample).toHaveBeenCalledTimes(input.maxTokens!);
+      const performance = diagnosticSchema.parse(reports[0]).performance!;
+      expect(performance.decodedTokens).toBe(input.maxTokens! - 1);
+      expect(cache.validity).toBe('valid');
+      expect(cache.tokens).toHaveLength(performance.promptTokens! + performance.decodedTokens);
+      expect(await sequencePosition()).toBe(cache.tokens.length - 1);
+      expect(finish).toHaveBeenLastCalledWith(expect.objectContaining({ continuing: true, ticket: nextId }));
+      if (mode === 'stochastic' || mode === 'penalty') {
+        expect(continuePair).not.toHaveBeenCalled();
+        expect(finish).toHaveBeenCalledTimes(startPair.mock.calls.length);
+      } else if (mode === 'chain' || mode === 'bounded') {
+        expect(finish).toHaveBeenCalledOnce();
+        expect(startPair).toHaveBeenCalledOnce();
+        expect(continuePair).toHaveBeenCalledTimes(input.maxTokens! - 3);
+      } else {
+        expect(finish).toHaveBeenCalledOnce();
+        expect(startPair).toHaveBeenCalledTimes(2);
+      }
+    }
+    const counters = diagnosticSchema.parse(reports[0]).performance?.qwen4DecodePair;
+    expect(counters).toEqual({
+      attempts: startPair.mock.calls.length + combinedAccepted - Number(mode === 'invalid'),
+      tickets: Number(nextId - ticketBase),
+      accepted: combinedAccepted - Number(mode === 'invalid') + finish.mock.calls.filter(([args]) => args.continuing).length,
+      rejected: Number(mode === 'reject'),
+      discarded: Number(mode === 'cancel' || mode === 'delivery-failure' || mode === 'native-cancel'),
+    });
+    expect(held).toBeUndefined();
+    expect(retireQwen4PairContext).toHaveBeenCalledTimes(Number(mode === 'invalid'));
+  }, 30000);
+
   it.each(['attention', 'recurrent'] as const)('measures fresh and continued %s inference without changing output or logits', async kind => {
     const deliveryFactory = vi.spyOn(deliveryDecodeModule, 'createDeliveryDecode');
     host.bytes = Uint8Array.from(kind === 'attention'
