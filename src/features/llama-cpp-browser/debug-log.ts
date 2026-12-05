@@ -190,6 +190,9 @@ export const diagnosticSchema = z.object({
       accepted: z.number().int().nonnegative(),
       maximumAccepted: z.number().int().min(0).max(3),
       discarded: z.number().int().nonnegative(),
+      ranked: z.strictObject({
+        mismatches: z.number().int().nonnegative(),
+      }).optional(),
     }).optional(),
     promptLookup: z.strictObject({
       enabled: z.boolean(),

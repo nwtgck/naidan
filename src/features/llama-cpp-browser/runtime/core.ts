@@ -175,8 +175,23 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
       const span = bytes({ pointer: output, length: result.size });
       return new DataView(span.buffer, span.byteOffset, span.byteLength);
     };
+    const rankedCapacity = 'llama_bicore_qwen4_ranked_window_capacity';
+    const rankedDecode = 'llama_decode_bicore_qwen4_ranked_window';
+    const rankedSample = 'llama_sample_bicore_qwen4_ranked_window';
+    const ranked = [rankedCapacity, rankedDecode, rankedSample].every(name => hasExport({ name })) ? {
+      capacity({ context, sampler }: { context: LlamaContext, sampler: SamplerPointer }) {
+        return calls.invoker.number({ name: rankedCapacity, args: [context, sampler] });
+      },
+      decode({ context, batch, sampler, limit, output }: { context: LlamaContext, batch: BatchPointer, sampler: SamplerPointer, limit: number, output: bigint }) {
+        return calls.invoker.number({ name: rankedDecode, args: [context, batch, sampler, limit, output] });
+      },
+      sample({ context, ticket, sampler, ordinal }: { context: LlamaContext, ticket: bigint, sampler: SamplerPointer, ordinal: number }) {
+        return calls.invoker.number({ name: rankedSample, args: [context, ticket, sampler, ordinal] });
+      },
+    } : undefined;
     return {
       resultSize: result.size,
+      ...(ranked && { ranked }),
       capacity({ context, sampler }: { context: LlamaContext, sampler: SamplerPointer }) {
         return calls.invoker.number({ name: capacityName, args: [context, sampler] });
       },

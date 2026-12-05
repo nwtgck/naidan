@@ -903,14 +903,25 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     const pairSampler = activeChatSampler.pairSampler;
     const nativePair = session.retireQwen4PairContext && !multimodal && !request.tools?.length
       && !verification && pairSampler !== undefined ? core.qwen4Pair : undefined;
-    const nativeWindow = nativePair && request.temperature === 0 && request.presencePenalty === 0
+    const nativeWindow = nativePair && request.presencePenalty === 0
       && request.frequencyPenalty === 0 && request.measurement?.promptLookup === undefined ? core.qwen4Window : undefined;
-    if (nativeWindow && pairSampler !== undefined && maximum >= 3) {
-      const reportedCapacity = await nativeWindow.capacity({ context, sampler: pairSampler });
+    const rankedWindow = request.temperature === 0 ? undefined : nativeWindow?.ranked;
+    const windowDecoder = request.temperature === 0 ? nativeWindow : rankedWindow;
+    if (nativeWindow && windowDecoder && pairSampler !== undefined && maximum >= 3) {
+      const reportedCapacity = await windowDecoder.capacity({ context, sampler: pairSampler });
       checkCancelled();
       const capacity = Number.isInteger(reportedCapacity) && reportedCapacity > 0 && reportedCapacity <= 3 ? reportedCapacity : 0;
       const observation = measurementsEnabled
-        ? measurements.counters.qwen4DecodeWindow = { capacity, attempts: 0, tickets: 0, evaluated: 0, accepted: 0, maximumAccepted: 0, discarded: 0 }
+        ? measurements.counters.qwen4DecodeWindow = {
+          capacity,
+          attempts: 0,
+          tickets: 0,
+          evaluated: 0,
+          accepted: 0,
+          maximumAccepted: 0,
+          discarded: 0,
+          ...(rankedWindow && { ranked: { mismatches: 0 } }),
+        }
         : undefined;
       const windowOut = capacity > 0 ? core.tryAlloc({ bytes: nativeWindow.resultSize }) : undefined;
       if (windowOut !== undefined) {
@@ -918,6 +929,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         qwen4Window = createQwen4DecodeWindow({
           core,
           native: nativeWindow,
+          ranked: rankedWindow,
           context,
           batch,
           sampler: pairSampler,
@@ -1195,8 +1207,12 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     for (; generated < maximum; generated++) {
       checkCancelled();
       setStage({ value: 'native-sample' });
-      const candidate = qwen4Window?.candidate();
-      const token = candidate ?? await chatSampler.sample({ context, index: verification?.sampleIndex() });
+      const offered = qwen4Window?.sample();
+      const token = typeof offered === 'number' ? offered : await (offered ?? chatSampler.sample({ context, index: verification?.sampleIndex() }));
+      if (offered !== undefined && (!Number.isSafeInteger(token) || token < 0)) {
+        checkCancelled();
+        throw new LlamaCppBrowserError({ code: 'runtime-error', details: 'Invalid Qwen4 window sample.' });
+      }
       const sampledAt = performance.now();
       const throughput = measurements.sampled();
       if (throughput) {
@@ -1227,7 +1243,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         streaming.skippedPartialParses++;
       }
       const terminal = matchedStop || endOfGeneration || (!multimodal && generated + 1 === maximum);
-      const pair = candidate === undefined && partial !== undefined && !terminal && !multimodal && !verification && !request.tools?.length
+      const pair = offered === undefined && partial !== undefined && !terminal && !multimodal && !verification && !request.tools?.length
         && partial.toolCalls.length === 0 && pendingCalls === 0
         && (partial.content.length > content.length || partial.reasoningContent.length > reasoning.length);
       if (partial && !pair) {
@@ -1235,8 +1251,8 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         checkCancelled();
       }
       let staged = false;
-      if (candidate !== undefined && qwen4Window) {
-        staged = qwen4Window.consume({ continuing: !terminal });
+      if (offered !== undefined && qwen4Window) {
+        staged = qwen4Window.consume({ token, continuing: !terminal });
         if (!staged) {
           await qwen4Window.settle({ commit: true });
         }
@@ -1292,7 +1308,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         checkCancelled();
         const window = qwen4Window;
         const release = onNativeIdle?.({
-          beforeRelease: window?.candidate() !== undefined ? () => window.settle({ commit: true }) : undefined,
+          beforeRelease: window?.pending ? () => window.settle({ commit: true }) : undefined,
         });
         if (release) {
           await release;

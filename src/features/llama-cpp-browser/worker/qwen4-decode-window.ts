@@ -6,9 +6,10 @@ import type { LlamaSampler } from './chat-sampler';
 
 type NativeWindow = NonNullable<Core['qwen4Window']>;
 
-export function createQwen4DecodeWindow({ core, native, context, batch, sampler, output, capacity, checkCancelled, publish, observation }: {
+export function createQwen4DecodeWindow({ core, native, ranked, context, batch, sampler, output, capacity, checkCancelled, publish, observation }: {
   core: Core,
   native: NativeWindow,
+  ranked: NativeWindow['ranked'],
   context: LlamaContext,
   batch: Parameters<NativeWindow['decode']>[0]['batch'],
   sampler: LlamaSampler,
@@ -77,8 +78,14 @@ export function createQwen4DecodeWindow({ core, native, context, batch, sampler,
     get contextFailed() {
       return contextFailed;
     },
-    candidate() {
-      return ticket === 0n ? undefined : ids[sampled];
+    get pending() {
+      return ticket !== 0n;
+    },
+    sample() {
+      if (ticket === 0n) {
+        return undefined;
+      }
+      return ranked ? ranked.sample({ context, ticket, sampler, ordinal: sampled }) : ids[sampled];
     },
     shouldStart() {
       if (retryIn > 0) {
@@ -99,7 +106,7 @@ export function createQwen4DecodeWindow({ core, native, context, batch, sampler,
       }
       try {
         try {
-          status = await native.decode({ context, batch, sampler, limit, output });
+          status = await (ranked ?? native).decode({ context, batch, sampler, limit, output });
         } finally {
           // Native can publish an owned ticket before trapping, and suspension
           // can replace the heap. Reacquire the view before checking status.
@@ -126,7 +133,9 @@ export function createQwen4DecodeWindow({ core, native, context, batch, sampler,
       }
       const result = native.read({ output });
       if (!Number.isSafeInteger(result.evaluated) || result.evaluated < 0 || result.evaluated > limit
-        || result.ids.length <= result.evaluated || result.ids.slice(0, result.evaluated + 1).some(id => !Number.isSafeInteger(id) || id < 0)) {
+        || result.ids.length <= result.evaluated
+        || result.ids.slice(0, result.evaluated + Number(ranked === undefined)).some(id => !Number.isSafeInteger(id) || id < 0)
+        || (ranked && result.ids[result.evaluated] !== -1)) {
         throw invalid();
       }
       retryDelay = 4;
@@ -137,8 +146,13 @@ export function createQwen4DecodeWindow({ core, native, context, batch, sampler,
       }
       return status;
     },
-    consume({ continuing }: { continuing: boolean }): boolean {
-      const staged = continuing && sampled < evaluated;
+    consume({ token, continuing }: { token: number, continuing: boolean }): boolean {
+      const proposed = sampled < evaluated;
+      const matches = proposed && token === ids[sampled];
+      const staged = continuing && matches;
+      if (observation?.ranked && proposed && !matches) {
+        observation.ranked.mismatches++;
+      }
       sampled++;
       if (staged) {
         accepted++;

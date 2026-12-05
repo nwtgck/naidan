@@ -4633,10 +4633,15 @@ describe('measurement contracts with supplied native Wasm', () => {
     }
   }, 30000);
 
-  it.each(['full', 'stop', 'miss', 'mid-miss', 'idle', 'no-ticket', 'unavailable', 'cancel', 'cancel-before-ticket', 'finish-cancel', 'delivery', 'invalid-completion'] as const)('publishes only confirmed Qwen4 window tokens: %s', async mode => {
+  it.each(['full', 'stop', 'miss', 'mid-miss', 'idle', 'no-ticket', 'unavailable', 'cancel', 'cancel-before-ticket', 'finish-cancel', 'delivery', 'invalid-completion',
+    'ranked', 'ranked-miss', 'ranked-stop', 'ranked-idle'] as const)('publishes only confirmed Qwen4 window tokens: %s', async mode => {
+    const ranked = mode === 'ranked' || mode === 'ranked-miss' || mode === 'ranked-stop' || mode === 'ranked-idle';
+    const stop = mode === 'stop' || mode === 'ranked-stop';
+    const releaseWhileStaged = mode === 'idle' || mode === 'ranked-idle';
     host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
     const input: WorkerGenerateInput = {
       ...request({ messages: [{ role: 'user', content: 'English fixture' }] }),
+      temperature: ranked ? 0.7 : 0,
       maxTokens: 12,
       measurement: { sequence: 'fresh' },
     };
@@ -4652,14 +4657,14 @@ describe('measurement contracts with supplied native Wasm', () => {
     using _pacing = vi.spyOn(pacingModule, 'createOutputPacing').mockImplementation(args => createPacing({ ...args, mode: 'per-token' }));
     const createYieldPacing = yieldModule.createGenerationYieldPacing;
     using _yield = vi.spyOn(yieldModule, 'createGenerationYieldPacing').mockImplementation(args =>
-      createYieldPacing(mode === 'idle' ? { ...args, mode: 'per-token' } : args));
+      createYieldPacing(releaseWhileStaged ? { ...args, mode: 'per-token' } : args));
     using sample = vi.spyOn(core.api, 'llama_sampler_sample');
     const controller = new AbortController();
     const decode = core.api.llama_decode;
     type Batch = Parameters<typeof decode>[1];
     type NativeWindow = NonNullable<Core['qwen4Window']>;
     let nextTicket = (1n << 55n) + 17n;
-    let pending: { batch: Batch, base: number, evaluated: number, ids: number[] } | undefined;
+    let pending: { batch: Batch, base: number, evaluated: number, ids: number[], limit: number, draws: number } | undefined;
     type NativePair = NonNullable<Core['qwen4Pair']>;
     let legacyBatch: Batch | undefined;
     const writePairTicket = ({ pointer, batch }: { pointer: bigint, batch: Batch }) => {
@@ -4708,8 +4713,13 @@ describe('measurement contracts with supplied native Wasm', () => {
       }
       const evaluated = mode === 'miss' && start.mock.calls.length === 1 ? 0
         : mode === 'mid-miss' && limit === 3 ? 1 : limit;
-      const ids = Array.from({ length: evaluated + 1 }, (_, index) => mode === 'stop' && limit === 3 && index === 1 ? 2 : 68);
-      pending = { batch, base: cache.tokens.length + 1, evaluated, ids };
+      const ids = Array.from({ length: evaluated + 1 }, (_, index) => {
+        if (ranked && index === evaluated) {
+          return -1;
+        }
+        return limit === 3 && index === 1 ? (stop ? 2 : mode === 'ranked-miss' ? 69 : 68) : 68;
+      });
+      pending = { batch, base: cache.tokens.length + 1, evaluated, ids, limit, draws: 0 };
       view({ output }).setBigUint64(0, ++nextTicket, true);
       if (mode === 'cancel') {
         controller.abort();
@@ -4728,6 +4738,9 @@ describe('measurement contracts with supplied native Wasm', () => {
       expect(accepted).toBeLessThanOrEqual(staged.evaluated);
       expect(sampled).toBeGreaterThanOrEqual(accepted);
       expect(sampled).toBeLessThanOrEqual(accepted + 1);
+      if (ranked && commit) {
+        expect(sampled).toBe(staged.draws);
+      }
       if (mode === 'invalid-completion') {
         return -3;
       }
@@ -4743,10 +4756,21 @@ describe('measurement contracts with supplied native Wasm', () => {
       expect(commit || sampled === 0).toBe(true);
       return accepted;
     });
+    const rankedDraw = vi.fn<NonNullable<NativeWindow['ranked']>['sample']>(async ({ ticket, ordinal }) => {
+      expect(ticket).toBe(nextTicket);
+      const staged = pending!;
+      expect(ordinal).toBe(staged.draws++);
+      expect(ordinal).toBeLessThanOrEqual(staged.evaluated);
+      return stop && staged.limit === 3 && ordinal === 1 ? 2 : 68;
+    });
+    const greedyDecode = ranked ? vi.fn<NativeWindow['decode']>(async () => {
+      throw new Error('Unexpected greedy decode');
+    }) : start;
     core.qwen4Window = {
       resultSize: 32,
       capacity,
-      decode: start,
+      decode: greedyDecode,
+      ...(ranked && { ranked: { capacity, decode: start, sample: rankedDraw } }),
       finish,
       ticket: ({ output }) => view({ output }).getBigUint64(0, true),
       read: () => ({ evaluated: pending!.evaluated, ids: pending!.ids }),
@@ -4762,7 +4786,7 @@ describe('measurement contracts with supplied native Wasm', () => {
           if (mode === 'delivery') {
             throw new Error('consumer rejected window output');
           }
-          if (mode === 'idle' && !didRelease) {
+          if (releaseWhileStaged && !didRelease) {
             releaseRequested = true;
           }
         }
@@ -4772,9 +4796,11 @@ describe('measurement contracts with supplied native Wasm', () => {
           return undefined;
         }
         expect(beforeRelease).toBeDefined();
+        const draws = rankedDraw.mock.calls.length;
         return beforeRelease!().then(() => {
           expect(pending).toBeUndefined();
           expect(cache.tokens.at(-1)).toBe(68);
+          expect(rankedDraw).toHaveBeenCalledTimes(draws);
           releaseRequested = false;
           didRelease = true;
         });
@@ -4801,13 +4827,13 @@ describe('measurement contracts with supplied native Wasm', () => {
       expect(await sequencePosition()).toBe(cache.tokens.length - 1);
       const performance = diagnosticSchema.parse(reports[0]).performance!;
       expect(cache.tokens).toHaveLength(performance.promptTokens! + performance.decodedTokens);
-      expect(generated.content).toBe('A'.repeat(mode === 'stop' ? 6 : input.maxTokens!));
+      expect(generated.content).toBe('A'.repeat(stop ? 6 : input.maxTokens!));
       switch (mode) {
-      case 'stop':
+      case 'stop': case 'ranked-stop':
         expect(generated.finishReason).toBe('stop');
         expect(finish.mock.lastCall![0]).toMatchObject({ commit: true, sampled: 2, accepted: 1 });
         break;
-      case 'full':
+      case 'full': case 'ranked':
         expect(start.mock.calls.map(([{ limit }]) => limit)).toEqual([1, 1, 3, 2]);
         expect(finish.mock.calls.map(([{ accepted }]) => accepted)).toEqual([1, 1, 3, 2]);
         expect(sample.mock.calls.length).toBeLessThan(input.maxTokens!);
@@ -4819,6 +4845,7 @@ describe('measurement contracts with supplied native Wasm', () => {
           accepted: 7,
           maximumAccepted: 3,
           discarded: 0,
+          ...(ranked && { ranked: { mismatches: 0 } }),
         });
         break;
       case 'miss':
@@ -4828,7 +4855,12 @@ describe('measurement contracts with supplied native Wasm', () => {
         expect(start.mock.calls.map(([{ limit }]) => limit)).toEqual([1, 1, 3, 1, 1]);
         expect(finish.mock.calls.map(([{ accepted }]) => accepted)).toEqual([1, 1, 1, 1, 1]);
         break;
-      case 'idle':
+      case 'ranked-miss':
+        expect(finish.mock.calls.find(([{ accepted, sampled }]) => accepted === 1 && sampled === 2)).toBeDefined();
+        expect(performance.qwen4DecodeWindow?.ranked?.mismatches).toBeGreaterThan(0);
+        expect(cache.tokens).not.toContain(69);
+        break;
+      case 'idle': case 'ranked-idle':
         expect(didRelease).toBe(true);
         expect(finish.mock.calls[0]![0]).toMatchObject({ commit: true, sampled: 1, accepted: 1 });
         break;
@@ -4850,6 +4882,10 @@ describe('measurement contracts with supplied native Wasm', () => {
       }
     }
     expect(capacity).toHaveBeenCalledOnce();
+    if (ranked) {
+      expect(rankedDraw).toHaveBeenCalled();
+      expect(greedyDecode).not.toHaveBeenCalled();
+    }
     expect(pending).toBeUndefined();
     expect(legacyBatch).toBeUndefined();
     expect(retireQwen4PairContext).toHaveBeenCalledTimes(Number(fails));
