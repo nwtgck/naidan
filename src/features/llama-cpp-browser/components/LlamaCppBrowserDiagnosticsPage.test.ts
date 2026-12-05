@@ -235,12 +235,20 @@ describe('in-app llama Diagnostics page', () => {
   });
 
   it('distinguishes Qwen4 comparison arms even if both fail to load', async () => {
+    mocks.probeProfiles.mockResolvedValue({
+      recommended: 'webgpu-wasm64-jspi',
+      profiles: [
+        { profile: 'webgpu-wasm64-jspi', status: 'available' },
+        { profile: 'webgpu-wasm64-jspi-gpu-profile', status: 'available' },
+      ],
+    });
     mocks.runPerformanceOperation.mockRejectedValue(new Error('model load failed'));
-    await router.replace('/llama-cpp-browser/diagnostics?qwen4Comparison=ba&mode=standard&image=0');
+    await router.replace('/llama-cpp-browser/diagnostics?qwen4Comparison=ba&image=0');
     wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
     await flushPromises();
 
     expect(wrapper.get('[data-testid="llama-performance-qwen4-ab"]').text()).toBe('Qwen4 A/B · enabled → disabled');
+    expect(wrapper.get<HTMLInputElement>('[data-testid="llama-performance-mode-standard"]').element.checked).toBe(true);
     await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
     await saveManually();
 

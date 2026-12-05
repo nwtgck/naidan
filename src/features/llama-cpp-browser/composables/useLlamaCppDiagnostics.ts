@@ -54,7 +54,7 @@ export function useLlamaCppDiagnostics() {
   const defaults = computed(() => ({
     includeText: true,
     includeImages: true,
-    mode: profilingSupported.value ? 'gpu-profile' as const : 'standard' as const,
+    mode: qwen4Comparison.value === undefined && profilingSupported.value ? 'gpu-profile' as const : 'standard' as const,
     repeats: 1,
     maxTokens: 64,
     timeoutMinutes: 15,
@@ -236,7 +236,7 @@ export function useLlamaCppDiagnostics() {
       // Only initialize the default. Never silently change a user's selected
       // mode when a later probe fails; keep it disabled with its explanation.
       if (!modeInitialized && !disposed) {
-        mode.value = profilingSupported.value ? 'gpu-profile' : 'standard';
+        mode.value = defaults.value.mode;
         modeInitialized = true;
       }
     } catch (cause) {
