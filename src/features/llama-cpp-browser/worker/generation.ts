@@ -344,7 +344,11 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     sampleMemoryDiagnostics({ core, checkpoint: 'prefill-start' });
     setStage({ value: 'prefill' });
     progress({ phase: 'prefill', completed: 0, total: 0 });
-    logDiagnostic({ diagnostic: { event: 'prefill-start' } });
+    // Move the existing execution notification before prefill in measured
+    // Qwen4 requests, where the selection is already available.
+    const prefillExecution = request.measurement !== undefined && session.qwen4Optimization !== undefined
+      ? measurements.counters.modelExecution : undefined;
+    logDiagnostic({ diagnostic: { event: 'prefill-start', ...(prefillExecution && { modelExecution: prefillExecution }) } });
     abortCallback = core.module.addFunction(() => signal?.aborted ? 1 : 0, core.pointerBytes === 8 ? 'ij' : 'ii');
     const abortCallbackPointer = BigInt(abortCallback) as Parameters<typeof api.llama_set_abort_callback>[1];
     await api.llama_set_abort_callback(context, abortCallbackPointer, 0n);
@@ -1000,7 +1004,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         }
       };
     }
-    logDiagnostic({ diagnostic: { event: 'generation-start', modelExecution: measurements.counters.modelExecution ?? { kind: 'nativeArchitecture' }, imageCount: chat.images.length, tokens: tokenCount, pointerBytes: core.pointerBytes, toolCount: request.tools?.length ?? 0 } });
+    logDiagnostic({ diagnostic: { event: 'generation-start', ...(prefillExecution === undefined && { modelExecution: measurements.counters.modelExecution ?? { kind: 'nativeArchitecture' } as const }), imageCount: chat.images.length, tokens: tokenCount, pointerBytes: core.pointerBytes, toolCount: request.tools?.length ?? 0 } });
     // Cooperation is independent of parse pacing: enabling tool-preview
     // coalescing later must not also relax the task-yield policy implicitly.
     const generationYield = createGenerationYieldPacing({

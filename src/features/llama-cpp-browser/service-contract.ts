@@ -2,6 +2,7 @@ import type { LiveOperation } from './live-types';
 import type { BrowserInferenceWorkerMode } from '@/01-models/types';
 import type { VisionAdmission } from './performance/vision-admission-schema';
 import type { MemoryDiagnostics, TrialResidentMemory } from './performance/memory-schema';
+import type { Qwen4ModelOptimization } from './performance/model-execution-schema';
 import type { Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import type { AudioPreviewDelivery } from '@/features/audio-generation/preview-requests';
 import type { AudioGenerationInput, AudioGenerationResult } from '@/features/audio-generation/types';
@@ -63,7 +64,7 @@ export interface LlamaCppPerformanceScope {
   readonly workerMode: BrowserInferenceWorkerMode;
   /** Optional observation after the timed call. A control timeout requires a new Worker. */
   readTrialResidentMemory?({ output }: { output: GenerationResult }): Promise<TrialResidentMemory | undefined>;
-  generate({ input, sequence, observation, q2Placement, swaCacheMode, promptLookup, onVisionAdmission, onEvent, onSummary, onMemoryDiagnostics, onProgress, signal }: {
+  generate({ input, sequence, observation, q2Placement, swaCacheMode, promptLookup, onVisionAdmission, onEvent, onSummary, onMemoryDiagnostics, onQwen4Optimization, onProgress, signal }: {
     input: Omit<GenerateInput, 'options'>,
     sequence: 'fresh' | 'continue',
     observation?: 'placement' | 'vision',
@@ -74,6 +75,7 @@ export interface LlamaCppPerformanceScope {
     onEvent: GenerationCallback,
     onSummary: ({ diagnostic }: { diagnostic: Diagnostic }) => void,
     onMemoryDiagnostics?: ({ memory }: { memory: MemoryDiagnostics }) => void,
+    onQwen4Optimization?: ({ optimization }: { optimization: Qwen4ModelOptimization }) => void,
     onProgress?: ({ progress }: { progress: Progress }) => void,
     signal: AbortSignal,
   }): Promise<GenerationResult>;

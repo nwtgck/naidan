@@ -4638,6 +4638,16 @@ describe('measurement contracts with supplied native Wasm', () => {
     const input = { ...request({ messages: [{ role: 'user', content: 'English fixture' }] }), debug: 'off' as const, maxTokens: 7 };
     const measured = mode !== 'ordinary';
     const accept = mode === 'accept' || mode === 'ordinary';
+    const optimizationEvents: Diagnostic['event'][] = [];
+    const unsubscribe = subscribeDiagnostics({
+      debug: 'off',
+      listener: ({ diagnostic }) => {
+        if (diagnostic.modelExecution?.kind === 'nativeArchitecture' && diagnostic.modelExecution.qwen4Optimization) {
+          optimizationEvents.push(diagnostic.event);
+        }
+      },
+    });
+    using _subscription = { [Symbol.dispose]: unsubscribe };
     const { core, cache } = await prepareSession({ request: input, signal: undefined, onProgress: () => {} });
     const retireQwen4PairContext = vi.fn(async () => {});
     const prepare = sessionModule.prepareGenerationSession;
@@ -4704,6 +4714,10 @@ describe('measurement contracts with supplied native Wasm', () => {
     });
     core.qwen4Pair = { decode: decodePair, finish };
     using direct = vi.spyOn(core.api, 'llama_decode');
+    const nativeWithSampler = core.decodeWithSampler;
+    const withSampler = nativeWithSampler && vi.fn(nativeWithSampler);
+    core.decodeWithSampler = withSampler;
+    using _restoreDecodeWithSampler = { [Symbol.dispose]: () => { core.decodeWithSampler = nativeWithSampler; } };
     using setAbortCallback = vi.spyOn(core.api, 'llama_set_abort_callback');
     using _sample = vi.spyOn(core.api, 'llama_sampler_sample').mockImplementation(async (...args) => {
       const token = await sample(...args);
@@ -4744,7 +4758,8 @@ describe('measurement contracts with supplied native Wasm', () => {
       if (measured) {
         const performance = diagnosticSchema.parse(reports[0]).performance!;
         expect(cache.tokens).toHaveLength(performance.promptTokens! + performance.decodedTokens);
-        expect(direct.mock.calls.length - performance.prefillDecodeCalls + decodePair.mock.calls.length + Number(accept)).toBe(performance.decodedTokens);
+        const singleDecodes = direct.mock.calls.length - performance.prefillDecodeCalls + (withSampler?.mock.calls.length ?? 0);
+        expect(singleDecodes + decodePair.mock.calls.length + Number(accept)).toBe(performance.decodedTokens);
         if (mode !== 'stop') {
           expect(performance.decodedTokens).toBe(input.maxTokens - 1);
         }
@@ -4758,6 +4773,7 @@ describe('measurement contracts with supplied native Wasm', () => {
     }
     const hasTicket = mode !== 'decode-throw' && mode !== 'device-blocked';
     expect(reports).toHaveLength(Number(measured));
+    expect(optimizationEvents).toEqual(measured ? ['prefill-start'] : []);
     if (measured) {
       expect(diagnosticSchema.parse(reports[0]).performance?.qwen4DecodePair).toEqual({
         attempts: decodePair.mock.calls.length,

@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { flushPromises, mount } from '@vue/test-utils';
 import { shallowRef } from 'vue';
+import type { useSettings } from '@/composables/useSettings';
 import type { LlamaCppBrowserService } from '@/features/llama-cpp-browser/service-contract';
 import type { PerformanceSnapshot } from '@/features/llama-cpp-browser/performance/types';
 import { performancePlan, performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
@@ -37,6 +38,11 @@ vi.mock('@/features/llama-cpp-browser/hugging-face/download-queue', () => ({
   getDownloadQueue: () => ({ jobs: shallowRef(mocks.jobs) }),
   jobIsBusy: () => false,
 }));
+const diagnosticSettings = shallowRef<Pick<ReturnType<typeof useSettings>['settings']['value'], 'experimental'>>({});
+const diagnosticSettingsReady = shallowRef(false);
+vi.mock('@/composables/useSettings', () => ({
+  useSettings: () => ({ settings: diagnosticSettings, initialized: diagnosticSettingsReady }),
+}));
 vi.mock('@/features/llama-cpp-browser/performance/archive', () => ({ createPerformanceArchiveStream: mocks.archive }));
 vi.mock('@/utils/stream-download', () => ({ downloadReadableStream: mocks.download }));
 // String loading is outside this workflow suite; retain the real English UI.
@@ -45,6 +51,8 @@ let wrapper: ReturnType<typeof mount<typeof LlamaCppBrowserDiagnosticsPage>> | u
 
 beforeEach(async () => {
   vi.resetAllMocks();
+  diagnosticSettings.value = {};
+  diagnosticSettingsReady.value = true;
   router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -274,6 +282,60 @@ describe('in-app llama Diagnostics page', () => {
     expect(wrapper.get('[data-testid="llama-performance-qwen4-ab-unavailable"]').text()).toContain('webgpu-wasm64-jspi');
     expect(wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-start"]').element.disabled).toBe(true);
     expect(mocks.runPerformanceOperation).not.toHaveBeenCalled();
+  });
+
+  it('shows the ordinary Qwen4 plan before starting and the admitted path during the trial', async () => {
+    diagnosticSettingsReady.value = false;
+    diagnosticSettings.value = { experimental: { llamaCppBrowser: { architectureOptimizations: { qwen4: 'disabled' } } } };
+    const continueGeneration = Promise.withResolvers<void>();
+    using _generation = { [Symbol.dispose]: () => continueGeneration.resolve() };
+    mocks.runPerformanceOperation.mockImplementation(async ({ options, signal, operation }) => operation({
+      scope: {
+        options,
+        workerMode: 'dedicated',
+        signal: signal ?? new AbortController().signal,
+        generate: async ({ onQwen4Optimization, onEvent, onSummary }) => {
+          onQwen4Optimization?.({ optimization: { requested: 'enabled', selected: 'disabled' } });
+          await continueGeneration.promise;
+          await onEvent({ event: { type: 'text', text: 'answer' } });
+          onSummary({ diagnostic: performanceReport() });
+          return { content: 'answer', reasoningContent: '', toolCalls: [], finishReason: 'stop' };
+        },
+      },
+    }));
+    await router.replace('/llama-cpp-browser/diagnostics?image=0&mode=standard');
+    wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
+    await flushPromises();
+    const plan = wrapper.get('[data-testid="llama-performance-qwen4-plan"]');
+    const start = wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-start"]');
+    expect(plan.text()).toBe('Checking the Qwen4 optimization setting…');
+    expect(start.element.disabled).toBe(true);
+    diagnosticSettingsReady.value = true;
+    await flushPromises();
+    expect(plan.text()).toBe('Qwen4 optimization is off for this run');
+    diagnosticSettings.value = {};
+    await flushPromises();
+    expect(plan.text()).toBe('Qwen4 optimization will be requested for compatible models');
+    expect(wrapper.find('[data-testid="llama-performance-qwen4-actual"]').exists()).toBe(false);
+
+    await start.trigger('click');
+    await vi.waitFor(() => {
+      expect(wrapper!.get('[data-testid="llama-performance-qwen4-actual"]').text()).toBe('Standard Qwen4 path');
+    });
+    expect(mocks.runPerformanceOperation.mock.calls[0]?.[0].options.architectureOptimizations).toEqual({ qwen4: 'enabled' });
+    continueGeneration.resolve();
+    await saveManually();
+    expect(wrapper.get('[data-testid="llama-performance-qwen4-result"]').text()).toBe('Standard Qwen4 path');
+  });
+
+  it('shows that automatic CPU selection cannot use Qwen4 optimization', async () => {
+    diagnosticSettingsReady.value = false;
+    mocks.probeProfiles.mockResolvedValue({ recommended: 'cpu-wasm32', profiles: [{ profile: 'cpu-wasm32', status: 'available' }] });
+    await router.replace('/llama-cpp-browser/diagnostics?mode=standard');
+    wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="llama-performance-qwen4-plan"]').text()).toBe('This runtime profile does not support Qwen4 optimization');
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-start"]').element.disabled).toBe(false);
   });
 
   it('distinguishes Qwen4 comparison arms even if both fail to load', async () => {

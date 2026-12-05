@@ -2,6 +2,7 @@ import { visionAdmissionSchema } from './vision-admission-schema';
 import { combinedProtocol, visionFixtureSchema, visionPrompt, visionProtocol, visionTrialSchema } from './vision-plan';
 import { memoryDiagnosticsSchema, trialResidentMemorySchema } from './memory-schema';
 import { q8DiagnosticObservationSchema } from './q8-diagnostic-observation';
+import { qwen4ModelOptimizationSchema } from './model-execution-schema';
 import { z } from 'zod';
 import { diagnosticSchema } from '@/features/llama-cpp-browser/debug-log';
 import { architectureOptimizationPreferenceSchema, generateInputSchema, generationResultSchema, gpuProfilingProfile, modelSchema, progressSchema, runtimeOptionsSchema, toolCallSchema } from '@/features/llama-cpp-browser/types';
@@ -420,6 +421,7 @@ export const trialSchema = z.object({
   receivedEvents: z.number().int().nonnegative(),
   maximumDeliveryGapMs: milliseconds.optional(),
   hiddenObserved: z.boolean(),
+  qwen4Optimization: qwen4ModelOptimizationSchema.optional(),
   summary: diagnosticSchema.optional(),
   memoryDiagnostics: memoryDiagnosticsSchema.optional(),
   residentMemory: trialResidentMemorySchema.optional(),

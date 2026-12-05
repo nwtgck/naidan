@@ -958,7 +958,7 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
           let completed: { output: GenerationResult, modelId: string, allocation: NonNullable<GenerationResult['contextUsage']>['modelAllocation'] } | undefined;
           let readingMemory = false;
           let discardMeasurementWorker = false;
-          const generate: LlamaCppPerformanceScope['generate'] = ({ input, sequence, observation, q2Placement, swaCacheMode, promptLookup, onVisionAdmission, onEvent, onSummary, onMemoryDiagnostics, onProgress, signal }) => {
+          const generate: LlamaCppPerformanceScope['generate'] = ({ input, sequence, observation, q2Placement, swaCacheMode, promptLookup, onVisionAdmission, onEvent, onSummary, onMemoryDiagnostics, onQwen4Optimization, onProgress, signal }) => {
             if (!open) {
               throw new Error('The performance operation is closed.');
             }
@@ -1006,6 +1006,7 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
                   onEvent,
                   onSummary,
                   onMemoryDiagnostics,
+                  onQwen4Optimization,
                   onProgress: ({ progress: value }) => {
                     progress({ progress: value });
                     onProgress?.({ progress: value });

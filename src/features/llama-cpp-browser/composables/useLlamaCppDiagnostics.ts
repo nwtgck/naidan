@@ -6,8 +6,10 @@ import { runtimeBuild } from 'virtual:llama-cpp-browser-core/runtime-build';
 import { computed, onScopeDispose, ref, shallowRef } from 'vue';
 import { nanoid } from 'nanoid';
 import { llamaCppBrowserService as service } from '@/features/llama-cpp-browser';
+import { DEFAULT_LLAMA_CPP_BROWSER_ARCHITECTURE_OPTIMIZATIONS } from '@/01-models/types';
+import { useSettings } from '@/composables/useSettings';
 import { getDownloadQueue, jobIsBusy } from '@/features/llama-cpp-browser/hugging-face/download-queue';
-import { gpuProfilingProfile, type LocalModel, type RuntimeOptions, runtimeOptionsSchema, usesWebGpu } from '@/features/llama-cpp-browser/types';
+import { gpuProfilingProfile, mayUseQwen4Optimization, type LocalModel, type RuntimeOptions, runtimeOptionsSchema, usesWebGpu } from '@/features/llama-cpp-browser/types';
 import { resolveProfilePreference, type ProfileCapabilities } from '@/features/llama-cpp-browser/runtime/profile-capabilities';
 import { createCombinedPerformancePlan, createPerformancePlan, createVisionPerformancePlan } from '@/features/llama-cpp-browser/performance/plan';
 import { createPerformanceRunner } from '@/features/llama-cpp-browser/performance/runner';
@@ -15,6 +17,7 @@ import { runQ8Diagnostic } from '@/features/llama-cpp-browser/performance/run-q8
 import { measurementLanes, protocolSchema, type MeasurementMode, type PerformanceSnapshot, type PerformanceTrial } from '@/features/llama-cpp-browser/performance/types';
 
 export function useLlamaCppDiagnostics() {
+  const { settings, initialized } = useSettings();
   const models = shallowRef<LocalModel[]>([]), query = ref('');
   const defaultModelId = ref<string>();
   const inventoryReady = ref(false);
@@ -46,6 +49,29 @@ export function useLlamaCppDiagnostics() {
     || capabilities.value?.profiles.some(entry => entry.profile === 'webgpu-wasm64-jspi' && entry.status === 'available') === true);
   const defaultProfile = service.getOptions().profile;
   const profile = ref<RuntimeOptions['profile']>(defaultProfile);
+  const requestedQwen4 = computed(() => initialized.value
+    ? settings.value.experimental?.llamaCppBrowser?.architectureOptimizations?.qwen4
+      ?? DEFAULT_LLAMA_CPP_BROWSER_ARCHITECTURE_OPTIMIZATIONS.qwen4
+    : undefined);
+  const qwen4ProfileSupported = computed(() => {
+    const preference = mode.value === 'standard' && !comparing.value ? profile.value : 'webgpu-wasm64-jspi';
+    const plannedProfile = resolveProfilePreference({ preference, capabilities: capabilities.value }) ?? preference;
+    return mayUseQwen4Optimization({ profile: plannedProfile });
+  });
+  const plannedQwen4 = computed(() => {
+    if (!qwen4ProfileSupported.value) {
+      return 'profile-unavailable';
+    }
+    switch (requestedQwen4.value) {
+    case 'enabled': return 'planned-on';
+    case 'disabled': return 'planned-off';
+    case undefined: return 'checking';
+    default: {
+      const exhaustive: never = requestedQwen4.value;
+      throw new Error(String(exhaustive));
+    }
+    }
+  });
   const contextTokens = ref<number>();
   const visionBf16Storage = ref<RuntimeOptions['visionBf16Storage']>();
   const profileExplicit = ref(false);
@@ -137,6 +163,7 @@ export function useLlamaCppDiagnostics() {
     && protocolSchema.safeParse({ mode: mode.value, repeats: repeats.value, maxTokens: maxTokens.value, timeoutMs: timeoutMinutes.value * 60000 }).success);
   const canStart = computed(() => inventoryReady.value && !running.value && !exporting.value && !loading.value && !otherWork.value && valid.value
     && (includeText.value || includeImages.value)
+    && (qwen4Comparison.value !== undefined || !qwen4ProfileSupported.value || initialized.value)
     && qwen4ComparisonSupported.value
     && (comparing.value || mode.value === 'standard' || profilingSupported.value));
   const callCount = computed(() => {
@@ -372,6 +399,7 @@ export function useLlamaCppDiagnostics() {
     const createPlan = includeText.value
       ? (includeImages.value ? createCombinedPerformancePlan : createPerformancePlan)
       : createVisionPerformancePlan;
+    const qwen4 = qwen4Comparison.value === undefined ? requestedQwen4.value : undefined;
     let plan = createPlan({
       id: nanoid(),
       createdAt: new Date().toISOString(),
@@ -387,7 +415,7 @@ export function useLlamaCppDiagnostics() {
         ...(swaCache.value === undefined ? {} : { swaCache: swaCache.value }),
         ...(qwen4Comparison.value === undefined ? {} : { qwen4Comparison: qwen4Comparison.value }),
       },
-      options: { profile: profile.value, ...(contextTokens.value !== undefined ? { contextTokens: contextTokens.value } : {}), ...(visionBf16Storage.value !== undefined ? { visionBf16Storage: visionBf16Storage.value } : {}) },
+      options: { profile: profile.value, ...(contextTokens.value !== undefined ? { contextTokens: contextTokens.value } : {}), ...(visionBf16Storage.value !== undefined ? { visionBf16Storage: visionBf16Storage.value } : {}), ...(qwen4 === undefined ? {} : { architectureOptimizations: { qwen4 } }) },
       notes: notes.value,
     });
     const environment: PerformanceSnapshot['environment'] = {
@@ -508,6 +536,7 @@ export function useLlamaCppDiagnostics() {
     q2Placement,
     qwen4Comparison,
     qwen4ComparisonSupported,
+    plannedQwen4,
     swaCache,
     swaCacheConflicts,
     profilingUnavailableReason,

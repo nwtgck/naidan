@@ -399,6 +399,11 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                                 trial.memoryDiagnostics = memory;
                               }
                             },
+                            onQwen4Optimization: ({ optimization }) => {
+                              if (accepting) {
+                                trial.qwen4Optimization = optimization;
+                              }
+                            },
                             onSummary: ({ diagnostic }) => {
                               if (accepting) {
                                 trial.summary = diagnostic;

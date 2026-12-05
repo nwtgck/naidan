@@ -7,6 +7,7 @@ import type { VisionAdmission } from '@/features/llama-cpp-browser/performance/v
 import { workerResolvedModelSchema, type PortableModelRequest } from './model-transport-schema';
 import type { ResolvedModel } from '@/features/llama-cpp-browser/runtime/model-directory';
 import type { MemoryDiagnostics } from '@/features/llama-cpp-browser/performance/memory-schema';
+import type { Qwen4ModelOptimization } from '@/features/llama-cpp-browser/performance/model-execution-schema';
 import type { AudioPreviewDelivery } from '@/features/audio-generation/preview-requests';
 import { audioGenerationInputSchema, type AudioPreviewEvent, type AudioGenerationInput, type AudioGenerationResult } from '@/features/audio-generation/types';
 import type { DeletionPlan, DeletionResult } from '@/features/llama-cpp-browser/runtime/deletion-plan';
@@ -209,7 +210,7 @@ export interface LlamaCppWorkerClient {
   importModel({ file, onProgress, signal }: { file: File, onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined }): Promise<LocalModel>;
   importDirectory({ directory, onProgress, signal }: { directory: ModelDirectoryInput, onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined }): Promise<LocalModel>;
   removeModel({ plan, signal }: { plan: DeletionPlan, signal: AbortSignal | undefined }): Promise<DeletionResult>;
-  generate({ request, onEvent, onProgress, signal, onSummary, onMemoryDiagnostics, onVisionAdmission }: { request: AcceptedGenerateInput & Pick<WorkerGenerateInput, 'measurement'>, onEvent: GenerationCallback, onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined, onSummary?: ({ diagnostic }: { diagnostic: Diagnostic }) => void, onMemoryDiagnostics?: ({ memory }: { memory: MemoryDiagnostics }) => void, onVisionAdmission?: ({ admission }: { admission: VisionAdmission }) => void }): Promise<GenerationResult>;
+  generate({ request, onEvent, onProgress, signal, onSummary, onMemoryDiagnostics, onQwen4Optimization, onVisionAdmission }: { request: AcceptedGenerateInput & Pick<WorkerGenerateInput, 'measurement'>, onEvent: GenerationCallback, onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined, onSummary?: ({ diagnostic }: { diagnostic: Diagnostic }) => void, onMemoryDiagnostics?: ({ memory }: { memory: MemoryDiagnostics }) => void, onQwen4Optimization?: ({ optimization }: { optimization: Qwen4ModelOptimization }) => void, onVisionAdmission?: ({ admission }: { admission: VisionAdmission }) => void }): Promise<GenerationResult>;
   dispose(): void | Promise<void>;
 }
 export const TEST_ONLY = {

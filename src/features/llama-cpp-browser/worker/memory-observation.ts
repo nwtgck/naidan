@@ -1,12 +1,17 @@
 import { diagnosticSchema, type Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import type { MemoryDiagnostics } from '@/features/llama-cpp-browser/performance/memory-schema';
+import type { Qwen4ModelOptimization } from '@/features/llama-cpp-browser/performance/model-execution-schema';
 import { subscribeWorkerNotifications } from '@/utils/worker-transport';
 import { memoryDiagnosticSchema } from '@/features/llama-cpp-browser/memory-diagnostics';
 
 /** Request-local observation only: no native reads, timers, or GPU wrappers.
  * Retain initial loading evidence and the latest cleanup even in a long request.
  */
-export function observeMeasurementMemory({ worker, now }: { worker: Pick<Worker, 'postMessage' | 'addEventListener' | 'removeEventListener'>, now: () => number }) {
+export function observeMeasurementMemory({ worker, now, onQwen4Optimization }: {
+  worker: Pick<Worker, 'postMessage' | 'addEventListener' | 'removeEventListener'>,
+  now: () => number,
+  onQwen4Optimization?: (({ optimization }: { optimization: Qwen4ModelOptimization }) => void) | undefined,
+}) {
   const state: MemoryDiagnostics = { samples: [], droppedSamples: 0, nativeAllocations: [], droppedNativeAllocations: 0, nativeSettings: [], droppedNativeSettings: 0 };
   let stopped = false;
   let contextAttempts = 0;
@@ -37,6 +42,10 @@ export function observeMeasurementMemory({ worker, now }: { worker: Pick<Worker,
     record({ diagnostic }: { diagnostic: Diagnostic }): void {
       if (stopped) {
         return;
+      }
+      const execution = diagnostic.modelExecution;
+      if (execution?.kind === 'nativeArchitecture' && execution.qwen4Optimization) {
+        onQwen4Optimization?.({ optimization: execution.qwen4Optimization });
       }
       if (diagnostic.event === 'native-info' && diagnostic.loadedModelDescriptor !== undefined) {
         appendSetting({ setting: { observedMs: Math.max(0, now()), loadedModelDescriptor: { ...diagnostic.loadedModelDescriptor } } });

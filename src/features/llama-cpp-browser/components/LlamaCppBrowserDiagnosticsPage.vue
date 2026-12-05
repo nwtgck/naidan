@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import ModelExecutionBadge from './ModelExecutionBadge.vue';
 import PerformanceTrialResources from './PerformanceTrialResources.vue';
-import { observedModelExecution } from '@/features/llama-cpp-browser/performance/model-execution';
+import { observedModelExecution, observedQwen4Optimization } from '@/features/llama-cpp-browser/performance/model-execution';
 import { useRouter } from 'vue-router';
 import { useDiagnosticsQuery } from '@/features/llama-cpp-browser/composables/useDiagnosticsQuery';
 import type { DiagnosticsQueryConfig } from '@/features/llama-cpp-browser/diagnostics/query-parameters';
@@ -24,7 +24,7 @@ const workerModeLabels = { dedicated: 'DedicatedWorker', shared: 'SharedWorker' 
 const props = defineProps<{ defaultModel: string | undefined }>();
 const router = useRouter();
 const view = useLlamaCppDiagnostics();
-const { contextTokens, visionBf16Storage, profileConflict, includeText, includeImages, canInterruptCurrent, interruptionPending, mode, comparing, q2Placement, qwen4Comparison, qwen4ComparisonSupported, swaCache, swaCacheConflicts, profilingUnavailableReason, profilingSupported, modelDraft, modelInputError, diagnostics, models, selected, query, repeats, maxTokens, timeoutMinutes, longContext, notes, profile, running, stopping, exporting,
+const { contextTokens, visionBf16Storage, profileConflict, includeText, includeImages, canInterruptCurrent, interruptionPending, mode, comparing, q2Placement, qwen4Comparison, qwen4ComparisonSupported, plannedQwen4, swaCache, swaCacheConflicts, profilingUnavailableReason, profilingSupported, modelDraft, modelInputError, diagnostics, models, selected, query, repeats, maxTokens, timeoutMinutes, longContext, notes, profile, running, stopping, exporting,
   loading, error, downloadStarted, pageHidden, snapshot, current, preview, filteredModels, otherWork, canStart, callCount, selectedModels } = view;
 const longContextEnabled = computed({
   get: () => longContext.value === '16k',
@@ -122,6 +122,19 @@ const phaseLabel = computed(() => {
 
 function stepFor({ trial }: { trial: PerformanceTrial }) {
   return stepsById.value.get(trial.stepId);
+}
+
+const qwen4StateBySelection = {
+  enabled: { enabled: 'using', disabled: 'using' },
+  disabled: { enabled: 'fallback', disabled: 'off' },
+} as const;
+
+function qwen4OptimizationText({ trial }: { trial: PerformanceTrial }) {
+  const optimization = observedQwen4Optimization({ summary: trial.summary }) ?? trial.qwen4Optimization;
+  if (optimization === undefined) {
+    return undefined;
+  }
+  return lazyStrings.llamaCppPerformance__qwen4_optimization_status({ state: qwen4StateBySelection[optimization.selected][optimization.requested] });
 }
 
 function longContextResult({ trial }: { trial: PerformanceTrial }): string | undefined {
@@ -369,6 +382,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: { view } }) || {}) })
               {{ lazyStrings.llamaCppPerformance__compare_qwen4_optimization() }}
             </label>
             <p v-if="qwen4Comparison !== undefined" data-testid="llama-performance-qwen4-ab" tw-class="text-sm font-semibold">Qwen4 A/B · {{ qwen4Comparison === 'ab' ? 'disabled → enabled' : 'enabled → disabled' }}</p>
+            <p v-else-if="!running" data-testid="llama-performance-qwen4-plan" tw-class="text-sm text-gray-600 dark:text-gray-400">{{ lazyStrings.llamaCppPerformance__qwen4_optimization_status({ state: plannedQwen4 }) }}</p>
             <p v-if="!loading && !qwen4ComparisonSupported" role="status" data-testid="llama-performance-qwen4-ab-unavailable" tw-class="text-xs text-amber-700 dark:text-amber-400">{{ lazyStrings.llamaCppBrowser__unavailable_feature({ feature: 'webgpu-wasm64-jspi' }) }}</p>
             <p v-if="includeText && !comparing" tw-class="text-sm text-gray-600 dark:text-gray-400">{{ lazyStrings.llamaCppPerformance__standard_measurement_help() }}</p>
             <details data-testid="llama-diagnostics-conditions" tw-class="group/performance-conditions rounded-xl border border-gray-200/70 bg-white/60 p-3.5 dark:border-gray-800/80 dark:bg-gray-900/20">
@@ -421,7 +435,8 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: { view } }) || {}) })
           </p>
           <template v-if="current && currentStep">
             <p tw-class="break-words font-medium">{{ snapshot.plan.models[current.modelIndex]?.modelId }}</p>
-            <p tw-class="text-sm">{{ currentStep.vision ? lazyStrings.llamaCppPerformance__image_residency({ value: currentStep.vision.residency }) : lazyStrings.llamaCppPerformance__initial_short_long_or_continuation({ value: currentStep.scenario }) }} · {{ lazyStrings.llamaCppPerformance__preparation_or_measurement({ value: currentStep.role }) }} {{ currentStep.repetition }} · {{ current.lane === 'gpu-profile' ? lazyStrings.llamaCppPerformance__gpu_profiling() : lazyStrings.llamaCppPerformance__standard_measurement() }}<template v-if="currentStep.qwen4Optimization"> · Qwen4 {{ currentStep.qwen4Optimization }}</template><template v-if="current.workerMode"> · {{ workerModeLabels[current.workerMode] }}</template></p>
+            <p tw-class="text-sm">{{ currentStep.vision ? lazyStrings.llamaCppPerformance__image_residency({ value: currentStep.vision.residency }) : lazyStrings.llamaCppPerformance__initial_short_long_or_continuation({ value: currentStep.scenario }) }} · {{ lazyStrings.llamaCppPerformance__preparation_or_measurement({ value: currentStep.role }) }} {{ currentStep.repetition }} · {{ current.lane === 'gpu-profile' ? lazyStrings.llamaCppPerformance__gpu_profiling() : lazyStrings.llamaCppPerformance__standard_measurement() }}<template v-if="currentStep.qwen4Optimization"> · Qwen4 A/B {{ currentStep.qwen4Optimization }}</template><template v-if="current.workerMode"> · {{ workerModeLabels[current.workerMode] }}</template></p>
+            <p v-if="current.qwen4Optimization" data-testid="llama-performance-qwen4-actual" tw-class="text-sm font-medium">{{ qwen4OptimizationText({ trial: current }) }}</p>
             <LlamaCppBrowserModelLoadProgress v-if="current.lastProgress?.phase === 'loading' || current.lastProgress?.phase === 'initializing'" :progress="current.lastProgress" />
             <p v-else-if="phaseLabel" role="status" data-testid="llama-performance-phase" tw-class="text-sm text-gray-600 dark:text-gray-400">{{ phaseLabel }}</p>
             <details open><summary tw-class="text-sm leading-5 text-gray-500 dark:text-gray-400">{{ lazyStrings.llamaCppPerformance__output_preview() }}</summary><pre tw-class="mt-2 max-h-36 overflow-auto whitespace-pre-wrap break-words rounded-lg bg-gray-50 p-3 text-xs dark:bg-gray-900">{{ preview }}</pre></details>
@@ -435,6 +450,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: { view } }) || {}) })
                   <td tw-class="max-w-56 break-words p-2">{{ snapshot.plan.models[trial.modelIndex]?.modelId }}<div tw-class="mt-1.5"><ModelExecutionBadge :execution="observedModelExecution({ summary: trial.summary })" /></div></td>
                   <td tw-class="p-2"><template v-if="stepFor({ trial })">{{ trial.vision ? lazyStrings.llamaCppPerformance__image_residency({ value: trial.vision.residency }) : lazyStrings.llamaCppPerformance__initial_short_long_or_continuation({ value: stepFor({ trial })!.scenario }) }} ({{ stepFor({ trial })!.position }}) · {{ lazyStrings.llamaCppPerformance__preparation_or_measurement({ value: stepFor({ trial })!.role }) }}</template><br />{{ measurementLaneLabel({ lane: trial.lane }) }}<span v-if="trial.workerMode" data-testid="llama-performance-worker-mode"> · {{ workerModeLabels[trial.workerMode] }}</span><br />{{ lazyStrings.llamaCppPerformance__trial_status({ value: trial.status }) }}
                     <span v-if="stepFor({ trial })?.qwen4Optimization" tw-class="block">Qwen4 {{ stepFor({ trial })?.qwen4Optimization }}</span>
+                    <span tw-class="block empty:hidden" data-testid="llama-performance-qwen4-result">{{ qwen4OptimizationText({ trial }) }}</span>
                     <span v-if="stepFor({ trial })?.promptFixture && trial.status !== 'running'" tw-class="block" data-testid="llama-performance-long-context-result">{{ longContextResult({ trial }) }}</span>
                     <span v-if="trial.error || trial.exclusion.length || trial.warnings.length" tw-class="block max-w-64 break-words text-amber-700 dark:text-amber-400">{{ trial.skipReason === 'missing-projector' || trial.skipReason === 'native-no-vision' ? lazyStrings.llamaCppPerformance__image_skip_reason({ value: trial.skipReason }) : trial.error }} {{ trial.exclusion.join(', ') }} {{ trial.warnings.join(', ') }}</span></td>
                   <td tw-class="p-2">{{ numberText({ value: trial.firstReceivedMs }) }}</td><td tw-class="p-2">{{ trial.exclusion.includes('instrumented') ? '—' : numberText({ value: trialRates({ trial }).generationTokensPerSecond }) }}</td><td tw-class="p-2">{{ numberText({ value: trial.elapsedMs }) }}</td><td tw-class="p-2">{{ numberText({ value: trial.summary?.performance?.gpuProfile?.status === 'unavailable' ? undefined : trial.summary?.performance?.gpuProfile?.totalGpuMs }) }}</td>

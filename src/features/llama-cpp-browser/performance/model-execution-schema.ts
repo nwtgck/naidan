@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { architectureOptimizationPreferenceSchema } from '@/features/llama-cpp-browser/types';
 
-const qwen4ModelOptimizationSchema = z.object({
+export const qwen4ModelOptimizationSchema = z.object({
   requested: architectureOptimizationPreferenceSchema,
   selected: architectureOptimizationPreferenceSchema,
 }).strict();

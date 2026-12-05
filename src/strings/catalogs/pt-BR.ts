@@ -3880,6 +3880,7 @@ import { llamaCppPerformance__preparation_or_measurement } from '@/strings/messa
 import { llamaCppPerformance__profile_checkpoint } from '@/strings/messages/llamaCppPerformance__profile_checkpoint/pt-BR';
 import { llamaCppPerformance__profiling_requires_hosted_mode } from '@/strings/messages/llamaCppPerformance__profiling_requires_hosted_mode/pt-BR';
 import { llamaCppPerformance__profiling_runtime_not_installed } from '@/strings/messages/llamaCppPerformance__profiling_runtime_not_installed/pt-BR';
+import { llamaCppPerformance__qwen4_optimization_status } from '@/strings/messages/llamaCppPerformance__qwen4_optimization_status/pt-BR';
 import { llamaCppPerformance__refresh_models } from '@/strings/messages/llamaCppPerformance__refresh_models/pt-BR';
 import { llamaCppPerformance__remove_model } from '@/strings/messages/llamaCppPerformance__remove_model/pt-BR';
 import { llamaCppPerformance__repeats } from '@/strings/messages/llamaCppPerformance__repeats/pt-BR';
@@ -8545,6 +8546,7 @@ export const catalog = {
   llamaCppPerformance__profile_checkpoint,
   llamaCppPerformance__profiling_requires_hosted_mode,
   llamaCppPerformance__profiling_runtime_not_installed,
+  llamaCppPerformance__qwen4_optimization_status,
   llamaCppPerformance__refresh_models,
   llamaCppPerformance__remove_model,
   llamaCppPerformance__repeats,
