@@ -196,6 +196,110 @@ describe('diagnostic-only public WebGPU timestamp observation', () => {
     expect(scope.finish()).toMatchObject({ status: 'partial', ambiguousPasses: 1, rows: [{ shader: '[multiple-pipelines]', dispatches: 2 }] });
   });
 
+  it('uses only the exact native HC pass labels and keeps each labeled pass separate', () => {
+    using scope = createMeasurementFixture();
+    using gpu = createGpuProfileFixture();
+    const labels = [
+      'profile_hc_k8192_m260_warm_r8',
+      'profile_hc_k8192_m260_warm_r4',
+      'profile_hc_k8192_m260_aa0_r8',
+      'profile_hc_k8192_m260_aa1_r8',
+      'profile_hc_k8192_m260_aa2_r8',
+      'profile_hc_k8192_m260_aa3_r8',
+      'profile_hc_k8192_m260_abba0_r8',
+      'profile_hc_k8192_m260_abba1_r4',
+      'profile_hc_k8192_m260_abba2_r4',
+      'profile_hc_k8192_m260_abba3_r8',
+      'profile_hc_k8192_m260_baab0_r4',
+      'profile_hc_k8192_m260_baab1_r8',
+      'profile_hc_k8192_m260_baab2_r8',
+      'profile_hc_k8192_m260_baab3_r4',
+    ];
+    const querySets: GPUQuerySet[] = [];
+    for (const profilePassLabel of labels) {
+      const querySet = gpu.query();
+      querySets.push(querySet);
+      gpu.pass({ querySet, profilePassLabel }).end();
+    }
+    for (const querySet of querySets) {
+      gpu.read({ querySet });
+    }
+    const result = scope.finish();
+    expect(result.rows.map(row => row.shader)).toEqual(labels);
+    expect(result.rows).toHaveLength(14);
+    expect(result.rows.every(row => row.dispatches === 1 && row.passes === 1)).toBe(true);
+    expect(gpu.calls).toMatchObject({ passes: 14, dispatches: 14, resolves: 14, copies: 14, maps: 0, reads: 14, submits: 0 });
+  });
+
+  it('keeps unknown and accessor pass labels on the pipeline label path without re-reading getters', () => {
+    using scope = createMeasurementFixture();
+    using gpu = createGpuProfileFixture();
+    let descriptorLabelReads = 0;
+    let pipelineLabelReads = 0;
+    const firstQuery = gpu.query();
+    gpu.pass({ querySet: firstQuery, profilePassLabel: 'profile_hc_k8192_m260_unknown_r8', shader: 'stock_hc_projection' }).end();
+    const secondQuery = gpu.query();
+    gpu.pass({
+      querySet: secondQuery,
+      shader: 'stock_hc_projection',
+      labelDescriptor: {
+        configurable: true,
+        get() {
+          descriptorLabelReads++;
+          return 'profile_hc_k8192_m260_aa0_r8';
+        },
+      },
+    }).end();
+    const thirdQuery = gpu.query();
+    const pass = gpu.pass({ querySet: thirdQuery, profilePassLabel: 'profile_hc_k8192_m260_aa0_r8', shader: 'stock_hc_projection' });
+    pass.setPipeline(Object.defineProperty({}, 'label', {
+      configurable: true,
+      get() {
+        pipelineLabelReads++;
+        return 'stock_hc_projection';
+      },
+    }) as GPUComputePipeline);
+    pass.dispatchWorkgroups(1);
+    pass.end();
+    gpu.read({ querySet: firstQuery });
+    gpu.read({ querySet: secondQuery });
+    gpu.read({ querySet: thirdQuery });
+    expect(scope.finish().rows).toMatchObject([
+      { shader: 'stock_hc_projection', passes: 2 },
+      { shader: 'profile_hc_k8192_m260_aa0_r8', passes: 1 },
+    ]);
+    expect(descriptorLabelReads).toBe(0);
+    expect(pipelineLabelReads).toBe(1);
+    expect(gpu.calls).toMatchObject({ passes: 3, dispatches: 4, resolves: 3, copies: 3, maps: 0, reads: 3, submits: 0 });
+  });
+
+  it('keeps mixed-pipeline ambiguity when an HC profile label is present', () => {
+    using scope = createMeasurementFixture();
+    using gpu = createGpuProfileFixture();
+    const querySet = gpu.query();
+    const pass = gpu.pass({ querySet, profilePassLabel: 'profile_hc_k8192_m260_aa0_r8' });
+    pass.setPipeline({ label: 'second_pipeline' } as GPUComputePipeline);
+    pass.dispatchWorkgroups(1);
+    pass.end();
+    gpu.read({ querySet });
+    expect(scope.finish()).toMatchObject({
+      status: 'partial',
+      ambiguousPasses: 1,
+      rows: [{ shader: '[multiple-pipelines]', dispatches: 2 }],
+    });
+  });
+
+  it('does not retain HC pass labels from work encoded outside a measurement', () => {
+    using scope = createMeasurementFixture();
+    using gpu = createGpuProfileFixture();
+    scope.finish();
+    const querySet = gpu.query();
+    gpu.pass({ querySet, profilePassLabel: 'profile_hc_k8192_m260_aa0_r8' }).end();
+    gpu.read({ querySet });
+    expect(scope.finish().rows).toEqual([]);
+    expect(gpu.calls).toMatchObject({ passes: 1, dispatches: 1, resolves: 1, copies: 1, maps: 0, reads: 1, submits: 0 });
+  });
+
   it('records indirect dispatches without claiming to know their grid', () => {
     using scope = createMeasurementFixture();
     using gpu = createGpuProfileFixture();

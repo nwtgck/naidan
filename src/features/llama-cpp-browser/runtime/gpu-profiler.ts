@@ -49,6 +49,22 @@ type Sample = {
   end?: bigint,
 };
 type Timestamp = { sample: Sample, point: 'start' | 'end' };
+const hcProfilePassLabels = new Set([
+  'profile_hc_k8192_m260_warm_r8',
+  'profile_hc_k8192_m260_warm_r4',
+  'profile_hc_k8192_m260_aa0_r8',
+  'profile_hc_k8192_m260_aa1_r8',
+  'profile_hc_k8192_m260_aa2_r8',
+  'profile_hc_k8192_m260_aa3_r8',
+  'profile_hc_k8192_m260_abba0_r8',
+  'profile_hc_k8192_m260_abba1_r4',
+  'profile_hc_k8192_m260_abba2_r4',
+  'profile_hc_k8192_m260_abba3_r8',
+  'profile_hc_k8192_m260_baab0_r4',
+  'profile_hc_k8192_m260_baab1_r8',
+  'profile_hc_k8192_m260_baab2_r8',
+  'profile_hc_k8192_m260_baab3_r4',
+]);
 let measurement: Measurement | undefined;
 
 function durationMs({ nanoseconds }: { nanoseconds: bigint }): number | undefined {
@@ -583,12 +599,13 @@ export function createGpuProfileObserver({ now = () => performance.now() }: { no
         beginComputePass(descriptor) {
           const pass = encoder.beginComputePass(descriptor);
           let sample: Sample | undefined;
+          let profilePassLabel: string | undefined;
           const owner = measurement;
           observe({
             owner,
             run() {
-              // Native bridge descriptors are plain data. Do not evaluate
-              // application accessors a second time after WebIDL conversion.
+              // Do not evaluate timestampWrites accessors a second time after
+              // WebIDL conversion.
               const property = descriptor && Object.getOwnPropertyDescriptor(descriptor, 'timestampWrites');
               if (!property || !('value' in property)) {
                 return;
@@ -621,6 +638,19 @@ export function createGpuProfileObserver({ now = () => performance.now() }: { no
                 owner.result.droppedPasses++;
                 return;
               }
+              // The native bridge uses plain own data properties. Read only
+              // those labels, only for retained samples, and only the exact
+              // names emitted by the HC probe.
+              if (descriptor) {
+                const prototype = Object.getPrototypeOf(descriptor);
+                if (prototype === Object.prototype || prototype === null) {
+                  const labelProperty = Object.getOwnPropertyDescriptor(descriptor, 'label');
+                  if (labelProperty && 'value' in labelProperty && typeof labelProperty.value === 'string' &&
+                      hcProfilePassLabels.has(labelProperty.value)) {
+                    profilePassLabel = labelProperty.value;
+                  }
+                }
+              }
               sample = {
                 owner,
                 device,
@@ -641,6 +671,7 @@ export function createGpuProfileObserver({ now = () => performance.now() }: { no
           }
           const captured = sample;
           let shader = '[unlabelled]';
+          let previousPipelineShader: string | undefined;
           return facade({
             target: pass,
             overrides: {
@@ -658,10 +689,11 @@ export function createGpuProfileObserver({ now = () => performance.now() }: { no
                 observe({
                   owner,
                   run() {
-                    if (captured.dispatches > 0 && captured.shader !== shader) {
+                    if (captured.dispatches > 0 && previousPipelineShader !== shader) {
                       captured.ambiguous = true;
                     }
-                    captured.shader = shader;
+                    previousPipelineShader = shader;
+                    captured.shader = profilePassLabel ?? shader;
                     captured.dispatches++;
                     captured.grid = captured.dispatches === 1 ? [args[0], args[1] ?? 1, args[2] ?? 1] : undefined;
                   },
@@ -672,10 +704,11 @@ export function createGpuProfileObserver({ now = () => performance.now() }: { no
                 observe({
                   owner,
                   run() {
-                    if (captured.dispatches > 0 && captured.shader !== shader) {
+                    if (captured.dispatches > 0 && previousPipelineShader !== shader) {
                       captured.ambiguous = true;
                     }
-                    captured.shader = shader;
+                    previousPipelineShader = shader;
+                    captured.shader = profilePassLabel ?? shader;
                     captured.dispatches++;
                     captured.grid = undefined;
                   },

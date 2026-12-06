@@ -140,10 +140,21 @@ export function createGpuProfileFixture({ now }: { now?: () => number } = {}) {
     timestamps.set(result, values);
     return result;
   }
-  function pass({ querySet, start = 0, end = 1, shader = 'mul_mat_vec_q4_K_f32', dispatches = 1 }: {
+  function pass({ querySet, start = 0, end = 1, shader = 'mul_mat_vec_q4_K_f32', dispatches = 1,
+    profilePassLabel, labelDescriptor,
+  }: {
     querySet: GPUQuerySet, start?: number, end?: number, shader?: string, dispatches?: number,
+    profilePassLabel?: string, labelDescriptor?: PropertyDescriptor,
   }): GPUComputePassEncoder {
-    const result = encoder.beginComputePass({ timestampWrites: { querySet, beginningOfPassWriteIndex: start, endOfPassWriteIndex: end } });
+    const descriptor: GPUComputePassDescriptor = {
+      timestampWrites: { querySet, beginningOfPassWriteIndex: start, endOfPassWriteIndex: end },
+    };
+    if (profilePassLabel !== undefined) {
+      Object.defineProperty(descriptor, 'label', { configurable: true, enumerable: true, value: profilePassLabel });
+    } else if (labelDescriptor !== undefined) {
+      Object.defineProperty(descriptor, 'label', labelDescriptor);
+    }
+    const result = encoder.beginComputePass(descriptor);
     result.setPipeline({ label: shader } as GPUComputePipeline);
     for (let i = 0; i < dispatches; i++) {
       result.dispatchWorkgroups(8, 2);
