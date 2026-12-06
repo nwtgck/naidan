@@ -48,6 +48,95 @@ describe('diagnostic-only public WebGPU timestamp observation', () => {
     expect(gpu.calls.submits).toBe(0);
   });
 
+  it('captures a delayed burst of 128 command buffers with two readbacks', async () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    using gpu = createGpuProfileFixture({ production: true });
+    scope.enter({ phase: 'prefill' });
+    const commands = Array.from({ length: 128 }, () => {
+      const encoder = gpu.device.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      pass.dispatchWorkgroups(1);
+      pass.end();
+      return encoder.finish();
+    });
+    expect(gpu.calls).toMatchObject({ buffers: 4, maps: 0, submits: 0 });
+    gpu.device.queue.submit(commands.slice(0, 63));
+    expect(gpu.calls.maps).toBe(0);
+    gpu.device.queue.submit(commands.slice(63));
+    expect(gpu.calls.maps).toBe(2);
+    await scope.drain?.({ signal: undefined });
+    expect(scope.finish()).toMatchObject({
+      status: 'complete',
+      observedPasses: 128,
+      measuredPasses: 128,
+      droppedPasses: 0,
+      scheduleWork: { commandBuffers: 128, computePasses: 128 },
+      rows: [{ phase: 'prefill', shader: 'profile_production_pass', passes: 128, totalGpuMs: 128 }],
+    });
+    expect(gpu.calls).toMatchObject({ buffers: 4, resolves: 128, copies: 128, maps: 2, submits: 2 });
+  });
+
+  it('captures more than 32 passes in an encoder and reads only submitted slices at the end', async () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    using gpu = createGpuProfileFixture({ production: true });
+    const encode = ({ passes }: { passes: number }) => {
+      const encoder = gpu.device.createCommandEncoder();
+      for (let i = 0; i < passes; i++) {
+        const pass = encoder.beginComputePass();
+        pass.dispatchWorkgroups(1);
+        pass.end();
+      }
+      return encoder.finish();
+    };
+    scope.enter({ phase: 'prefill' });
+    const prefill = encode({ passes: 40 });
+    encode({ passes: 3 });
+    scope.enter({ phase: 'decode' });
+    const decode = encode({ passes: 2 });
+    gpu.device.queue.submit([prefill, decode]);
+    expect(gpu.calls.maps).toBe(0);
+    await scope.drain?.({ signal: undefined });
+    expect(scope.finish()).toMatchObject({
+      status: 'partial',
+      observedPasses: 45,
+      measuredPasses: 42,
+      pendingPasses: 3,
+      droppedPasses: 0,
+      scheduleWork: { commandBuffers: 2, computePasses: 42 },
+      rows: [{ phase: 'prefill', passes: 40 }, { phase: 'decode', passes: 2 }],
+    });
+    expect(gpu.calls).toMatchObject({ buffers: 2, resolves: 5, copies: 5, maps: 1, reads: 4, submits: 1 });
+  });
+
+  it('continues the original GPU pass if the next timestamp page cannot be allocated', async () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    using gpu = createGpuProfileFixture({ production: true });
+    const encoder = gpu.device.createCommandEncoder();
+    for (let index = 0; index < 1024; index++) {
+      const pass = encoder.beginComputePass();
+      pass.dispatchWorkgroups(1);
+      pass.end();
+    }
+    gpu.failNextQueryAllocation();
+    const unmeasured = encoder.beginComputePass();
+    unmeasured.dispatchWorkgroups(1);
+    unmeasured.end();
+    gpu.device.queue.submit([encoder.finish()]);
+    await scope.drain?.({ signal: undefined });
+    expect(scope.finish()).toMatchObject({
+      status: 'partial',
+      observedPasses: 1025,
+      measuredPasses: 1024,
+      droppedPasses: 1,
+      instrumentationErrors: 1,
+      scheduleWork: { commandBuffers: 1, computePasses: 1025 },
+    });
+    expect(gpu.calls).toMatchObject({ dispatches: 1025, resolves: 64, maps: 1, submits: 1 });
+  });
+
   it('reuses existing query readback without adding GPU work and keeps native receivers and buffer identity', () => {
     using scope = createMeasurementFixture();
     using gpu = createGpuProfileFixture();

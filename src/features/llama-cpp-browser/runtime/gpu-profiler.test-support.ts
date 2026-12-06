@@ -38,6 +38,7 @@ export function createGpuProfileFixture({ now, production }: { now?: () => numbe
   let frozenBuffer = false;
   let frozenMapMethod = false;
   const nativeFailure = new Error('native read failure');
+  let queryAllocationFailed = false;
   let readFailure = false;
   let mapResult: (() => Promise<void>) | undefined;
   function brand({ received, expected }: { received: unknown, expected: unknown }): void {
@@ -55,6 +56,10 @@ export function createGpuProfileFixture({ now, production }: { now?: () => numbe
     },
     createQuerySet({ count }: GPUQuerySetDescriptor) {
       brand({ received: this, expected: native });
+      if (queryAllocationFailed) {
+        queryAllocationFailed = false;
+        throw new Error('timestamp query allocation failed');
+      }
       const querySet = {
         destroy() {
           brand({ received: this, expected: querySet });
@@ -205,6 +210,9 @@ export function createGpuProfileFixture({ now, production }: { now?: () => numbe
     calls,
     rawBuffers,
     nativeFailure,
+    failNextQueryAllocation() {
+      queryAllocationFailed = true;
+    },
     setMapResult({ run }: { run: () => Promise<void> }) {
       mapResult = run;
     },

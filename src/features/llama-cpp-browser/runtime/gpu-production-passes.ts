@@ -1,9 +1,13 @@
 // Loaded only by the production-schedule variant of an inference diagnostic.
 // Record timestamps on the passes the renderer already encodes. Keep the
 // original command buffers, queue submits and native completion waits.
-const pairsPerEncoder = 32;
+// A resolve starts at offset zero in a small GPU-only scratch buffer. Each
+// encoder copies its results to its own slice of a shared readback page.
+const pairsPerSlice = 16;
+const slicesPerPage = 64;
 const maximumLivePages = 16;
 const pairBytes = 2 * BigUint64Array.BYTES_PER_ELEMENT;
+const sliceBytes = pairsPerSlice * pairBytes;
 const readbackTimeoutMs = 2000;
 export const productionPassLabel = 'profile_production_pass';
 
@@ -18,6 +22,8 @@ export type ProductionGpuWork = {
 
 type Capture = {
   pages: Set<Page>,
+  currentPage: Page | undefined,
+  recording: boolean,
   dropped: number,
   errors: number,
   work: ProductionGpuWork,
@@ -28,14 +34,17 @@ type Page = {
   queries: GPUQuerySet,
   resolve: GPUBuffer,
   readback: GPUBuffer,
-  used: number,
+  reserved: number,
+  unsubmitted: number,
+  submitted: { offset: number, size: number }[],
   pending?: Promise<void>,
   released: boolean,
 };
+type Slice = { page: Page, index: number, used: number };
 let active: Capture | undefined;
 
 function captureFor({ device }: { device: GPUDevice }): Capture | undefined {
-  if (active && (active.device === undefined || active.device === device)) {
+  if (active?.recording && (active.device === undefined || active.device === device)) {
     active.device = device;
     return active;
   }
@@ -46,6 +55,9 @@ function retire({ page }: { page: Page }): void {
   if (!page.released) {
     page.released = true;
     page.owner.pages.delete(page);
+    if (page.owner.currentPage === page) {
+      page.owner.currentPage = undefined;
+    }
     try {
       page.readback.destroy();
     } finally {
@@ -61,6 +73,8 @@ function retire({ page }: { page: Page }): void {
 export function beginProductionPassCapture() {
   const owner: Capture = {
     pages: new Set(),
+    currentPage: undefined,
+    recording: true,
     dropped: 0,
     errors: 0,
     work: { commandBuffers: 0, computePasses: 0, copyBytes: 0, unknownCopySizes: 0, mapRequests: 0, unobservedMapBuffers: 0 },
@@ -83,8 +97,19 @@ export function beginProductionPassCapture() {
     finish,
     snapshot: (): ProductionGpuWork => ({ ...owner.work }),
     async drain({ signal }: { signal: AbortSignal | undefined }): Promise<void> {
-      const pending = [...owner.pages].flatMap(page => page.pending ? [page.pending] : []);
-      if (!pending.length || signal?.aborted) {
+      // Called after inference returns. No command from this measurement may
+      // be submitted after we map a page, including a partially filled one.
+      owner.recording = false;
+      if (signal?.aborted) {
+        return;
+      }
+      const pending = [...owner.pages].flatMap(page => {
+        if (page.submitted.length && !page.pending) {
+          page.pending = readPage({ page });
+        }
+        return page.pending ? [page.pending] : [];
+      });
+      if (!pending.length) {
         return;
       }
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -106,15 +131,14 @@ export function beginProductionPassCapture() {
 }
 
 function makePage({ device, owner }: { device: GPUDevice, owner: Capture }): Page {
-  const queries = device.createQuerySet({ type: 'timestamp', count: pairsPerEncoder * 2 });
-  const size = pairsPerEncoder * pairBytes;
+  const queries = device.createQuerySet({ type: 'timestamp', count: slicesPerPage * pairsPerSlice * 2 });
   let resolve: GPUBuffer | undefined;
   try {
     // QUERY_RESOLVE | COPY_SRC and MAP_READ | COPY_DST. Use the WebGPU bit
     // values so the observer also runs with the Node native adapter fixtures.
-    resolve = device.createBuffer({ size, usage: 0x0204 });
-    const readback = device.createBuffer({ size, usage: 0x0009 });
-    const page: Page = { owner, queries, resolve, readback, used: 0, released: false };
+    resolve = device.createBuffer({ size: sliceBytes, usage: 0x0204 });
+    const readback = device.createBuffer({ size: slicesPerPage * sliceBytes, usage: 0x0009 });
+    const page: Page = { owner, queries, resolve, readback, reserved: 0, unsubmitted: 0, submitted: [], released: false };
     owner.pages.add(page);
     return page;
   } catch (error) {
@@ -124,15 +148,32 @@ function makePage({ device, owner }: { device: GPUDevice, owner: Capture }): Pag
   }
 }
 
+function reserveSlice({ device, owner }: { device: GPUDevice, owner: Capture }): Slice | undefined {
+  if (owner.currentPage === undefined) {
+    if (owner.pages.size >= maximumLivePages) {
+      return undefined;
+    }
+    owner.currentPage = makePage({ device, owner });
+  }
+  const page = owner.currentPage;
+  const index = page.reserved++;
+  page.unsubmitted++;
+  if (page.reserved === slicesPerPage) {
+    owner.currentPage = undefined;
+  }
+  return { page, index, used: 0 };
+}
+
 async function readPage({ page }: { page: Page }): Promise<void> {
-  const size = page.used * pairBytes;
   try {
-    await page.readback.mapAsync(1, 0, size);
+    await page.readback.mapAsync(1, 0, page.readback.size);
     if (!page.released) {
       try {
-        // The existing timestamp observer reads the same mapped range. Keep
-        // this data in that observer rather than exporting another raw stream.
-        page.readback.getMappedRange(0, size);
+        // The existing observer reads these ranges. Omit holes left by
+        // unsubmitted commands, which contain no valid GPU timestamps.
+        for (const { offset, size } of page.submitted) {
+          page.readback.getMappedRange(offset, size);
+        }
       } finally {
         page.readback.unmap();
       }
@@ -155,7 +196,7 @@ export function wrapProductionPassDevice({ device, facade }: {
   device: GPUDevice,
   facade: <T extends object>({ target, overrides }: { target: T, overrides: Partial<T> }) => T,
 }): GPUDevice {
-  const pagesByCommand = new WeakMap<GPUCommandBuffer, Page>();
+  const slicesByCommand = new WeakMap<GPUCommandBuffer, Slice[]>();
   const workByCommand = new WeakMap<GPUCommandBuffer, { owner: Capture, passes: number, copyBytes: number, unknownCopies: number }>();
   const queue = device.queue;
   return facade({
@@ -187,12 +228,12 @@ export function wrapProductionPassDevice({ device, facade }: {
         const encoder = device.createCommandEncoder(descriptor);
         const commandOwner = captureFor({ device });
         let passes = 0, copyBytes = 0, unknownCopies = 0;
-        let page: Page | undefined;
+        const slices: Slice[] = [];
         return facade({
           target: encoder,
           overrides: {
             beginComputePass(passDescriptor) {
-              const owner = commandOwner === active ? commandOwner : undefined;
+              const owner = commandOwner === active && commandOwner?.recording ? commandOwner : undefined;
               passes++;
               // Emdawn supplies own data properties. Other descriptors may have
               // getters or nonstandard prototypes. Do not evaluate them here.
@@ -212,38 +253,44 @@ export function wrapProductionPassDevice({ device, facade }: {
                   return encoder.beginComputePass(passDescriptor);
                 }
               }
-              try {
-                if (!page && owner.pages.size < maximumLivePages) {
-                  page = makePage({ device, owner });
+              let slice = slices.at(-1);
+              if (!slice || slice.used === pairsPerSlice) {
+                try {
+                  slice = reserveSlice({ device, owner });
+                  if (slice) {
+                    slices.push(slice);
+                  }
+                } catch {
+                  slice = undefined;
+                  owner.errors++;
                 }
-              } catch {
-                owner.errors++;
               }
-              if (!page || page.owner !== owner || page.released || page.used >= pairsPerEncoder) {
+              if (!slice) {
                 owner.dropped++;
                 return encoder.beginComputePass(passDescriptor);
               }
-              const begin = page.used * 2;
+              const begin = (slice.index * pairsPerSlice + slice.used) * 2;
               const pass = encoder.beginComputePass({
                 label: productionPassLabel,
                 timestampWrites: {
-                  querySet: page.queries,
+                  querySet: slice.page.queries,
                   beginningOfPassWriteIndex: begin,
                   endOfPassWriteIndex: begin + 1,
                 },
               });
-              page.used++;
+              slice.used++;
               return pass;
             },
             finish(commandDescriptor) {
-              const capture = page && !page.released && page.owner === active && page.used ? page : undefined;
-              if (capture) {
-                encoder.resolveQuerySet(capture.queries, 0, capture.used * 2, capture.resolve, 0);
-                encoder.copyBufferToBuffer(capture.resolve, 0, capture.readback, 0, capture.used * pairBytes);
+              const captured = commandOwner === active && commandOwner?.recording
+                ? slices.filter(slice => slice.used > 0) : [];
+              for (const { page, index, used } of captured) {
+                encoder.resolveQuerySet(page.queries, index * pairsPerSlice * 2, used * 2, page.resolve, 0);
+                encoder.copyBufferToBuffer(page.resolve, 0, page.readback, index * sliceBytes, used * pairBytes);
               }
               const command = encoder.finish(commandDescriptor);
-              if (capture) {
-                pagesByCommand.set(command, capture);
+              if (captured.length) {
+                slicesByCommand.set(command, captured);
               }
               if (commandOwner) {
                 workByCommand.set(command, { owner: commandOwner, passes, copyBytes, unknownCopies });
@@ -278,10 +325,19 @@ export function wrapProductionPassDevice({ device, facade }: {
                   work.copyBytes += encoded.copyBytes;
                   work.unknownCopySizes += encoded.unknownCopies;
                 }
-                const page = pagesByCommand.get(command);
-                if (page && page.owner === active && !page.released) {
-                  pagesByCommand.delete(command);
-                  page.pending = readPage({ page });
+                const slices = slicesByCommand.get(command);
+                if (slices) {
+                  slicesByCommand.delete(command);
+                  for (const { page, index, used } of slices) {
+                    if (page.owner !== active || !page.owner.recording || page.released) {
+                      continue;
+                    }
+                    page.submitted.push({ offset: index * sliceBytes, size: used * pairBytes });
+                    page.unsubmitted--;
+                    if (page.reserved === slicesPerPage && page.unsubmitted === 0) {
+                      page.pending = readPage({ page });
+                    }
+                  }
                 }
               }
             }
