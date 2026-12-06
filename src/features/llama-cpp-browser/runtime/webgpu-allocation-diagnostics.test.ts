@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { expect, it, vi } from 'vitest';
 import { createGpuAllocationObserver, type GpuAllocationWindow } from './webgpu-allocation-diagnostics';
+import { beginMemoryDiagnosticCleanup } from './memory-diagnostics';
+import { beginGpuMeasurement, gpuAllocationWindow } from './webgpu-request-diagnostics';
 
 function fixture() {
   const window: GpuAllocationWindow = { phase: 'context-initialization', cleanupReached: false };
@@ -54,4 +56,12 @@ it('preserves the original object and descriptor with no native evidence until t
   expect(destroy).toHaveBeenCalledOnce();
   expect(observer.snapshot()).toMatchObject({ outstandingBytes: 24, coverage: { destroyHooksUnavailable: 1 } });
   expect(observer.snapshot()?.nativeOwnership).toBeUndefined();
+});
+
+it('attributes cleanup resources to cleanup before the terminal checkpoint', () => {
+  using _measurement = { [Symbol.dispose]: beginGpuMeasurement({ now: () => 0, observeAllocations: true }) };
+  const window = gpuAllocationWindow()!;
+  window.phase = 'decode';
+  beginMemoryDiagnosticCleanup();
+  expect(window).toMatchObject({ phase: 'cleanup', cleanupReached: false });
 });

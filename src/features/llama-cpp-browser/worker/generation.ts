@@ -3,7 +3,7 @@ import { createGenerationSpeedTracker } from './generation-speed';
 import { gpuProfilingProfile } from '@/features/llama-cpp-browser/types';
 import type { GpuProfileMeasurement } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
 import { createNativeGraphCounters } from './native-graph-counters';
-import { sampleMemoryDiagnostics } from '@/features/llama-cpp-browser/runtime/memory-diagnostics';
+import { beginMemoryDiagnosticCleanup, sampleMemoryDiagnostics } from '@/features/llama-cpp-browser/runtime/memory-diagnostics';
 import { setWorkerModelActivity } from './model-activity';
 import { createCheckpointPerformance } from './checkpoint-performance';
 import { copyNativeUtf8 } from '@/features/llama-cpp-browser/runtime/native-utf8';
@@ -105,12 +105,16 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         break;
       case 'cache-checkpoint': gpuProfile?.enter({ phase: 'checkpoint' });
         break;
+      case 'cleanup':
+        gpuProfile.enter({ phase: 'other' });
+        beginMemoryDiagnosticCleanup();
+        break;
       case 'audio-info': case 'audio-reference': case 'audio-input': case 'audio-prompt': case 'audio-frame': case 'audio-output':
       case 'media-encode': case 'media-decode': case 'model-resolve': case 'model-load': case 'projector-trace': case 'projector-load':
       case 'image-decode': case 'image-tokenize': case 'image-evaluate': case 'session': case 'cache-prepare': case 'cache-probe':
       case 'prefill': case 'template': case 'tokenize': case 'sampler-create': case 'reasoning-state':
       case 'grammar-switch': case 'native-sample': case 'reasoning-accept': case 'reasoning-replay': case 'token-render':
-      case 'partial-parse': case 'stream-emit': case 'final-parse': case 'cleanup': case 'event-loop-yield':
+      case 'partial-parse': case 'stream-emit': case 'final-parse': case 'event-loop-yield':
       case 'worker-operation': case 'worker-callback': case 'worker-rpc': case 'worker-error': case 'worker-messageerror':
         gpuProfile?.enter({ phase: 'other' });
         break;

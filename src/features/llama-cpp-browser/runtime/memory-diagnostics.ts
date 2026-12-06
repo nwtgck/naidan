@@ -29,6 +29,13 @@ function markAllocationCleanup(): void {
   }
 }
 
+export function beginMemoryDiagnosticCleanup(): void {
+  const allocations = gpuAllocationWindow();
+  if (allocations) {
+    allocations.phase = 'cleanup';
+  }
+}
+
 export function sampleMemoryDiagnostics({ core, checkpoint }: { core: ObservedCore, checkpoint: MemoryCheckpoint }): void {
   try {
     const instance = instances.get(core);
