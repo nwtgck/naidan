@@ -265,7 +265,7 @@ describe('in-app llama Diagnostics page', () => {
     expect(profiling.element.checked).toBe(true);
     expect(placement.element.checked).toBe(true);
     const actions = wrapper.get('[data-testid="llama-diagnostics-actions"]');
-    const runPlan = () => actions.get('#llama-performance-qwen4-run-plan').text();
+    const runPlan = () => actions.get('[data-testid="llama-performance-qwen4-plan"], [data-testid="llama-performance-qwen4-ab"]').text();
     expect(runPlan()).toBe('Qwen4 optimization is on for compatible models');
 
     await comparison.setValue(true);
@@ -302,7 +302,7 @@ describe('in-app llama Diagnostics page', () => {
     expect(mocks.runPerformanceOperation).not.toHaveBeenCalled();
   });
 
-  it('shows the ordinary Qwen4 plan before starting and the admitted path during the trial', async () => {
+  it('shows the Qwen4 path and the global memory preference throughout a diagnostic', async () => {
     diagnosticSettingsReady.value = false;
     diagnosticSettings.value = { experimental: { llamaCppBrowser: { architectureOptimizations: { qwen4: 'disabled' } } } };
     const continueGeneration = Promise.withResolvers<void>();
@@ -316,7 +316,9 @@ describe('in-app llama Diagnostics page', () => {
           onQwen4Optimization?.({ optimization: { requested: 'enabled', selected: 'disabled' } });
           await continueGeneration.promise;
           await onEvent({ event: { type: 'text', text: 'answer' } });
-          onSummary({ diagnostic: performanceReport() });
+          const diagnostic = performanceReport();
+          diagnostic.performance!.modelMemoryPlacement = { requestedPolicy: 'speed-priority', plePlacement: 'file-backed', reason: 'device-limits', pleBytes: '0' };
+          onSummary({ diagnostic });
           return { content: 'answer', reasoningContent: '', toolCalls: [], finishReason: 'stop' };
         },
       },
@@ -337,20 +339,24 @@ describe('in-app llama Diagnostics page', () => {
     diagnosticSettingsReady.value = true;
     await flushPromises();
     expect(plan.text()).toBe('Qwen4 optimization is off for this run');
-    diagnosticSettings.value = {};
+    diagnosticSettings.value = { experimental: { llamaCppBrowser: { memoryPolicy: 'speed-priority' } } };
     await flushPromises();
     expect(plan.text()).toBe('Qwen4 optimization is on for compatible models');
+    expect(wrapper.get('[data-testid="llama-performance-memory-policy-plan"]').text()).toContain('Speed priority');
     expect(wrapper.find('[data-testid="llama-performance-qwen4-actual"]').exists()).toBe(false);
     expect(mocks.runPerformanceOperation).not.toHaveBeenCalled();
 
     await start.trigger('click');
     await vi.waitFor(() => {
       expect(wrapper!.get('[data-testid="llama-performance-qwen4-actual"]').text()).toBe('Standard Qwen4 path');
+      expect(wrapper!.get('[data-testid="llama-performance-memory-policy-actual"]').text()).toContain('Use global setting (Speed priority)');
     });
     expect(mocks.runPerformanceOperation.mock.calls[0]?.[0].options.architectureOptimizations).toEqual({ qwen4: 'enabled' });
     continueGeneration.resolve();
     await saveManually();
     expect(wrapper.get('[data-testid="llama-performance-qwen4-result"]').text()).toBe('Standard Qwen4 path');
+    expect(wrapper.get('[data-testid="llama-performance-memory-policy-result"]').text()).toContain('Speed priority');
+    expect(wrapper.get('[data-testid="llama-performance-memory-placement-result"]').text()).toBe('Per-layer embeddings read from file');
   });
 
   it('shows that automatic CPU selection cannot use Qwen4 optimization and still waits for the memory preference', async () => {
@@ -1114,6 +1120,7 @@ describe('Diagnostics page URL contract', () => {
     await wrapper.get('[data-testid="llama-diagnostics-memory-policy-speed-priority"]').setValue(true);
     await flushPromises();
     expect(router.currentRoute.value.query.memoryPolicy).toEqual(['global', 'speed-priority']);
+    expect(wrapper.get('[data-testid="llama-performance-memory-policy-plan"]').text()).toContain('Use global setting (Memory saving) · Speed priority');
     await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
     await saveManually();
     const saved: PerformanceSnapshot = mocks.archive.mock.calls[0]![0].snapshot;

@@ -3820,6 +3820,7 @@ import { llamaCppDiagnostics__context_tokens } from '@/strings/messages/llamaCpp
 import { llamaCppDiagnostics__go_back } from '@/strings/messages/llamaCppDiagnostics__go_back/de';
 import { llamaCppDiagnostics__image_bf16_storage } from '@/strings/messages/llamaCppDiagnostics__image_bf16_storage/de';
 import { llamaCppDiagnostics__inference_diagnostics } from '@/strings/messages/llamaCppDiagnostics__inference_diagnostics/de';
+import { llamaCppDiagnostics__layer_embedding_placement } from '@/strings/messages/llamaCppDiagnostics__layer_embedding_placement/de';
 import { llamaCppDiagnostics__open_diagnostics } from '@/strings/messages/llamaCppDiagnostics__open_diagnostics/de';
 import { llamaCppDiagnostics__profiling_requires_wasm64_profile } from '@/strings/messages/llamaCppDiagnostics__profiling_requires_wasm64_profile/de';
 import { llamaCppDiagnostics__reset_settings } from '@/strings/messages/llamaCppDiagnostics__reset_settings/de';
@@ -8495,6 +8496,7 @@ export const catalog = {
   llamaCppDiagnostics__go_back,
   llamaCppDiagnostics__image_bf16_storage,
   llamaCppDiagnostics__inference_diagnostics,
+  llamaCppDiagnostics__layer_embedding_placement,
   llamaCppDiagnostics__open_diagnostics,
   llamaCppDiagnostics__profiling_requires_wasm64_profile,
   llamaCppDiagnostics__reset_settings,
