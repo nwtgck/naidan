@@ -132,6 +132,7 @@ afterEach(() => {
   wrapper?.unmount();
   wrapper = undefined;
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('in-app llama Diagnostics page', () => {
@@ -1622,4 +1623,51 @@ it.each([false, true])('excludes capture but not time waiting for a scoped ZIP p
   const overlapped = completed.trials.filter(trial => trial.exclusion.includes('archive-export-overlap'));
   expect(overlapped).toEqual([completed.trials.find(trial => trial.modelIndex === 1)]);
   expect(wrapper.text()).toContain('archive-export-overlap');
+});
+
+it('preflights and records the worker selected in the diagnostics URL', async () => {
+  vi.stubGlobal('SharedWorker', class {});
+  await router.replace('/llama-cpp-browser/diagnostics?worker=shared&mode=standard&image=0');
+  const ordinary = mocks.runPerformanceOperation.getMockImplementation()!;
+  mocks.runPerformanceOperation.mockImplementation(async args => ordinary({
+    ...args,
+    operation: ({ scope }) => args.operation({ scope: { ...scope, workerMode: args.workerMode ?? 'dedicated' } }),
+  }));
+  wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
+  await flushPromises();
+  expect(wrapper.get<HTMLInputElement>('[data-testid="llama-diagnostics-worker-shared"]').element.checked).toBe(true);
+  expect(mocks.probeProfiles.mock.lastCall?.[0]).toMatchObject({ purpose: 'measurement', workerMode: 'shared' });
+  expect(router.currentRoute.value.query.worker).toBe('shared');
+  await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
+  await saveManually();
+  const latestProbe = mocks.probeProfiles.mock.invocationCallOrder.at(-1)!;
+  for (const release of [mocks.releaseLlama, mocks.releaseSpeech, mocks.releaseImage]) {
+    expect(release.mock.invocationCallOrder[0]).toBeLessThan(latestProbe);
+  }
+  expect(mocks.runPerformanceOperation.mock.lastCall?.[0].workerMode).toBe('shared');
+  const archived: PerformanceSnapshot = mocks.archive.mock.calls[0]![0].snapshot;
+  expect(archived.plan.settings.workerMode).toBe('shared');
+  const measured = archived.trials.filter(trial => trial.status !== 'skipped');
+  expect(measured.length).toBeGreaterThan(0);
+  expect(measured.every(trial => trial.workerMode === 'shared')).toBe(true);
+  expect(wrapper.get('[data-testid="llama-performance-worker-mode"]').text()).toContain('SharedWorker');
+});
+
+it('keeps an unavailable SharedWorker selection visible until the user chooses the dedicated default', async () => {
+  vi.stubGlobal('SharedWorker', undefined);
+  await router.replace('/llama-cpp-browser/diagnostics?worker=shared&mode=standard');
+  wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
+  await flushPromises();
+  const shared = wrapper.get<HTMLInputElement>('[data-testid="llama-diagnostics-worker-shared"]').element;
+  expect(shared.checked).toBe(true);
+  expect(shared.disabled).toBe(true);
+  expect(wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-start"]').element.disabled).toBe(true);
+  expect(wrapper.text()).toContain('SharedWorker is unavailable in this environment.');
+  expect(mocks.probeProfiles).not.toHaveBeenCalled();
+  await wrapper.get('[data-testid="llama-diagnostics-worker-dedicated"]').setValue(true);
+  await vi.waitFor(() => {
+    expect(wrapper!.get<HTMLButtonElement>('[data-testid="llama-performance-start"]').element.disabled).toBe(false);
+    expect(router.currentRoute.value.query.worker).toBeUndefined();
+  });
+  expect(mocks.probeProfiles.mock.lastCall?.[0]).toMatchObject({ purpose: 'measurement', workerMode: 'dedicated' });
 });

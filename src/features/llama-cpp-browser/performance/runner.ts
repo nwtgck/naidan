@@ -1,7 +1,7 @@
 import { combinedProtocol, visionProtocol } from './vision-plan';
 import { optionsForLane, performanceLanes, q2PlacementForLane } from './plan';
 import { nanoid } from 'nanoid';
-import type { LlamaCppBrowserService } from '@/features/llama-cpp-browser/service-contract';
+import { MeasurementWorkerReleaseError, type LlamaCppBrowserService } from '@/features/llama-cpp-browser/service-contract';
 import { type GenerateInput, type RuntimeOptions, errorCode, RuntimeControlTimeoutError } from '@/features/llama-cpp-browser/types';
 import { matchesPlannedSampling, maximumExecutionIntervals, planSchema, qwen4OptimizationArms, type PerformanceSnapshot, type PerformanceStep, type PerformanceTrial } from './types';
 import type { Q8DiagnosticClient } from './q8-diagnostic-worker-types';
@@ -226,6 +226,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
               try {
                 await service.runPerformanceOperation({
                   options,
+                  ...(plan.settings.workerMode === undefined ? {} : { workerMode: plan.settings.workerMode }),
                   signal: control.signal,
                   operation: async ({ scope }) => {
                     entered = true;
@@ -660,6 +661,9 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                 });
               } catch (error) {
                 operationOutcome = control.signal.aborted ? 'cancelled' : interrupted && errorCode({ error }) === 'aborted' ? 'interrupted' : 'failed';
+                if (error instanceof MeasurementWorkerReleaseError) {
+                  control.abort();
+                }
                 throw error;
               } finally {
                 if (!entered) {

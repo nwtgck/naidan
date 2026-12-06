@@ -1,6 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { LlamaCppBrowserService, LlamaCppPerformanceScope } from '@/features/llama-cpp-browser/service-contract';
+import { MeasurementWorkerReleaseError, type LlamaCppBrowserService, type LlamaCppPerformanceScope } from '@/features/llama-cpp-browser/service-contract';
 import { LlamaCppBrowserError, RuntimeControlTimeoutError } from '@/features/llama-cpp-browser/types';
 import { performanceEnvironment, performancePlan, performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
 import { createPerformanceRunner } from './runner';
@@ -1419,4 +1419,15 @@ it('retains the requested memory policy in cancellation records for unstarted sc
   expect(snapshot.trials.filter(trial => speedSteps.has(trial.stepId))).toMatchObject(
     [...speedSteps].map(() => ({ status: 'skipped', error: 'cancelled', options: { memoryPolicy: 'speed-priority' } })),
   );
+});
+
+it('stops before the next model when the measured Shared runtime has no release acknowledgement', async () => {
+  const test = setup({ models: 2 });
+  test.service.runPerformanceOperation.mockRejectedValueOnce(new MeasurementWorkerReleaseError({ cause: new Error('Worker stopped responding') }));
+  await test.start();
+  const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  expect(snapshot.status).toBe('cancelled');
+  expect(test.service.runPerformanceOperation).toHaveBeenCalledOnce();
+  expect(snapshot.modelErrors).toMatchObject([{ modelIndex: 0, error: 'Could not confirm release of the diagnostics SharedWorker runtime' }]);
+  expect(snapshot.trials.every(trial => trial.status === 'skipped' && trial.error === 'cancelled')).toBe(true);
 });

@@ -13,6 +13,14 @@ import type { ModelImportReceipt } from './model-files';
 import type { PromptLookupMode } from './prompt-lookup-mode';
 import type { DiagnosticMicrobatchWidth } from './performance/prefill-batch-schema';
 
+/** A subsequent measurement cannot safely start without runtime release. */
+export class MeasurementWorkerReleaseError extends Error {
+  constructor({ cause }: { cause: unknown }) {
+    super('Could not confirm release of the diagnostics SharedWorker runtime', { cause });
+    this.name = 'MeasurementWorkerReleaseError';
+  }
+}
+
 export interface LlamaCppBrowserService {
   runLiveSession({ modelId, instructions, tools, signal, onProgress, operation }: {
     modelId: LiveOperation['modelId'], instructions: LiveOperation['instructions'], tools: LiveOperation['tools'],
@@ -23,7 +31,7 @@ export interface LlamaCppBrowserService {
   generateAudio({ input, cancellationSignal, completionSignal, preview }: { input: Omit<AudioGenerationInput, 'options'>, cancellationSignal: AbortSignal | undefined, completionSignal?: AbortSignal, preview?: AudioPreviewDelivery }): Promise<AudioGenerationResult>;
   getProfileState(): ProfileState;
   subscribeProfiles({ listener }: { listener: ({ state }: { state: ProfileState }) => void }): () => void;
-  probeProfiles({ signal, purpose }: { signal: AbortSignal | undefined, purpose?: 'measurement' }): Promise<ProfileCapabilities>;
+  probeProfiles({ signal, purpose, workerMode }: { signal: AbortSignal | undefined, purpose?: 'measurement', workerMode?: BrowserInferenceWorkerMode }): Promise<ProfileCapabilities>;
   getState(): EngineState;
   getOptions(): RuntimeOptions;
   subscribeOptions({ listener }: { listener: ({ options }: { options: RuntimeOptions }) => void }): () => void;
@@ -44,8 +52,9 @@ export interface LlamaCppBrowserService {
     onProgress?: ({ progress }: { progress: Progress }) => void,
     operation: ({ scope }: { scope: LlamaCppGenerationScope }) => Promise<void>,
   }): Promise<void>;
-  runPerformanceOperation({ options, signal, operation }: {
+  runPerformanceOperation({ options, signal, operation, workerMode }: {
     options: RuntimeOptions,
+    workerMode?: BrowserInferenceWorkerMode,
     signal: AbortSignal | undefined,
     operation: ({ scope }: { scope: LlamaCppPerformanceScope }) => Promise<void>,
   }): Promise<void>;

@@ -46,6 +46,11 @@ const sharedWorkerRoles = {
 } satisfies Record<LlamaCppWorkerRoute['residency'], string>;
 
 async function sharedWorkerName({ route }: { route: LlamaCppWorkerRoute }): Promise<string> {
+  // A measured operation needs a fresh runtime and exclusive ownership, even
+  // if another tab has a normal SharedWorker for the same model.
+  if (route.measurement) {
+    return `${llamaCppSharedWorkerPageNamePrefix()}local:${crypto.randomUUID()}`;
+  }
   const { modelId } = route;
   const pageScoped = modelId !== undefined && (isTemporaryModelReference({ modelId })
     || hasLocalRepositoryReferencePrefix({ modelId, storage: 'pending' }));
@@ -257,7 +262,9 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
           },
         });
         setBrowserInferenceWorkerActualMode({ engine: llamaCppSharedWorkerEngine, owner: sharedConnectionStatusOwner, mode: 'shared', reason: undefined });
-        setBrowserInferenceWorkerAvailability({ engine: llamaCppSharedWorkerEngine, availability: { status: 'available' } });
+        if (!route.measurement) {
+          setBrowserInferenceWorkerAvailability({ engine: llamaCppSharedWorkerEngine, availability: { status: 'available' } });
+        }
         return client;
       } catch (error) {
         unsubscribeRuntimeNotifications?.();
@@ -277,7 +284,7 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
       if (error instanceof SharedWorkerConnectionError && (error.reason === 'startup-timeout' || error.reason === 'closed')) {
         throw new LlamaCppBrowserError({ code: 'worker-failed', cause: error });
       }
-      if (!disposed) {
+      if (!disposed && !route.measurement) {
         setBrowserInferenceWorkerAvailability({ engine: llamaCppSharedWorkerEngine, availability: { status: 'unavailable', reason: 'startup-failed' } });
       }
       return undefined;
@@ -318,6 +325,9 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
       }
       usedSharedInference = true;
       return client;
+    }
+    if (route.measurement) {
+      throw new LlamaCppBrowserError({ code: 'unavailable' });
     }
     usedDedicatedInference = true;
     setBrowserInferenceWorkerActualMode({ engine: llamaCppSharedWorkerEngine, owner: statusOwner, mode: 'dedicated', reason: 'startup-failed' });
@@ -380,6 +390,12 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
     async probeProfiles({ signal, preferredProfile }) {
       const client = await initializeShared({ signal });
       const profiles = sharedProfiles;
+      if (route.measurement) {
+        if (!client || !profiles) {
+          throw new LlamaCppBrowserError({ code: 'unavailable' });
+        }
+        return profiles;
+      }
       if (!client || !profiles) {
         return dedicatedClient().probeProfiles({ signal });
       }

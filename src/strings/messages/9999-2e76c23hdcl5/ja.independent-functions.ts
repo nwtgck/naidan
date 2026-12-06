@@ -9,3 +9,11 @@ export const llamaCppDiagnostics__streaming_zip_unavailable = (): string => "こ
 export const llamaCppDiagnostics__whole_model = (): string => "モデル全体";
 
 export const llamaCppDiagnostics__zips_available = ({ count }: { count: number }): string => `保存可能な ZIP ${count} 件`;
+
+export const llamaCppDiagnostics__checking_shared_worker = (): string => "SharedWorker を確認しています…";
+
+export const llamaCppDiagnostics__diagnostics_worker = (): string => "診断用 Worker";
+
+export const llamaCppDiagnostics__shared_worker_could_not_start = (): string => "SharedWorker を起動できませんでした。再試行するにはモデル一覧を更新してください。";
+
+export const llamaCppDiagnostics__shared_worker_unavailable = (): string => "この環境では SharedWorker を利用できません。";

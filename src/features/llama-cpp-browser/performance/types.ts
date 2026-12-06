@@ -19,6 +19,7 @@ export const maximumExecutionIntervals = 8192;
 
 export const performanceProtocol = 'targeted-text-en-v5' as const;
 export const measurementModeSchema = z.enum(['gpu-profile', 'standard', 'both']);
+export const measurementWorkerModeSchema = z.enum(['dedicated', 'shared']);
 export const longContextModeSchema = z.enum(['16k']);
 export const qwen4ComparisonSchema = z.enum(['ab', 'ba']);
 export const memoryPolicyVariantSchema = z.enum(['global', ...LLAMA_CPP_BROWSER_MEMORY_POLICIES]);
@@ -64,6 +65,7 @@ const milliseconds = z.number().finite().nonnegative();
 export const protocolSchema = z.object({
   // Missing in v3 archives: those always used an ordinary runtime.
   mode: measurementModeSchema.optional(),
+  workerMode: measurementWorkerModeSchema.optional(),
   repeats: z.number().int().min(1).max(5),
   maxTokens: z.number().int().min(1).max(512),
   timeoutMs: z.number().int().min(1000).max(3600000),
@@ -576,7 +578,7 @@ export const trialSchema = z.object({
   modelIndex: z.number().int().nonnegative(),
   lane: measurementLaneSchema.optional(),
   status: z.enum(['running', 'succeeded', 'failed', 'cancelled', 'skipped', 'interrupted']),
-  workerMode: z.enum(['dedicated', 'shared']).optional(),
+  workerMode: measurementWorkerModeSchema.optional(),
   interruption: interruptionSchema.optional(),
   // Segment is local to model/lane. Omitted in older archives (segment zero).
   runtimeSegment: z.number().int().nonnegative().optional(),

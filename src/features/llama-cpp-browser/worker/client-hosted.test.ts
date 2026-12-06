@@ -83,7 +83,7 @@ async function waitForCall({ received }: { received: () => boolean }): Promise<v
   expect(received()).toBe(true);
 }
 
-function connectedMixedClient() {
+function connectedMixedClient({ measurement }: { measurement: true | undefined }) {
   vi.stubGlobal('SharedWorker', class {});
   vi.stubGlobal('crypto', webcrypto);
   const endpoint = new EventTarget();
@@ -109,7 +109,15 @@ function connectedMixedClient() {
     call: ({ operation }: { operation(input: { remote: typeof remote }): Promise<unknown> }) => operation({ remote }),
   });
   return {
-    client: createLlamaCppWorkerClient({ route: { type: 'shared', modelId: undefined, residency: 'multiple', fileAccess: 'snapshot-opfs' } }),
+    client: createLlamaCppWorkerClient({
+      route: {
+        type: 'shared',
+        modelId: undefined,
+        residency: 'multiple',
+        fileAccess: 'snapshot-opfs',
+        ...(measurement ? { measurement } : {}),
+      },
+    }),
     endpoint,
     remote,
     result,
@@ -118,7 +126,7 @@ function connectedMixedClient() {
 
 describe('Shared route with a Dedicated fallback', () => {
   it('stops only the matching Shared live session without invalidating queued Shared inference', async () => {
-    const { client, endpoint, remote, result } = connectedMixedClient();
+    const { client, endpoint, remote, result } = connectedMixedClient({ measurement: undefined });
     await using _cleanup = {
       async [Symbol.asyncDispose]() {
         await client.dispose();
@@ -150,7 +158,7 @@ describe('Shared route with a Dedicated fallback', () => {
   });
 
   it('stops only Shared scopes, including queued work that later selects Shared', async () => {
-    const { client, endpoint, remote, result } = connectedMixedClient();
+    const { client, endpoint, remote, result } = connectedMixedClient({ measurement: undefined });
     const native = Promise.withResolvers<typeof result>();
     await using _cleanup = {
       async [Symbol.asyncDispose]() {
@@ -192,7 +200,7 @@ describe('Shared route with a Dedicated fallback', () => {
   });
 
   it('releases a Dedicated-only resident without calling its unresponsive Shared peer', async () => {
-    const { client, remote, result } = connectedMixedClient();
+    const { client, remote, result } = connectedMixedClient({ measurement: undefined });
     await using _cleanup = {
       async [Symbol.asyncDispose]() {
         await client.dispose();
@@ -1120,4 +1128,27 @@ describe('image diagnostic admission before Blob transport', () => {
     expect(transport.remote.generate).not.toHaveBeenCalled();
     expect(TestWorker.instances[0]!.terminate).toHaveBeenCalledOnce();
   });
+});
+
+it('keeps diagnostic Shared Workers private and rejects unavailable profiles without a Dedicated fallback', async () => {
+  const { getBrowserInferenceWorkerActualMode } = await import('@/logic/browser-inference-worker-config');
+  const first = connectedMixedClient({ measurement: true });
+  const second = connectedMixedClient({ measurement: true });
+  await using _cleanup = {
+    async [Symbol.asyncDispose]() {
+      await first.client.dispose();
+      await second.client.dispose();
+    },
+  };
+  const requested = { signal: undefined, preferredProfile: 'webgpu-wasm64-jspi' as const };
+  const profiles = await first.client.probeProfiles(requested);
+  expect(profiles.profiles).toEqual([{ profile: 'cpu-wasm32', status: 'available' }]);
+  await second.client.probeProfiles(requested);
+  expect(first.client.getSharedWorkerName?.()).toContain('local:');
+  expect(second.client.getSharedWorkerName?.()).not.toBe(first.client.getSharedWorkerName?.());
+  expect(getBrowserInferenceWorkerActualMode({ engine: 'llamaCppBrowser' })?.mode).toBe('shared');
+  const generation = { ...generationInput(), options: { profile: requested.preferredProfile } };
+  await expect(first.client.generate({ request: generation, onEvent: () => {}, onProgress: () => {}, signal: undefined })).rejects.toThrow('unavailable');
+  expect(TestWorker.instances).toHaveLength(0);
+  expect(first.remote.generate).not.toHaveBeenCalled();
 });

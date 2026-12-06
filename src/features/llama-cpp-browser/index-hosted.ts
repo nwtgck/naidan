@@ -15,9 +15,10 @@ import { observeSharedInferenceWorkers } from '@/logic/shared-inference-worker-d
 import type { createSharedLlamaResourceClient } from '@/features/llama-cpp-browser/worker/shared-resource-client';
 import { combineWorkerLoadedModels, combineWorkerModelActivity, isDiscoverableLlamaCppSharedWorkerName, llamaCppSharedMultiResidentRole, llamaCppSharedWorkerEngine, llamaCppSharedWorkerPageNamePrefix, llamaCppSharedWorkerRole, modelReleaseAdmissionMs, type AcceptedGenerateInput, type LlamaCppWorkerClient, type LlamaCppWorkerRoute, type ReleaseLoadedModelResult, type WorkerPrepareInput } from './worker/types';
 import { errorCode, generateInputSchema, LlamaCppBrowserError, RuntimeControlTimeoutError, type EngineState, type Progress, type RuntimeOptions, type GenerateInput, type GenerationResult } from './types';
-import type { LlamaCppBrowserService, LlamaCppPerformanceScope } from './service-contract';
+import { MeasurementWorkerReleaseError, type LlamaCppBrowserService, type LlamaCppPerformanceScope } from './service-contract';
 import { logDiagnostic, logFailure } from './debug-log';
 import type { BrowserInferenceResourceControl, BrowserInferenceResourceStatus } from '@/01-models/browser-inference-resources';
+import type { BrowserInferenceWorkerMode } from '@/01-models/types';
 import { combineRuntimeMemory } from './worker/resource-memory';
 import { performanceContextUsage, readTrialResidentMemory } from './performance/observations';
 
@@ -114,6 +115,29 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
       outcome.reject(error);
     }
     return retirement;
+  }
+
+  async function retireMeasuredWorker({ worker }: { worker: LlamaCppWorkerClient }): Promise<void> {
+    try {
+      if (route?.measurement) {
+        // Closing a SharedWorker port only schedules native cleanup. Wait for
+        // the owner to acknowledge release before detaching.
+        if (!worker.canReuse() || !worker.stopAndReleaseSharedRuntime) {
+          throw new LlamaCppBrowserError({ code: 'worker-failed' });
+        }
+        await worker.stopAndReleaseSharedRuntime();
+      }
+    } catch (cause) {
+      throw new MeasurementWorkerReleaseError({ cause });
+    } finally {
+      if (client === worker) {
+        client = undefined;
+        invalidateProfiles();
+      }
+      // Retire the transport while holding the lane, including on failure
+      // or Stop. Native release alone can retain mapped pools.
+      await retireWorker({ worker }).completed;
+    }
   }
 
   // A native cache belongs to the last model operation, not to the UI that once
@@ -283,7 +307,7 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
     }
     }
     const predecessor = queue;
-    const measurement = route === undefined ? undefined : measurementCompletion;
+    const measurement = route === undefined || route.measurement ? undefined : measurementCompletion;
     let releaseLane: () => void = () => {};
     queue = new Promise<void>(resolve => {
       releaseLane = resolve;
@@ -450,7 +474,7 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
           || failure === 'storage-error' || failure === 'unsupported-input' || failure === 'audio-model-unsupported' || failure === 'unavailable');
         const reusable = (stopSignal.aborted || localModelFailure || failure === 'aborted' || failure === 'context-full' || failure === 'resident-model-limit' || failure === 'template-unsupported'
           || failure === 'reasoning-unsupported' || (failure === 'busy' && prefersSharedWorker)) && client?.canReuse();
-        if (!reusable) {
+        if (!reusable && !(route?.measurement && measuredWorker !== undefined && client === measuredWorker)) {
           if (client) {
             void retireWorker({ worker: client });
           }
@@ -478,18 +502,15 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
         throw new LlamaCppBrowserError({ code, cause: error });
       } finally {
         finishWorkerScope?.();
-        if (measuredWorker) {
-          if (client === measuredWorker) {
-            client = undefined;
-            invalidateProfiles();
+        try {
+          if (measuredWorker) {
+            await retireMeasuredWorker({ worker: measuredWorker });
           }
-          // Always retire the physical Worker, including failure and Stop, while
-          // still holding the lane. Native release alone can retain mapped pools.
-          await retireWorker({ worker: measuredWorker }).completed;
+        } finally {
+          signal?.removeEventListener('abort', forwardAbort);
+          activeController = undefined;
+          activeModelId = undefined;
         }
-        signal?.removeEventListener('abort', forwardAbort);
-        activeController = undefined;
-        activeModelId = undefined;
       }
     } finally {
       laneReservations--;
@@ -946,6 +967,8 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
         signal,
         operation: async ({ worker, signal }) => {
           const concreteOptions = await resolveGenerationOptions({ worker, options: await acceptedOptions, signal });
+          reportDedicatedInference({ worker });
+          const workerMode = prefersSharedWorker ? 'shared' : 'dedicated';
           const controller = new AbortController();
           const abort = () => controller.abort();
           signal.addEventListener('abort', abort, { once: true });
@@ -1069,7 +1092,7 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
             }
           };
           try {
-            await operation({ scope: { signal: controller.signal, options: concreteOptions, workerMode: 'dedicated', generate, readTrialResidentMemory: readCompletedMemory } });
+            await operation({ scope: { signal: controller.signal, options: concreteOptions, workerMode, generate, readTrialResidentMemory: readCompletedMemory } });
             if (failure) {
               throw failure.error;
             }
@@ -1083,7 +1106,7 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
             await pending?.catch(() => {});
             // Cleanup is outside trial timing. It is bounded by the client and
             // cannot overlap the next model, even when the user has pressed Stop.
-            if (!discardMeasurementWorker && worker.canReuse()) {
+            if (!prefersSharedWorker && !discardMeasurementWorker && worker.canReuse()) {
               await worker.releaseRuntime({ signal: undefined });
             }
           }
@@ -1786,6 +1809,39 @@ function selectService({ modelId }: { modelId: string | undefined }): WorkerLane
   return observed.lane.service;
 }
 
+async function withMeasurementLane<T>({ workerMode, operation }: {
+  workerMode: BrowserInferenceWorkerMode | undefined,
+  operation: ({ lane }: { lane: WorkerLane }) => Promise<T>,
+}): Promise<T> {
+  switch (workerMode) {
+  case 'dedicated': case undefined: return operation({ lane: baseline.lane });
+  case 'shared': break;
+  default: {
+    const exhaustive: never = workerMode;
+    throw new Error(String(exhaustive));
+  }
+  }
+  if (__BUILD_MODE_IS_STANDALONE__ || typeof SharedWorker !== 'function') {
+    throw new LlamaCppBrowserError({ code: 'unavailable' });
+  }
+  const observed = observeLane({
+    route: { type: 'shared', modelId: undefined, residency: 'single', fileAccess: 'snapshot-opfs', measurement: true },
+  });
+  const { lane } = observed;
+  try {
+    return await operation({ lane });
+  } finally {
+    try {
+      if (lane.hasClient()) {
+        await lane.stopAndReleaseResources();
+      }
+    } finally {
+      observedLanes.delete(observed);
+      publishResourceStatus();
+    }
+  }
+}
+
 export const llamaCppBrowserService: LlamaCppBrowserService = {
   ...baseline.lane.service,
   runLiveSession: ({ modelId, instructions, tools, signal, onProgress, operation }) =>
@@ -1796,11 +1852,14 @@ export const llamaCppBrowserService: LlamaCppBrowserService = {
     selectService({ modelId: input.modelId }).generateAudio({ input, cancellationSignal, completionSignal, preview }),
   runGenerationOperation: ({ modelId, signal, operation, onProgress }) =>
     selectService({ modelId }).runGenerationOperation({ modelId, signal, operation, onProgress }),
-  runPerformanceOperation({ options, signal, operation }) {
+  runPerformanceOperation({ options, signal, operation, workerMode }) {
     if (measurementCompletion || [...observedLanes].some(({ lane }) => !lane.isIdle())) {
       return Promise.reject(new LlamaCppBrowserError({ code: 'busy' }));
     }
-    const measurement = baseline.lane.service.runPerformanceOperation({ options, signal, operation }).finally(() => {
+    const measurement = withMeasurementLane({
+      workerMode,
+      operation: ({ lane }) => lane.service.runPerformanceOperation({ options, signal, operation }),
+    }).finally(() => {
       measurementCompletion = undefined;
       publishResourceStatus();
     });
@@ -1824,9 +1883,12 @@ export const llamaCppBrowserService: LlamaCppBrowserService = {
       profileStateListeners.delete(listener);
     };
   },
-  probeProfiles({ signal, purpose }) {
+  probeProfiles({ signal, purpose, workerMode }) {
     switch (purpose) {
-    case 'measurement': return baseline.lane.service.probeProfiles({ signal });
+    case 'measurement': return withMeasurementLane({
+      workerMode,
+      operation: ({ lane }) => lane.service.probeProfiles({ signal }),
+    });
     case undefined: return selectService({ modelId: undefined }).probeProfiles({ signal });
     default: {
       const exhaustive: never = purpose;

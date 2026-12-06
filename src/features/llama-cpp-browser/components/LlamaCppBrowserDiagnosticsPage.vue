@@ -26,7 +26,7 @@ const workerModeLabels = { dedicated: 'DedicatedWorker', shared: 'SharedWorker' 
 const props = defineProps<{ defaultModel: string | undefined }>();
 const router = useRouter();
 const view = useLlamaCppDiagnostics();
-const { contextTokens, visionBf16Storage, profileConflict, includeText, includeImages, canInterruptCurrent, interruptionPending, mode, comparing, q2Placement, qwen4Comparison, qwen4ComparisonSupported, plannedQwen4, swaCache, swaCacheConflicts, profilingUnavailableReason, profilingSupported, modelDraft, modelInputError, diagnostics, models, selected, query, repeats, maxTokens, timeoutMinutes, longContext, notes, profile, running, stopping, exporting,
+const { contextTokens, visionBf16Storage, profileConflict, includeText, includeImages, canInterruptCurrent, interruptionPending, mode, workerMode, canSelectSharedWorker, availableWorkerModes, probingWorkerProfiles, comparing, q2Placement, qwen4Comparison, qwen4ComparisonSupported, plannedQwen4, swaCache, swaCacheConflicts, profilingUnavailableReason, profilingSupported, modelDraft, modelInputError, diagnostics, models, selected, query, repeats, maxTokens, timeoutMinutes, longContext, notes, profile, running, stopping, exporting,
   loading, error, downloadStarted, pageHidden, snapshot, current, preview, filteredModels, otherWork, canStart, callCount, selectedModels, memoryPolicyVariants, globalMemoryPolicy, scopedExports, directDownload } = view;
 const memoryPolicyLabels = computed(() => ({
   'memory-saving': lazyStrings.LlamaCppBrowserMemorySettings__memory_saving(),
@@ -458,6 +458,20 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: { view } }) || {}) })
         <p id="llama-performance-prepare-engines" tw-class="text-xs leading-5 text-gray-500 dark:text-gray-400">{{ lazyStrings.llamaCppDiagnostics__starting_diagnostics_stops_cpp_engines() }}</p>
         <fieldset :disabled="preparingRun || running || exporting" data-testid="llama-diagnostics-runtime" tw-class="flex min-w-0 flex-wrap gap-4 rounded-xl border border-gray-200 p-4 text-sm dark:border-gray-800">
           <legend>{{ lazyStrings.llamaCppDiagnostics__runtime_options() }}</legend>
+          <fieldset tw-class="min-w-0 space-y-2" aria-describedby="llama-diagnostics-worker-status">
+            <legend tw-class="font-medium">{{ lazyStrings.llamaCppDiagnostics__diagnostics_worker() }}</legend>
+            <div tw-class="flex flex-wrap gap-x-4 gap-y-2">
+              <label v-for="(label, value) in workerModeLabels" :key="value" tw-class="flex items-center gap-2">
+                <input v-model="workerMode" type="radio" name="llama-diagnostics-worker" :value="value" :disabled="value === 'shared' && !canSelectSharedWorker" :data-testid="`llama-diagnostics-worker-${value}`" tw-class="h-3.5 w-3.5 shrink-0 accent-blue-500" @change="settingsEdited({ patch: { workerMode } })" />
+                {{ label }}
+              </label>
+            </div>
+            <p id="llama-diagnostics-worker-status" role="status" tw-class="text-xs text-gray-600 dark:text-gray-400">
+              <template v-if="!canSelectSharedWorker">{{ lazyStrings.llamaCppDiagnostics__shared_worker_unavailable() }}</template>
+              <template v-else-if="workerMode === 'shared' && probingWorkerProfiles">{{ lazyStrings.llamaCppDiagnostics__checking_shared_worker() }}</template>
+              <template v-else-if="workerMode === 'shared' && !availableWorkerModes.shared">{{ lazyStrings.llamaCppDiagnostics__shared_worker_could_not_start() }}</template>
+            </p>
+          </fieldset>
           <label tw-class="flex min-w-0 max-w-full flex-col gap-1">{{ lazyStrings.llamaCppDiagnostics__context_tokens() }}<input v-model.number="contextInput" type="number" :min="minimumChatContextTokens" :max="maximumChatContextTokens" :placeholder="lazyStrings.llamaCppDiagnostics__runtime_default()" data-testid="llama-diagnostics-context" tw-class="min-w-0 w-full rounded-lg border bg-transparent px-3 py-2" @change="settingsEdited({ patch: { contextTokens } })" /></label>
           <label tw-class="flex min-w-0 max-w-full flex-col gap-1">{{ lazyStrings.llamaCppDiagnostics__image_bf16_storage() }}<select v-model="storageInput" data-testid="llama-diagnostics-vision-storage" tw-class="min-w-0 w-full rounded-lg border bg-transparent px-3 py-2" @change="settingsEdited({ patch: { visionBf16Storage } })"><option value="">{{ lazyStrings.llamaCppDiagnostics__runtime_default() }}</option><option v-for="value in visionBf16StorageSchema.options" :key="value" :value="value">{{ value }}</option></select></label>
           <fieldset tw-class="min-w-0 basis-full space-y-2">

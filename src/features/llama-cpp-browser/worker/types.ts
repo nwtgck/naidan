@@ -106,6 +106,7 @@ export type LlamaCppWorkerRoute = {
   modelId: string | undefined,
   residency: 'single' | 'multiple',
   fileAccess: 'default' | 'snapshot-opfs',
+  measurement?: true,
 };
 export const workerResidencySchema = z.strictObject({
   mode: z.enum(['single', 'multiple']),

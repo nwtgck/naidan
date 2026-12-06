@@ -75,6 +75,7 @@ function archiveReadme({ protocol, q2Placement, longContext, hasPromptLookup }: 
   The workload and image_residency columns identify text and image requests.
   The worker_mode column records the Worker selected for each attempted request.
 
+plan.settings.workerMode is the selected model measurement transport.
 workerMode in trials.jsonl, summary.json, and q8-kernel-diagnostic.json records
 the executing Worker kind when available. Without this field, the Worker kind
 was unrecorded.

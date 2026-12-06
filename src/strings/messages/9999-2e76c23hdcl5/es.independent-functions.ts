@@ -9,3 +9,11 @@ export const llamaCppDiagnostics__streaming_zip_unavailable = (): string => "Aqu
 export const llamaCppDiagnostics__whole_model = (): string => "Modelo completo";
 
 export const llamaCppDiagnostics__zips_available = ({ count }: { count: number }): string => `${count} ${count === 1 ? 'ZIP disponible' : 'ZIP disponibles'}`;
+
+export const llamaCppDiagnostics__checking_shared_worker = (): string => "Comprobando SharedWorker…";
+
+export const llamaCppDiagnostics__diagnostics_worker = (): string => "Worker de diagnóstico";
+
+export const llamaCppDiagnostics__shared_worker_could_not_start = (): string => "No se pudo iniciar SharedWorker. Actualiza la lista de modelos para volver a intentarlo.";
+
+export const llamaCppDiagnostics__shared_worker_unavailable = (): string => "SharedWorker no está disponible en este entorno.";

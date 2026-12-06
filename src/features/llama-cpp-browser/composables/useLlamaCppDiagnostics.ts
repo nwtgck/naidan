@@ -3,13 +3,13 @@ import { diagnosticsModelSelection, resolveDiagnosticsModels, type DiagnosticsMo
 import { buildAllowsGpuProfiling, gpuProfilingUnavailableReason } from '@/features/llama-cpp-browser/performance/profiling-mode';
 import { resolvePerformanceModelInput } from '@/features/llama-cpp-browser/performance/model-input';
 import { runtimeBuild } from 'virtual:llama-cpp-browser-core/runtime-build';
-import { computed, onScopeDispose, ref, shallowRef } from 'vue';
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
 import { nanoid } from 'nanoid';
 import { llamaCppBrowserResources, llamaCppBrowserService as service } from '@/features/llama-cpp-browser';
 import { speechCppBrowserResources } from '@/features/speech-cpp-browser/resources';
 import { stableDiffusionCppBrowserResources } from '@/features/stable-diffusion-cpp-browser/inference/engine';
 import { promiseAllKeyed } from '@/utils/promise';
-import { DEFAULT_LLAMA_CPP_BROWSER_ARCHITECTURE_OPTIMIZATIONS } from '@/01-models/types';
+import { DEFAULT_LLAMA_CPP_BROWSER_ARCHITECTURE_OPTIMIZATIONS, type BrowserInferenceWorkerMode } from '@/01-models/types';
 import { DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY } from '@/01-models/llama-cpp-browser-memory-policy';
 import { useSettings } from '@/composables/useSettings';
 import { getDownloadQueue, jobIsBusy } from '@/features/llama-cpp-browser/hugging-face/download-queue';
@@ -51,7 +51,14 @@ export function useLlamaCppDiagnostics() {
   const chatSamplingProbe = computed(() => includeText.value && !comparing.value && qwen4Comparison.value === undefined);
   const hosted = buildAllowsGpuProfiling();
   const mode = ref<MeasurementMode>(hosted ? 'gpu-profile' : 'standard');
-  const capabilities = shallowRef<ProfileCapabilities>();
+  const canSelectSharedWorker = hosted && typeof SharedWorker === 'function';
+  const workerMode = ref<BrowserInferenceWorkerMode>('dedicated');
+  const workerProfileProbeFailed = ref(false), probingWorkerProfiles = ref(false);
+  const availableWorkerModes = computed(() => ({ dedicated: true, shared: canSelectSharedWorker && !workerProfileProbeFailed.value }));
+  const measuredProfiles = shallowRef<{ workerMode: BrowserInferenceWorkerMode, capabilities: ProfileCapabilities }>();
+  const capabilities = computed(() => measuredProfiles.value?.workerMode === workerMode.value ? measuredProfiles.value.capabilities : undefined);
+  let profiledWorker: BrowserInferenceWorkerMode | undefined;
+  let workerProfileProbe: AbortController | undefined;
   let modeInitialized = false;
   let refreshController: AbortController | undefined;
   const profilingUnavailableReason = computed(() => gpuProfilingUnavailableReason({ hosted, capabilities: capabilities.value }));
@@ -91,6 +98,7 @@ export function useLlamaCppDiagnostics() {
   const defaults = computed(() => ({
     includeText: true,
     includeImages: true,
+    workerMode: 'dedicated' as const,
     mode: qwen4Comparison.value === undefined && profilingSupported.value ? 'gpu-profile' as const : 'standard' as const,
     repeats: 1,
     maxTokens: 64,
@@ -109,9 +117,10 @@ export function useLlamaCppDiagnostics() {
     diagnostics.value = swaCache.value === undefined && qwen4Comparison.value === undefined && (placement ?? defaults.value.placement);
   }
   function applyConfiguration({ config }: { config: DiagnosticsQueryConfig }): void {
-    const { modelIds: _modelIds, allModels: _allModels, modelFilter, includeText: text, includeImages: images, mode: measurementMode, repeats: count, maxTokens: limit,
+    const { modelIds: _modelIds, allModels: _allModels, modelFilter, includeText: text, includeImages: images, mode: measurementMode, workerMode: workerSelection, repeats: count, maxTokens: limit,
       timeoutMinutes: timeout, longContext: contextWorkload, placement, q2Placement: placementComparison, swaCache: cacheComparison, qwen4Comparison: optimizationComparison, memoryPolicyVariants: variants, profile: preference, contextTokens: context, visionBf16Storage: storage, notes: memo, ...unhandled } = config;
     unhandled satisfies Record<PropertyKey, never>;
+    workerMode.value = workerSelection ?? defaults.value.workerMode;
     modelSelection.value = diagnosticsModelSelection({ config });
     query.value = modelFilter ?? defaults.value.modelFilter;
     q2Placement.value = placementComparison;
@@ -133,6 +142,7 @@ export function useLlamaCppDiagnostics() {
     notes.value = memo ?? defaults.value.notes;
   }
   function configurationEdited({ config }: { config: DiagnosticsQueryConfig }): void {
+    workerMode.value = config.workerMode ?? defaults.value.workerMode;
     explicitMemoryPolicyVariants.value = config.memoryPolicyVariants;
     if (!comparing.value && config.qwen4Comparison !== qwen4Comparison.value) {
       applyMeasurementConfiguration({ qwen4Comparison: config.qwen4Comparison, mode: config.mode, placement: config.placement });
@@ -174,7 +184,7 @@ export function useLlamaCppDiagnostics() {
     && protocolSchema.safeParse({ mode: mode.value, repeats: repeats.value, maxTokens: maxTokens.value, timeoutMs: timeoutMinutes.value * 60000 }).success);
   const canStart = computed(() => inventoryReady.value && !running.value && !exporting.value && !loading.value && !otherWork.value && valid.value
     && (includeText.value || includeImages.value)
-    && initialized.value
+    && initialized.value && !probingWorkerProfiles.value && availableWorkerModes.value[workerMode.value]
     && qwen4ComparisonSupported.value
     && (comparing.value || mode.value === 'standard' || profilingSupported.value));
   const callCount = computed(() => {
@@ -270,6 +280,45 @@ export function useLlamaCppDiagnostics() {
     current.value = currentLive ? { ...currentLive } : undefined;
     preview.value = currentLive ? `${currentLive.partialReasoning}\n${currentLive.partialText}`.slice(-3000) : '';
   }, 250);
+  async function probeMeasurementProfiles(): Promise<void> {
+    workerProfileProbe?.abort();
+    const requested = workerMode.value;
+    const controller = new AbortController();
+    workerProfileProbe = controller;
+    probingWorkerProfiles.value = true;
+    workerProfileProbeFailed.value = false;
+    try {
+      if (!availableWorkerModes.value[requested]) {
+        measuredProfiles.value = undefined;
+        return;
+      }
+      const detected = await service.probeProfiles({ signal: controller.signal, purpose: 'measurement', workerMode: requested });
+      if (!disposed && !controller.signal.aborted) {
+        measuredProfiles.value = { workerMode: requested, capabilities: detected };
+      }
+    } catch {
+      if (!disposed && !controller.signal.aborted) {
+        measuredProfiles.value = undefined;
+        workerProfileProbeFailed.value = true;
+      }
+    } finally {
+      if (workerProfileProbe === controller) {
+        workerProfileProbe = undefined;
+        probingWorkerProfiles.value = false;
+        profiledWorker = requested;
+        // An explicit URL choice remains visible even if this Worker cannot run it.
+        if (!modeInitialized && !disposed) {
+          mode.value = defaults.value.mode;
+          modeInitialized = true;
+        }
+      }
+    }
+  }
+  watch([workerMode, running], ([requested, measuring], [previous]) => {
+    if (!measuring && inventoryReady.value && (requested !== previous || requested !== profiledWorker)) {
+      void probeMeasurementProfiles();
+    }
+  });
   async function refresh({ defaultModel }: { defaultModel: string | undefined }): Promise<void> {
     if (running.value || loading.value || disposed) {
       return;
@@ -287,22 +336,7 @@ export function useLlamaCppDiagnostics() {
       models.value = found;
       inventoryReady.value = true;
       defaultModelId.value = defaultModel;
-      try {
-        const detected = await service.probeProfiles({ signal: control.signal, purpose: 'measurement' });
-        if (!disposed && !control.signal.aborted) {
-          capabilities.value = detected;
-        }
-      } catch {
-        if (!disposed) {
-          capabilities.value = undefined;
-        }
-      }
-      // Only initialize the default. Never silently change a user's selected
-      // mode when a later probe fails; keep it disabled with its explanation.
-      if (!modeInitialized && !disposed) {
-        mode.value = defaults.value.mode;
-        modeInitialized = true;
-      }
+      await probeMeasurementProfiles();
     } catch (cause) {
       if (!disposed) {
         error.value = cause instanceof Error ? cause.message : String(cause);
@@ -497,6 +531,7 @@ export function useLlamaCppDiagnostics() {
       models: selectedModels.value,
       settings: {
         mode: mode.value,
+        workerMode: workerMode.value,
         repeats: repeats.value,
         maxTokens: maxTokens.value,
         timeoutMs: timeoutMinutes.value * 60000,
@@ -552,7 +587,7 @@ export function useLlamaCppDiagnostics() {
       // The comparison pins the ordinary profile. Let each scope report any
       // load or capability failure into that arm's archive evidence.
       if (plan.settings.q2Placement === undefined && plan.settings.swaCache === undefined) {
-        const capabilities = await service.probeProfiles({ signal: control.signal, purpose: 'measurement' });
+        const capabilities = await service.probeProfiles({ signal: control.signal, purpose: 'measurement', workerMode: plan.settings.workerMode });
         control.signal.throwIfAborted();
         if (plan.settings.mode === 'gpu-profile' || plan.settings.mode === 'both') {
           for (const required of [gpuProfilingProfile, 'webgpu-wasm64-jspi'] as const) {
@@ -622,6 +657,7 @@ export function useLlamaCppDiagnostics() {
     disposed = true;
     startController?.abort();
     refreshController?.abort();
+    workerProfileProbe?.abort();
     exportController?.abort();
     downloadProbe?.abort();
     downloadWorkers?.removeEventListener('controllerchange', refreshDownloadAvailability);
@@ -643,6 +679,10 @@ export function useLlamaCppDiagnostics() {
     interruptionPending,
     interruptCurrent,
     mode,
+    workerMode,
+    canSelectSharedWorker,
+    probingWorkerProfiles,
+    availableWorkerModes,
     comparing,
     q2Placement,
     qwen4Comparison,

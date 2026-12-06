@@ -9,3 +9,11 @@ export const llamaCppDiagnostics__streaming_zip_unavailable = (): string => "当
 export const llamaCppDiagnostics__whole_model = (): string => "整个模型";
 
 export const llamaCppDiagnostics__zips_available = ({ count }: { count: number }): string => `${count} 个可用的 ZIP`;
+
+export const llamaCppDiagnostics__checking_shared_worker = (): string => "正在检查 SharedWorker…";
+
+export const llamaCppDiagnostics__diagnostics_worker = (): string => "诊断 Worker";
+
+export const llamaCppDiagnostics__shared_worker_could_not_start = (): string => "无法启动 SharedWorker。请刷新模型列表后重试。";
+
+export const llamaCppDiagnostics__shared_worker_unavailable = (): string => "当前环境不支持 SharedWorker。";
