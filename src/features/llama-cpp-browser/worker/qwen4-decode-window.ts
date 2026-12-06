@@ -3,10 +3,12 @@ import type { Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import type { LlamaContext } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
 import type { LlamaSampler } from './chat-sampler';
+import type { createQwen4WindowRoundObserver } from './qwen4-window-round-observer';
+import type { Qwen4WindowRound } from '@/features/llama-cpp-browser/performance/qwen4-window-round-schema';
 
 type NativeWindow = NonNullable<Core['qwen4Window']>;
 
-export function createQwen4DecodeWindow({ core, native, ranked, context, batch, sampler, output, capacity, checkCancelled, publish, observation }: {
+export function createQwen4DecodeWindow({ core, native, ranked, context, batch, sampler, output, capacity, checkCancelled, publish, observation, rounds }: {
   core: Core,
   native: NativeWindow,
   ranked: NativeWindow['ranked'],
@@ -18,6 +20,7 @@ export function createQwen4DecodeWindow({ core, native, ranked, context, batch, 
   checkCancelled: () => void,
   publish: ({ tokens }: { tokens: number[] }) => void,
   observation: NonNullable<Diagnostic['performance']>['qwen4DecodeWindow'],
+  rounds?: ReturnType<typeof createQwen4WindowRoundObserver>,
 }) {
   let ticket = 0n;
   let ids: number[] = [];
@@ -34,6 +37,10 @@ export function createQwen4DecodeWindow({ core, native, ranked, context, batch, 
     return new LlamaCppBrowserError({ code: 'runtime-error', details: 'Invalid Qwen4 decode window.' });
   }
 
+  function finishRound({ outcome, committedTokens }: { outcome: Qwen4WindowRound['outcome'], committedTokens: number | undefined }): void {
+    rounds?.finish({ round: { outcome, requested, evaluated, sampled, accepted, committedTokens } });
+  }
+
   async function settle({ commit }: { commit: boolean }): Promise<void> {
     if (ticket === 0n || contextFailed) {
       return;
@@ -44,6 +51,9 @@ export function createQwen4DecodeWindow({ core, native, ranked, context, batch, 
     ticket = 0n;
     const count = commit ? accepted : 0;
     try {
+      if (observation) {
+        rounds?.beginSettle();
+      }
       const status = await native.finish({ context, ticket: owned, sampled: commit ? sampled : 0, accepted: count, commit });
       if (commit && status === -2) {
         throw new LlamaCppBrowserError({ code: 'aborted' });
@@ -53,18 +63,23 @@ export function createQwen4DecodeWindow({ core, native, ranked, context, batch, 
       }
     } catch (error) {
       contextFailed = true;
+      if (observation) {
+        finishRound({ outcome: 'failed', committedTokens: undefined });
+      }
       throw error;
     }
     if (!commit) {
       contextFailed = true;
       if (observation) {
         observation.discarded++;
+        finishRound({ outcome: 'discarded', committedTokens: undefined });
       }
       return;
     }
     if (observation) {
       observation.accepted += count;
       observation.maximumAccepted = Math.max(observation.maximumAccepted, count);
+      finishRound({ outcome: 'committed', committedTokens: 1 + count });
     }
     checkCancelled();
     if (count) {
@@ -103,6 +118,7 @@ export function createQwen4DecodeWindow({ core, native, ranked, context, batch, 
       let status: number;
       if (observation) {
         observation.attempts++;
+        rounds?.begin();
       }
       try {
         try {
@@ -117,15 +133,28 @@ export function createQwen4DecodeWindow({ core, native, ranked, context, batch, 
         }
       } catch (error) {
         contextFailed = ticket === 0n;
+        if (observation && contextFailed) {
+          finishRound({ outcome: 'failed', committedTokens: undefined });
+        }
         throw error;
+      } finally {
+        if (observation) {
+          rounds?.finishDecode();
+        }
       }
       if (status !== 0) {
         // Cancellation can restore the GPU rows but leave this context
         // blocked before publishing a ticket.
         contextFailed = (status === 2 || status < -1) && ticket === 0n;
+        if (observation && ticket === 0n) {
+          finishRound({ outcome: 'failed', committedTokens: undefined });
+        }
         return status;
       }
       if (ticket === 0n) {
+        if (observation) {
+          finishRound({ outcome: 'base-only', committedTokens: 1 });
+        }
         hits = 0;
         retryIn = retryDelay;
         retryDelay = Math.min(16, retryDelay * 2);

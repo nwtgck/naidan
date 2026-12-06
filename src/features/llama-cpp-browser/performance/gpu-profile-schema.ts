@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { gpuPrefillAttributionSchema } from './gpu-prefill-attribution-schema';
+import { hcOccupancySchema } from './hc-occupancy-schema';
 
 export const gpuProfilePhaseSchema = z.enum(['prefill', 'decode', 'checkpoint', 'other']);
 export type GpuProfilePhase = z.infer<typeof gpuProfilePhaseSchema>;
@@ -198,9 +200,17 @@ const gpuDecodeTimelineSchema = z.strictObject({
 export const gpuProfileSchema = z.object({
   version: z.literal(1),
   source: z.literal('webgpu-pass-timestamps'),
+  schedule: z.literal('production').optional(),
+  scheduleWork: z.strictObject({
+    commandBuffers: count,
+    computePasses: count,
+    copyBytes: count,
+    unknownCopySizes: count,
+    mapRequests: count,
+    unobservedMapBuffers: count,
+  }).optional(),
   status: z.enum(['complete', 'partial', 'unavailable']),
-  // This observer reuses the upstream profiler's readback. It never submits
-  // extra GPU commands, queries, maps or queue waits of its own.
+  // Both schedules retain pass timestamps, with different readback sources.
   observedPasses: count,
   measuredPasses: count,
   pendingPasses: count,
@@ -216,7 +226,7 @@ export const gpuProfileSchema = z.object({
   // Optional so older profiling archives remain valid. This host interval
   // includes GPU completion and Promise delivery; it is not GPU idle time.
   readbacks: z.object({
-    source: z.literal('existing-timestamp-buffer-mapAsync'),
+    source: z.enum(['existing-timestamp-buffer-mapAsync', 'profile-owned-buffer-mapAsync']),
     phaseAt: z.literal('map-request'),
     rows: z.array(gpuProfileReadbackRowSchema).max(4),
   }).strict().optional(),
@@ -224,11 +234,15 @@ export const gpuProfileSchema = z.object({
     .refine(rows => new Set(rows.map(row => row.phase)).size === rows.length).optional(),
   decodeTimeline: gpuDecodeTimelineSchema.optional(),
   distributions: gpuProfileDistributionsSchema.optional(),
+  prefillAttribution: gpuPrefillAttributionSchema.optional(),
+  hcOccupancy: hcOccupancySchema.optional(),
   nativePhases: gpuNativePhasesSchema.optional(),
 }).strict().refine(profile => (profile.computePassTimeline?.reduce((total, row) => total + row.measuredPasses, 0) ?? 0)
   <= profile.measuredPasses
   && (profile.decodeTimeline?.firstCalls.reduce((total, row) => total + row.observedPasses, 0) ?? 0) <= profile.observedPasses
-  && (profile.decodeTimeline?.firstCalls.reduce((total, row) => total + row.measuredPasses, 0) ?? 0) <= profile.measuredPasses);
+  && (profile.decodeTimeline?.firstCalls.reduce((total, row) => total + row.measuredPasses, 0) ?? 0) <= profile.measuredPasses
+  && (profile.prefillAttribution?.passes.reduce((total, row) => total + row.observedPasses, 0) ?? 0) <= profile.observedPasses
+  && (profile.prefillAttribution?.passes.reduce((total, row) => total + row.measuredPasses, 0) ?? 0) <= profile.measuredPasses);
 export type GpuProfile = z.infer<typeof gpuProfileSchema>;
 export type GpuProfileRow = z.infer<typeof gpuProfileRowSchema>;
 

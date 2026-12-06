@@ -422,6 +422,7 @@ export function useLlamaCppDiagnostics() {
         ...(qwen4Comparison.value === undefined ? {} : { qwen4Comparison: qwen4Comparison.value }),
         ...(explicitMemoryPolicyVariants.value === undefined ? {} : { memoryPolicyVariants: explicitMemoryPolicyVariants.value }),
         ...(chatSamplingProbe.value ? { chatSamplingProbe: true } : {}),
+        ...(includeText.value && chatSamplingProbe.value ? { gpuProductionProbe: true } : {}),
       },
       options: { profile: profile.value, memoryPolicy, ...(contextTokens.value !== undefined ? { contextTokens: contextTokens.value } : {}), ...(visionBf16Storage.value !== undefined ? { visionBf16Storage: visionBf16Storage.value } : {}), ...(qwen4 === undefined ? {} : { architectureOptimizations: { qwen4 } }) },
       notes: notes.value,

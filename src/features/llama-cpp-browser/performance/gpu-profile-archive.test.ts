@@ -256,6 +256,11 @@ describe('GPU profiling archive attribution and quality', () => {
     captureGpuDistributionLine({ message: nativeDistributionLines.q4 });
     captureGpuDistributionLine({ message: nativeDistributionLines.prefillRoute });
     captureGpuDistributionLine({ message: nativeDistributionLines.prefillRouteCoverage });
+    using gpu = createGpuProfileFixture();
+    captureGpuNativePhaseLine({ message: 'webgpu_prefill_v1 call serial=70' });
+    const queries = gpu.query();
+    gpu.pass({ querySet: queries, shader: 'flash_attn_ranked_tile_index', profilePassLabel: 'bicore-prefill-v1 70/1/16384/128/19/17664/0/3/0/256/128/16/1/0/256/16/128/1/17' }).end();
+    gpu.read({ querySet: queries });
     measurement.enter({ phase: 'decode' });
     captureGpuDistributionLine({ message: nativeDistributionLines.qsa });
     captureGpuDistributionLine({ message: nativeDistributionLines.topology });
@@ -272,6 +277,8 @@ describe('GPU profiling archive attribution and quality', () => {
     const retained = gpuProfileSchema.parse(raw.observation);
     expect(raw.status).toBe('interrupted');
     expect(retained.distributions).toEqual(observation.distributions);
+    expect(retained.prefillAttribution).toEqual(observation.prefillAttribution);
+    expect(retained.prefillAttribution?.examples).toMatchObject([{ call: 1, ubatch: 1, layer: 19, kernel: 'flash_attn_ranked_tile_index' }]);
     expect(retained.distributions?.rows).toMatchObject([
       { phase: 'prefill', record: { kind: 'q4k', slots: 7 } },
       { phase: 'prefill', record: { kind: 'qsa_prefill_route', visible: 55296, visited: 73728, indexed: true } },
@@ -284,6 +291,7 @@ describe('GPU profiling archive attribution and quality', () => {
     const trialRecord = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
     expect(trialRecord.summary.performance).not.toHaveProperty('gpuProfile');
     expect(trialRecord.gpuProfileCoverage).not.toHaveProperty('distributions');
+    expect(trialRecord.gpuProfileCoverage).not.toHaveProperty('prefillAttribution');
     const distributions = retained.distributions!;
     expect(gpuProfileSchema.safeParse({
       ...retained,

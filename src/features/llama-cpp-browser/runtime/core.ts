@@ -1,4 +1,4 @@
-import { associateGpuRequests, createGpuRequestObserver } from './webgpu-request-diagnostics';
+import { associateGpuRequests, createGpuRequestObserver, gpuAllocationWindow } from './webgpu-request-diagnostics';
 import { copyNativeUtf8 } from './native-utf8';
 import type { LlamaAllocation, LlamaCharBuffer, LlamaConstant, LlamaContext, LlamaModel, LlamaModelPathTable, LlamaRecordAllocation } from './native-handles';
 import { loadCoreModule, type CoreModuleOptions } from '@/features/llama-cpp-browser/runtime/artifacts';
@@ -717,12 +717,31 @@ export async function createCore({ profile, baseURL, moduleOptions }: {
   profile: LlamaCppProfile, baseURL: URL | string | undefined, moduleOptions: CoreModuleOptions,
 }): Promise<Core> {
   const wasmBinary = wasmModuleBinary({ binary: moduleOptions.wasmBinary });
-  const gpuRequests = createGpuRequestObserver();
+  const capture = usesWebGpu({ profile }) ? gpuAllocationWindow() : undefined;
+  if (capture) {
+    capture.phase = 'runtime-setup';
+    capture.cleanupReached = false;
+    delete capture.nativeFailurePhase;
+  }
+  const allocations = capture
+    ? (await import('./webgpu-allocation-diagnostics')).createGpuAllocationObserver({ window: gpuAllocationWindow })
+    : undefined;
+  const gpuRequests = createGpuRequestObserver({ allocations });
   // No diagnostic import, buffer hooks or timestamp resources in ordinary chat.
-  const profiler = profile === gpuProfilingProfile ? (await import('./gpu-profiler')).createGpuProfileObserver() : undefined;
+  const profiler = profile === gpuProfilingProfile ? await import('./gpu-profiler').then(({ createGpuProfileObserver, createGpuProductionProfileObserver }) => {
+    switch (moduleOptions.bicoreWebGpuProfileMode) {
+    case 'production': return createGpuProductionProfileObserver();
+    case undefined: return createGpuProfileObserver();
+    default: {
+      const exhaustive: never = moduleOptions.bicoreWebGpuProfileMode;
+      throw new Error(String(exhaustive));
+    }
+    }
+  }) : undefined;
   const options: CoreModuleOptions = usesWebGpu({ profile }) ? {
     ...moduleOptions,
     wasmBinary,
+    ...(profile === gpuProfilingProfile && allocations ? { hostGpuBufferOwnershipObserver: allocations.nativeOwnershipObserver } : {}),
     hostNavigator: createCoreWebGpuNavigator({
       navigator: globalThis.navigator,
       observeDevice: profiler ? ({ device, adapter, gpu }) => gpuRequests.wrapDevice({ device: profiler.wrapDevice({ device }), adapter, gpu }) : gpuRequests.wrapDevice,
@@ -745,13 +764,18 @@ export async function createCore({ profile, baseURL, moduleOptions }: {
   switch (profile) {
   case 'webgpu-wasm32-asyncify': {
     const core = { ...attachCore({ module, callMode: 'asyncify' }), chat };
-    associateGpuRequests({ core, snapshot: gpuRequests.snapshot });
+    associateGpuRequests({ core, snapshot: gpuRequests.snapshot, closeAllocations: allocations?.close });
     return core;
   }
   case 'webgpu-wasm64-jspi-gpu-profile':
   case 'webgpu-wasm64-jspi': case 'webgpu-wasm32-jspi': {
     const core = { ...attachCore({ module, callMode: 'jspi' }), chat };
-    associateGpuRequests({ core, snapshot: gpuRequests.snapshot });
+    associateGpuRequests({
+      core,
+      snapshot: gpuRequests.snapshot,
+      closeAllocations: allocations?.close,
+      ...(moduleOptions.bicoreWebGpuProfileMode && { queue: gpuRequests.queueSnapshot, nativeOwners: allocations?.nativeOwners }),
+    });
     return core;
   }
   case 'cpu-wasm32': return { ...attachCore({ module, callMode: 'direct' }), chat };

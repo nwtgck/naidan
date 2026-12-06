@@ -45,6 +45,32 @@ it('schedules a fixed chat sampler control and tool round trip in both measured 
   expect(planSchema.safeParse({ ...plan, steps: plan.steps.map(step => step === continuation ? { ...step, dependsOn: greedy?.id } : step) }).success).toBe(false);
 });
 
+it('adds a separate production-schedule probe only for Qwen4 in the profiling lane', () => {
+  const source = performancePlan({ models: 2, mode: 'both' });
+  const qwen = { ...source.models[0]!, modelId: 'host/ggml-org/Qwen4-35B-A3B-GGUF/Q4_K_M' };
+  const plan = createCombinedPerformancePlan({
+    ...source,
+    models: [qwen, source.models[1]!],
+    settings: {
+      ...source.settings,
+      gpuProductionProbe: true,
+      chatSamplingProbe: true,
+      memoryPolicyVariants: ['speed-priority', 'balanced'],
+    },
+  });
+  const marked = plan.steps.filter(step => step.gpuProfileProduction);
+  expect(marked.map(step => [step.modelIndex, step.memoryPolicyVariant, step.lane, step.scenario])).toEqual([
+    [0, 'speed-priority', 'gpu-profile', 'short'],
+    [0, 'speed-priority', 'gpu-profile', 'tool-call'],
+    [0, 'speed-priority', 'gpu-profile', 'tool-continuation'],
+    [0, 'balanced', 'gpu-profile', 'short'],
+    [0, 'balanced', 'gpu-profile', 'tool-call'],
+    [0, 'balanced', 'gpu-profile', 'tool-continuation'],
+  ]);
+  expect(marked[2]?.dependsOn).toBe(marked[1]?.id);
+  expect(planSchema.safeParse({ ...plan, settings: { ...plan.settings, gpuProductionProbe: undefined } }).success).toBe(false);
+});
+
 it('keeps each native microbatch comparison in its own model, lane and memory policy', () => {
   const source = performancePlan({ models: 2, mode: 'both' });
   const plan = createCombinedPerformancePlan({

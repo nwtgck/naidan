@@ -12,11 +12,11 @@ import { swaCacheModeForLane } from './swa-cache';
 import { observedQwen4Optimization } from './model-execution';
 import { selectLongPrefillMicrobatch } from './prefill-microbatch-probe';
 
-function scopeKey({ modelIndex, lane, qwen4Optimization, memoryPolicyVariant }: {
+function scopeKey({ modelIndex, lane, qwen4Optimization, memoryPolicyVariant, gpuProfileProduction }: {
   modelIndex: number, lane?: PerformanceStep['lane'], qwen4Optimization?: PerformanceStep['qwen4Optimization'],
-  memoryPolicyVariant?: PerformanceStep['memoryPolicyVariant'],
+  memoryPolicyVariant?: PerformanceStep['memoryPolicyVariant'], gpuProfileProduction?: PerformanceStep['gpuProfileProduction'],
 }): string {
-  return `${modelIndex}/${lane ?? 'standard'}/${qwen4Optimization ?? ''}/${memoryPolicyVariant ?? ''}`;
+  return `${modelIndex}/${lane ?? 'standard'}/${qwen4Optimization ?? ''}/${memoryPolicyVariant ?? ''}/${gpuProfileProduction ? 'production' : ''}`;
 }
 
 /** No chat store, alternate inference loop, rendering or archive work here. */
@@ -159,12 +159,16 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
         const arms = qwen4OptimizationArms({ order: plan.settings.qwen4Comparison });
         const scopes = (plan.settings.memoryPolicyVariants ?? [undefined]).flatMap(memoryPolicyVariant =>
           plan.models.flatMap((model, modelIndex) => lanes.flatMap(lane =>
-            arms.map(qwen4Optimization => ({ modelIndex, model, lane, qwen4Optimization, memoryPolicyVariant })))));
-        for (const { modelIndex, model, lane, qwen4Optimization, memoryPolicyVariant } of scopes) {
+            arms.flatMap(qwen4Optimization => {
+              const normal = { modelIndex, model, lane, qwen4Optimization, memoryPolicyVariant, gpuProfileProduction: undefined };
+              const production = { ...normal, gpuProfileProduction: true as const };
+              return stepsByLane.has(scopeKey(production)) ? [normal, production] : [normal];
+            }))));
+        for (const { modelIndex, model, lane, qwen4Optimization, memoryPolicyVariant, gpuProfileProduction } of scopes) {
           if (control.signal.aborted) {
             break;
           }
-          const steps = stepsByLane.get(scopeKey({ modelIndex, lane, qwen4Optimization, memoryPolicyVariant })) ?? [];
+          const steps = stepsByLane.get(scopeKey({ modelIndex, lane, qwen4Optimization, memoryPolicyVariant, gpuProfileProduction })) ?? [];
           const options = optionsForLane({ plan, lane, qwen4Optimization, memoryPolicyVariant });
           const q2Placement = q2PlacementForLane({ lane });
           const swaCacheMode = swaCacheModeForLane({ lane });
@@ -395,6 +399,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                             ...(promptLookup === undefined ? {} : { promptLookup }),
                             ...(step.sampling === undefined ? {} : { samplingSeed: step.sampling.seed }),
                             ...(probe === undefined ? {} : { prefillMicrobatchWidth: probe.width }),
+                            ...(gpuProfileProduction ? { gpuProfileProduction } : {}),
                             sequence: step.sequence,
                             observation,
                             onVisionAdmission: ({ admission }) => {
@@ -482,7 +487,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                           if (toolWorkload && code === 'template-unsupported' && !local.signal.aborted) {
                             toolSkip = 'tool-template-unsupported';
                           }
-                          const skipReason = modelSkip ?? toolSkip;
+                          const skipReason = modelSkip ?? toolSkip ?? (gpuProfileProduction && code === 'unsupported-input' ? 'gpu-production-profile-unavailable' : undefined);
                           trial.status = control.signal.aborted ? 'cancelled' : trial.interruption ? 'interrupted' : skipReason ? 'skipped' : 'failed';
                           if (skipReason) {
                             trial.skipReason = skipReason;
@@ -685,6 +690,15 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                 runtimeSegment++;
                 notify();
                 continue;
+              }
+              if (gpuProfileProduction && !control.signal.aborted && errorCode({ error }) === 'unsupported-input') {
+                for (const step of steps) {
+                  if (!trialsByStep.has(step.id)) {
+                    skip({ step, options, error: 'The runtime could not start this production GPU Profile workload', skipReason: 'gpu-production-profile-unavailable', runtimeSegment });
+                  }
+                }
+                notify();
+                break;
               }
               for (const trial of [interrupted, resuming]) {
                 if (trial?.interruption) {

@@ -9,6 +9,7 @@ import { loadedModelDescriptorSchema } from './loaded-model-descriptor';
 import { checkpointPerformanceSchema } from './performance/checkpoint-schema';
 import { backendCensusSchema } from './performance/backend-census-schema';
 import { modelMemoryPlacementSchema } from './runtime/model-memory-placement';
+import { qwen4WindowRoundsSchema } from './performance/qwen4-window-round-schema';
 import { z } from 'zod';
 import { errorCode, errorCodeSchema, profileSchema } from './types';
 import { errorDetails, maximumErrorDetailsLength, recordNativeErrorContext } from './error-details';
@@ -192,10 +193,12 @@ export const diagnosticSchema = z.object({
       accepted: z.number().int().nonnegative(),
       maximumAccepted: z.number().int().min(0).max(3),
       discarded: z.number().int().nonnegative(),
+      rounds: qwen4WindowRoundsSchema.optional(),
       ranked: z.strictObject({
         mismatches: z.number().int().nonnegative(),
       }).optional(),
     }).optional(),
+    qwen4ProductionWindowAdmission: z.enum(['tools', 'vision', 'context', 'sampler', 'unavailable', 'output-limit', 'capacity', 'allocation', 'admitted']).optional(),
     promptLookup: z.strictObject({
       enabled: z.boolean(),
       batches: z.number().int().nonnegative(),

@@ -157,6 +157,31 @@ it('pairs the same confirmed Qwen4 workloads and leaves mismatched results witho
   expect(rejected?.optimizedToBaselineRatio).toBeUndefined();
 });
 
+it('keeps kernel measurements when the runtime cannot start the separate production schedule', async () => {
+  const test = setup({ mode: 'gpu-profile' });
+  const models = [{ ...test.plan.models[0]!, modelId: 'host/ggml-org/Qwen4-35B-A3B-GGUF/Q4_K_M' }];
+  const plan = createPerformancePlan({ ...test.plan, models, settings: { ...test.plan.settings, chatSamplingProbe: true, gpuProductionProbe: true } });
+  test.service.listModelEntries.mockResolvedValue(models);
+  const generate = test.generate.getMockImplementation()!;
+  test.generate.mockImplementation(async args => {
+    if (args.gpuProfileProduction) {
+      throw new LlamaCppBrowserError({ code: 'unsupported-input' });
+    }
+    return generate(args);
+  });
+  await test.runner.start({ plan, environment: performanceEnvironment() });
+  const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  const production = plan.steps.filter(step => step.gpuProfileProduction);
+  expect(production).toHaveLength(3);
+  expect(test.service.runPerformanceOperation).toHaveBeenCalledTimes(2);
+  expect(test.generate.mock.calls.filter(([args]) => args.gpuProfileProduction)).toHaveLength(1);
+  expect(snapshot.trials.filter(trial => production.some(step => step.id === trial.stepId))).toMatchObject(
+    Array.from({ length: 3 }, () => ({ status: 'skipped', skipReason: 'gpu-production-profile-unavailable' })),
+  );
+  expect(snapshot.trials.some(trial => trial.status === 'succeeded' && trial.lane === 'gpu-profile')).toBe(true);
+  expect(snapshot.modelErrors).toEqual([]);
+});
+
 it.each([256, 128])('selects at most one measured microbatch width for the longer input when 256 takes effect as %i', async effective => {
   const test = setup();
   const plan = createPerformancePlan({ ...test.plan, settings: { ...test.plan.settings, longContext: '16k', prefillMicrobatchProbe: true } });

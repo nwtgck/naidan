@@ -47,7 +47,7 @@ type RetainedModelReads = {
 type ResidentModel = { modelAllocation: BrowserInferenceAllocationIdentity, releaseFiles: (() => void) | undefined, retainedModelReads?: RetainedModelReads, descriptor?: LoadedModelDescriptor, qwen4Optimization?: Qwen4ModelOptimization, memoryPolicy?: LlamaCppBrowserMemoryPolicy, census?: ReturnType<typeof createBackendCensus>, model: LlamaModel, context: LlamaContext | 0n, sequenceRemoval: SequenceRemoval | undefined, slidingWindow: number, cache: PromptCache, modelId: string, sourceId: string | undefined, files: ModelFile[], projector: ResidentProjector | undefined, chatMetadata: ResidentChatMetadata | undefined, contextProjector: 'absent' | 'present' | undefined, contextSwaCacheMode: SwaCacheMode, contextPromptLookup?: PromptLookupMode | undefined, contextQwen4Pair?: boolean, q2Placement: NonNullable<WorkerGenerateInput['measurement']>['q2Placement'], outputColumnLimit: number | undefined };
 type ResidentSlot = { resident: ResidentModel | undefined, mountDirectory: string | undefined, sourceScopeId: string | undefined };
 type ResidencyMode = 'single' | 'multiple';
-let runtime: { core: Core, profile: LlamaCppProfile, requestedProfile: RuntimeOptions['profile'], assetBaseURL: string | undefined } | undefined;
+let runtime: { core: Core, profile: LlamaCppProfile, requestedProfile: RuntimeOptions['profile'], assetBaseURL: string | undefined, gpuProfileProduction?: true } | undefined;
 let residencyMode: ResidencyMode = 'single';
 let fileAccessMode: ModelFileAccessMode = 'default';
 let nextMountId = 0;
@@ -266,6 +266,12 @@ export async function releaseSession({ releaseRuntime }: { releaseRuntime: boole
   if (releaseRuntime) {
     await previous.core.api.llama_backend_free();
     sampleMemoryDiagnostics({ core: previous.core, checkpoint: 'runtime-released' });
+  }
+}
+
+export function sampleCompletedMemoryMeasurement(): void {
+  if (runtime) {
+    sampleMemoryDiagnostics({ core: runtime.core, checkpoint: 'measurement-ended' });
   }
 }
 
@@ -577,7 +583,7 @@ export async function prepareLiveSession({ request, onProgress, signal }: {
 /** Runtime ownership stays here for both execution implementations. A capability
  * query must not evict an otherwise reusable native model or its prompt cache. */
 export async function prepareRuntime({ request, onProgress, signal }: {
-  request: Pick<SessionRequest, 'options' | 'assetBaseURL'>,
+  request: Pick<SessionRequest, 'options' | 'assetBaseURL' | 'measurement'>,
   onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined,
 }): Promise<{ core: Core, profile: LlamaCppProfile }> {
   if (signal?.aborted) {
@@ -588,10 +594,12 @@ export async function prepareRuntime({ request, onProgress, signal }: {
   if (signal?.aborted) {
     throw new LlamaCppBrowserError({ code: 'aborted', cause: signal.reason });
   }
-  if (!runtime || runtime.profile !== profile || runtime.assetBaseURL !== request.assetBaseURL) {
+  const gpuProfileProduction = request.measurement?.gpuProfileProduction;
+  if (!runtime || runtime.profile !== profile || runtime.assetBaseURL !== request.assetBaseURL || runtime.gpuProfileProduction !== gpuProfileProduction) {
     await releaseSession({ releaseRuntime: true });
     onProgress({ progress: { phase: "initializing", completed: 0, total: 0 } });
-    runtime = { profile, requestedProfile: request.options.profile, assetBaseURL: request.assetBaseURL, core: await loadRuntime({ profile, assetBaseURL: request.assetBaseURL }) };
+    const schedule = gpuProfileProduction === undefined ? {} : { gpuProfileProduction };
+    runtime = { profile, requestedProfile: request.options.profile, assetBaseURL: request.assetBaseURL, ...schedule, core: await loadRuntime({ profile, assetBaseURL: request.assetBaseURL, ...schedule }) };
     beginMemoryDiagnostics({ core: runtime.core, profile });
   }
   runtime.requestedProfile = request.options.profile;
@@ -1148,7 +1156,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     && request.measurement?.observation === undefined && q2Placement === undefined && swaCacheMode === undefined
     ? requestedPromptLookup : undefined;
   const textContext = purpose.kind === 'chat' && (purpose.projector === 'defer' || !directory.projectorFile) && !current.projector;
-  const pairField = textContext && profile === 'webgpu-wasm64-jspi' && core.qwen4Pair !== undefined
+  const pairField = textContext && (profile === 'webgpu-wasm64-jspi' || request.measurement?.gpuProfileProduction) && core.qwen4Pair !== undefined
     && current.qwen4Optimization?.requested === 'enabled' && current.qwen4Optimization.selected === 'enabled'
     && requestedPromptLookup === undefined && request.measurement?.observation === undefined
     && q2Placement === undefined && swaCacheMode === undefined ? optionalContextField({ core, field: 'bicore_qwen4_pair' }) : undefined;

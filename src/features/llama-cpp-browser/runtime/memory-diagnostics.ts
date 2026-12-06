@@ -1,4 +1,4 @@
-import { readGpuRequests } from './webgpu-request-diagnostics';
+import { closeGpuAllocations, gpuAllocationWindow, readGpuRequests } from './webgpu-request-diagnostics';
 import type { LlamaCppProfile } from '@/features/llama-cpp-browser/types';
 import type { MemoryCheckpoint, MemoryDiagnostic } from '@/features/llama-cpp-browser/memory-diagnostics';
 
@@ -21,6 +21,14 @@ export function beginMemoryDiagnostics({ core, profile }: { core: ObservedCore, 
   } catch { /* Diagnostics fail open, including unsupported test/runtime globals. */ }
 }
 
+function markAllocationCleanup(): void {
+  const allocations = gpuAllocationWindow();
+  if (allocations) {
+    allocations.phase = 'cleanup';
+    allocations.cleanupReached = true;
+  }
+}
+
 export function sampleMemoryDiagnostics({ core, checkpoint }: { core: ObservedCore, checkpoint: MemoryCheckpoint }): void {
   try {
     const instance = instances.get(core);
@@ -36,9 +44,15 @@ export function sampleMemoryDiagnostics({ core, checkpoint }: { core: ObservedCo
       }
       instance.lastDecode = now;
       break;
-    case 'runtime-released': instances.delete(core);
+    case 'runtime-released':
+      instances.delete(core);
+      closeGpuAllocations({ core });
+      markAllocationCleanup();
       break;
-    case 'runtime-ready': case 'before-model-load': case 'model-loaded': case 'model-load-failed': case 'context-ready': case 'prefill-start': case 'prefill-complete': case 'generation-complete': case 'generation-interrupted': case 'generation-cleaned': case 'model-released': break;
+    case 'generation-cleaned':
+      markAllocationCleanup();
+      break;
+    case 'runtime-ready': case 'before-model-load': case 'model-loaded': case 'model-load-failed': case 'context-ready': case 'prefill-start': case 'prefill-complete': case 'generation-complete': case 'generation-interrupted': case 'model-released': case 'measurement-ended': break;
     default: {
       const exhaustive: never = checkpoint;
       throw new Error(String(exhaustive));

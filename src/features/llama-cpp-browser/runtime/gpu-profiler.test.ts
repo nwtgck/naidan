@@ -1,9 +1,53 @@
 import { describe, expect, it } from 'vitest';
 import { maximumGpuDecodeTimelineCalls, maximumGpuDistributionRowsPerKind, maximumGpuNativePhaseRecords, maximumGpuProfileGroups, maximumPendingGpuProfilePasses } from '@/features/llama-cpp-browser/performance/gpu-profile-schema';
-import { captureGpuDistributionLine, captureGpuNativePhaseLine } from './gpu-profiler';
+import { beginGpuProductionProfileMeasurement, captureGpuDistributionLine, captureGpuNativePhaseLine } from './gpu-profiler';
 import { createGpuProfileFixture, createMeasurementFixture, nativeDistributionLines, nativePhaseLines } from './gpu-profiler.test-support';
 
 describe('diagnostic-only public WebGPU timestamp observation', () => {
+  it('times an existing mixed-pipeline production pass without splitting it or adding a submit', async () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    using gpu = createGpuProfileFixture({ production: true });
+    scope.enter({ phase: 'decode' });
+    scope.beginDecodeStep();
+    const pass = gpu.encoder.beginComputePass();
+    pass.setPipeline({ label: 'first' } as GPUComputePipeline);
+    pass.dispatchWorkgroups(2);
+    pass.setPipeline({ label: 'second' } as GPUComputePipeline);
+    pass.dispatchWorkgroups(4);
+    pass.end();
+    const command = gpu.encoder.finish();
+    expect(gpu.calls.maps).toBe(0);
+    gpu.device.queue.submit([command]);
+    scope.endDecodeStep({ succeeded: true });
+    await scope.drain?.({ signal: undefined });
+    const result = scope.finish();
+    expect(result).toMatchObject({
+      schedule: 'production',
+      status: 'complete',
+      observedPasses: 1,
+      measuredPasses: 1,
+      ambiguousPasses: 0,
+      totalGpuMs: 1,
+      readbacks: { source: 'profile-owned-buffer-mapAsync' },
+      scheduleWork: { commandBuffers: 1, computePasses: 1, copyBytes: 0, unknownCopySizes: 0, mapRequests: 0, unobservedMapBuffers: 0 },
+    });
+    expect(result.rows).toMatchObject([{ shader: 'profile_production_pass', passes: 1, dispatches: 2, multiDispatchPasses: 1 }]);
+    expect(gpu.calls).toEqual({ buffers: 2, passes: 1, dispatches: 2, resolves: 1, copies: 1, maps: 1, reads: 1, submits: 1 });
+  });
+
+  it('leaves commands that were never submitted as incomplete observations', async () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    using gpu = createGpuProfileFixture({ production: true });
+    gpu.encoder.beginComputePass().end();
+    gpu.encoder.finish();
+    await scope.drain?.({ signal: undefined });
+    expect(scope.finish()).toMatchObject({ status: 'unavailable', pendingPasses: 1, measuredPasses: 0 });
+    expect(gpu.calls.maps).toBe(0);
+    expect(gpu.calls.submits).toBe(0);
+  });
+
   it('reuses existing query readback without adding GPU work and keeps native receivers and buffer identity', () => {
     using scope = createMeasurementFixture();
     using gpu = createGpuProfileFixture();
@@ -711,5 +755,84 @@ describe('native WebGPU phases', () => {
     expect(result.nativePhases?.logits).toEqual([]);
     using next = createMeasurementFixture();
     expect(next.finish()).not.toHaveProperty('nativePhases');
+  });
+});
+
+describe('native prefill attribution', () => {
+  it('joins existing timestamps to the encode owner and aggregates after the first 64 samples', () => {
+    using scope = createMeasurementFixture();
+    using gpu = createGpuProfileFixture();
+    scope.enter({ phase: 'prefill' });
+    for (let i = 0; i < 80; i++) {
+      const serial = 900 + i;
+      const pos = i < 40 ? 8192 + 128 * i : 16384 + 128 * i;
+      expect(captureGpuNativePhaseLine({ message: `webgpu_prefill_v1 call serial=${serial}\n` })).toBe(true);
+      const querySet = gpu.query();
+      const label = `bicore-prefill-v1 ${serial}/1/${pos}/128/19/17664/3/5/0/256/128/16/1/0/256/16/128/1/17`;
+      gpu.pass({ querySet, profilePassLabel: label, shader: 'flash_attn_ranked_tile_pair_sg32' }).end();
+      captureGpuNativePhaseLine({ message: `webgpu_prefill_v1 selector serial=${serial} ubatch=1 pos=${pos} tokens=128 layer=19 kv=17664 visible=20 visited=100 unsupported=0 indexed=1` });
+      captureGpuNativePhaseLine({ message: `webgpu_prefill_v1 ubatch serial=${serial} ubatch=1 pos=${pos} tokens=128 reuse=1 build_us=0 alloc_us=0 graph_wall_us=2000 encode_us=600 pipelines=1 pipeline_us=100 success=1` });
+      scope.enter({ phase: 'checkpoint' });
+      gpu.read({ querySet });
+      scope.enter({ phase: 'prefill' });
+    }
+    const data = scope.finish().prefillAttribution!;
+    expect(data.calls).toBe(80);
+    expect(data.invalidRecords).toBe(0);
+    expect(data.passes).toEqual(['8-16k', '16k+'].map(position => ({
+      position,
+      query: '65-128',
+      stage: 'qsa-attention',
+      route: 'conditional-indexed',
+      observedPasses: 40,
+      measuredPasses: 40,
+      gpuMs: 80,
+    })));
+    expect(data.ubatches).toEqual(['8-16k', '16k+'].map(position => ({
+      position,
+      query: '65-128',
+      ubatches: 40,
+      reusedGraphs: 40,
+      graphBuildUs: 0,
+      graphAllocUs: 0,
+      graphWallUs: 80000,
+      encodeUs: 24000,
+      pipelines: 40,
+      pipelineUs: 4000,
+      succeeded: 40,
+    })));
+    expect(data.selectors.map(row => [row.samples, row.indexed, row.visibleRows, row.visitedRows])).toEqual([[40, 40, 800, 4000], [40, 40, 800, 4000]]);
+    expect(data.selectorExamples).toHaveLength(2);
+    expect(data.examples).toHaveLength(2);
+    expect(data.examples[0]).toMatchObject({ stage: 'qsa-attention', kv: 17664, layer: 19, tokens: 128, kernel: 'flash_attn_ranked_tile_pair_sg32' });
+    expect(gpu.calls).toEqual({ buffers: 160, passes: 80, dispatches: 80, resolves: 80, copies: 80, maps: 0, reads: 80, submits: 0 });
+  });
+
+  it('retains pending coverage after interruption and rejects stale native attribution', () => {
+    using interrupted = createMeasurementFixture();
+    using gpu = createGpuProfileFixture();
+    interrupted.enter({ phase: 'prefill' });
+    const querySet = gpu.query();
+    captureGpuNativePhaseLine({ message: 'webgpu_prefill_v1 call serial=40' });
+    gpu.pass({ querySet, profilePassLabel: 'bicore-prefill-v1 40/1/24569/32/22/0/10/0/1/4096/8192/1/1/0/8192/32/1/1/23' }).end();
+    const old = interrupted.finish();
+    expect(old.prefillAttribution?.passes).toEqual([{
+      position: '16k+',
+      query: '1-32',
+      stage: 'hc-up',
+      route: 'backend',
+      observedPasses: 1,
+      measuredPasses: 0,
+      gpuMs: 0,
+    }]);
+    using next = createMeasurementFixture();
+    next.enter({ phase: 'prefill' });
+    captureGpuNativePhaseLine({ message: 'webgpu_prefill_v1 call serial=41' });
+    const stale = gpu.query();
+    gpu.pass({ querySet: stale, profilePassLabel: 'bicore-prefill-v1 40/1/24569/32/22/0/10/0/1/4096/8192/1/1/0/8192/32/1/1/23' }).end();
+    gpu.read({ querySet: stale });
+    gpu.read({ querySet });
+    expect(next.finish().prefillAttribution).toMatchObject({ invalidRecords: 1, passes: [], examples: [] });
+    expect(interrupted.finish()).toBe(old);
   });
 });

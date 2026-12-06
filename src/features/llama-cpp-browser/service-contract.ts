@@ -65,7 +65,7 @@ export interface LlamaCppPerformanceScope {
   readonly workerMode: BrowserInferenceWorkerMode;
   /** Optional observation after the timed call. A control timeout requires a new Worker. */
   readTrialResidentMemory?({ output }: { output: GenerationResult }): Promise<TrialResidentMemory | undefined>;
-  generate({ input, sequence, observation, q2Placement, swaCacheMode, promptLookup, samplingSeed, prefillMicrobatchWidth, onVisionAdmission, onEvent, onSummary, onMemoryDiagnostics, onQwen4Optimization, onProgress, signal }: {
+  generate({ input, sequence, observation, q2Placement, swaCacheMode, promptLookup, samplingSeed, prefillMicrobatchWidth, gpuProfileProduction, onVisionAdmission, onEvent, onSummary, onMemoryDiagnostics, onQwen4Optimization, onProgress, signal }: {
     input: Omit<GenerateInput, 'options'>,
     sequence: 'fresh' | 'continue',
     observation?: 'placement' | 'vision',
@@ -74,6 +74,7 @@ export interface LlamaCppPerformanceScope {
     promptLookup?: PromptLookupMode,
     samplingSeed?: number,
     prefillMicrobatchWidth?: DiagnosticMicrobatchWidth,
+    gpuProfileProduction?: true,
     onVisionAdmission?: ({ admission }: { admission: VisionAdmission }) => void,
     onEvent: GenerationCallback,
     onSummary: ({ diagnostic }: { diagnostic: Diagnostic }) => void,

@@ -31,6 +31,8 @@ export function summarizeGpuProfiles({ snapshot }: { snapshot: PerformanceSnapsh
       interruption: trial.interruption,
       runtimeSegment: trial.runtimeSegment,
       observationStatus: profile?.status ?? 'missing',
+      requestedSchedule: step?.gpuProfileProduction ? 'production' : undefined,
+      observedSchedule: profile?.schedule,
       readbacks: profile?.readbacks,
       computePassTimeline: profile?.computePassTimeline,
       decodeTimeline: profile?.decodeTimeline,

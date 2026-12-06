@@ -151,6 +151,40 @@ has no captured raw memory history; inspect summary.performance.memoryObservatio
 separately for any terminal heap/checkpoint measurements. Missing evidence is not
 zero memory use. Coverage
 counts describe retained and discarded records, not uninterrupted sampling.
+When the GPU Profile core was created inside a diagnostic operation, its memory
+checkpoints can also contain gpuRequests.allocations. This reports GPUBuffer
+capacity created through the observed device minus successful explicit destroys.
+The stage rows give starting, last observed and peak API capacity, with the
+buffer label families present at that peak. The failure rows record observed
+device/scope failures and capacity still lacking an observed destroy. A lone
+buffer in an out-of-memory scope is a candidate, since other operations in that
+scope may also fail. Synchronous create exceptions cannot supply buffer size
+or usage without reading the descriptor again. Unknown label families,
+unavailable destroy hooks and dropped error scopes are visible in coverage.
+Finalizers, Emscripten handle releases, direct prototype destroy calls and
+driver retention are outside the observer. On device termination the reported
+outstanding value still describes objects without an observed explicit destroy.
+This capacity measures WebGPU API object sizes. Physical RAM, current GPU
+residency and allocator peaks need separate evidence. The production-schedule
+probe records actual path selection alongside this memory evidence.
+residentRowUploads counts calls writing to the combined resident PLE/embedding
+buffers. writtenBytesAtResolvedWait is cumulative write traffic preceding
+existing resolved queue waits. It can include repeated writes and carries no
+independent confirmation of validation success or unique GPU bytes.
+In an instrumented GPU Profile, nativeOwnership separately reports sizes of
+GPUBuffer objects still referenced by the Emdawn handle table. Additional
+native references to the same handle and aliases to the same buffer do not
+duplicate its capacity. Owners disappear on final handle release even without
+explicit destroy. Allocations lacking native handle observations and driver or
+application-only references are outside this view. Coverage reports losses,
+including unmatched releases and buffers beyond the owner tracking limit.
+GPU Profile builds that execute the resident upload may also report
+residentUploadNative. The attempt rows record the requested shard capacity,
+actual host staging vector capacity, model reads, writes, existing drain time
+and bytes in validated and drained upload windows. The failure stage includes
+tracked native owners when available. Upload cleanup refers to the upload
+scope, and committed means the new row directory was installed. Absence leaves
+the resident-upload stages unobserved.
 GPU profiling also reports memory checkpoints in gpu-profile.jsonl. Requested
 buffer bytes are the increase in cumulative GPUBuffer creation requests between
 the preceding and current retained checkpoints on the same runtime. A gap can
@@ -338,6 +372,34 @@ buckets. These observations contain candidate counts only and require a GPU
 profiling core. Up to 4096 native phase records contribute to the aggregates.
 Invalid and dropped records are counted separately. Older profiles may omit
 nativePhases or grammarRanks.
+
+Optional prefillAttribution groups existing prefill timestamps by prompt
+position, actual native ubatch and operation. It preserves a bounded sample of
+kernel shapes and QSA selector outcomes and reports coverage across the request.
+Conditional dispatch labels describe the work the encoder scheduled. The
+selector counts identify the measured route separately.
+
+Optional hcOccupancy compares repeated R4 and R8 HC projections. Compare
+representative weights separately from the full-weight census. The report
+identifies insufficient timing resolution and incomplete weight coverage.
+Normal pass timings exclude those comparison passes.
+
+Qwen4 production-schedule probes use the existing GPU Profile runtime with its
+production command scheduling selected before model load. The profile records
+the time of whole compute passes, which can contain several different kernels.
+Extra timestamp resolves, copies, and maps belong to the profiler. The worker
+freezes inference time before its final drain. Trial elapsed time includes
+that drain. Check requestedSchedule and
+observedSchedule to distinguish a requested test from a verified runtime mode.
+These runs use the GPU Profile lane and do not enter ordinary throughput summaries.
+When the native decode window is admitted, qwen4DecodeWindow.rounds records
+requested and evaluated lookahead, accepted tokens, status, elapsed time and
+queue submissions or waits observed during each retained round. A committed
+round counts the base decode plus accepted lookahead. An unfinished round has
+no committed-token count. The round time includes host work and any waits.
+scheduleWork counts submitted command buffers, their encoded passes and buffer
+copies, and observed map requests. It excludes the profiler's own queries and
+maps. Missing buffer hooks or unknown copy sizes reduce the available coverage.
 
 ${longContext === undefined ? '' : `## Long-context trial
 This plan replaces the usual long input with the versioned prompt named in
@@ -844,6 +906,8 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
             observedProfile: trial.summary?.profile,
             modelExecution: observedModelExecution({ summary: trial.summary }),
             observationStatus: trial.summary?.performance?.gpuProfile?.status ?? 'missing',
+            requestedSchedule: step?.gpuProfileProduction ? 'production' : undefined,
+            observedSchedule: trial.summary?.performance?.gpuProfile?.schedule,
             observation: trial.summary?.performance?.gpuProfile,
             memoryCheckpoints: memoryCheckpoints.length === 0 ? undefined : memoryCheckpoints,
             warnings: trial.warnings,
@@ -866,7 +930,7 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
             return { samples: samples.length, droppedSamples, nativeAllocations: nativeAllocations.length, droppedNativeAllocations, nativeSettings: nativeSettings.length, droppedNativeSettings };
           })();
           const gpuProfile = record.summary?.performance?.gpuProfile;
-          const { rows: _gpuRows, distributions: _gpuDistributions, nativePhases: _gpuNativePhases,
+          const { rows: _gpuRows, distributions: _gpuDistributions, nativePhases: _gpuNativePhases, prefillAttribution: _gpuPrefillAttribution, hcOccupancy: _gpuHcOccupancy,
             computePassTimeline: _gpuTimeline, decodeTimeline: _gpuDecodeTimeline, ...gpuCoverage } = gpuProfile ?? {};
           const summary = record.summary?.performance && gpuProfile ? { ...record.summary, performance: { ...record.summary.performance, gpuProfile: undefined } } : record.summary;
           return JSON.stringify({
@@ -893,7 +957,7 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
         'wasm_end_bytes', 'wasm_max_observed_bytes',
         'webgpu_memory_status', 'webgpu_buffer_bytes', 'webgpu_weights_bytes', 'webgpu_state_bytes', 'webgpu_kv_cache_bytes', 'webgpu_compute_bytes', 'webgpu_projector_bytes',
         'qwen4_optimization_requested', 'qwen4_optimization_selected', 'memory_policy_variant', 'memory_policy_requested', 'chat_sampling_probe',
-        'prefill_microbatch_stage', 'prefill_microbatch_requested', 'prefill_microbatch_effective',
+        'prefill_microbatch_stage', 'prefill_microbatch_requested', 'prefill_microbatch_effective', 'gpu_schedule_requested', 'gpu_schedule_observed',
       ]];
       if (snapshot.plan.visionFixture) {
         await add({ name: 'vision-fixture.json', text: json({ value: { ...snapshot.plan.visionFixture, imageBytesIncluded: false, decodedRgbIdentity: 'not-observed', storagePolicy: 'see-trial-vision-storage', storageComparison: 'unavailable', pureLmPrefill: 'unavailable', physicalMemoryPeak: 'unavailable' } }) });
@@ -943,7 +1007,8 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
           trial.residentMemory?.wasmCapacityBytes, wasmCapacityMaxObserved({ trial }), webGpu?.status,
           capacity?.trackedBytes, capacity?.weightsBytes, capacity?.stateBytes, capacity?.kvCacheBytes, capacity?.computeBytes, capacity?.projectorBytes,
           qwen4Optimization?.requested, qwen4Optimization?.selected, step?.memoryPolicyVariant, trial.options.memoryPolicy, step?.chatSamplingProbe === true ? 'true' : undefined,
-          step?.prefillMicrobatch?.stage, step?.prefillMicrobatch?.width, metrics?.prefillMicrobatch?.effective]);
+          step?.prefillMicrobatch?.stage, step?.prefillMicrobatch?.width, metrics?.prefillMicrobatch?.effective,
+          step?.gpuProfileProduction ? 'production' : undefined, metrics?.gpuProfile?.schedule]);
         const output = trial.output === undefined ? undefined : { ...trial.output, contextUsage: usage };
         await add({ name: `outputs/${trial.id}.json`, text: json({ value: { attemptId: trial.id, status: trial.status, interruption: trial.interruption, runtimeSegment: trial.runtimeSegment, input: trial.input, tools: trial.tools, vision: trial.vision, output, partialText: trial.partialText, partialReasoning: trial.partialReasoning } }) });
       }

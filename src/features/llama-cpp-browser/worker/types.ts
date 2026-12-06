@@ -120,6 +120,7 @@ const workerMeasurementSchema = z.object({
   promptLookup: z.enum(promptLookupModes).optional(),
   samplingSeed: measurementSamplingSeedSchema.optional(),
   prefillMicrobatchWidth: diagnosticMicrobatchWidthSchema.optional(),
+  gpuProfileProduction: z.literal(true).optional(),
 }).strict().refine(({ swaCacheMode, observation, q2Placement }) =>
   swaCacheMode === undefined || (observation !== 'vision' && q2Placement === undefined), {
   path: ['swaCacheMode'],
@@ -137,6 +138,10 @@ const workerMeasurementSchema = z.object({
 
 const workerGenerateBaseSchema = generateInputSchema.extend({ options: runtimeOptionsSchema.extend({ profile: profileSchema }), measurement: workerMeasurementSchema.optional(), assetBaseURL: z.url().optional(), resolvedModel: workerResolvedModelSchema, modelGraphRegistrations: modelGraphRequestRegistrationsSchema.optional(), maxResidentModels: maxResidentModelsSchema.optional() }).strict();
 export const workerGenerateInputSchema = workerGenerateBaseSchema.refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' })
+  .refine(request => !request.measurement?.gpuProfileProduction || request.options.profile === 'webgpu-wasm64-jspi-gpu-profile', {
+    path: ['measurement', 'gpuProfileProduction'],
+    error: 'Production WebGPU profiling requires the GPU Profile runtime.',
+  })
   .refine(({ temperature, measurement }) => measurement?.samplingSeed === undefined || temperature > 0, {
     path: ['measurement', 'samplingSeed'],
     error: 'A fixed seed requires nonzero temperature',

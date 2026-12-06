@@ -30,6 +30,7 @@ import { createPromptLookupVerification } from './prompt-lookup-verification';
 import { replayPromptLookup } from './prompt-lookup-replay';
 import type { IdleModelReleaseBoundary } from './idle-model-release';
 import { createQwen4DecodeWindow } from './qwen4-decode-window';
+import { createQwen4WindowRoundObserver } from './qwen4-window-round-observer';
 
 /** Cancellation describes the actual error, not merely a concurrently set
  * signal. This keeps native failures visible to diagnostics and recovery. */
@@ -61,7 +62,8 @@ export async function generate({ request, onSummary, signal, onEvent, onProgress
     throw new LlamaCppBrowserError({ code: 'unavailable' });
   }
   const gpuProfile = request.options.profile === gpuProfilingProfile
-    ? (await import('@/features/llama-cpp-browser/runtime/gpu-profiler')).beginGpuProfileMeasurement() : undefined;
+    ? await import('@/features/llama-cpp-browser/runtime/gpu-profiler').then(({ beginGpuProfileMeasurement, beginGpuProductionProfileMeasurement }) =>
+      request.measurement?.gpuProfileProduction ? beginGpuProductionProfileMeasurement() : beginGpuProfileMeasurement()) : undefined;
   try {
     return await generateInternal({ input: { request, onSummary, signal, onEvent, onProgress, ...(onNativeIdle && { onNativeIdle }) }, gpuProfile });
   } finally {
@@ -143,14 +145,17 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
   let outcome: 'completed' | 'aborted' | 'failed' = 'failed';
   let failure: Pick<Diagnostic, 'stage' | 'failureKind'> | undefined;
   let firstLogits: NonNullable<Diagnostic['performance']>['firstLogits'];
+  let productionWindowAdmission: NonNullable<Diagnostic['performance']>['qwen4ProductionWindowAdmission'];
   const recordFailure = ({ error, stage }: { error: unknown, stage: DiagnosticStage }) => {
     if (request.measurement && !failure) {
       failure = { stage, failureKind: classifyFailure({ error }) };
     }
   };
-  const reportPerformance = (): void => {
+  const productionProfiling = request.measurement?.gpuProfileProduction === true;
+  const reportPerformance = (): void | Promise<void> => {
     try {
-      measurements.counters.gpuProfile = gpuProfile?.finish();
+      const drain = gpuProfile?.drain;
+      measurements.counters.gpuProfile = drain ? undefined : gpuProfile?.finish();
       if (session && request.measurement) {
         measurements.counters.backendCensus = session.census?.snapshot();
         measurements.counters.nativeGraphCounters = graphCounters?.snapshot();
@@ -173,7 +178,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
           if (performance && firstLogits) {
             performance = { ...performance, firstLogits };
           }
-          if (gpuProfile && session && performance?.outcome === 'completed' && performance.input === 'text'
+          if (gpuProfile && !productionProfiling && session && performance?.outcome === 'completed' && performance.input === 'text'
             && performance.promptTokens !== undefined && performance.maximumTokens !== undefined) {
             const promptLookupReplay = replayPromptLookup({
               tokens: session.cache.tokens,
@@ -184,6 +189,23 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
             if (promptLookupReplay) {
               performance = { ...performance, promptLookupReplay };
             }
+          }
+          if (gpuProfile && drain && session && performance) {
+            const result = performance;
+            // Freeze wall times before waiting for the profiler's own readback.
+            return drain({ signal }).catch(() => { /* Missing readback is preserved in the coverage. */ }).then(() => {
+              onSummary?.({
+                diagnostic: {
+                  ...diagnostic,
+                  ...failure,
+                  performance: {
+                    ...result,
+                    gpuProfile: gpuProfile.finish(),
+                    qwen4ProductionWindowAdmission: productionWindowAdmission,
+                  },
+                },
+              });
+            }).catch(() => { /* Profiling cannot replace the inference result. */ });
           }
           onSummary?.({ diagnostic: { ...diagnostic, ...failure, performance } });
         }
@@ -226,7 +248,10 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
   } catch (error) {
     outcome = failureOutcome({ error });
     recordFailure({ error, stage });
-    reportPerformance();
+    const report = reportPerformance();
+    if (report) {
+      await report;
+    }
     throw error;
   }
   const { core, model, context, sequenceRemoval, slidingWindow, cache, projector, vocab, contextTokens: capacity, memory, nativeRollbackTokens, prefillBatchTokens } = session;
@@ -915,11 +940,16 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       && request.frequencyPenalty === 0 && request.measurement?.promptLookup === undefined ? core.qwen4Window : undefined;
     const rankedWindow = request.temperature === 0 ? undefined : nativeWindow?.ranked;
     const windowDecoder = request.temperature === 0 ? nativeWindow : rankedWindow;
+    if (productionProfiling) {
+      productionWindowAdmission = multimodal ? 'vision' : request.tools?.length ? 'tools'
+        : !session.retireQwen4PairContext ? 'context' : pairSampler === undefined ? 'sampler' : !windowDecoder ? 'unavailable'
+          : maximum < 3 ? 'output-limit' : 'capacity';
+    }
     if (nativeWindow && windowDecoder && pairSampler !== undefined && maximum >= 3) {
       const reportedCapacity = await windowDecoder.capacity({ context, sampler: pairSampler });
       checkCancelled();
       const capacity = Number.isInteger(reportedCapacity) && reportedCapacity > 0 && reportedCapacity <= 3 ? reportedCapacity : 0;
-      const observation = measurementsEnabled
+      const observation: NonNullable<Diagnostic['performance']>['qwen4DecodeWindow'] = measurementsEnabled
         ? measurements.counters.qwen4DecodeWindow = {
           capacity,
           attempts: 0,
@@ -932,7 +962,15 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         }
         : undefined;
       const windowOut = capacity > 0 ? core.tryAlloc({ bytes: nativeWindow.resultSize }) : undefined;
+      if (productionProfiling && capacity > 0) {
+        productionWindowAdmission = windowOut === undefined ? 'allocation' : 'admitted';
+      }
       if (windowOut !== undefined) {
+        const readScheduleWork = gpuProfile?.readScheduleWork;
+        const rounds = readScheduleWork && observation ? createQwen4WindowRoundObserver({ core, now: () => performance.now(), readScheduleWork }) : undefined;
+        if (rounds && observation) {
+          observation.rounds = rounds.trace;
+        }
         allocations.push(windowOut);
         qwen4Window = createQwen4DecodeWindow({
           core,
@@ -945,6 +983,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
           capacity,
           checkCancelled,
           observation,
+          ...(rounds && { rounds }),
           publish({ tokens }) {
             cache.tokens.push(...tokens);
             nextPosition += tokens.length;
@@ -1149,7 +1188,11 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       if (gpuProfile) {
         gpuProfile.beginDecodeStep();
         try {
-          status = await (optimizedDecode ? optimizedDecode() : api.llama_decode(context, batch));
+          const canSpeculate = productionProfiling && deliveredToken && generated + 2 < maximum;
+          status = await (canSpeculate && readyWindow
+            ? readyWindow.decode({ maximumEvaluated: maximum - generated - 2 })
+            : canSpeculate && decodePair ? decodePair()
+              : optimizedDecode ? optimizedDecode() : api.llama_decode(context, batch));
         } finally {
           gpuProfile.endDecodeStep({ succeeded: status === 0 });
         }
@@ -1173,7 +1216,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       }
       checkCancelled();
     };
-    if (maximum > 0 && (gpuProfile || request.measurement?.observation === 'placement')) {
+    if (maximum > 0 && (gpuProfile && !productionProfiling || request.measurement?.observation === 'placement')) {
       checkCancelled();
       const count = await api.llama_vocab_n_tokens(vocab);
       checkCancelled();
@@ -1411,7 +1454,10 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         }
         sampleMemoryDiagnostics({ core, checkpoint: 'generation-cleaned' });
       } finally {
-        reportPerformance();
+        const report = reportPerformance();
+        if (report) {
+          await report;
+        }
       }
     }
     // The owning worker or a model/profile/file change releases the resident cache.

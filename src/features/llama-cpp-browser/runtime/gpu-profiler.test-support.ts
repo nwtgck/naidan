@@ -1,5 +1,5 @@
 /* eslint-disable local-rules-named-args/require-named-args -- WebGPU fixture methods reproduce the browser API positional signatures and receiver semantics. */
-import { beginGpuProfileMeasurement, createGpuProfileObserver } from './gpu-profiler';
+import { beginGpuProfileMeasurement, createGpuProfileObserver, createGpuProductionProfileObserver } from './gpu-profiler';
 
 export const nativeDistributionLines = {
   q4: 'webgpu_distribution_v1 q4k tokens=128 tile=32 slots=7 skipped=1017 tiles=2 tiles_1to4=1 max=5 hist=254,0,1,0,0,1,0,0,0,0',
@@ -30,7 +30,7 @@ export function createMeasurementFixture() {
 
 /** A strict-receiver WebGPU fixture. Only the application issues GPU work;
  * readback calls and pass/dispatch counts expose accidental observer work. */
-export function createGpuProfileFixture({ now }: { now?: () => number } = {}) {
+export function createGpuProfileFixture({ now, production }: { now?: () => number, production?: true } = {}) {
   const calls = { buffers: 0, passes: 0, dispatches: 0, resolves: 0, copies: 0, maps: 0, reads: 0, submits: 0 };
   const storage = new WeakMap<GPUBuffer, ArrayBuffer>();
   const timestamps = new WeakMap<GPUQuerySet, bigint[]>();
@@ -47,6 +47,22 @@ export function createGpuProfileFixture({ now }: { now?: () => number } = {}) {
   }
   const native = {
     label: 'fixture device',
+    queue: {
+      submit(_commands: GPUCommandBuffer[]) {
+        brand({ received: this, expected: native.queue });
+        calls.submits++;
+      },
+    },
+    createQuerySet({ count }: GPUQuerySetDescriptor) {
+      brand({ received: this, expected: native });
+      const querySet = {
+        destroy() {
+          brand({ received: this, expected: querySet });
+        },
+      } as GPUQuerySet;
+      timestamps.set(querySet, Array.from({ length: count }, (_, index) => BigInt(index + 1) * 1000000n));
+      return querySet;
+    },
     createBuffer(descriptor: GPUBufferDescriptor) {
       brand({ received: this, expected: native });
       calls.buffers++;
@@ -68,6 +84,9 @@ export function createGpuProfileFixture({ now }: { now?: () => number } = {}) {
           return data.slice(offset, offset + size);
         },
         unmap() {
+          brand({ received: this, expected: raw });
+        },
+        destroy() {
           brand({ received: this, expected: raw });
         },
       };
@@ -132,7 +151,7 @@ export function createGpuProfileFixture({ now }: { now?: () => number } = {}) {
       return encoder as unknown as GPUCommandEncoder;
     },
   };
-  const observer = createGpuProfileObserver({ now });
+  const observer = production ? createGpuProductionProfileObserver() : createGpuProfileObserver({ now });
   const device = observer.wrapDevice({ device: native as unknown as GPUDevice });
   const encoder = device.createCommandEncoder();
   function query({ values = [1000000n, 3000000n] }: { values?: bigint[] } = {}): GPUQuerySet {

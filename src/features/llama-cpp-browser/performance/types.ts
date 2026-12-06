@@ -13,6 +13,7 @@ import { promptLookupTrial } from './prompt-lookup';
 import { promptLookupCandidateLimits, promptLookupModes } from '@/features/llama-cpp-browser/prompt-lookup-mode';
 import { LLAMA_CPP_BROWSER_MEMORY_POLICIES } from '@/01-models/llama-cpp-browser-memory-policy';
 import { prefillMicrobatchProbeSchema, prefillMicrobatchSteps } from './prefill-microbatch-probe';
+import { isQwen4DiagnosticModel, productionProfileProbeSteps } from './production-profile-probe';
 
 export const maximumExecutionIntervals = 8192;
 
@@ -74,6 +75,7 @@ export const protocolSchema = z.object({
   chatSamplingProbe: z.literal(true).optional(),
   longContext: longContextModeSchema.optional(),
   prefillMicrobatchProbe: z.literal(true).optional(),
+  gpuProductionProbe: z.literal(true).optional(),
 }).strict();
 const textMessageSchema = z.discriminatedUnion('role', [
   z.object({ role: z.literal('user'), content: z.string() }).strict(),
@@ -113,6 +115,7 @@ export const stepSchema = z.object({
   memoryPolicyVariant: memoryPolicyVariantSchema.optional(),
   chatSamplingProbe: z.literal(true).optional(),
   prefillMicrobatch: prefillMicrobatchProbeSchema.optional(),
+  gpuProfileProduction: z.literal(true).optional(),
   sampling: pairedSamplingSchema.optional(),
 }).strict();
 const basePlanSchema = z.object({
@@ -221,6 +224,7 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
   }
   const allowed = measurementLanes({ mode: plan.settings.mode, q2Placement: plan.settings.q2Placement, swaCache: plan.settings.swaCache });
   validatePrefillMicrobatchProbe({ plan, allowed, context });
+  const productionToolPairs = validateProductionProfileProbe({ plan, allowed, hasToolRoundTrip, context });
   // Earlier paired archives scheduled tool requests only in the standard lane.
   // Once a profiling tool pair is present, require both lanes for every model.
   const pairedToolRoundTrips = hasToolRoundTrip && plan.settings.mode === 'both'
@@ -305,7 +309,7 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
         ...imageOrder.map(step => ({ ...step, ...scope, image: true, probe: undefined })),
       ];
     })));
-    const ordinary = plan.steps.filter(step => step.promptLookup === undefined && !isExtraMicrobatchStep({ step }));
+    const ordinary = plan.steps.filter(step => step.promptLookup === undefined && !step.gpuProfileProduction && !isExtraMicrobatchStep({ step }));
     const inOrder = expected.length === ordinary.length && expected.every((value, index) => {
       const step = ordinary[index];
       return step && step.modelIndex === value.modelIndex && step.lane === value.lane && step.qwen4Optimization === value.qwen4Optimization && step.scenario === value.scenario
@@ -408,7 +412,8 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
     const parent = step.dependsOn === undefined ? undefined : seen.get(step.dependsOn);
     if (step.dependsOn !== undefined) {
       if (!parent || parent.modelIndex !== step.modelIndex || (parent.lane ?? 'standard') !== (step.lane ?? 'standard')
-        || parent.qwen4Optimization !== step.qwen4Optimization || parent.chatSamplingProbe !== step.chatSamplingProbe || combined && parent.vision) {
+        || parent.qwen4Optimization !== step.qwen4Optimization || parent.chatSamplingProbe !== step.chatSamplingProbe
+        || parent.gpuProfileProduction !== step.gpuProfileProduction || combined && parent.vision) {
         context.addIssue({ code: 'custom', message: 'Continuation crosses a model, runtime lane or workload' });
       }
     }
@@ -416,7 +421,7 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
     case 'tool-call': case 'tool-continuation': {
       const preparation = step.scenario === 'tool-call';
       const lane = step.lane ?? 'standard';
-      const scope = `${step.modelIndex}:${lane}:${step.qwen4Optimization ?? ''}:${step.chatSamplingProbe === true ? 'chat' : 'baseline'}`;
+      const scope = `${step.modelIndex}:${lane}:${step.qwen4Optimization ?? ''}:${step.chatSamplingProbe === true ? 'chat' : 'baseline'}:${step.gpuProfileProduction === true ? 'production' : ''}`;
       if (!hasToolRoundTrip || !toolLanes.includes(lane)
         || step.position !== 'workload' || step.repetition !== 0 || (preparation
         ? step.role !== 'preparation' || step.dependsOn !== undefined || step.sequence !== 'fresh' || step.prompt !== toolCallPrompt
@@ -456,10 +461,40 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
   if (lookupBaseline) {
     context.addIssue({ code: 'custom', message: 'Missing prompt lookup verification after its baseline' });
   }
-  const expectedToolCalls = plan.models.length * toolLanes.length * qwen4Arms.length * (chatSamplingProbe ? 2 : 1);
+  const expectedToolCalls = plan.models.length * toolLanes.length * qwen4Arms.length * (chatSamplingProbe ? 2 : 1) + productionToolPairs;
   if (previous?.scenario === 'tool-call' || (hasToolRoundTrip && toolCalls.size !== expectedToolCalls)) {
     context.addIssue({ code: 'custom', message: 'Expected one tool round trip per model in each scheduled lane' });
   }
+}
+
+function validateProductionProfileProbe({ plan, allowed, hasToolRoundTrip, context }: {
+  plan: z.infer<typeof basePlanSchema>, allowed: MeasurementLane[], hasToolRoundTrip: boolean, context: z.RefinementCtx,
+}): number {
+  const marked = plan.steps.filter(step => step.gpuProfileProduction === true);
+  if (!plan.settings.gpuProductionProbe) {
+    if (marked.length) {
+      context.addIssue({ code: 'custom', message: 'Unexpected production GPU Profile workloads' });
+    }
+    return 0;
+  }
+  if (!hasToolRoundTrip || !plan.settings.chatSamplingProbe || !allowed.includes('gpu-profile') || plan.settings.qwen4Comparison !== undefined) {
+    context.addIssue({ code: 'custom', message: 'The production GPU Profile probe requires chat sampling and the GPU Profile lane' });
+    return 0;
+  }
+  const expected = plan.models.flatMap((model, modelIndex) => isQwen4DiagnosticModel({ model })
+    ? productionProfileProbeSteps({ modelIndex, maxTokens: plan.settings.maxTokens, longContext: plan.settings.longContext !== undefined }) : []);
+  if (marked.length !== expected.length || expected.some((value, index) => {
+    const step = marked[index];
+    const prefix = step?.memoryPolicyVariant === undefined ? '' : `memory-${step.memoryPolicyVariant}-`;
+    return !step || step.id !== `${prefix}${value.id}` || step.modelIndex !== value.modelIndex || step.lane !== value.lane
+      || step.scenario !== value.scenario || step.position !== value.position || step.role !== value.role || step.repetition !== value.repetition
+      || step.sequence !== value.sequence || step.prompt !== value.prompt || step.maxTokens !== value.maxTokens
+      || step.dependsOn !== ('dependsOn' in value ? `${prefix}${value.dependsOn}` : undefined)
+      || step.vision !== undefined || step.promptLookup !== undefined || step.prefillMicrobatch !== undefined || step.qwen4Optimization !== undefined;
+  })) {
+    context.addIssue({ code: 'custom', message: 'Expected matching production GPU Profile chat and tool workloads' });
+  }
+  return plan.models.filter(model => isQwen4DiagnosticModel({ model })).length;
 }
 
 function isExtraMicrobatchStep({ step }: { step: PerformanceStep }): boolean {
@@ -531,7 +566,7 @@ export const trialSchema = z.object({
   interruption: interruptionSchema.optional(),
   // Segment is local to model/lane. Omitted in older archives (segment zero).
   runtimeSegment: z.number().int().nonnegative().optional(),
-  skipReason: z.enum(['dependency-interrupted', 'dependency-runtime-reset', 'missing-projector', 'native-no-vision', 'tool-template-unsupported', 'no-usable-tool-call', 'prefill-microbatch-not-selected']).optional(),
+  skipReason: z.enum(['dependency-interrupted', 'dependency-runtime-reset', 'missing-projector', 'native-no-vision', 'tool-template-unsupported', 'no-usable-tool-call', 'prefill-microbatch-not-selected', 'gpu-production-profile-unavailable']).optional(),
   startedAt: z.string(),
   startedMs: milliseconds.optional(),
   elapsedMs: milliseconds.optional(),

@@ -1,5 +1,8 @@
 import { gpuDistributionRecordSchema, gpuProfileSchema, maximumGpuDecodeTimelineCalls, maximumGpuDistributionRowsPerKind, maximumGpuProfileGroups, maximumPendingGpuProfilePasses, type GpuDistributionRecord, type GpuNativePhases, type GpuProfile, type GpuProfileDistributions, type GpuProfilePhase, type GpuProfileRow, type GpuProfileReadbackRow } from '@/features/llama-cpp-browser/performance/gpu-profile-schema';
+import { HcOccupancyCapture, parseHcPassLabel, type HcPass } from './gpu-hc-occupancy';
 import { accumulateGpuNativePhase, nativePhasePrefix } from './gpu-native-phases';
+import { beginProductionPassCapture, productionPassLabel, wrapProductionPassDevice } from './gpu-production-passes';
+import { createPrefillAttribution, nativePrefillPrefix, type ObservedPrefillPass, type PrefillAttribution } from './gpu-prefill-attribution';
 
 type DistributionCapture = {
   result: GpuProfileDistributions,
@@ -19,6 +22,8 @@ type DecodeStep = {
   before: number,
   after?: number,
   succeeded: boolean,
+  diagnosticWork?: true,
+  hcPassEpoch: number,
   timestamps?: PhaseTimestamps,
 };
 
@@ -31,9 +36,14 @@ type Measurement = {
   phaseTimestamps: Map<GpuProfilePhase, PhaseTimestamps>,
   decodeCalls: number,
   decodeSteps: DecodeStep[],
+  hc: HcOccupancyCapture,
+  hcPhases: Set<GpuProfilePhase>,
+  pendingHcPasses: number,
+  hcPassEpoch: number,
   currentDecode?: DecodeStep,
   distributions?: DistributionCapture,
   nativePhases?: GpuNativePhases,
+  prefillAttribution?: PrefillAttribution,
 };
 type Sample = {
   owner: Measurement,
@@ -44,11 +54,28 @@ type Sample = {
   dispatches: number,
   ambiguous: boolean,
   settled: boolean,
+  hcPass?: Exclude<HcPass, { kind: 'warmup' }>,
   decodeStep?: DecodeStep,
+  prefill?: ObservedPrefillPass,
   start?: bigint,
   end?: bigint,
 };
 type Timestamp = { sample: Sample, point: 'start' | 'end' };
+
+function timedHcPass({ pass }: { pass: HcPass | undefined }): Sample['hcPass'] {
+  if (!pass) {
+    return undefined;
+  }
+  switch (pass.kind) {
+  case 'warmup': return undefined;
+  case 'probe': case 'census': case 'production': return pass;
+  default: {
+    const exhaustive: never = pass;
+    throw new Error(String(exhaustive));
+  }
+  }
+}
+
 const hcProfilePassLabels = new Set([
   'profile_hc_k8192_m260_warm_r8',
   'profile_hc_k8192_m260_warm_r4',
@@ -73,7 +100,7 @@ function durationMs({ nanoseconds }: { nanoseconds: bigint }): number | undefine
 
 function completeDecode(step: DecodeStep): step is DecodeStep & { after: number, timestamps: PhaseTimestamps } {
   const { after, timestamps } = step;
-  return step.succeeded && after !== undefined && timestamps !== undefined && !timestamps.mixedDevices
+  return !step.diagnosticWork && step.succeeded && after !== undefined && timestamps !== undefined && !timestamps.mixedDevices
     && timestamps.measuredPasses === after - step.before && durationMs({ nanoseconds: timestamps.last - timestamps.first }) !== undefined;
 }
 
@@ -86,9 +113,9 @@ function decodeTimeline({ current }: { current: Measurement }): GpuProfile['deco
     firstCalls: current.decodeSteps.map((step, index) => {
       const previous = current.decodeSteps[index - 1];
       const times = step.timestamps;
-      const spanMs = times && !times.mixedDevices ? durationMs({ nanoseconds: times.last - times.first }) : undefined;
+      const spanMs = times && !times.mixedDevices && !step.diagnosticWork ? durationMs({ nanoseconds: times.last - times.first }) : undefined;
       const previousGapMs = previous && completeDecode(previous) && completeDecode(step)
-        && previous.after === step.before && previous.timestamps.device === step.timestamps.device
+        && previous.after === step.before && previous.hcPassEpoch === step.hcPassEpoch && previous.timestamps.device === step.timestamps.device
         ? durationMs({ nanoseconds: step.timestamps.first - previous.timestamps.last }) : undefined;
       return {
         succeeded: step.succeeded,
@@ -105,6 +132,14 @@ function decodeTimeline({ current }: { current: Measurement }): GpuProfile['deco
 /** The worker serializes requests. Encoded samples retain their original owner,
  * so a late readback can never be attributed to the next request or phase. */
 export function beginGpuProfileMeasurement() {
+  return beginMeasurement({ production: false });
+}
+
+export function beginGpuProductionProfileMeasurement() {
+  return beginMeasurement({ production: true });
+}
+
+function beginMeasurement({ production }: { production: boolean }) {
   if (measurement?.open) {
     measurement.result.instrumentationErrors++;
     measurement.open = false;
@@ -117,6 +152,10 @@ export function beginGpuProfileMeasurement() {
     phaseTimestamps: new Map(),
     decodeCalls: 0,
     decodeSteps: [],
+    hc: new HcOccupancyCapture(),
+    hcPhases: new Set(),
+    pendingHcPasses: 0,
+    hcPassEpoch: 0,
     result: {
       version: 1,
       source: 'webgpu-pass-timestamps',
@@ -136,8 +175,11 @@ export function beginGpuProfileMeasurement() {
     },
   };
   measurement = current;
+  const productionCapture = production ? beginProductionPassCapture() : undefined;
   let result: GpuProfile | undefined;
   return {
+    drain: productionCapture?.drain,
+    readScheduleWork: productionCapture?.snapshot,
     enter({ phase }: { phase: GpuProfilePhase }): void {
       if (current.open) {
         current.phase = phase;
@@ -154,7 +196,7 @@ export function beginGpuProfileMeasurement() {
       }
       current.decodeCalls++;
       if (current.decodeSteps.length < maximumGpuDecodeTimelineCalls) {
-        const step = { before: current.result.observedPasses, succeeded: false };
+        const step = { before: current.result.observedPasses, succeeded: false, hcPassEpoch: current.hcPassEpoch };
         current.currentDecode = step;
         current.decodeSteps.push(step);
       }
@@ -176,11 +218,19 @@ export function beginGpuProfileMeasurement() {
         measurement = undefined;
       }
       const state = current.result;
+      if (productionCapture) {
+        const capture = productionCapture.finish();
+        state.schedule = 'production';
+        state.droppedPasses += capture.dropped;
+        state.observedPasses += capture.dropped;
+        state.instrumentationErrors += capture.errors;
+        state.scheduleWork = productionCapture.snapshot();
+      }
       const incompleteReadbacks = [...current.readbacks.values()].some(row => row.pending + row.rejected + row.invalidTimings > 0);
       const partial = incompleteReadbacks || state.pendingPasses + state.invalidPasses + state.droppedPasses + state.ungroupedPasses + state.ambiguousPasses + state.instrumentationErrors > 0;
       const timeline = [...current.phaseTimestamps].flatMap(([phase, times]) => {
         const span = times.last - times.first;
-        if (times.mixedDevices || span > BigInt(Number.MAX_SAFE_INTEGER)) {
+        if (current.hcPhases.has(phase) || times.mixedDevices || span > BigInt(Number.MAX_SAFE_INTEGER)) {
           return [];
         }
         return [{
@@ -191,16 +241,20 @@ export function beginGpuProfileMeasurement() {
         }];
       });
       const decode = decodeTimeline({ current });
+      const hcOccupancy = current.hc.finish();
       result = gpuProfileSchema.parse({
         ...state,
         status: state.measuredPasses === 0 ? 'unavailable' : partial ? 'partial' : 'complete',
         rows: [...current.groups.values()].map(row => ({ ...row, meanPassMs: row.totalGpuMs / row.passes })),
-        readbacks: { source: 'existing-timestamp-buffer-mapAsync', phaseAt: 'map-request', rows: [...current.readbacks.values()] },
+        readbacks: { source: productionCapture ? 'profile-owned-buffer-mapAsync' : 'existing-timestamp-buffer-mapAsync', phaseAt: 'map-request', rows: [...current.readbacks.values()] },
         ...(timeline.length > 0 && { computePassTimeline: timeline }),
         ...(decode && { decodeTimeline: decode }),
+        ...(hcOccupancy && { hcOccupancy }),
         ...(current.distributions && { distributions: current.distributions.result }),
+        ...(current.prefillAttribution && { prefillAttribution: current.prefillAttribution.finish() }),
         ...(current.nativePhases && { nativePhases: current.nativePhases }),
       });
+      current.hc.clear();
       current.groups.clear();
       current.readbacks.clear();
       current.phaseTimestamps.clear();
@@ -208,6 +262,7 @@ export function beginGpuProfileMeasurement() {
       current.currentDecode = undefined;
       current.distributions = undefined;
       current.nativePhases = undefined;
+      current.prefillAttribution = undefined;
       return result;
     },
   };
@@ -217,6 +272,13 @@ export type GpuProfileMeasurement = ReturnType<typeof beginGpuProfileMeasurement
 
 /** Native phase lines are emitted before the serial native call returns. */
 export function captureGpuNativePhaseLine({ message }: { message: unknown }): boolean {
+  if (typeof message === 'string' && message.startsWith(nativePrefillPrefix)) {
+    const current = measurement;
+    if (current?.open && current.phase === 'prefill') {
+      (current.prefillAttribution ??= createPrefillAttribution()).captureNative({ message });
+    }
+    return true;
+  }
   if (typeof message !== 'string' || !message.startsWith(nativePhasePrefix)) {
     return false;
   }
@@ -423,14 +485,36 @@ function completeSample({ sample }: { sample: Sample }): void {
   }
   sample.settled = true;
   const { result, groups } = sample.owner;
-  result.pendingPasses--;
   const ns = sample.end - sample.start;
+  if (sample.hcPass) {
+    sample.owner.hc.record({
+      pass: sample.hcPass,
+      durationMs: durationMs({ nanoseconds: ns }),
+      dispatches: sample.dispatches,
+      grid: sample.grid,
+      ambiguous: sample.ambiguous,
+    });
+    switch (sample.hcPass.kind) {
+    case 'production': break;
+    case 'probe': case 'census':
+      sample.owner.pendingHcPasses--;
+      return;
+    default: {
+      const exhaustive: never = sample.hcPass;
+      throw new Error(String(exhaustive));
+    }
+    }
+  }
+  result.pendingPasses--;
   if (ns < 0n || ns > BigInt(Number.MAX_SAFE_INTEGER) || sample.dispatches === 0) {
     result.invalidPasses++;
     return;
   }
   const elapsedMs = Number(ns) / 1000000;
   result.measuredPasses++;
+  if (sample.prefill) {
+    sample.owner.prefillAttribution?.measurePass({ sample: sample.prefill, gpuMs: elapsedMs, kernel: sample.ambiguous ? '' : sample.shader });
+  }
   result.totalGpuMs += elapsedMs;
   result.zeroDurationPasses += Number(ns === 0n);
   result.ambiguousPasses += Number(sample.ambiguous);
@@ -604,6 +688,26 @@ export function createGpuProfileObserver({ now = () => performance.now() }: { no
           observe({
             owner,
             run() {
+              // The native bridge uses own plain data properties. Accessors
+              // already ran at the WebIDL boundary and must never run again.
+              if (descriptor && owner?.open) {
+                const prototype = Object.getPrototypeOf(descriptor);
+                if (prototype === Object.prototype || prototype === null) {
+                  const property = Object.getOwnPropertyDescriptor(descriptor, 'label');
+                  if (property && 'value' in property && typeof property.value === 'string') {
+                    profilePassLabel = property.value;
+                  }
+                }
+              }
+              const hcPass = parseHcPassLabel({ label: profilePassLabel });
+              const isProbe = hcPass?.kind === 'probe' || hcPass?.kind === 'census';
+              if (owner?.open && (hcPass?.kind === 'warmup' || isProbe)) {
+                owner.hcPhases.add(owner.phase);
+                owner.hcPassEpoch++;
+                if (owner.currentDecode) {
+                  owner.currentDecode.diagnosticWork = true;
+                }
+              }
               // Do not evaluate timestampWrites accessors a second time after
               // WebIDL conversion.
               const property = descriptor && Object.getOwnPropertyDescriptor(descriptor, 'timestampWrites');
@@ -629,27 +733,26 @@ export function createGpuProfileObserver({ now = () => performance.now() }: { no
               if (!owner?.open) {
                 return;
               }
-              owner.result.observedPasses++;
+              if (hcPass && hcPass.kind !== 'warmup') {
+                owner.hc.begin({ pass: hcPass });
+              }
+              if (!isProbe) {
+                owner.result.observedPasses++;
+              }
+              const prefill = !isProbe && owner.phase === 'prefill' && profilePassLabel !== undefined
+                ? owner.prefillAttribution?.observePass({ label: profilePassLabel }) : undefined;
               if (start === undefined || end === undefined || start === end) {
-                owner.result.invalidPasses++;
-                return;
-              }
-              if (owner.result.pendingPasses >= maximumPendingGpuProfilePasses || slots.size + 2 > maximumTimestamps) {
-                owner.result.droppedPasses++;
-                return;
-              }
-              // The native bridge uses plain own data properties. Read only
-              // those labels, only for retained samples, and only the exact
-              // names emitted by the HC probe.
-              if (descriptor) {
-                const prototype = Object.getPrototypeOf(descriptor);
-                if (prototype === Object.prototype || prototype === null) {
-                  const labelProperty = Object.getOwnPropertyDescriptor(descriptor, 'label');
-                  if (labelProperty && 'value' in labelProperty && typeof labelProperty.value === 'string' &&
-                      hcProfilePassLabels.has(labelProperty.value)) {
-                    profilePassLabel = labelProperty.value;
-                  }
+                if (!isProbe) {
+                  owner.result.invalidPasses++;
                 }
+                return;
+              }
+              if (owner.result.pendingPasses + owner.pendingHcPasses >= maximumPendingGpuProfilePasses
+                || slots.size + 2 > maximumTimestamps) {
+                if (!isProbe) {
+                  owner.result.droppedPasses++;
+                }
+                return;
               }
               sample = {
                 owner,
@@ -659,9 +762,15 @@ export function createGpuProfileObserver({ now = () => performance.now() }: { no
                 dispatches: 0,
                 ambiguous: false,
                 settled: false,
-                decodeStep: owner.currentDecode,
+                decodeStep: isProbe ? undefined : owner.currentDecode,
+                hcPass: timedHcPass({ pass: hcPass }),
+                prefill,
               };
-              owner.result.pendingPasses++;
+              if (isProbe) {
+                owner.pendingHcPasses++;
+              } else {
+                owner.result.pendingPasses++;
+              }
               slots.set(start, { sample, point: 'start' });
               slots.set(end, { sample, point: 'end' });
             },
@@ -689,13 +798,22 @@ export function createGpuProfileObserver({ now = () => performance.now() }: { no
                 observe({
                   owner,
                   run() {
-                    if (captured.dispatches > 0 && previousPipelineShader !== shader) {
+                    if (profilePassLabel !== productionPassLabel && captured.dispatches > 0 && previousPipelineShader !== shader) {
                       captured.ambiguous = true;
                     }
                     previousPipelineShader = shader;
-                    captured.shader = profilePassLabel ?? shader;
+                    captured.shader = profilePassLabel && (hcProfilePassLabels.has(profilePassLabel) || profilePassLabel === productionPassLabel)
+                      ? profilePassLabel : shader;
                     captured.dispatches++;
-                    captured.grid = captured.dispatches === 1 ? [args[0], args[1] ?? 1, args[2] ?? 1] : undefined;
+                    const x = args[0];
+                    const y = args[1] ?? 1;
+                    const z = args[2] ?? 1;
+                    if (captured.dispatches === 1) {
+                      captured.grid = [x, y, z];
+                    } else if ((captured.hcPass?.kind !== 'probe' && captured.hcPass?.kind !== 'census')
+                      || captured.grid?.[0] !== x || captured.grid[1] !== y || captured.grid[2] !== z) {
+                      captured.grid = undefined;
+                    }
                   },
                 });
               },
@@ -704,11 +822,12 @@ export function createGpuProfileObserver({ now = () => performance.now() }: { no
                 observe({
                   owner,
                   run() {
-                    if (captured.dispatches > 0 && previousPipelineShader !== shader) {
+                    if (profilePassLabel !== productionPassLabel && captured.dispatches > 0 && previousPipelineShader !== shader) {
                       captured.ambiguous = true;
                     }
                     previousPipelineShader = shader;
-                    captured.shader = profilePassLabel ?? shader;
+                    captured.shader = profilePassLabel && (hcProfilePassLabels.has(profilePassLabel) || profilePassLabel === productionPassLabel)
+                      ? profilePassLabel : shader;
                     captured.dispatches++;
                     captured.grid = undefined;
                   },
@@ -796,6 +915,15 @@ export function createGpuProfileObserver({ now = () => performance.now() }: { no
           },
         },
       });
+    },
+  };
+}
+
+export function createGpuProductionProfileObserver() {
+  const observer = createGpuProfileObserver();
+  return {
+    wrapDevice({ device }: { device: GPUDevice }): GPUDevice {
+      return wrapProductionPassDevice({ device: observer.wrapDevice({ device }), facade });
     },
   };
 }
