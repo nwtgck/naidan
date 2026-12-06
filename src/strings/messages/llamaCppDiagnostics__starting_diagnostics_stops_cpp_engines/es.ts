@@ -1,1 +1,1 @@
-export const llamaCppDiagnostics__starting_diagnostics_stops_cpp_engines = (): string => 'Al iniciar el diagnóstico se detienen las inferencias de chat, imagen y voz en los motores C++ del navegador y se liberan sus modelos.';
+export const llamaCppDiagnostics__starting_diagnostics_stops_cpp_engines = (): string => 'Al iniciar el diagnóstico se detienen las inferencias de llama.cpp, stable-diffusion.cpp y speech.cpp y se liberan sus modelos.';

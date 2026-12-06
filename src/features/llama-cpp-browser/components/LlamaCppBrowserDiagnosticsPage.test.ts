@@ -164,15 +164,16 @@ describe('in-app llama Diagnostics page', () => {
     await flushPromises();
     await wrapper.findAll<HTMLInputElement>('[data-testid="llama-performance-model"]')[1]!.setValue(true);
     await flushPromises();
-    expect(wrapper.text()).toContain('2 models · 20 generations including preparation');
+    expect(wrapper.text()).toContain('2 models · 26 generations including preparation');
     await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
     await saveManually();
     expect(mocks.runPerformanceOperation).toHaveBeenCalledTimes(2);
     const exported = mocks.archive.mock.calls[0]![0].snapshot;
     expect(exported.plan.protocol).toBe('targeted-text-vision-en-v1');
-    expect(exported.trials).toHaveLength(20);
+    expect(exported.trials).toHaveLength(26);
     expect(exported.trials.filter((trial: { vision?: object }) => trial.vision)).toHaveLength(4);
-    expect(exported.trials.filter((trial: { skipReason?: string }) => trial.skipReason === 'no-usable-tool-call')).toHaveLength(2);
+    expect(exported.trials.filter((trial: { skipReason?: string }) => trial.skipReason === 'no-usable-tool-call')).toHaveLength(4);
+    expect(wrapper.findAll('[data-testid="llama-performance-chat-sampling-result"]')).toHaveLength(6);
     expect(exported.plan.options.profile).toBe('webgpu-wasm64-jspi');
     await wrapper.get('[data-testid="llama-performance-back"]').trigger('click');
     await flushPromises();
@@ -746,13 +747,13 @@ describe('profiling modes and safe result actions', () => {
     available();
     await open();
     expect(wrapper!.get<HTMLInputElement>('[data-testid="llama-performance-mode-gpu-profile"]').element.checked).toBe(true);
-    expect(wrapper!.text()).toContain('1 models · 10 generations including preparation');
+    expect(wrapper!.text()).toContain('1 models · 13 generations including preparation');
     await flushPromises();
     await wrapper!.get('[data-testid="llama-performance-start"]').trigger('click');
     await saveManually();
     expect(mocks.runPerformanceOperation).toHaveBeenCalledTimes(2);
     expect(mocks.runPerformanceOperation.mock.calls[0]![0].options.profile).toBe('webgpu-wasm64-jspi-gpu-profile');
-    expect(mocks.archive.mock.calls[0]![0].snapshot.trials).toHaveLength(10);
+    expect(mocks.archive.mock.calls[0]![0].snapshot.trials).toHaveLength(13);
   });
 
   it('runs a 16K fixture with one Start from its URL and shows unconfirmed evidence without hiding successful generation', async () => {
@@ -778,7 +779,7 @@ describe('profiling modes and safe result actions', () => {
     await open();
     await wrapper!.get(`[data-testid="llama-performance-mode-${mode}"]`).setValue(true);
     await flushPromises();
-    const expected = mode === 'both' ? 20 : 10;
+    const expected = mode === 'both' ? 26 : 13;
     expect(wrapper!.text()).toContain(`1 models · ${expected} generations including preparation`);
     await wrapper!.get('[data-testid="llama-performance-start"]').trigger('click');
     await saveManually();
@@ -786,8 +787,9 @@ describe('profiling modes and safe result actions', () => {
     const snapshot: PerformanceSnapshot = mocks.archive.mock.calls[0]![0].snapshot;
     expect(snapshot.trials).toHaveLength(expected);
     expect(snapshot.plan.settings.mode).toBe(mode);
-    expect(snapshot.plan.steps.filter(step => step.scenario === 'tool-continuation').map(step => step.lane))
-      .toEqual(mode === 'both' ? ['standard', 'gpu-profile'] : ['standard']);
+    expect(snapshot.plan.steps.filter(step => step.scenario === 'tool-continuation').map(step => [step.lane, step.chatSamplingProbe]))
+      .toEqual(mode === 'both' ? [['standard', undefined], ['standard', true], ['gpu-profile', undefined], ['gpu-profile', true]]
+        : [['standard', undefined], ['standard', true]]);
   });
 
   it('offers ordinary measurement with an explanation when the artifact is absent', async () => {
@@ -898,9 +900,9 @@ describe('current-trial interruption controls', () => {
     await saveManually();
     const snapshot = mocks.archive.mock.calls[0]![0].snapshot;
     expect(snapshot.status).toBe('completed');
-    expect(snapshot.trials).toHaveLength(10);
+    expect(snapshot.trials).toHaveLength(13);
     expect(snapshot.trials[0]).toMatchObject({ status: 'interrupted', partialText: 'partial from slow model', interruption: { recovery: 'new-scope' }, summary: { performance: { outcome: 'aborted' } }, memoryDiagnostics: { samples: [] } });
-    expect(snapshot.trials.filter((trial: { status: string }) => trial.status === 'succeeded')).toHaveLength(8);
+    expect(snapshot.trials.filter((trial: { status: string }) => trial.status === 'succeeded')).toHaveLength(10);
     expect(snapshot.trials.find((trial: { status: string }) => trial.status === 'skipped')).toMatchObject({ skipReason: 'no-usable-tool-call' });
     expect(mocks.runPerformanceOperation).toHaveBeenCalledTimes(2);
   });
@@ -1237,10 +1239,12 @@ describe('Diagnostics page URL contract', () => {
     await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
     await saveManually();
     expect(mocks.runPerformanceOperation).toHaveBeenCalledTimes(20);
-    expect(mocks.archive.mock.calls[0]![0].snapshot.trials).toHaveLength(200);
+    expect(mocks.archive.mock.calls[0]![0].snapshot.trials).toHaveLength(260);
     expect(wrapper.findAll('tbody tr')).toHaveLength(100);
     await wrapper.get('[data-testid="llama-diagnostics-more-trials"]').trigger('click');
     expect(wrapper.findAll('tbody tr')).toHaveLength(200);
+    await wrapper.get('[data-testid="llama-diagnostics-more-trials"]').trigger('click');
+    expect(wrapper.findAll('tbody tr')).toHaveLength(260);
     expect(router.currentRoute.value.query).toEqual({ 'all-models': null, mode: 'standard' });
   });
 

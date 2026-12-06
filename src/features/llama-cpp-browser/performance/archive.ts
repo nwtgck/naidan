@@ -192,6 +192,13 @@ decode-window counters when measured. Its ratios require confirmed model
 admission and matching inputs, sampling, generated output and effective work.
 GPU-profiling durations remain in the independent profiling records.
 
+When plan.settings.chatSamplingProbe is true, every selected runtime lane runs
+one additional short request and tool round trip with the default chat sampling
+settings and a fixed seed. These attempts retain their own configuration,
+status and counters. In summary.csv the chat_sampling_probe column identifies
+them. Compare these trials with the greedy attempts in the same lane and check
+the amount of evaluated work before attributing time savings to sampling.
+
 ## Measurement modes and GPU timestamp boundaries
 plan.settings.mode is gpu-profile, standard, or both. Missing means the older
 standard-only protocol. Both runs each model's complete standard block first,
@@ -868,7 +875,7 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
         'input_context_slots', 'remaining_context_slots', 'effective_maximum_output_tokens', 'media_input_tokens', 'output_tokens', 'reused_input_percent',
         'wasm_end_bytes', 'wasm_max_observed_bytes',
         'webgpu_memory_status', 'webgpu_buffer_bytes', 'webgpu_weights_bytes', 'webgpu_state_bytes', 'webgpu_kv_cache_bytes', 'webgpu_compute_bytes', 'webgpu_projector_bytes',
-        'qwen4_optimization_requested', 'qwen4_optimization_selected', 'memory_policy_variant', 'memory_policy_requested',
+        'qwen4_optimization_requested', 'qwen4_optimization_selected', 'memory_policy_variant', 'memory_policy_requested', 'chat_sampling_probe',
       ]];
       if (snapshot.plan.visionFixture) {
         await add({ name: 'vision-fixture.json', text: json({ value: { ...snapshot.plan.visionFixture, imageBytesIncluded: false, decodedRgbIdentity: 'not-observed', storagePolicy: 'see-trial-vision-storage', storageComparison: 'unavailable', pureLmPrefill: 'unavailable', physicalMemoryPeak: 'unavailable' } }) });
@@ -917,7 +924,7 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
           usage?.maximumOutputTokens, usage?.mediaInputTokens, usage?.outputTokens, usage === undefined ? undefined : usage.reusedInputTokens * 100 / usage.inputTokens,
           trial.residentMemory?.wasmCapacityBytes, wasmCapacityMaxObserved({ trial }), webGpu?.status,
           capacity?.trackedBytes, capacity?.weightsBytes, capacity?.stateBytes, capacity?.kvCacheBytes, capacity?.computeBytes, capacity?.projectorBytes,
-          qwen4Optimization?.requested, qwen4Optimization?.selected, step?.memoryPolicyVariant, trial.options.memoryPolicy]);
+          qwen4Optimization?.requested, qwen4Optimization?.selected, step?.memoryPolicyVariant, trial.options.memoryPolicy, step?.chatSamplingProbe === true ? 'true' : undefined]);
         const output = trial.output === undefined ? undefined : { ...trial.output, contextUsage: usage };
         await add({ name: `outputs/${trial.id}.json`, text: json({ value: { attemptId: trial.id, status: trial.status, interruption: trial.interruption, runtimeSegment: trial.runtimeSegment, input: trial.input, tools: trial.tools, vision: trial.vision, output, partialText: trial.partialText, partialReasoning: trial.partialReasoning } }) });
       }

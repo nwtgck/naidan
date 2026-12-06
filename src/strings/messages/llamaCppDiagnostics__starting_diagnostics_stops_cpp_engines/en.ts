@@ -1,1 +1,1 @@
-export const llamaCppDiagnostics__starting_diagnostics_stops_cpp_engines = (): string => 'Starting diagnostics stops active chat, image, and speech inference in the browser’s C++ engines and releases their models.';
+export const llamaCppDiagnostics__starting_diagnostics_stops_cpp_engines = (): string => 'Starting diagnostics stops inference in llama.cpp, stable-diffusion.cpp, and speech.cpp and releases their models.';

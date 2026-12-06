@@ -567,9 +567,9 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                             if (observed?.requested !== qwen4Optimization || observed.selected !== qwen4Optimization) {
                               trial.exclusion.push('qwen4-optimization-unconfirmed');
                             }
-                            if (!matchesPlannedSampling({ planned: step.sampling, observed: metrics?.sampling })) {
-                              trial.exclusion.push('sampling-unconfirmed');
-                            }
+                          }
+                          if (trial.status === 'succeeded' && !matchesPlannedSampling({ planned: step.sampling, observed: metrics?.sampling })) {
+                            trial.exclusion.push('sampling-unconfirmed');
                           }
                           const admissionObservation = trial.visionAdmission?.diagnostic;
                           if (step.vision?.residency === 'warm' && (metrics?.sessionPreparation?.projector !== 'reused'

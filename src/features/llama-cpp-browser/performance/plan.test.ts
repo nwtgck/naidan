@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { performancePlan } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
 import { createCombinedPerformancePlan, createPerformancePlan, createVisionPerformancePlan, optionsForLane } from './plan';
 import { planSchema } from './types';
+import { toolChatSampling } from './tool-continuation';
 
 describe('versioned English performance workload', () => {
   it('uses fixed English inputs for every step, independent of UI locale', () => {
@@ -25,6 +26,23 @@ describe('versioned English performance workload', () => {
   it('does not silently label the old Japanese workload as the new English protocol', () => {
     expect(planSchema.safeParse({ ...performancePlan(), protocol: 'standard-text-v1' }).success).toBe(false);
   });
+});
+
+it('schedules a fixed chat sampler control and tool round trip in both measured lanes', () => {
+  const source = performancePlan({ repeats: 1, mode: 'both' });
+  const plan = createCombinedPerformancePlan({ ...source, settings: { ...source.settings, chatSamplingProbe: true, memoryPolicyVariants: ['global', 'speed-priority'] } });
+  const probes = plan.steps.filter(step => step.chatSamplingProbe === true);
+  const scenarios = ['short', 'tool-call', 'tool-continuation'];
+  expect(probes.map(step => [step.memoryPolicyVariant, step.lane, step.scenario])).toEqual(
+    ['global', 'speed-priority'].flatMap(policy => ['standard', 'gpu-profile'].flatMap(lane => scenarios.map(scenario => [policy, lane, scenario]))));
+  expect(probes.every(step => step.sampling?.temperature === toolChatSampling.temperature
+    && step.sampling.topP === toolChatSampling.topP && step.sampling.seed === toolChatSampling.seed)).toBe(true);
+  const [short, call, continuation] = probes;
+  expect(continuation?.dependsOn).toBe(call?.id);
+  expect(short?.prompt).toBe(plan.steps.find(step => step.position === 'before')?.prompt);
+  const greedy = plan.steps.find(step => step.scenario === 'tool-call' && !step.chatSamplingProbe);
+  expect(call?.prompt).toBe(greedy?.prompt);
+  expect(planSchema.safeParse({ ...plan, steps: plan.steps.map(step => step === continuation ? { ...step, dependsOn: greedy?.id } : step) }).success).toBe(false);
 });
 
 it('keeps the bounded baseline and adds a tool round trip once per model', () => {

@@ -6,9 +6,9 @@ import { qwen4ModelOptimizationSchema } from './model-execution-schema';
 import { z } from 'zod';
 import { diagnosticSchema, type Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import { architectureOptimizationPreferenceSchema, generateInputSchema, generationResultSchema, gpuProfilingProfile, measurementSamplingSeedSchema, modelSchema, progressSchema, runtimeOptionsSchema, toolCallSchema } from '@/features/llama-cpp-browser/types';
-import { toolCallPrompt, toolCallTokenLimit, toolContinuationTokenLimit, toolResult } from './tool-continuation';
+import { toolCallPrompt, toolCallTokenLimit, toolChatSampling, toolContinuationTokenLimit, toolResult } from './tool-continuation';
 import { swaCacheLanes, swaCacheProtocol, swaCacheSteps } from './swa-cache';
-import { longContextFixture } from './text-prompts';
+import { longContextFixture, shortPrompt } from './text-prompts';
 import { promptLookupTrial } from './prompt-lookup';
 import { promptLookupCandidateLimits, promptLookupModes } from '@/features/llama-cpp-browser/prompt-lookup-mode';
 import { LLAMA_CPP_BROWSER_MEMORY_POLICIES } from '@/01-models/llama-cpp-browser-memory-policy';
@@ -70,6 +70,7 @@ export const protocolSchema = z.object({
   swaCache: z.literal('ab').optional(),
   qwen4Comparison: qwen4ComparisonSchema.optional(),
   memoryPolicyVariants: z.array(memoryPolicyVariantSchema).min(1).refine(values => new Set(values).size === values.length).optional(),
+  chatSamplingProbe: z.literal(true).optional(),
   longContext: longContextModeSchema.optional(),
 }).strict();
 const textMessageSchema = z.discriminatedUnion('role', [
@@ -108,6 +109,7 @@ export const stepSchema = z.object({
   promptLookup: z.enum(['baseline', ...promptLookupModes]).optional(),
   qwen4Optimization: architectureOptimizationPreferenceSchema.optional(),
   memoryPolicyVariant: memoryPolicyVariantSchema.optional(),
+  chatSamplingProbe: z.literal(true).optional(),
   sampling: pairedSamplingSchema.optional(),
 }).strict();
 const basePlanSchema = z.object({
@@ -164,6 +166,10 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
   const swaCache = plan.settings.swaCache !== undefined;
   const qwen4Comparison = plan.settings.qwen4Comparison;
   const qwen4Arms = qwen4OptimizationArms({ order: qwen4Comparison });
+  const chatSamplingProbe = plan.settings.chatSamplingProbe === true;
+  if (chatSamplingProbe && (!hasToolRoundTrip || qwen4Comparison !== undefined || swaCache)) {
+    context.addIssue({ code: 'custom', message: 'The chat sampling probe requires a regular text workload' });
+  }
   if (qwen4Comparison !== undefined && (q2Placement || swaCache
     || plan.options.profile !== 'webgpu-wasm64-jspi' || plan.settings.diagnostics !== 'none')) {
     context.addIssue({ code: 'custom', message: 'Qwen4 comparison requires Wasm64 WebGPU and its own measurement scopes' });
@@ -215,7 +221,7 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
   // Once a profiling tool pair is present, require both lanes for every model.
   const pairedToolRoundTrips = hasToolRoundTrip && plan.settings.mode === 'both'
     && plan.steps.some(step => step.lane === 'gpu-profile' && (step.scenario === 'tool-call' || step.scenario === 'tool-continuation'));
-  const toolLanes = pairedToolRoundTrips ? allowed : allowed.slice(0, 1);
+  const toolLanes = pairedToolRoundTrips || chatSamplingProbe ? allowed : allowed.slice(0, 1);
   if (swaCache) {
     const expected = swaCacheSteps({ modelCount: plan.models.length, repeats: plan.settings.repeats, maxTokens: plan.settings.maxTokens });
     if (expected.length !== plan.steps.length || expected.some((step, index) => {
@@ -262,7 +268,7 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
       context.addIssue({ code: 'custom', message: 'Image workload order must contain an initial request followed by its resident requests' });
     }
   }
-  if (combined || pairedToolRoundTrips || qwen4Comparison !== undefined && !visionOnly) {
+  if (combined || pairedToolRoundTrips || chatSamplingProbe || qwen4Comparison !== undefined && !visionOnly) {
     const textOrder = [
       { scenario: 'initial', position: 'initial', repetition: 0 },
       ...Array.from({ length: plan.settings.repeats }, (_, index) => [
@@ -284,24 +290,23 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
     }
     const imageOrder = Array.from({ length: combined ? plan.settings.repeats + 1 : 0 }, (_, repetition) =>
       ({ scenario: repetition === 0 ? 'initial' : 'short', position: repetition === 0 ? 'initial' : 'workload', repetition }));
-    const expected = plan.models.flatMap((_, modelIndex) => allowed.flatMap(lane => qwen4Arms.flatMap(qwen4Optimization => [
-      ...textOrder.map(step => ({ ...step, modelIndex, lane, qwen4Optimization, image: false })),
-      ...(toolLanes.includes(lane) ? ['tool-call', 'tool-continuation'].map(scenario => ({
-        modelIndex,
-        lane,
-        qwen4Optimization,
-        scenario,
-        position: 'workload',
-        repetition: 0,
-        image: false,
-      })) : []),
-      ...imageOrder.map(step => ({ ...step, modelIndex, lane, qwen4Optimization, image: true })),
-    ])));
+    const toolOrder = ['tool-call', 'tool-continuation'].map(scenario => ({ scenario, position: 'workload', repetition: 0 }));
+    const probeOrder = [{ scenario: 'short', position: 'diagnostic', repetition: 0 }, ...toolOrder];
+    const expected = plan.models.flatMap((_, modelIndex) => allowed.flatMap(lane => qwen4Arms.flatMap(qwen4Optimization => {
+      const scope = { modelIndex, lane, qwen4Optimization };
+      return [
+        ...textOrder.map(step => ({ ...step, ...scope, image: false, probe: undefined })),
+        ...(toolLanes.includes(lane) ? toolOrder.map(step => ({ ...step, ...scope, image: false, probe: undefined })) : []),
+        ...(chatSamplingProbe ? probeOrder.map(step => ({ ...step, ...scope, image: false, probe: true })) : []),
+        ...imageOrder.map(step => ({ ...step, ...scope, image: true, probe: undefined })),
+      ];
+    })));
     const ordinary = plan.steps.filter(step => step.promptLookup === undefined);
     const inOrder = expected.length === ordinary.length && expected.every((value, index) => {
       const step = ordinary[index];
       return step && step.modelIndex === value.modelIndex && step.lane === value.lane && step.qwen4Optimization === value.qwen4Optimization && step.scenario === value.scenario
-        && step.position === value.position && step.repetition === value.repetition && (step.vision !== undefined) === value.image;
+        && step.position === value.position && step.repetition === value.repetition && (step.vision !== undefined) === value.image
+        && step.chatSamplingProbe === value.probe;
     });
     if (new Set(plan.models.map(model => model.modelId)).size !== plan.models.length || !inOrder) {
       context.addIssue({ code: 'custom', message: 'Expected ordered workloads for each model and runtime lane' });
@@ -314,7 +319,13 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
   let previous: PerformanceStep | undefined;
   const comparisonWorkloads = new Map<string, { prompt: string, maxTokens: number, sampling: string | undefined }>();
   for (const step of plan.steps) {
-    if (step.sampling !== undefined && (qwen4Comparison === undefined || step.vision !== undefined
+    if (step.chatSamplingProbe === true) {
+      if (!chatSamplingProbe || step.vision !== undefined || step.promptLookup !== undefined || !step.sampling
+        || step.sampling.temperature !== toolChatSampling.temperature || step.sampling.topP !== toolChatSampling.topP
+        || step.sampling.seed !== toolChatSampling.seed || step.scenario === 'short' && (step.prompt !== shortPrompt || step.maxTokens !== plan.settings.maxTokens)) {
+        context.addIssue({ code: 'custom', message: 'The chat sampling probe requires the same inputs and fixed sampler settings' });
+      }
+    } else if (step.sampling !== undefined && (qwen4Comparison === undefined || step.vision !== undefined
       || step.promptLookup !== undefined || step.scenario === 'placement' || step.scenario === 'tool-call' || step.scenario === 'tool-continuation')) {
       context.addIssue({ code: 'custom', message: 'Fixed sampling requires a Qwen4 text comparison' });
     }
@@ -393,7 +404,7 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
     const parent = step.dependsOn === undefined ? undefined : seen.get(step.dependsOn);
     if (step.dependsOn !== undefined) {
       if (!parent || parent.modelIndex !== step.modelIndex || (parent.lane ?? 'standard') !== (step.lane ?? 'standard')
-        || parent.qwen4Optimization !== step.qwen4Optimization || combined && parent.vision) {
+        || parent.qwen4Optimization !== step.qwen4Optimization || parent.chatSamplingProbe !== step.chatSamplingProbe || combined && parent.vision) {
         context.addIssue({ code: 'custom', message: 'Continuation crosses a model, runtime lane or workload' });
       }
     }
@@ -401,7 +412,7 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
     case 'tool-call': case 'tool-continuation': {
       const preparation = step.scenario === 'tool-call';
       const lane = step.lane ?? 'standard';
-      const scope = `${step.modelIndex}:${lane}:${step.qwen4Optimization ?? ''}`;
+      const scope = `${step.modelIndex}:${lane}:${step.qwen4Optimization ?? ''}:${step.chatSamplingProbe === true ? 'chat' : 'baseline'}`;
       if (!hasToolRoundTrip || !toolLanes.includes(lane)
         || step.position !== 'workload' || step.repetition !== 0 || (preparation
         ? step.role !== 'preparation' || step.dependsOn !== undefined || step.sequence !== 'fresh' || step.prompt !== toolCallPrompt
@@ -416,7 +427,7 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
       break;
     }
     case 'initial': case 'short': case 'long': case 'continuation': case 'placement': {
-      if ((combined || pairedToolRoundTrips || qwen4Comparison !== undefined) && !step.vision) {
+      if ((combined || pairedToolRoundTrips || chatSamplingProbe || qwen4Comparison !== undefined) && !step.vision) {
         const continuation = step.scenario === 'continuation';
         if (step.role !== 'measurement' || (continuation
           ? step.sequence !== 'continue' || !parent || parent !== previous || parent.scenario !== 'short'
@@ -441,7 +452,8 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
   if (lookupBaseline) {
     context.addIssue({ code: 'custom', message: 'Missing prompt lookup verification after its baseline' });
   }
-  if (previous?.scenario === 'tool-call' || (hasToolRoundTrip && toolCalls.size !== plan.models.length * toolLanes.length * qwen4Arms.length)) {
+  const expectedToolCalls = plan.models.length * toolLanes.length * qwen4Arms.length * (chatSamplingProbe ? 2 : 1);
+  if (previous?.scenario === 'tool-call' || (hasToolRoundTrip && toolCalls.size !== expectedToolCalls)) {
     context.addIssue({ code: 'custom', message: 'Expected one tool round trip per model in each scheduled lane' });
   }
 }

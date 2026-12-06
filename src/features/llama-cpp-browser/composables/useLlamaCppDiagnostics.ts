@@ -45,6 +45,7 @@ export function useLlamaCppDiagnostics() {
   const globalMemoryPolicy = computed(() => settings.value.experimental?.llamaCppBrowser?.memoryPolicy ?? DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY);
   const swaCacheConflicts = shallowRef<string[]>([]);
   const comparing = computed(() => q2Placement.value !== undefined || swaCache.value !== undefined);
+  const chatSamplingProbe = computed(() => includeText.value && !comparing.value && qwen4Comparison.value === undefined);
   const hosted = buildAllowsGpuProfiling();
   const mode = ref<MeasurementMode>(hosted ? 'gpu-profile' : 'standard');
   const capabilities = shallowRef<ProfileCapabilities>();
@@ -177,7 +178,8 @@ export function useLlamaCppDiagnostics() {
     const text = includeText.value ? 1 + repeats.value * 4 + Number(diagnostics.value) : 0;
     const images = includeImages.value ? 1 + repeats.value : 0;
     const toolCalls = includeText.value && !comparing.value ? 2 : 0;
-    return selectedModels.value.length * lanes * (text + images + toolCalls) * (qwen4Comparison.value === undefined ? 1 : 2) * memoryPolicyVariants.value.length;
+    const chatSamples = chatSamplingProbe.value ? 3 : 0;
+    return selectedModels.value.length * lanes * (text + images + toolCalls + chatSamples) * (qwen4Comparison.value === undefined ? 1 : 2) * memoryPolicyVariants.value.length;
   });
   const runner = createPerformanceRunner({
     service,
@@ -419,6 +421,7 @@ export function useLlamaCppDiagnostics() {
         ...(swaCache.value === undefined ? {} : { swaCache: swaCache.value }),
         ...(qwen4Comparison.value === undefined ? {} : { qwen4Comparison: qwen4Comparison.value }),
         ...(explicitMemoryPolicyVariants.value === undefined ? {} : { memoryPolicyVariants: explicitMemoryPolicyVariants.value }),
+        ...(chatSamplingProbe.value ? { chatSamplingProbe: true } : {}),
       },
       options: { profile: profile.value, memoryPolicy, ...(contextTokens.value !== undefined ? { contextTokens: contextTokens.value } : {}), ...(visionBf16Storage.value !== undefined ? { visionBf16Storage: visionBf16Storage.value } : {}), ...(qwen4 === undefined ? {} : { architectureOptimizations: { qwen4 } }) },
       notes: notes.value,

@@ -1,7 +1,7 @@
 import { combinedProtocol, visionFixture, visionPrompt, visionProtocol } from './vision-plan';
 import { defaultLlamaCppSampling, gpuProfilingProfile, type RuntimeOptions } from '@/features/llama-cpp-browser/types';
 import { measurementLanes, performanceProtocol, planSchema, qwen4OptimizationArms, type MeasurementLane, type MeasurementMode, type PerformancePlan, type PerformanceStep } from './types';
-import { toolCallPrompt, toolCallTokenLimit, toolContinuationTokenLimit, toolResult } from './tool-continuation';
+import { toolCallPrompt, toolCallTokenLimit, toolChatSampling, toolContinuationTokenLimit, toolResult } from './tool-continuation';
 import { swaCacheProtocol, swaCacheSteps } from './swa-cache';
 import { libraryPrompt, longContextFixture, longContextPrompt, shortPrompt } from './text-prompts';
 import { promptLookupTrial } from './prompt-lookup';
@@ -135,29 +135,46 @@ function createTextPlan({ input, protocol }: {
     if (!q2Placement) {
       const runtimePrefix = lane === lanes[0] ? `m${modelIndex}` : `m${modelIndex}-${lane}`;
       const idPrefix = qwen4Optimization === undefined ? runtimePrefix : `${runtimePrefix}-qwen4-${qwen4Optimization}`;
-      const id = `${idPrefix}-tool-call`;
-      steps.push({
-        id,
-        ...scope,
-        scenario: 'tool-call',
-        position: 'workload',
-        role: 'preparation',
-        repetition: 0,
-        sequence: 'fresh',
-        prompt: toolCallPrompt,
-        maxTokens: toolCallTokenLimit,
-      }, {
-        id: `${idPrefix}-tool-continuation`,
-        ...scope,
-        scenario: 'tool-continuation',
-        position: 'workload',
-        role: 'measurement',
-        repetition: 0,
-        sequence: 'continue',
-        dependsOn: id,
-        prompt: toolResult,
-        maxTokens: Math.min(toolContinuationTokenLimit, settings.maxTokens),
-      });
+      for (const chat of settings.chatSamplingProbe === true ? [false, true] : [false]) {
+        const prefix = chat ? `${idPrefix}-chat-sampling` : idPrefix;
+        const conditions = { ...scope, ...(chat ? { chatSamplingProbe: true as const, sampling: toolChatSampling } : {}) };
+        if (chat) {
+          steps.push({
+            ...conditions,
+            id: `${prefix}-short`,
+            scenario: 'short',
+            position: 'diagnostic',
+            role: 'measurement',
+            repetition: 0,
+            sequence: 'fresh',
+            prompt: shortPrompt,
+            maxTokens: settings.maxTokens,
+          });
+        }
+        const id = `${prefix}-tool-call`;
+        steps.push({
+          ...conditions,
+          id,
+          scenario: 'tool-call',
+          position: 'workload',
+          role: 'preparation',
+          repetition: 0,
+          sequence: 'fresh',
+          prompt: toolCallPrompt,
+          maxTokens: toolCallTokenLimit,
+        }, {
+          ...conditions,
+          id: `${prefix}-tool-continuation`,
+          scenario: 'tool-continuation',
+          position: 'workload',
+          role: 'measurement',
+          repetition: 0,
+          sequence: 'continue',
+          dependsOn: id,
+          prompt: toolResult,
+          maxTokens: Math.min(toolContinuationTokenLimit, settings.maxTokens),
+        });
+      }
     }
     if (combined) {
       appendVisionSteps({ steps, ...scope, settings, idPrefix: `m${modelIndex}-image` });

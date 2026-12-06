@@ -3816,6 +3816,7 @@ import { llamaCppBrowser__runs_llama_cpp_in_the_browser_and_supports_many_gguf_m
 import { llamaCppBrowser__size_not_checked } from '@/strings/messages/llamaCppBrowser__size_not_checked/ko';
 import { llamaCppBrowser__unavailable_feature } from '@/strings/messages/llamaCppBrowser__unavailable_feature/ko';
 import { llamaCppBrowser__unavailable_in_standalone } from '@/strings/messages/llamaCppBrowser__unavailable_in_standalone/ko';
+import { llamaCppDiagnostics__chat_sampling } from '@/strings/messages/llamaCppDiagnostics__chat_sampling/ko';
 import { llamaCppDiagnostics__context_tokens } from '@/strings/messages/llamaCppDiagnostics__context_tokens/ko';
 import { llamaCppDiagnostics__go_back } from '@/strings/messages/llamaCppDiagnostics__go_back/ko';
 import { llamaCppDiagnostics__image_bf16_storage } from '@/strings/messages/llamaCppDiagnostics__image_bf16_storage/ko';
@@ -8492,6 +8493,7 @@ export const catalog = {
   llamaCppBrowser__size_not_checked,
   llamaCppBrowser__unavailable_feature,
   llamaCppBrowser__unavailable_in_standalone,
+  llamaCppDiagnostics__chat_sampling,
   llamaCppDiagnostics__context_tokens,
   llamaCppDiagnostics__go_back,
   llamaCppDiagnostics__image_bf16_storage,
