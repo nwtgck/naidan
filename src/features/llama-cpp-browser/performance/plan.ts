@@ -11,11 +11,32 @@ const longPrompt = libraryPrompt({ weeks: 12 });
 const followUp = 'Choose the most important limitation from your previous explanation and describe a concrete way to reduce its impact. Answer in English.';
 
 export function createPerformancePlan({ id, createdAt, models, settings, options, notes }: { id: PerformancePlan['id'], createdAt: PerformancePlan['createdAt'], models: PerformancePlan['models'], settings: PerformancePlan['settings'], options: PerformancePlan['options'], notes: PerformancePlan['notes'] }): PerformancePlan {
-  return createTextPlan({ input: { id, createdAt, models, settings, options, notes }, protocol: performanceProtocol });
+  return withMemoryPolicyVariants({ input: { id, createdAt, models, settings, options, notes }, create: ({ input }) => createTextPlan({ input, protocol: performanceProtocol }) });
 }
 
 export const createCombinedPerformancePlan: typeof createPerformancePlan = ({ id, createdAt, models, settings, options, notes }) =>
-  createTextPlan({ input: { id, createdAt, models, settings, options, notes }, protocol: combinedProtocol });
+  withMemoryPolicyVariants({ input: { id, createdAt, models, settings, options, notes }, create: ({ input }) => createTextPlan({ input, protocol: combinedProtocol }) });
+
+function withMemoryPolicyVariants({ input, create }: { input: Parameters<typeof createPerformancePlan>[0], create: ({ input }: { input: Parameters<typeof createPerformancePlan>[0] }) => PerformancePlan }): PerformancePlan {
+  const { memoryPolicyVariants, ...settings } = input.settings;
+  const base = create({ input: { ...input, settings } });
+  if (memoryPolicyVariants === undefined) {
+    return base;
+  }
+
+  // Every policy gets the same inputs and a separate load scope. Prefix both
+  // ends of dependency links so no continuation can reuse another scope.
+  const steps = memoryPolicyVariants.flatMap(memoryPolicyVariant => {
+    const prefix = `memory-${memoryPolicyVariant}-`;
+    return base.steps.map(step => ({
+      ...step,
+      memoryPolicyVariant,
+      id: `${prefix}${step.id}`,
+      dependsOn: step.dependsOn === undefined ? undefined : `${prefix}${step.dependsOn}`,
+    }));
+  });
+  return planSchema.parse({ ...base, settings: { ...base.settings, memoryPolicyVariants }, steps });
+}
 
 function createTextPlan({ input, protocol }: {
   input: Parameters<typeof createPerformancePlan>[0], protocol: typeof performanceProtocol | typeof combinedProtocol,
@@ -205,6 +226,10 @@ function appendVisionSteps({ steps, modelIndex, lane, settings, idPrefix, qwen4O
 }
 
 export function createVisionPerformancePlan({ id, createdAt, models, settings, options, notes }: { id: PerformancePlan['id'], createdAt: PerformancePlan['createdAt'], models: PerformancePlan['models'], settings: PerformancePlan['settings'], options: PerformancePlan['options'], notes: PerformancePlan['notes'] }): PerformancePlan {
+  return withMemoryPolicyVariants({ input: { id, createdAt, models, settings, options, notes }, create: ({ input }) => createVisionPlan(input) });
+}
+
+const createVisionPlan: typeof createPerformancePlan = ({ id, createdAt, models, settings, options, notes }) => {
   const { longContext: _longContext, ...imageSettings } = settings;
   const steps: PerformanceStep[] = [];
   const lanes = performanceLanes({ mode: settings.mode });
@@ -229,7 +254,7 @@ export function createVisionPerformancePlan({ id, createdAt, models, settings, o
     notes,
     steps,
   });
-}
+};
 
 export function performanceLanes({ mode, q2Placement, swaCache }: { mode: MeasurementMode | undefined, q2Placement?: 'ab' | undefined, swaCache?: 'ab' | undefined }): MeasurementLane[] {
   return measurementLanes({ mode, q2Placement, swaCache });
@@ -247,10 +272,11 @@ export function q2PlacementForLane({ lane }: { lane: MeasurementLane | undefined
   }
 }
 
-export function optionsForLane({ plan, lane, qwen4Optimization }: { plan: PerformancePlan, lane: MeasurementLane, qwen4Optimization?: PerformanceStep['qwen4Optimization'] }): RuntimeOptions {
-  const options = qwen4Optimization === undefined ? plan.options : {
+export function optionsForLane({ plan, lane, qwen4Optimization, memoryPolicyVariant }: { plan: PerformancePlan, lane: MeasurementLane, qwen4Optimization?: PerformanceStep['qwen4Optimization'], memoryPolicyVariant?: PerformanceStep['memoryPolicyVariant'] }): RuntimeOptions {
+  const options = {
     ...plan.options,
-    architectureOptimizations: { ...plan.options.architectureOptimizations, qwen4: qwen4Optimization },
+    ...(qwen4Optimization === undefined ? {} : { architectureOptimizations: { ...plan.options.architectureOptimizations, qwen4: qwen4Optimization } }),
+    ...(memoryPolicyVariant === undefined || memoryPolicyVariant === 'global' ? {} : { memoryPolicy: memoryPolicyVariant }),
   };
   switch (lane) {
   case 'gpu-profile': return { ...options, profile: gpuProfilingProfile };

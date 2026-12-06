@@ -11,6 +11,7 @@ import { swaCacheLanes, swaCacheProtocol, swaCacheSteps } from './swa-cache';
 import { longContextFixture } from './text-prompts';
 import { promptLookupTrial } from './prompt-lookup';
 import { promptLookupCandidateLimits, promptLookupModes } from '@/features/llama-cpp-browser/prompt-lookup-mode';
+import { LLAMA_CPP_BROWSER_MEMORY_POLICIES } from '@/01-models/llama-cpp-browser-memory-policy';
 
 export const maximumExecutionIntervals = 8192;
 
@@ -18,6 +19,8 @@ export const performanceProtocol = 'targeted-text-en-v5' as const;
 export const measurementModeSchema = z.enum(['gpu-profile', 'standard', 'both']);
 export const longContextModeSchema = z.enum(['16k']);
 export const qwen4ComparisonSchema = z.enum(['ab', 'ba']);
+export const memoryPolicyVariantSchema = z.enum(['global', ...LLAMA_CPP_BROWSER_MEMORY_POLICIES]);
+export type MemoryPolicyVariant = z.infer<typeof memoryPolicyVariantSchema>;
 type Qwen4Comparison = z.infer<typeof qwen4ComparisonSchema>;
 export type Qwen4Preference = z.infer<typeof architectureOptimizationPreferenceSchema>;
 export const measurementLaneSchema = z.enum(['standard', 'gpu-profile', 'q2-baseline', 'q2-gpu', ...swaCacheLanes]);
@@ -66,6 +69,7 @@ export const protocolSchema = z.object({
   q2Placement: z.literal('ab').optional(),
   swaCache: z.literal('ab').optional(),
   qwen4Comparison: qwen4ComparisonSchema.optional(),
+  memoryPolicyVariants: z.array(memoryPolicyVariantSchema).min(1).refine(values => new Set(values).size === values.length).optional(),
   longContext: longContextModeSchema.optional(),
 }).strict();
 const textMessageSchema = z.discriminatedUnion('role', [
@@ -103,9 +107,10 @@ export const stepSchema = z.object({
   vision: visionTrialSchema.optional(),
   promptLookup: z.enum(['baseline', ...promptLookupModes]).optional(),
   qwen4Optimization: architectureOptimizationPreferenceSchema.optional(),
+  memoryPolicyVariant: memoryPolicyVariantSchema.optional(),
   sampling: pairedSamplingSchema.optional(),
 }).strict();
-export const planSchema = z.object({
+const basePlanSchema = z.object({
   version: z.literal(1),
   protocol: z.enum(['targeted-text-en-v3', 'targeted-text-en-v4', performanceProtocol, visionProtocol, combinedProtocol, swaCacheProtocol]),
   visionFixture: visionFixtureSchema.optional(),
@@ -116,7 +121,42 @@ export const planSchema = z.object({
   options: runtimeOptionsSchema,
   notes: z.string().max(10000),
   steps: z.array(stepSchema).min(1),
-}).strict().superRefine((plan, context) => {
+}).strict();
+
+export const planSchema = basePlanSchema.superRefine((plan, context) => {
+  const variants = plan.settings.memoryPolicyVariants;
+  if (variants === undefined) {
+    if (plan.steps.some(step => step.memoryPolicyVariant !== undefined)) {
+      context.addIssue({ code: 'custom', message: 'Unexpected memory policy variant' });
+    }
+    validatePlan({ plan, steps: plan.steps, context });
+    return;
+  }
+  const count = plan.steps.length / variants.length;
+  if (!Number.isInteger(count) || !count || new Set(plan.steps.map(step => step.id)).size !== plan.steps.length) {
+    context.addIssue({ code: 'custom', message: 'Expected a complete workload for each memory policy' });
+    return;
+  }
+  const signatures = ({ steps }: { steps: PerformanceStep[] }) => {
+    const positions = new Map(steps.map((step, index) => [step.id, index]));
+    return steps.map(({ id: _id, dependsOn, memoryPolicyVariant: _variant, ...workload }) =>
+      JSON.stringify([workload, dependsOn === undefined ? undefined : positions.get(dependsOn) ?? -1]));
+  };
+  const first = plan.steps.slice(0, count);
+  const reference = signatures({ steps: first });
+  for (const [index, variant] of variants.entries()) {
+    const steps = plan.steps.slice(index * count, (index + 1) * count);
+    if (steps.some(step => step.memoryPolicyVariant !== variant)
+      || signatures({ steps }).some((signature, position) => signature !== reference[position])) {
+      context.addIssue({ code: 'custom', message: 'Memory policies must run identical workloads in separate scopes' });
+      return;
+    }
+  }
+  validatePlan({ plan, steps: first, context });
+});
+
+function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof basePlanSchema>, steps: PerformanceStep[], context: z.RefinementCtx }): void {
+  const plan = { ...input, steps };
   const q2Placement = plan.settings.q2Placement !== undefined;
   const combined = plan.protocol === combinedProtocol;
   const visionOnly = plan.protocol === visionProtocol;
@@ -180,9 +220,10 @@ export const planSchema = z.object({
     const expected = swaCacheSteps({ modelCount: plan.models.length, repeats: plan.settings.repeats, maxTokens: plan.settings.maxTokens });
     if (expected.length !== plan.steps.length || expected.some((step, index) => {
       const actual = plan.steps[index];
-      return !actual || actual.id !== step.id || actual.modelIndex !== step.modelIndex || actual.lane !== step.lane
+      const prefix = actual?.memoryPolicyVariant === undefined ? '' : `memory-${actual.memoryPolicyVariant}-`;
+      return !actual || actual.id !== `${prefix}${step.id}` || actual.modelIndex !== step.modelIndex || actual.lane !== step.lane
         || actual.scenario !== step.scenario || actual.position !== step.position || actual.repetition !== step.repetition
-        || actual.prompt !== step.prompt || actual.maxTokens !== step.maxTokens || actual.dependsOn !== step.dependsOn
+        || actual.prompt !== step.prompt || actual.maxTokens !== step.maxTokens || actual.dependsOn !== (step.dependsOn === undefined ? undefined : `${prefix}${step.dependsOn}`)
         || actual.role !== step.role || actual.sequence !== step.sequence;
     })) {
       context.addIssue({ code: 'custom', message: 'SWA cache comparison requires the same ordered text workloads for both cache modes' });
@@ -403,7 +444,8 @@ export const planSchema = z.object({
   if (previous?.scenario === 'tool-call' || (hasToolRoundTrip && toolCalls.size !== plan.models.length * toolLanes.length * qwen4Arms.length)) {
     context.addIssue({ code: 'custom', message: 'Expected one tool round trip per model in each scheduled lane' });
   }
-});
+}
+
 const interruptionSchema = z.object({
   reason: z.literal('user-skip'),
   // Both clocks are relative to the interrupted trial, not the complete run.
@@ -453,6 +495,7 @@ const intervalSchema = z.object({
   runtimeSegment: z.number().int().nonnegative().optional(),
   modelIndex: z.number().int().nonnegative(),
   lane: measurementLaneSchema.optional(),
+  memoryPolicyVariant: memoryPolicyVariantSchema.optional(),
   stepId: idSchema.optional(),
   kind: z.enum(['visibility-wait', 'model-inventory', 'model-acquire', 'model-release']),
   startedMs: milliseconds,
@@ -496,6 +539,7 @@ export const snapshotSchema = z.object({
     modelIndex: z.number().int().nonnegative(),
     lane: measurementLaneSchema.optional(),
     qwen4Optimization: architectureOptimizationPreferenceSchema.optional(),
+    memoryPolicyVariant: memoryPolicyVariantSchema.optional(),
     runtimeSegment: z.number().int().nonnegative().optional(),
     error: z.string(),
   }).strict()),

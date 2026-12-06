@@ -1,6 +1,6 @@
 import type { LocationQuery, LocationQueryRaw } from 'vue-router';
 import { selectableProfiles } from '@/features/llama-cpp-browser/runtime/profile-policy';
-import { longContextModeSchema, measurementModeSchema, qwen4ComparisonSchema } from '@/features/llama-cpp-browser/performance/types';
+import { longContextModeSchema, measurementModeSchema, memoryPolicyVariantSchema, qwen4ComparisonSchema, type MemoryPolicyVariant } from '@/features/llama-cpp-browser/performance/types';
 import { minimumChatContextTokens, maximumChatContextTokens, visionBf16StorageSchema } from '@/features/llama-cpp-browser/types';
 
 /**
@@ -74,6 +74,15 @@ const models: Codec<string[]> = {
   serialize: ({ value }) => value.length ? [...value] : '',
 };
 
+const memoryPolicies: Codec<MemoryPolicyVariant[]> = {
+  parse: ({ raw }) => {
+    const requested = Array.isArray(raw) ? raw : [raw];
+    const values = memoryPolicyVariantSchema.options.filter(value => requested.includes(value));
+    return values.length ? values : undefined;
+  },
+  serialize: ({ value }) => value,
+};
+
 function parameter<T>({ key, codec }: { key: string, codec: Codec<T> }) {
   return { key, ...codec };
 }
@@ -94,6 +103,7 @@ export const diagnosticsQueryParameters = {
   q2Placement: parameter({ key: 'q2Placement', codec: choice({ values: ['ab'] }) }),
   swaCache: parameter({ key: 'swaCache', codec: choice({ values: ['ab'] }) }),
   qwen4Comparison: parameter({ key: 'qwen4Comparison', codec: choice({ values: qwen4ComparisonSchema.options }) }),
+  memoryPolicyVariants: parameter({ key: 'memoryPolicy', codec: memoryPolicies }),
   profile: parameter({ key: 'profile', codec: choice({ values: selectableProfiles }) }),
   contextTokens: parameter({ key: 'contextTokens', codec: integer({ minimum: minimumChatContextTokens, maximum: maximumChatContextTokens }) }),
   visionBf16Storage: parameter({ key: 'visionBf16Storage', codec: choice({ values: visionBf16StorageSchema.options }) }),

@@ -3830,9 +3830,11 @@ import { llamaCppDiagnostics__select_all_saved_models } from '@/strings/messages
 import { llamaCppDiagnostics__select_search_results } from '@/strings/messages/llamaCppDiagnostics__select_search_results/zh-Hans';
 import { llamaCppDiagnostics__settings_are_in_the_url } from '@/strings/messages/llamaCppDiagnostics__settings_are_in_the_url/zh-Hans';
 import { llamaCppDiagnostics__show_more_results } from '@/strings/messages/llamaCppDiagnostics__show_more_results/zh-Hans';
+import { llamaCppDiagnostics__starting_diagnostics_stops_cpp_engines } from '@/strings/messages/llamaCppDiagnostics__starting_diagnostics_stops_cpp_engines/zh-Hans';
 import { llamaCppDiagnostics__stop_and_go_back } from '@/strings/messages/llamaCppDiagnostics__stop_and_go_back/zh-Hans';
 import { llamaCppDiagnostics__swa_cache_url_conflict } from '@/strings/messages/llamaCppDiagnostics__swa_cache_url_conflict/zh-Hans';
 import { llamaCppDiagnostics__url_update_failed } from '@/strings/messages/llamaCppDiagnostics__url_update_failed/zh-Hans';
+import { llamaCppDiagnostics__use_global_memory_preference } from '@/strings/messages/llamaCppDiagnostics__use_global_memory_preference/zh-Hans';
 import { llamaCppPerformance__add_models } from '@/strings/messages/llamaCppPerformance__add_models/zh-Hans';
 import { llamaCppPerformance__advanced_conditions } from '@/strings/messages/llamaCppPerformance__advanced_conditions/zh-Hans';
 import { llamaCppPerformance__back_to_settings } from '@/strings/messages/llamaCppPerformance__back_to_settings/zh-Hans';
@@ -8503,9 +8505,11 @@ export const catalog = {
   llamaCppDiagnostics__select_search_results,
   llamaCppDiagnostics__settings_are_in_the_url,
   llamaCppDiagnostics__show_more_results,
+  llamaCppDiagnostics__starting_diagnostics_stops_cpp_engines,
   llamaCppDiagnostics__stop_and_go_back,
   llamaCppDiagnostics__swa_cache_url_conflict,
   llamaCppDiagnostics__url_update_failed,
+  llamaCppDiagnostics__use_global_memory_preference,
   llamaCppPerformance__add_models,
   llamaCppPerformance__advanced_conditions,
   llamaCppPerformance__back_to_settings,

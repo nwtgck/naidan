@@ -5,7 +5,10 @@ import { resolvePerformanceModelInput } from '@/features/llama-cpp-browser/perfo
 import { runtimeBuild } from 'virtual:llama-cpp-browser-core/runtime-build';
 import { computed, onScopeDispose, ref, shallowRef } from 'vue';
 import { nanoid } from 'nanoid';
-import { llamaCppBrowserService as service } from '@/features/llama-cpp-browser';
+import { llamaCppBrowserResources, llamaCppBrowserService as service } from '@/features/llama-cpp-browser';
+import { speechCppBrowserResources } from '@/features/speech-cpp-browser/resources';
+import { stableDiffusionCppBrowserResources } from '@/features/stable-diffusion-cpp-browser/inference/engine';
+import { promiseAllKeyed } from '@/utils/promise';
 import { DEFAULT_LLAMA_CPP_BROWSER_ARCHITECTURE_OPTIMIZATIONS } from '@/01-models/types';
 import { DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY } from '@/01-models/llama-cpp-browser-memory-policy';
 import { useSettings } from '@/composables/useSettings';
@@ -15,7 +18,7 @@ import { resolveProfilePreference, type ProfileCapabilities } from '@/features/l
 import { createCombinedPerformancePlan, createPerformancePlan, createVisionPerformancePlan } from '@/features/llama-cpp-browser/performance/plan';
 import { createPerformanceRunner } from '@/features/llama-cpp-browser/performance/runner';
 import { runQ8Diagnostic } from '@/features/llama-cpp-browser/performance/run-q8-diagnostic';
-import { measurementLanes, protocolSchema, type MeasurementMode, type PerformanceSnapshot, type PerformanceTrial } from '@/features/llama-cpp-browser/performance/types';
+import { measurementLanes, protocolSchema, type MeasurementMode, type MemoryPolicyVariant, type PerformanceSnapshot, type PerformanceTrial } from '@/features/llama-cpp-browser/performance/types';
 
 export function useLlamaCppDiagnostics() {
   const { settings, initialized } = useSettings();
@@ -37,6 +40,9 @@ export function useLlamaCppDiagnostics() {
   const q2Placement = ref<DiagnosticsQueryConfig['q2Placement']>();
   const swaCache = ref<DiagnosticsQueryConfig['swaCache']>();
   const qwen4Comparison = ref<DiagnosticsQueryConfig['qwen4Comparison']>();
+  const explicitMemoryPolicyVariants = shallowRef<DiagnosticsQueryConfig['memoryPolicyVariants']>();
+  const memoryPolicyVariants = computed<readonly MemoryPolicyVariant[]>(() => explicitMemoryPolicyVariants.value ?? ['global']);
+  const globalMemoryPolicy = computed(() => settings.value.experimental?.llamaCppBrowser?.memoryPolicy ?? DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY);
   const swaCacheConflicts = shallowRef<string[]>([]);
   const comparing = computed(() => q2Placement.value !== undefined || swaCache.value !== undefined);
   const hosted = buildAllowsGpuProfiling();
@@ -100,7 +106,7 @@ export function useLlamaCppDiagnostics() {
   }
   function applyConfiguration({ config }: { config: DiagnosticsQueryConfig }): void {
     const { modelIds: _modelIds, allModels: _allModels, modelFilter, includeText: text, includeImages: images, mode: measurementMode, repeats: count, maxTokens: limit,
-      timeoutMinutes: timeout, longContext: contextWorkload, placement, q2Placement: placementComparison, swaCache: cacheComparison, qwen4Comparison: optimizationComparison, profile: preference, contextTokens: context, visionBf16Storage: storage, notes: memo, ...unhandled } = config;
+      timeoutMinutes: timeout, longContext: contextWorkload, placement, q2Placement: placementComparison, swaCache: cacheComparison, qwen4Comparison: optimizationComparison, memoryPolicyVariants: variants, profile: preference, contextTokens: context, visionBf16Storage: storage, notes: memo, ...unhandled } = config;
     unhandled satisfies Record<PropertyKey, never>;
     modelSelection.value = diagnosticsModelSelection({ config });
     query.value = modelFilter ?? defaults.value.modelFilter;
@@ -110,6 +116,7 @@ export function useLlamaCppDiagnostics() {
     includeText.value = comparing.value || (text ?? defaults.value.includeText);
     includeImages.value = !comparing.value && (images ?? defaults.value.includeImages);
     applyMeasurementConfiguration({ qwen4Comparison: optimizationComparison, mode: measurementMode, placement });
+    explicitMemoryPolicyVariants.value = variants;
     modeInitialized = cacheComparison !== undefined || measurementMode !== undefined;
     repeats.value = count ?? defaults.value.repeats;
     maxTokens.value = limit ?? defaults.value.maxTokens;
@@ -122,6 +129,7 @@ export function useLlamaCppDiagnostics() {
     notes.value = memo ?? defaults.value.notes;
   }
   function configurationEdited({ config }: { config: DiagnosticsQueryConfig }): void {
+    explicitMemoryPolicyVariants.value = config.memoryPolicyVariants;
     if (!comparing.value && config.qwen4Comparison !== qwen4Comparison.value) {
       applyMeasurementConfiguration({ qwen4Comparison: config.qwen4Comparison, mode: config.mode, placement: config.placement });
     }
@@ -133,12 +141,6 @@ export function useLlamaCppDiagnostics() {
   const downloadStarted = ref(false), pageHidden = ref(document.hidden);
   const snapshot = shallowRef<PerformanceSnapshot>(), current = shallowRef<PerformanceTrial>();
   const preview = ref('');
-  const serviceState = shallowRef(service.getState());
-  const unsubscribe = service.subscribe({
-    listener: ({ state }) => {
-      serviceState.value = state;
-    },
-  });
   const queue = getDownloadQueue();
   let disposed = false;
   let currentLive: PerformanceTrial | undefined;
@@ -153,7 +155,7 @@ export function useLlamaCppDiagnostics() {
     const model = modelsById.value.get(id);
     return model ? [model] : [];
   }));
-  const otherWork = computed(() => !running.value && (serviceState.value.status === 'working' || queue.jobs.value.some(job => jobIsBusy({ job }))));
+  const otherWork = computed(() => !running.value && queue.jobs.value.some(job => jobIsBusy({ job })));
   const valid = computed(() => !draftResolution.value.errors.length && selectedModels.value.length > 0 && selectedModels.value.length === draftResolution.value.selected.length
     && notes.value.length <= 10000 && new Set(selectedModels.value.map(model => model.modelId)).size === selectedModels.value.length
     && !swaCacheConflicts.value.length
@@ -170,12 +172,12 @@ export function useLlamaCppDiagnostics() {
   const callCount = computed(() => {
     const lanes = measurementLanes({ mode: mode.value, q2Placement: q2Placement.value, swaCache: swaCache.value }).length;
     if (q2Placement.value !== undefined) {
-      return selectedModels.value.length * lanes * (2 + repeats.value * 3);
+      return selectedModels.value.length * lanes * (2 + repeats.value * 3) * memoryPolicyVariants.value.length;
     }
     const text = includeText.value ? 1 + repeats.value * 4 + Number(diagnostics.value) : 0;
     const images = includeImages.value ? 1 + repeats.value : 0;
     const toolCalls = includeText.value && !comparing.value ? 2 : 0;
-    return selectedModels.value.length * lanes * (text + images + toolCalls) * (qwen4Comparison.value === undefined ? 1 : 2);
+    return selectedModels.value.length * lanes * (text + images + toolCalls) * (qwen4Comparison.value === undefined ? 1 : 2) * memoryPolicyVariants.value.length;
   });
   const runner = createPerformanceRunner({
     service,
@@ -259,7 +261,7 @@ export function useLlamaCppDiagnostics() {
       inventoryReady.value = true;
       defaultModelId.value = defaultModel;
       try {
-        const detected = await service.probeProfiles({ signal: control.signal });
+        const detected = await service.probeProfiles({ signal: control.signal, purpose: 'measurement' });
         if (!disposed && !control.signal.aborted) {
           capabilities.value = detected;
         }
@@ -401,7 +403,7 @@ export function useLlamaCppDiagnostics() {
       ? (includeImages.value ? createCombinedPerformancePlan : createPerformancePlan)
       : createVisionPerformancePlan;
     const qwen4 = qwen4Comparison.value === undefined ? requestedQwen4.value : undefined;
-    const memoryPolicy = settings.value.experimental?.llamaCppBrowser?.memoryPolicy ?? DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY;
+    const memoryPolicy = globalMemoryPolicy.value;
     let plan = createPlan({
       id: nanoid(),
       createdAt: new Date().toISOString(),
@@ -416,6 +418,7 @@ export function useLlamaCppDiagnostics() {
         ...(q2Placement.value === undefined ? {} : { q2Placement: q2Placement.value }),
         ...(swaCache.value === undefined ? {} : { swaCache: swaCache.value }),
         ...(qwen4Comparison.value === undefined ? {} : { qwen4Comparison: qwen4Comparison.value }),
+        ...(explicitMemoryPolicyVariants.value === undefined ? {} : { memoryPolicyVariants: explicitMemoryPolicyVariants.value }),
       },
       options: { profile: profile.value, memoryPolicy, ...(contextTokens.value !== undefined ? { contextTokens: contextTokens.value } : {}), ...(visionBf16Storage.value !== undefined ? { visionBf16Storage: visionBf16Storage.value } : {}), ...(qwen4 === undefined ? {} : { architectureOptimizations: { qwen4 } }) },
       notes: notes.value,
@@ -443,10 +446,22 @@ export function useLlamaCppDiagnostics() {
     let acceptWakeLock = true;
     let startedRunner = false;
     try {
+      // A diagnostic deliberately stops even active C++ inference. Waiting for
+      // every release keeps chat, image and speech allocations out of the run.
+      const releases = await promiseAllKeyed({
+        'llama.cpp': llamaCppBrowserResources.release().catch(() => 'failed' as const),
+        'stable-diffusion.cpp': stableDiffusionCppBrowserResources.release().catch(() => 'failed' as const),
+        'speech.cpp': speechCppBrowserResources.release().catch(() => 'failed' as const),
+      });
+      control.signal.throwIfAborted();
+      const unsuccessful = Object.entries(releases).flatMap(([engine, result]) => result === 'failed' || result === 'busy' ? [engine] : []);
+      if (unsuccessful.length) {
+        throw new Error(`Could not release ${unsuccessful.join(', ')} before measurement`);
+      }
       // The comparison pins the ordinary profile. Let each scope report any
       // load or capability failure into that arm's archive evidence.
       if (plan.settings.q2Placement === undefined && plan.settings.swaCache === undefined) {
-        const capabilities = await service.probeProfiles({ signal: control.signal });
+        const capabilities = await service.probeProfiles({ signal: control.signal, purpose: 'measurement' });
         control.signal.throwIfAborted();
         if (plan.settings.mode === 'gpu-profile' || plan.settings.mode === 'both') {
           for (const required of [gpuProfilingProfile, 'webgpu-wasm64-jspi'] as const) {
@@ -516,7 +531,6 @@ export function useLlamaCppDiagnostics() {
     refreshController?.abort();
     exportController?.abort();
     runner.stop();
-    unsubscribe();
     clearInterval(previewTimer);
     document.removeEventListener('visibilitychange', visibilityChanged);
   });
@@ -538,6 +552,8 @@ export function useLlamaCppDiagnostics() {
     q2Placement,
     qwen4Comparison,
     qwen4ComparisonSupported,
+    memoryPolicyVariants,
+    globalMemoryPolicy,
     plannedQwen4,
     swaCache,
     swaCacheConflicts,
@@ -569,7 +585,6 @@ export function useLlamaCppDiagnostics() {
     snapshot,
     current,
     preview,
-    serviceState,
     filteredModels,
     selectedModels,
     otherWork,

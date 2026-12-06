@@ -1,0 +1,1 @@
+export const llamaCppDiagnostics__starting_diagnostics_stops_cpp_engines = (): string => 'Ao iniciar o diagnóstico, as inferências de chat, imagem e voz nos mecanismos C++ do navegador são interrompidas e seus modelos são liberados.';

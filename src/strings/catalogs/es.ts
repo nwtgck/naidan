@@ -3830,9 +3830,11 @@ import { llamaCppDiagnostics__select_all_saved_models } from '@/strings/messages
 import { llamaCppDiagnostics__select_search_results } from '@/strings/messages/llamaCppDiagnostics__select_search_results/es';
 import { llamaCppDiagnostics__settings_are_in_the_url } from '@/strings/messages/llamaCppDiagnostics__settings_are_in_the_url/es';
 import { llamaCppDiagnostics__show_more_results } from '@/strings/messages/llamaCppDiagnostics__show_more_results/es';
+import { llamaCppDiagnostics__starting_diagnostics_stops_cpp_engines } from '@/strings/messages/llamaCppDiagnostics__starting_diagnostics_stops_cpp_engines/es';
 import { llamaCppDiagnostics__stop_and_go_back } from '@/strings/messages/llamaCppDiagnostics__stop_and_go_back/es';
 import { llamaCppDiagnostics__swa_cache_url_conflict } from '@/strings/messages/llamaCppDiagnostics__swa_cache_url_conflict/es';
 import { llamaCppDiagnostics__url_update_failed } from '@/strings/messages/llamaCppDiagnostics__url_update_failed/es';
+import { llamaCppDiagnostics__use_global_memory_preference } from '@/strings/messages/llamaCppDiagnostics__use_global_memory_preference/es';
 import { llamaCppPerformance__add_models } from '@/strings/messages/llamaCppPerformance__add_models/es';
 import { llamaCppPerformance__advanced_conditions } from '@/strings/messages/llamaCppPerformance__advanced_conditions/es';
 import { llamaCppPerformance__back_to_settings } from '@/strings/messages/llamaCppPerformance__back_to_settings/es';
@@ -8503,9 +8505,11 @@ export const catalog = {
   llamaCppDiagnostics__select_search_results,
   llamaCppDiagnostics__settings_are_in_the_url,
   llamaCppDiagnostics__show_more_results,
+  llamaCppDiagnostics__starting_diagnostics_stops_cpp_engines,
   llamaCppDiagnostics__stop_and_go_back,
   llamaCppDiagnostics__swa_cache_url_conflict,
   llamaCppDiagnostics__url_update_failed,
+  llamaCppDiagnostics__use_global_memory_preference,
   llamaCppPerformance__add_models,
   llamaCppPerformance__advanced_conditions,
   llamaCppPerformance__back_to_settings,

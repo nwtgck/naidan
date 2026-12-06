@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { parseQuery, stringifyQuery } from 'vue-router';
-import { conflictingSwaCacheSettings, diagnosticsQueryParameters, parseDiagnosticsQuery, serializeDiagnosticsQuery, isDiagnosticsEditValid } from './query-parameters';
+import { conflictingSwaCacheSettings, diagnosticsQueryParameters, parseDiagnosticsQuery, serializeDiagnosticsQuery, isDiagnosticsEditValid, type DiagnosticsQueryConfig } from './query-parameters';
 
 describe('disposable diagnostics URL configuration', () => {
   it('ignores unknown, obsolete, version and inherited parameters independently', () => {
@@ -62,13 +62,14 @@ describe('disposable diagnostics URL configuration', () => {
       q2Placement: 'ab' as const,
       swaCache: 'ab' as const,
       qwen4Comparison: 'ba' as const,
+      memoryPolicyVariants: ['global', 'balanced', 'speed-priority'],
       profile: 'cpu-wasm32' as const,
       contextTokens: 1048576,
       visionBf16Storage: 'retain-checked' as const,
       notes: `\
 line 1
 日本語`,
-    };
+    } satisfies DiagnosticsQueryConfig;
     expect(Object.keys(diagnosticsQueryParameters)).toHaveLength(Object.keys(config).length + 1);
     expect(parseDiagnosticsQuery({ query: parseQuery(stringifyQuery(serializeDiagnosticsQuery({ config }))) })).toEqual(config);
     expect(parseDiagnosticsQuery({ query: { contextTokens: '511', visionBf16Storage: 'old' } })).toEqual({});
@@ -80,6 +81,12 @@ line 1
     for (const query of ['longContext', 'longContext=16384', 'longContext=16K', 'longContext=16k&longContext=16k']) {
       expect(parseDiagnosticsQuery({ query: parseQuery(query) })).toEqual({});
     }
+  });
+
+  it('accepts several distinct memory policies in display order', () => {
+    const query = parseQuery('memoryPolicy=speed-priority&memoryPolicy=unknown&memoryPolicy=global&memoryPolicy=global');
+    expect(parseDiagnosticsQuery({ query })).toEqual({ memoryPolicyVariants: ['global', 'speed-priority'] });
+    expect(parseDiagnosticsQuery({ query: parseQuery('memoryPolicy=unknown') })).toEqual({});
   });
 
   it.each(['q2Placement', 'swaCache'] as const)('accepts only one explicit A/B value for %s', key => {

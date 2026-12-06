@@ -11,10 +11,11 @@ import { performanceTools, toolCallForContinuation } from './tool-continuation';
 import { swaCacheModeForLane } from './swa-cache';
 import { observedQwen4Optimization } from './model-execution';
 
-function scopeKey({ modelIndex, lane, qwen4Optimization }: {
+function scopeKey({ modelIndex, lane, qwen4Optimization, memoryPolicyVariant }: {
   modelIndex: number, lane?: PerformanceStep['lane'], qwen4Optimization?: PerformanceStep['qwen4Optimization'],
+  memoryPolicyVariant?: PerformanceStep['memoryPolicyVariant'],
 }): string {
-  return `${modelIndex}/${lane ?? 'standard'}/${qwen4Optimization ?? ''}`;
+  return `${modelIndex}/${lane ?? 'standard'}/${qwen4Optimization ?? ''}/${memoryPolicyVariant ?? ''}`;
 }
 
 /** No chat store, alternate inference loop, rendering or archive work here. */
@@ -117,18 +118,18 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
       const elapsed = () => Math.max(0, now() - started);
       // Orchestration intervals are not GPU timings. All clocks here are outside
       // token callbacks and keep hidden-page waiting separate from native work.
-      const interval = ({ kind, modelIndex, stepId, lane, runtimeSegment }: { kind: typeof execution.intervals[number]['kind'], modelIndex: number, stepId?: string, lane?: PerformanceStep['lane'], runtimeSegment?: number }) => {
+      const interval = ({ kind, modelIndex, stepId, lane, runtimeSegment, memoryPolicyVariant }: { kind: typeof execution.intervals[number]['kind'], modelIndex: number, stepId?: string, lane?: PerformanceStep['lane'], runtimeSegment?: number, memoryPolicyVariant?: PerformanceStep['memoryPolicyVariant'] }) => {
         const start = elapsed(), hiddenAtStart = hidden();
         return ({ outcome }: { outcome: typeof execution.intervals[number]['outcome'] }) => {
           if (execution.intervals.length < maximumExecutionIntervals) {
-            execution.intervals.push({ kind, modelIndex, stepId, lane, runtimeSegment, startedMs: start, elapsedMs: Math.max(0, elapsed() - start), hiddenAtStart, outcome });
+            execution.intervals.push({ kind, modelIndex, stepId, lane, runtimeSegment, ...(memoryPolicyVariant === undefined ? {} : { memoryPolicyVariant }), startedMs: start, elapsedMs: Math.max(0, elapsed() - start), hiddenAtStart, outcome });
           } else {
             execution.droppedIntervals = (execution.droppedIntervals ?? 0) + 1;
           }
         };
       };
-      const visible = async ({ modelIndex, stepId, lane, runtimeSegment }: { modelIndex: number, stepId?: string, lane?: PerformanceStep['lane'], runtimeSegment?: number }) => {
-        const finish = interval({ kind: 'visibility-wait', modelIndex, stepId, lane, runtimeSegment });
+      const visible = async ({ modelIndex, stepId, lane, runtimeSegment, memoryPolicyVariant }: { modelIndex: number, stepId?: string, lane?: PerformanceStep['lane'], runtimeSegment?: number, memoryPolicyVariant?: PerformanceStep['memoryPolicyVariant'] }) => {
+        const finish = interval({ kind: 'visibility-wait', modelIndex, stepId, lane, runtimeSegment, memoryPolicyVariant });
         let outcome: typeof execution.intervals[number]['outcome'] = 'completed';
         try {
           await waitUntilVisible({ signal: control.signal });
@@ -155,17 +156,18 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
         control.signal.throwIfAborted();
         const lanes = performanceLanes({ mode: plan.settings.mode, q2Placement: plan.settings.q2Placement, swaCache: plan.settings.swaCache });
         const arms = qwen4OptimizationArms({ order: plan.settings.qwen4Comparison });
-        const scopes = plan.models.flatMap((model, modelIndex) => lanes.flatMap(lane =>
-          arms.map(qwen4Optimization => ({ modelIndex, model, lane, qwen4Optimization }))));
-        for (const { modelIndex, model, lane, qwen4Optimization } of scopes) {
+        const scopes = (plan.settings.memoryPolicyVariants ?? [undefined]).flatMap(memoryPolicyVariant =>
+          plan.models.flatMap((model, modelIndex) => lanes.flatMap(lane =>
+            arms.map(qwen4Optimization => ({ modelIndex, model, lane, qwen4Optimization, memoryPolicyVariant })))));
+        for (const { modelIndex, model, lane, qwen4Optimization, memoryPolicyVariant } of scopes) {
           if (control.signal.aborted) {
             break;
           }
-          const steps = stepsByLane.get(scopeKey({ modelIndex, lane, qwen4Optimization })) ?? [];
-          const options = optionsForLane({ plan, lane, qwen4Optimization });
+          const steps = stepsByLane.get(scopeKey({ modelIndex, lane, qwen4Optimization, memoryPolicyVariant })) ?? [];
+          const options = optionsForLane({ plan, lane, qwen4Optimization, memoryPolicyVariant });
           const q2Placement = q2PlacementForLane({ lane });
           const swaCacheMode = swaCacheModeForLane({ lane });
-          const comparison = q2Placement !== undefined || swaCacheMode !== undefined || qwen4Optimization !== undefined;
+          const comparison = q2Placement !== undefined || swaCacheMode !== undefined || qwen4Optimization !== undefined || memoryPolicyVariant !== undefined;
           let runtimeSegment = 0;
           let remaining = steps;
           let resuming: PerformanceTrial | undefined;
@@ -179,9 +181,9 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
             let longContextFull = false;
             let restartAfterMemoryFailure = false;
             try {
-              await visible({ modelIndex, lane, runtimeSegment });
+              await visible({ modelIndex, lane, runtimeSegment, memoryPolicyVariant });
               control.signal.throwIfAborted();
-              const inventory = interval({ kind: 'model-inventory', modelIndex, lane, runtimeSegment });
+              const inventory = interval({ kind: 'model-inventory', modelIndex, lane, runtimeSegment, memoryPolicyVariant });
               const stored = await service.listModelEntries({ signal: control.signal }).then(value => {
                 inventory({ outcome: 'completed' });
                 return value;
@@ -194,7 +196,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
               if (matching.length !== 1 || matching[0]?.size !== model.size || matching[0]?.importedAt !== model.importedAt) {
                 throw new Error('Selected model inventory changed');
               }
-              const acquired = interval({ kind: 'model-acquire', modelIndex, lane, runtimeSegment });
+              const acquired = interval({ kind: 'model-acquire', modelIndex, lane, runtimeSegment, memoryPolicyVariant });
               let entered = false;
               let release: ReturnType<typeof interval> | undefined;
               let operationOutcome: typeof execution.intervals[number]['outcome'] = 'completed';
@@ -223,7 +225,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                         if (control.signal.aborted) {
                           break;
                         }
-                        await visible({ modelIndex, stepId: step.id, lane, runtimeSegment });
+                        await visible({ modelIndex, stepId: step.id, lane, runtimeSegment, memoryPolicyVariant });
                         control.signal.throwIfAborted();
                         let image: Blob | undefined;
                         if (step.vision) {
@@ -609,7 +611,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                       }
                     } finally {
                       scope.signal.removeEventListener('abort', abortOperation);
-                      release = interval({ kind: 'model-release', modelIndex, lane, runtimeSegment });
+                      release = interval({ kind: 'model-release', modelIndex, lane, runtimeSegment, memoryPolicyVariant });
                     }
                   },
                 });
@@ -678,6 +680,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                   modelIndex,
                   lane,
                   ...(qwen4Optimization === undefined ? {} : { qwen4Optimization }),
+                  ...(memoryPolicyVariant === undefined ? {} : { memoryPolicyVariant }),
                   ...segment,
                   error: errorMessage,
                 });

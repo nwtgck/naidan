@@ -22,7 +22,7 @@ export interface LlamaCppBrowserService {
   generateAudio({ input, cancellationSignal, completionSignal, preview }: { input: Omit<AudioGenerationInput, 'options'>, cancellationSignal: AbortSignal | undefined, completionSignal?: AbortSignal, preview?: AudioPreviewDelivery }): Promise<AudioGenerationResult>;
   getProfileState(): ProfileState;
   subscribeProfiles({ listener }: { listener: ({ state }: { state: ProfileState }) => void }): () => void;
-  probeProfiles({ signal }: { signal: AbortSignal | undefined }): Promise<ProfileCapabilities>;
+  probeProfiles({ signal, purpose }: { signal: AbortSignal | undefined, purpose?: 'measurement' }): Promise<ProfileCapabilities>;
   getState(): EngineState;
   getOptions(): RuntimeOptions;
   subscribeOptions({ listener }: { listener: ({ options }: { options: RuntimeOptions }) => void }): () => void;

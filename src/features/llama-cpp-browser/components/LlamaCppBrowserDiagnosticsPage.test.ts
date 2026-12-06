@@ -5,6 +5,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { shallowRef } from 'vue';
 import type { useSettings } from '@/composables/useSettings';
 import type { LlamaCppBrowserService } from '@/features/llama-cpp-browser/service-contract';
+import type { BrowserInferenceResourceControl } from '@/01-models/browser-inference-resources';
 import type { PerformanceSnapshot } from '@/features/llama-cpp-browser/performance/types';
 import { performancePlan, performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
 import LlamaCppBrowserDiagnosticsPage from './LlamaCppBrowserDiagnosticsPage.vue';
@@ -15,7 +16,9 @@ const mocks = vi.hoisted(() => ({
   probeProfiles: vi.fn<LlamaCppBrowserService['probeProfiles']>(),
   runPerformanceOperation: vi.fn<LlamaCppBrowserService['runPerformanceOperation']>(),
   getOptions: vi.fn(() => ({ profile: 'auto' as const })),
-  unsubscribe: vi.fn(),
+  releaseLlama: vi.fn<BrowserInferenceResourceControl['release']>(),
+  releaseImage: vi.fn<BrowserInferenceResourceControl['release']>(),
+  releaseSpeech: vi.fn<BrowserInferenceResourceControl['release']>(),
   archive: vi.fn(),
   download: vi.fn(),
   jobs: [] as never[],
@@ -30,9 +33,14 @@ vi.mock('@/features/llama-cpp-browser', () => ({
     probeProfiles: mocks.probeProfiles,
     runPerformanceOperation: mocks.runPerformanceOperation,
     getOptions: mocks.getOptions,
-    getState: () => ({ status: 'idle' }),
-    subscribe: () => mocks.unsubscribe,
   },
+  llamaCppBrowserResources: { release: mocks.releaseLlama },
+}));
+vi.mock('@/features/stable-diffusion-cpp-browser/inference/engine', () => ({
+  stableDiffusionCppBrowserResources: { release: mocks.releaseImage },
+}));
+vi.mock('@/features/speech-cpp-browser/resources', () => ({
+  speechCppBrowserResources: { release: mocks.releaseSpeech },
 }));
 vi.mock('@/features/llama-cpp-browser/hugging-face/download-queue', () => ({
   getDownloadQueue: () => ({ jobs: shallowRef(mocks.jobs) }),
@@ -64,6 +72,9 @@ beforeEach(async () => {
   await router.push('/llama-cpp-browser/diagnostics');
   await router.isReady();
   mocks.hosted.mockReturnValue(true);
+  mocks.releaseLlama.mockResolvedValue('idle');
+  mocks.releaseImage.mockResolvedValue('idle');
+  mocks.releaseSpeech.mockResolvedValue('idle');
   mocks.getOptions.mockReturnValue({ profile: 'auto' });
   mocks.listModelEntries.mockResolvedValue(performancePlan({ models: 2 }).models);
   mocks.probeProfiles.mockResolvedValue({ recommended: 'webgpu-wasm64-jspi', profiles: [{ profile: 'webgpu-wasm64-jspi', status: 'available' }] });
@@ -316,7 +327,11 @@ describe('in-app llama Diagnostics page', () => {
     const plan = wrapper.get('[data-testid="llama-performance-qwen4-plan"]');
     const start = wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-start"]');
     const actions = wrapper.get('[data-testid="llama-diagnostics-actions"]');
-    expect(actions.get(`#${start.attributes('aria-describedby')}`).element.contains(plan.element)).toBe(true);
+    const describedBy = start.attributes('aria-describedby')?.split(' ');
+    const planStatus = actions.get('#llama-performance-qwen4-run-plan');
+    expect(describedBy).toContain(planStatus.attributes('id'));
+    expect(planStatus.element.contains(plan.element)).toBe(true);
+    expect(describedBy).toContain(wrapper.get('#llama-performance-prepare-engines').attributes('id'));
     expect(plan.text()).toBe('Checking the Qwen4 optimization setting…');
     expect(start.element.disabled).toBe(true);
     diagnosticSettingsReady.value = true;
@@ -412,7 +427,6 @@ describe('in-app llama Diagnostics page', () => {
     wrapper = undefined;
     await flushPromises();
     expect(mocks.runPerformanceOperation.mock.calls[0]![0].signal?.aborted).toBe(true);
-    expect(mocks.unsubscribe).toHaveBeenCalledOnce();
     expect(mocks.archive).not.toHaveBeenCalled();
     expect(mocks.download).not.toHaveBeenCalled();
   });
@@ -1089,6 +1103,42 @@ describe('Diagnostics page URL contract', () => {
     expect(saved.plan.options).toMatchObject({ contextTokens: 4096, visionBf16Storage: 'retain-checked', memoryPolicy: 'speed-priority' });
     expect(saved.plan.settings).toMatchObject({ mode: 'standard', repeats: 2, maxTokens: 16, timeoutMs: 60000, diagnostics: 'none' });
     expect(mocks.runPerformanceOperation.mock.calls[0]![0].options).toMatchObject({ contextTokens: 4096, visionBf16Storage: 'retain-checked', memoryPolicy: 'speed-priority' });
+  });
+
+  it('runs each checked memory policy in its own scope and exports the requested options', async () => {
+    await router.replace(path + '?model=user%2Fm0&mode=standard&image=0&placement=0');
+    diagnosticSettings.value = { experimental: { llamaCppBrowser: { memoryPolicy: 'memory-saving' } } };
+    wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: undefined } });
+    await flushPromises();
+    expect(wrapper.get<HTMLInputElement>('[data-testid="llama-diagnostics-memory-policy-global"]').element.checked).toBe(true);
+    await wrapper.get('[data-testid="llama-diagnostics-memory-policy-speed-priority"]').setValue(true);
+    await flushPromises();
+    expect(router.currentRoute.value.query.memoryPolicy).toEqual(['global', 'speed-priority']);
+    await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
+    await saveManually();
+    const saved: PerformanceSnapshot = mocks.archive.mock.calls[0]![0].snapshot;
+    expect(saved.plan.settings.memoryPolicyVariants).toEqual(['global', 'speed-priority']);
+    expect(mocks.runPerformanceOperation.mock.calls.map(([call]) => call.options.memoryPolicy)).toEqual(['memory-saving', 'speed-priority']);
+    const variantByStep = new Map(saved.plan.steps.map(step => [step.id, step.memoryPolicyVariant]));
+    expect(new Set(saved.trials.map(trial => `${variantByStep.get(trial.stepId)}/${trial.options.memoryPolicy}`)))
+      .toEqual(new Set(['global/memory-saving', 'speed-priority/speed-priority']));
+  });
+
+  it('awaits all C++ engine releases before starting the first diagnostic scope', async () => {
+    const speech = Promise.withResolvers<'released'>();
+    mocks.releaseSpeech.mockReturnValueOnce(speech.promise);
+    await router.replace(path + '?model=user%2Fm0&mode=standard&image=0');
+    wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: undefined } });
+    await flushPromises();
+    await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
+    await flushPromises();
+    expect(mocks.releaseLlama).toHaveBeenCalledOnce();
+    expect(mocks.releaseImage).toHaveBeenCalledOnce();
+    expect(mocks.releaseSpeech).toHaveBeenCalledOnce();
+    expect(mocks.runPerformanceOperation).not.toHaveBeenCalled();
+    speech.resolve('released');
+    await vi.waitFor(() => expect(mocks.runPerformanceOperation).toHaveBeenCalledOnce());
+    expect(mocks.probeProfiles.mock.lastCall?.[0].purpose).toBe('measurement');
   });
 
   it('keeps unsent model text while editing other fields and writes its committed IDs before starting', async () => {

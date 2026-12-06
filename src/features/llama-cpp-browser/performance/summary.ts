@@ -32,7 +32,7 @@ function median({ values }: { values: number[] }): number | undefined {
 export function summarizePerformance({ snapshot }: { snapshot: PerformanceSnapshot }) {
   const stepsById = new Map(snapshot.plan.steps.map(step => [step.id, step]));
   const trialsByStep = new Map(snapshot.trials.toReversed().map(trial => [trial.stepId, trial]));
-  const groups = new Map<string, { modelExecution: ModelExecution | undefined, modelIndex: number, q2Placement?: 'baseline' | 'gpu', swaCacheMode?: 'full' | 'compact', promptLookup?: NonNullable<PerformanceStep['promptLookup']>, runtimeSegment: number, runtimeRestarted: boolean, scenario: string, position: string, profile: string, workerMode: PerformanceTrial['workerMode'], contextTokens: number | undefined,
+  const groups = new Map<string, { modelExecution: ModelExecution | undefined, modelIndex: number, memoryPolicyVariant?: NonNullable<PerformanceStep['memoryPolicyVariant']>, memoryPolicy?: NonNullable<PerformanceTrial['options']['memoryPolicy']>, q2Placement?: 'baseline' | 'gpu', swaCacheMode?: 'full' | 'compact', promptLookup?: NonNullable<PerformanceStep['promptLookup']>, runtimeSegment: number, runtimeRestarted: boolean, scenario: string, position: string, profile: string, workerMode: PerformanceTrial['workerMode'], contextTokens: number | undefined,
     batchTokens: number | undefined, finishReason: string | undefined, parentFinishReason: string | undefined, promptTokens: number | undefined,
     reusedTokens: number | undefined, generatedTokens: number | undefined, vision: { fixtureSha256: string | undefined, residency: 'cold' | 'warm', storage: NonNullable<NonNullable<PerformanceTrial['summary']>['performance']>['visionStorage'], files: NonNullable<NonNullable<NonNullable<PerformanceTrial['summary']>['performance']>['vision']>['files'] | undefined } | undefined, trials: PerformanceTrial[] }>();
   for (const trial of snapshot.trials) {
@@ -46,6 +46,8 @@ export function summarizePerformance({ snapshot }: { snapshot: PerformanceSnapsh
     const condition = {
       modelExecution: observedModelExecution({ summary: trial.summary }),
       modelIndex: trial.modelIndex,
+      ...(step.memoryPolicyVariant === undefined ? {} : { memoryPolicyVariant: step.memoryPolicyVariant }),
+      ...(trial.options.memoryPolicy === undefined ? {} : { memoryPolicy: trial.options.memoryPolicy }),
       ...(q2Placement === undefined ? {} : { q2Placement }),
       ...(swaCacheMode === undefined ? {} : { swaCacheMode }),
       ...(step.promptLookup === undefined ? {} : { promptLookup: step.promptLookup }),
@@ -113,7 +115,7 @@ function warmPreparationEvidence({ trial, position }: { trial: PerformanceTrial,
 export function performanceFindings({ snapshot }: { snapshot: PerformanceSnapshot }) {
   const stepsById = new Map(snapshot.plan.steps.map(step => [step.id, step]));
   const trialsByStep = new Map(snapshot.trials.toReversed().map(trial => [trial.stepId, trial]));
-  const comparisonKey = ({ step }: { step: PerformanceStep }) => `${step.modelIndex}/${step.lane ?? 'standard'}/${step.qwen4Optimization ?? ''}/${step.repetition}`;
+  const comparisonKey = ({ step }: { step: PerformanceStep }) => `${step.modelIndex}/${step.lane ?? 'standard'}/${step.qwen4Optimization ?? ''}/${step.memoryPolicyVariant ?? ''}/${step.repetition}`;
   const afterSteps = new Map(snapshot.plan.steps.filter(step => step.position === 'after' && step.lane !== 'gpu-profile').toReversed().map(step => [comparisonKey({ step }), step]));
   return snapshot.plan.steps.filter(step => step.position === 'before' && step.lane !== 'gpu-profile').map(beforeStep => {
     const afterStep = afterSteps.get(comparisonKey({ step: beforeStep }));
@@ -181,6 +183,7 @@ export function performanceFindings({ snapshot }: { snapshot: PerformanceSnapsho
     }
     return {
       modelIndex: beforeStep.modelIndex,
+      ...(beforeStep.memoryPolicyVariant === undefined ? {} : { memoryPolicyVariant: beforeStep.memoryPolicyVariant }),
       ...(q2Placement === undefined ? {} : { q2Placement }),
       ...(swaCacheMode === undefined ? {} : { swaCacheMode }),
       repetition: beforeStep.repetition,
@@ -208,7 +211,7 @@ export function summarizeQwen4Comparison({ snapshot }: { snapshot: PerformanceSn
   const stepsById = new Map(snapshot.plan.steps.map(step => [step.id, step]));
   const trials = new Map(snapshot.trials.map(trial => [trial.stepId, trial]));
   const workloadKey = ({ step }: { step: PerformanceStep }) =>
-    JSON.stringify([step.modelIndex, step.lane, step.scenario, step.position, step.repetition, step.vision]);
+    JSON.stringify([step.modelIndex, step.lane, step.memoryPolicyVariant, step.scenario, step.position, step.repetition, step.vision]);
   const optimized = new Map(snapshot.plan.steps.filter(step => step.qwen4Optimization === 'enabled')
     .map(step => [workloadKey({ step }), step]));
   const pairs = snapshot.plan.steps.filter(step => step.lane === 'standard' && step.qwen4Optimization === 'disabled'
@@ -263,6 +266,7 @@ export function summarizeQwen4Comparison({ snapshot }: { snapshot: PerformanceSn
     }
     return {
       modelIndex: step.modelIndex,
+      ...(step.memoryPolicyVariant === undefined ? {} : { memoryPolicyVariant: step.memoryPolicyVariant }),
       scenario: step.scenario,
       position: step.position,
       repetition: step.repetition,

@@ -1822,7 +1822,16 @@ export const llamaCppBrowserService: LlamaCppBrowserService = {
       profileStateListeners.delete(listener);
     };
   },
-  probeProfiles: ({ signal }) => selectService({ modelId: undefined }).probeProfiles({ signal }),
+  probeProfiles({ signal, purpose }) {
+    switch (purpose) {
+    case 'measurement': return baseline.lane.service.probeProfiles({ signal });
+    case undefined: return selectService({ modelId: undefined }).probeProfiles({ signal });
+    default: {
+      const exhaustive: never = purpose;
+      throw new Error(String(exhaustive));
+    }
+    }
+  },
   async restartRuntime({ modelId, signal }) {
     if (measurementCompletion) {
       throw new LlamaCppBrowserError({ code: 'busy' });
