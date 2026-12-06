@@ -665,6 +665,36 @@ describe('native WebGPU phases', () => {
     });
   });
 
+  it('aggregates the required unmasked grammar rank and counts samples without a rank', () => {
+    using scope = createMeasurementFixture();
+    scope.enter({ phase: 'decode' });
+    for (const message of [
+      'webgpu_phase_v1 grammar-rank result=rank eligible=44 required=96 observe_us=7',
+      'webgpu_phase_v1 grammar-rank result=rank eligible=61 required=128 observe_us=12',
+      'webgpu_phase_v1 grammar-rank result=rank eligible=40 required=129 observe_us=5',
+      'webgpu_phase_v1 grammar-rank result=waiting eligible=0 required=0 observe_us=1',
+      'webgpu_phase_v1 grammar-rank result=tied eligible=52 required=0 observe_us=8',
+      'webgpu_phase_v1 grammar-rank result=rank eligible=40 required=39 observe_us=4',
+      'webgpu_phase_v1 grammar-rank result=waiting eligible=0 required=1 observe_us=1',
+    ]) {
+      expect(captureGpuNativePhaseLine({ message })).toBe(true);
+    }
+    expect(scope.finish().nativePhases).toEqual({
+      source: 'webgpu_phase_v1',
+      capturedRecords: 5,
+      invalidRecords: 2,
+      droppedRecords: 0,
+      samples: [],
+      logits: [],
+      grammarRanks: [
+        { bucket: 'le-128', calls: 2, eligibleTotal: 105, maximumRequired: 128, observeUs: 19 },
+        { bucket: 'le-256', calls: 1, eligibleTotal: 40, maximumRequired: 129, observeUs: 5 },
+        { bucket: 'waiting', calls: 1, eligibleTotal: 0, maximumRequired: 0, observeUs: 1 },
+        { bucket: 'tied', calls: 1, eligibleTotal: 52, maximumRequired: 0, observeUs: 8 },
+      ],
+    });
+  });
+
   it('caps aggregation and leaves attempts with no native records unchanged', () => {
     using closed = createMeasurementFixture();
     for (let i = 0; i <= maximumGpuNativePhaseRecords; i++) {

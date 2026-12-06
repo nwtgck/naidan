@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
 import { performanceEnvironment, performancePlan, performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
 import { gpuProfilingProfile } from '@/features/llama-cpp-browser/types';
-import { captureGpuDistributionLine } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
+import { captureGpuDistributionLine, captureGpuNativePhaseLine } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
 import { createGpuProfileFixture, createMeasurementFixture, nativeDistributionLines } from '@/features/llama-cpp-browser/runtime/gpu-profiler.test-support';
 import { performanceArchive } from './archive';
 import { summarizePerformance } from './summary';
@@ -51,6 +51,7 @@ function profile() {
     measurement.enter({ phase });
     if (phase === 'decode') {
       measurement.beginDecodeStep();
+      captureGpuNativePhaseLine({ message: 'webgpu_phase_v1 grammar-rank result=rank eligible=65 required=80 observe_us=5' });
     }
     const querySet = gpu.query({ values: [start, end] });
     gpu.pass({ querySet, shader }).end();
@@ -79,8 +80,10 @@ describe('GPU profiling archive attribution and quality', () => {
     expect(JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string'))).toMatchObject(runtime);
     expect(summarizeGpuProfiles({ snapshot: source })).toMatchObject([runtime]);
     const [header, row] = (await zip.file('summary.csv')!.async('string')).trim().split('\r\n');
-    expect(header).toMatch(/"qwen4_optimization_requested","qwen4_optimization_selected"$/);
-    expect(row).toMatch(/"enabled","disabled"$/);
+    const columns = header!.split(',');
+    const cells = row!.split(',');
+    expect(cells[columns.indexOf('"qwen4_optimization_requested"')]).toBe('"enabled"');
+    expect(cells[columns.indexOf('"qwen4_optimization_selected"')]).toBe('"disabled"');
   });
 
   it.each([
@@ -183,7 +186,11 @@ describe('GPU profiling archive attribution and quality', () => {
       ],
     };
     expect(raw.observation.decodeTimeline).toEqual(decodeTimeline);
-    expect(gpuProfileSchema.parse(raw.observation)).not.toHaveProperty('distributions');
+    const observation = gpuProfileSchema.parse(raw.observation);
+    expect(observation).not.toHaveProperty('distributions');
+    expect(observation.nativePhases?.grammarRanks).toEqual([
+      { bucket: 'le-128', calls: 2, eligibleTotal: 130, maximumRequired: 80, observeUs: 10 },
+    ]);
     const summary = JSON.parse(await zip.file('gpu-profile-summary.json')!.async('string'));
     expect(summary[0].computePassTimeline).toEqual(computePassTimeline);
     expect(summary[0].decodeTimeline).toEqual(decodeTimeline);

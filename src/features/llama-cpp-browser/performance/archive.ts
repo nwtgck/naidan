@@ -328,9 +328,16 @@ Sampler rows group calls by native route and sum host wall times in microseconds
 Grammar times are part of the surrounding sampler work. Logits rows group
 requests by measurement phase and host or device source. requestUs includes the
 existing output retrieval and any blocking waits it performs. Interpret it as
-host wall time. Up to 4096 records contribute to the
-aggregates. Invalid and dropped records are counted separately. Older profiles
-may omit the field.
+host wall time. Optional grammarRanks rows group full sampler calls by the raw
+vocabulary rank needed to find 40 grammar-eligible candidates. A rank over 256
+would require a shortlist larger than 256. Each bucket includes its call count,
+the sum of eligible candidate counts, the maximum observed rank and the time
+spent inspecting the row. Inspection time is included in sampler applyUs.
+Ties, pending lazy grammars, and rows without a usable rank have separate
+buckets. These observations contain candidate counts only and require a GPU
+profiling core. Up to 4096 native phase records contribute to the aggregates.
+Invalid and dropped records are counted separately. Older profiles may omit
+nativePhases or grammarRanks.
 
 ${longContext === undefined ? '' : `## Long-context trial
 This plan replaces the usual long input with the versioned prompt named in

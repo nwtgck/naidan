@@ -125,6 +125,9 @@ export const gpuProfileReadbackRowSchema = z.object({
 export type GpuProfileReadbackRow = z.infer<typeof gpuProfileReadbackRowSchema>;
 export const maximumGpuNativePhaseRecords = 4096;
 export const gpuNativeSampleRouteSchema = z.enum(['backend', 'raw', 'grammar', 'full']);
+export const grammarRankUnavailableSchema = z.enum(['too-few', 'tied', 'nonfinite', 'reordered', 'waiting', 'unavailable']);
+const grammarRankBucketSchema = z.enum(['le-64', 'le-128', 'le-256', 'le-512', 'le-1024', 'over-1024', ...grammarRankUnavailableSchema.options]);
+export type GrammarRankBucket = z.infer<typeof grammarRankBucketSchema>;
 const nativePhaseCalls = count.min(1).max(maximumGpuNativePhaseRecords);
 const gpuNativePhasesSchema = z.strictObject({
   source: z.literal('webgpu_phase_v1'),
@@ -149,10 +152,19 @@ const gpuNativePhasesSchema = z.strictObject({
     bytes: count,
     requestUs: count,
   })).max(2 * gpuProfilePhaseSchema.options.length),
+  grammarRanks: z.array(z.strictObject({
+    bucket: grammarRankBucketSchema,
+    calls: nativePhaseCalls,
+    eligibleTotal: count,
+    maximumRequired: count,
+    observeUs: count,
+  })).max(grammarRankBucketSchema.options.length).optional(),
 }).refine(value => value.samples.reduce((sum, row) => sum + row.calls, 0)
-  + value.logits.reduce((sum, row) => sum + row.calls, 0) === value.capturedRecords
+  + value.logits.reduce((sum, row) => sum + row.calls, 0)
+  + (value.grammarRanks?.reduce((sum, row) => sum + row.calls, 0) ?? 0) === value.capturedRecords
   && new Set(value.samples.map(row => row.route)).size === value.samples.length
-  && new Set(value.logits.map(row => `${row.phase}:${row.host}`)).size === value.logits.length);
+  && new Set(value.logits.map(row => `${row.phase}:${row.host}`)).size === value.logits.length
+  && new Set(value.grammarRanks?.map(row => row.bucket)).size === (value.grammarRanks?.length ?? 0));
 export type GpuNativePhases = z.infer<typeof gpuNativePhasesSchema>;
 const gpuProfileComputePassTimelineRowSchema = z.strictObject({
   phase: gpuProfilePhaseSchema,
