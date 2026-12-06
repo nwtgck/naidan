@@ -8,6 +8,8 @@ import type { createChatSampler } from './chat-sampler';
 vi.mock('./chat-sampler', () => ({
   createChatSampler: vi.fn<typeof createChatSampler>(async ({ core, chain }) => ({
     preservedTokens: new Set<number>(),
+    pairSampler: chain,
+    decodeSampler: () => chain,
     sample: async ({ context }) => core.api.llama_sampler_sample(chain, context, -1),
     sampleFromLogits: async ({ sample }) => sample({ sampler: chain }),
     dispose: async () => core.api.llama_sampler_free(chain),

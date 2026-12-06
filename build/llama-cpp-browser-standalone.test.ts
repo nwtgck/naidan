@@ -30,10 +30,10 @@ const coreId = path.join(repo, 'node_modules/llama-cpp-browser-core/runtimes/lla
 const binaryId = '\0virtual:file-protocol-standalone/binary/llama-cpp-browser';
 const core32Id = path.join(repo, 'node_modules/llama-cpp-browser-core/runtimes/llama-cpp-browser-core/profiles/webgpu-wasm32-jspi/browser/core.mjs');
 const binary32Id = '\0virtual:file-protocol-standalone/binary/llama-cpp-browser-wasm32-jspi';
-// The reviewed BiCore 83209d46 artifact uses 2,060,019 Brotli bytes on wasm64
-// and 2,006,383 on wasm32. Keep a fixed 2.2 MB budget for both profiles with
+// The pinned BiCore 991f188a artifact uses 2,254,657 Brotli bytes on wasm64
+// and 2,113,614 on wasm32. Keep a fixed 2.4 MB budget for both profiles with
 // headroom for upstream updates.
-const maxCompressedWasmBytes = 2_200_000;
+const maxCompressedWasmBytes = 2_400_000;
 
 function closure({ entry, chunks, dynamic }: { entry: Rollup.OutputChunk, chunks: Rollup.OutputChunk[], dynamic: boolean }): Set<string> {
   const found = new Set<string>();
@@ -293,14 +293,14 @@ describe('manifest-verified standalone native artifacts', () => {
     const wasm = readFileSync(coreId.replace('core.mjs', 'core.wasm'));
     expect(byteLength).toBe(wasm.byteLength);
     expect(sha256).toBe(createHash('sha256').update(wasm).digest('hex'));
-    expect(Buffer.from(base64, 'base64').byteLength).toBeLessThan(maxCompressedWasmBytes);
+    expect(Buffer.from(base64, 'base64').byteLength, 'Brotli size for webgpu-wasm64-jspi').toBeLessThan(maxCompressedWasmBytes);
     expect(restoreLicenseCatalog({ factory: evaluateDataModule({ source: licenses.code }).default })).toEqual([...collectedDependencies, ...nativeDependencies]);
     expect(nativeDependencies.map(item => item.licenseText).join('\n')).toContain('Niels Lohmann');
     expect(nativeDependencies.map(item => item.licenseText).join('\n')).toContain('David Reid');
     expect(brotliDecompressSync(Buffer.from(base64, 'base64')).equals(readFileSync(coreId.replace('core.mjs', 'core.wasm')))).toBe(true);
     const data32 = z.object({ base64: z.string(), byteLength: z.number().int(), sha256: z.string() }).parse(evaluateDataModule({ source: binary32.code }));
     const wasm32 = readFileSync(core32Id.replace('core.mjs', 'core.wasm'));
-    expect(Buffer.from(data32.base64, 'base64').byteLength).toBeLessThan(maxCompressedWasmBytes);
+    expect(Buffer.from(data32.base64, 'base64').byteLength, 'Brotli size for webgpu-wasm32-jspi').toBeLessThan(maxCompressedWasmBytes);
     expect(data32.byteLength).toBe(wasm32.byteLength);
     expect(data32.sha256).toBe(createHash('sha256').update(wasm32).digest('hex'));
     expect(brotliDecompressSync(Buffer.from(data32.base64, 'base64')).equals(wasm32)).toBe(true);

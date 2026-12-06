@@ -830,7 +830,10 @@ describe('profiling modes and safe result actions', () => {
     await open();
     await flushPromises();
     await wrapper!.get('[data-testid="llama-performance-start"]').trigger('click');
-    await vi.waitFor(() => expect(wrapper!.get<HTMLButtonElement>('[data-testid="llama-performance-download"]').element.disabled).toBe(false));
+    await vi.waitFor(() => {
+      expect(wrapper!.get<HTMLButtonElement>('[data-testid="llama-performance-start"]').element.disabled).toBe(false);
+      expect(wrapper!.get<HTMLButtonElement>('[data-testid="llama-performance-download"]').element.disabled).toBe(false);
+    });
     const replace = wrapper!.get('[data-testid="llama-performance-start"]');
     const save = wrapper!.get('[data-testid="llama-performance-download"]');
     expect(replace.element.compareDocumentPosition(save.element) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
