@@ -5,15 +5,16 @@ import { LlamaCppBrowserError, RuntimeControlTimeoutError } from '@/features/lla
 import { performanceEnvironment, performancePlan, performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
 import { createPerformanceRunner } from './runner';
 import { createPerformancePlan } from './plan';
-import { maximumExecutionIntervals, planSchema, snapshotSchema, type MeasurementMode } from './types';
+import { maximumExecutionIntervals, planSchema, snapshotSchema, type MeasurementMode, type MemoryPolicyVariant } from './types';
+import { createScopedExportTracker } from './scoped-export';
 import { summarizePerformance, performanceFindings, summarizeQwen4Comparison } from './summary';
 import type { Q8DiagnosticClient } from './q8-diagnostic-worker-types';
 
-function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, q2Placement, swaCache, promptLookup, qwen4Comparison }: { repeats?: number, models?: number, diagnostics?: 'none' | 'placement', mode?: MeasurementMode, workload?: 'baseline' | 'tool-continuation', q2Placement?: 'ab', swaCache?: 'ab', promptLookup?: true, qwen4Comparison?: 'ab' | 'ba' } = {}) {
+function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, q2Placement, swaCache, promptLookup, qwen4Comparison, memoryPolicyVariants }: { repeats?: number, models?: number, diagnostics?: 'none' | 'placement', mode?: MeasurementMode, workload?: 'baseline' | 'tool-continuation', q2Placement?: 'ab', swaCache?: 'ab', promptLookup?: true, qwen4Comparison?: 'ab' | 'ba', memoryPolicyVariants?: MemoryPolicyVariant[] } = {}) {
   const original = performancePlan({ models, diagnostics, mode, repeats, workload });
   const selected = promptLookup ? original.models.map(model => ({ ...model, modelId: `user/Qwen4-${model.modelId}` })) : original.models;
-  const plan = q2Placement === undefined && swaCache === undefined && !promptLookup && qwen4Comparison === undefined ? original
-    : createPerformancePlan({ ...original, models: selected, settings: { ...original.settings, q2Placement, swaCache, qwen4Comparison } });
+  const plan = q2Placement === undefined && swaCache === undefined && !promptLookup && qwen4Comparison === undefined && memoryPolicyVariants === undefined ? original
+    : createPerformancePlan({ ...original, models: selected, settings: { ...original.settings, q2Placement, swaCache, qwen4Comparison, memoryPolicyVariants } });
   const order: string[] = [];
   let clock = 0, hidden = false;
   const generate = vi.fn<LlamaCppPerformanceScope['generate']>(async ({ input, sequence, promptLookup, onEvent, onSummary }) => {
@@ -46,6 +47,7 @@ function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, 
     hidden = false;
   });
   const publish = vi.fn<Parameters<typeof createPerformanceRunner>[0]['publish']>();
+  const scopeFinished = vi.fn<NonNullable<Parameters<typeof createPerformanceRunner>[0]['scopeFinished']>>();
   const runner = createPerformanceRunner({
     service,
     runKernelDiagnostic: undefined,
@@ -54,9 +56,11 @@ function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, 
     hidden: () => hidden,
     waitUntilVisible,
     publish,
+    scopeFinished,
   });
   return {
     publish,
+    scopeFinished,
     advance: (ms: number) => {
       clock += ms;
     },
@@ -479,6 +483,19 @@ describe('additional GPU kernel diagnostics', () => {
     expect(test.runner.snapshot()?.q8KernelDiagnostic).toMatchObject({ status: 'unavailable', result: { status: 'unavailable', reason: 'artifact' }, progress: { shapeIndex: 0 } });
     expect(run.mock.calls[0]![0].timeoutMs).toBeLessThanOrEqual(120000);
     expect(snapshotSchema.safeParse(test.runner.snapshot()).success).toBe(true);
+  });
+
+  it('marks ZIP overlap in the separate Q8 kernel evidence', async () => {
+    const run = vi.fn<Q8DiagnosticClient['run']>(async () => {
+      test.runner.beginArchiveExport();
+      test.runner.endArchiveExport();
+      return { status: 'unavailable', reason: 'artifact' };
+    });
+    const test = setupKernelDiagnostic({ mode: 'gpu-profile', run });
+    await test.start();
+    const snapshot = snapshotSchema.parse(test.runner.snapshot());
+    expect(snapshot.q8KernelDiagnostic).toMatchObject({ archiveExportOverlap: true });
+    expect(snapshot.trials.every(trial => !trial.exclusion.includes('archive-export-overlap'))).toBe(true);
   });
 
   it('keeps completed model evidence when an additional diagnostic fails', async () => {
@@ -1349,3 +1366,39 @@ it('runs large plans beyond the old model/step limits and bounds only orchestrat
   expect(result.execution?.droppedIntervals).toBeGreaterThan(0);
   expect(test.service.runPerformanceOperation).toHaveBeenCalledTimes(320);
 }, 30000);
+
+it('offers a mode only after releasing all memory policy and optimization scopes for that model', async () => {
+  const test = setup({ models: 2, mode: 'both', qwen4Comparison: 'ab', memoryPolicyVariants: ['balanced', 'speed-priority'] });
+  const tracker = createScopedExportTracker({ plan: test.plan });
+  const counts: number[] = [];
+  test.scopeFinished.mockImplementation(({ scope }) => {
+    expect(test.order.at(-1)).toBe('release');
+    tracker.record({ scope });
+    counts.push(tracker.progress({ ended: false }).count);
+  });
+  test.generate.mockRejectedValue(new LlamaCppBrowserError({ code: 'runtime-error' }))
+    .mockRejectedValueOnce(new Error('cancelled'));
+  await test.start();
+  // The first eight scopes only finish the balanced memory policy. The
+  // speed-priority policy completes a mode only after both optimization arms.
+  expect(counts).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 3, 3, 4, 4, 6]);
+  expect(tracker.progress({ ended: true }).latest).toMatchObject({ modelIndex: 1, kind: 'model', status: 'complete' });
+  expect(test.runner.snapshot()?.trials.map(trial => trial.status)).toContain('skipped');
+});
+
+it('excludes only timed attempts overlapping a ZIP stream', async () => {
+  const test = setup();
+  const generate = test.generate.getMockImplementation()!;
+  test.generate.mockImplementationOnce(async args => {
+    test.runner.beginArchiveExport();
+    return generate(args);
+  }).mockImplementationOnce(async args => {
+    test.runner.endArchiveExport();
+    return generate(args);
+  });
+  await test.start();
+  const measured = test.runner.snapshot()!;
+  expect(measured.trials.map(trial => trial.exclusion.includes('archive-export-overlap')))
+    .toEqual([true, true, false, false, false]);
+  expect(summarizePerformance({ snapshot: measured }).every(group => group.scenario !== 'initial')).toBe(true);
+});

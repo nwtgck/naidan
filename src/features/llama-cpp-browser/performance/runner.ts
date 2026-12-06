@@ -11,6 +11,7 @@ import { performanceTools, toolCallForContinuation } from './tool-continuation';
 import { swaCacheModeForLane } from './swa-cache';
 import { observedQwen4Optimization } from './model-execution';
 import { selectLongPrefillMicrobatch } from './prefill-microbatch-probe';
+import type { FinishedPerformanceScope } from './scoped-export';
 
 function scopeKey({ modelIndex, lane, qwen4Optimization, memoryPolicyVariant, gpuProfileProduction }: {
   modelIndex: number, lane?: PerformanceStep['lane'], qwen4Optimization?: PerformanceStep['qwen4Optimization'],
@@ -20,16 +21,18 @@ function scopeKey({ modelIndex, lane, qwen4Optimization, memoryPolicyVariant, gp
 }
 
 /** No chat store, alternate inference loop, rendering or archive work here. */
-export function createPerformanceRunner({ service, now, date, hidden, waitUntilVisible, publish, runKernelDiagnostic }: {
+export function createPerformanceRunner({ service, now, date, hidden, waitUntilVisible, publish, runKernelDiagnostic, scopeFinished }: {
   service: Pick<LlamaCppBrowserService, 'runPerformanceOperation' | 'listModelEntries'>,
   now: () => number, date: () => string, hidden: () => boolean,
   waitUntilVisible: ({ signal }: { signal: AbortSignal }) => Promise<void>,
   publish: ({ snapshot, current }: { snapshot: PerformanceSnapshot, current: PerformanceTrial | undefined }) => void,
   runKernelDiagnostic: Q8DiagnosticClient['run'] | undefined,
+  scopeFinished?: ({ scope }: { scope: FinishedPerformanceScope }) => void,
 }) {
   let controller: AbortController | undefined;
   let snapshot: PerformanceSnapshot | undefined;
   let current: PerformanceTrial | undefined;
+  let archiveExportActive = false;
   const trialsByStep = new Map<string, PerformanceTrial>();
   let runStarted: number | undefined;
   // A stale click is bound to an attempt ID, never to whichever request is next.
@@ -65,6 +68,19 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
   };
   return {
     snapshot: () => snapshot,
+    beginArchiveExport(): void {
+      archiveExportActive = true;
+      if (current?.status === 'running' && !current.exclusion.includes('archive-export-overlap')) {
+        current.exclusion.push('archive-export-overlap');
+      }
+      const kernel = snapshot?.q8KernelDiagnostic;
+      if (kernel && kernel.elapsedMs === undefined) {
+        kernel.archiveExportOverlap = true;
+      }
+    },
+    endArchiveExport(): void {
+      archiveExportActive = false;
+    },
     stop(): void {
       controller?.abort();
     },
@@ -173,6 +189,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
           const q2Placement = q2PlacementForLane({ lane });
           const swaCacheMode = swaCacheModeForLane({ lane });
           const comparison = q2Placement !== undefined || swaCacheMode !== undefined || qwen4Optimization !== undefined || memoryPolicyVariant !== undefined;
+          const modelErrorCount = activeSnapshot.modelErrors.length;
           let runtimeSegment = 0;
           let remaining = steps;
           let resuming: PerformanceTrial | undefined;
@@ -323,7 +340,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                           receivedEvents: 0,
                           hiddenObserved: hidden() || Boolean(parent?.hiddenObserved),
                           warnings: runtimeSegment > 0 && firstInScope ? ['runtime-restarted'] : [],
-                          exclusion: [],
+                          exclusion: archiveExportActive ? ['archive-export-overlap'] : [],
                         };
                         if (parent?.output?.finishReason !== undefined && parent.output.finishReason !== 'stop') {
                           trial.warnings.push('incomplete-parent');
@@ -747,9 +764,47 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
           if (resuming?.interruption && resuming.interruption.recovery === 'pending') {
             resuming.interruption.recovery = 'stopped';
           }
+          if (scopeFinished && steps.length) {
+            let finishedSteps = 0;
+            let hasEvidence = activeSnapshot.modelErrors.length > modelErrorCount;
+            for (const step of steps) {
+              const trial = trialsByStep.get(step.id);
+              if (!trial) {
+                continue;
+              }
+              switch (trial.status) {
+              case 'running': break;
+              case 'cancelled':
+                hasEvidence = true;
+                break;
+              case 'skipped':
+                if (control.signal.aborted && trial.error === 'cancelled') {
+                  break;
+                }
+                // Intentional skips are completed evidence, like failed trials.
+                hasEvidence = true;
+                finishedSteps++;
+                break;
+              case 'succeeded': case 'failed': case 'interrupted':
+                hasEvidence = true;
+                finishedSteps++;
+                break;
+              default: {
+                const exhaustive: never = trial.status;
+                throw new Error(String(exhaustive));
+              }
+              }
+            }
+            scopeFinished({ scope: { modelIndex, lane, finishedSteps, hasEvidence } });
+          }
         }
         if (plan.settings.qwen4Comparison === undefined && plan.protocol !== visionProtocol && runKernelDiagnostic && !control.signal.aborted && lanes.includes('gpu-profile')) {
-          const diagnostic: NonNullable<PerformanceSnapshot['q8KernelDiagnostic']> = { status: 'running', startedMs: elapsed(), hiddenObserved: hidden() };
+          const diagnostic: NonNullable<PerformanceSnapshot['q8KernelDiagnostic']> = {
+            status: 'running',
+            startedMs: elapsed(),
+            hiddenObserved: hidden(),
+            ...(archiveExportActive ? { archiveExportOverlap: true } : {}),
+          };
           activeSnapshot.q8KernelDiagnostic = diagnostic;
           notify();
           try {

@@ -17,6 +17,8 @@ import { gpuProfilingProfile, mayUseQwen4Optimization, type LocalModel, type Run
 import { resolveProfilePreference, type ProfileCapabilities } from '@/features/llama-cpp-browser/runtime/profile-capabilities';
 import { createCombinedPerformancePlan, createPerformancePlan, createVisionPerformancePlan } from '@/features/llama-cpp-browser/performance/plan';
 import { createPerformanceRunner } from '@/features/llama-cpp-browser/performance/runner';
+import { captureScopedArchive, createScopedExportTracker, type ScopedExport, type ScopedExportProgress } from '@/features/llama-cpp-browser/performance/scoped-export';
+import { canDownloadDirectly, downloadReadableStream, downloadStreamDirectly } from '@/utils/stream-download';
 import { runQ8Diagnostic } from '@/features/llama-cpp-browser/performance/run-q8-diagnostic';
 import { isQwen4DiagnosticModel } from '@/features/llama-cpp-browser/performance/production-profile-probe';
 import { measurementLanes, protocolSchema, type MeasurementMode, type MemoryPolicyVariant, type PerformanceSnapshot, type PerformanceTrial } from '@/features/llama-cpp-browser/performance/types';
@@ -143,11 +145,15 @@ export function useLlamaCppDiagnostics() {
   const downloadStarted = ref(false), pageHidden = ref(document.hidden);
   const snapshot = shallowRef<PerformanceSnapshot>(), current = shallowRef<PerformanceTrial>();
   const preview = ref('');
+  const scopedExports = shallowRef<ScopedExportProgress>();
+  const directDownload = ref<'checking' | 'available' | 'unavailable'>('checking');
+  let exportTracker: ReturnType<typeof createScopedExportTracker> | undefined;
   const queue = getDownloadQueue();
   let disposed = false;
   let currentLive: PerformanceTrial | undefined;
   let startController: AbortController | undefined;
   let exportController: AbortController | undefined;
+  let downloadProbe: AbortController | undefined;
   let partialExportCount = 0;
   const filteredModels = computed(() => models.value.filter(model => model.modelId.toLocaleLowerCase().includes(query.value.trim().toLocaleLowerCase())));
   const draftResolution = computed(() => resolvePerformanceModelInput({ text: modelDraft.value, models: models.value, selected: selected.value }));
@@ -220,6 +226,11 @@ export function useLlamaCppDiagnostics() {
         }
       });
     },
+    scopeFinished: ({ scope }) => {
+      if (!disposed && exportTracker?.record({ scope })) {
+        scopedExports.value = exportTracker.progress({ ended: false });
+      }
+    },
     publish: ({ snapshot: value, current: trial }) => {
       if (disposed) {
         return;
@@ -227,6 +238,16 @@ export function useLlamaCppDiagnostics() {
       // Trials are append-only; a fresh shell notifies the UI without copying
       // all previous attempts on each publication. Download takes its own copy.
       snapshot.value = { ...value };
+      switch (value.status) {
+      case 'running': break;
+      case 'completed': case 'cancelled':
+        scopedExports.value = exportTracker?.progress({ ended: true });
+        break;
+      default: {
+        const exhaustive: never = value.status;
+        throw new Error(String(exhaustive));
+      }
+      }
       currentLive = trial;
       current.value = trial ? { ...trial } : undefined;
     },
@@ -293,44 +314,93 @@ export function useLlamaCppDiagnostics() {
       refreshController = undefined;
     }
   }
-  async function download(): Promise<void> {
+  async function refreshDownloadAvailability(): Promise<void> {
+    downloadProbe?.abort();
+    const probe = new AbortController();
+    downloadProbe = probe;
+    try {
+      const available = await canDownloadDirectly({ signal: probe.signal });
+      if (!disposed && !probe.signal.aborted) {
+        directDownload.value = available ? 'available' : 'unavailable';
+      }
+    } catch {
+      if (!disposed && !probe.signal.aborted) {
+        directDownload.value = 'unavailable';
+      }
+    } finally {
+      if (downloadProbe === probe) {
+        downloadProbe = undefined;
+      }
+    }
+  }
+  const downloadWorkers = navigator.serviceWorker;
+  downloadWorkers?.addEventListener('controllerchange', refreshDownloadAvailability);
+  void refreshDownloadAvailability();
+  async function download({ selection }: { selection: ScopedExport | undefined }): Promise<void> {
     const value = snapshot.value;
     if (!value || exporting.value || disposed) {
+      return;
+    }
+    const available = scopedExports.value?.rows.find(row => row.modelIndex === selection?.modelIndex)
+      ?.actions.find(action => action.kind === selection?.kind);
+    if (selection && (!available || directDownload.value !== 'available')) {
       return;
     }
     exporting.value = true;
     error.value = '';
     downloadStarted.value = false;
+    const control = new AbortController();
+    exportController = control;
     try {
       const capturedAt = new Date();
-      let captured: PerformanceSnapshot;
-      let suffix = '';
-      switch (value.status) {
-      case 'running':
-        // Fix the input before the imports or the download can yield. Only a
-        // download of a live run needs a copy of the mutable runner data.
-        captured = structuredClone(value);
-        suffix = `-partial-${++partialExportCount}`;
-        break;
-      case 'completed': case 'cancelled':
-        captured = value;
-        break;
-      default: {
-        const exhaustive: never = value.status;
-        throw new Error(String(exhaustive));
+      // Fix the input before imports or the destination picker can yield. Closed
+      // model scopes only need to copy their containers, even during a live run.
+      const { snapshot: captured, scope, suffix } = (() => {
+        if (available) {
+          const capture = captureScopedArchive({ snapshot: value, selection: available });
+          let statusSuffix: string;
+          switch (capture.scope.status) {
+          case 'complete': statusSuffix = '';
+            break;
+          case 'partial': statusSuffix = '-partial';
+            break;
+          default: {
+            const exhaustive: never = capture.scope.status;
+            throw new Error(String(exhaustive));
+          }
+          }
+          return { ...capture, suffix: `-model-${capture.scope.modelIndex + 1}-${capture.scope.kind}${statusSuffix}` };
+        }
+        switch (value.status) {
+        case 'running': return { snapshot: structuredClone(value), scope: undefined, suffix: `-partial-${++partialExportCount}` };
+        case 'completed': case 'cancelled': return { snapshot: value, scope: undefined, suffix: '' };
+        default: {
+          const exhaustive: never = value.status;
+          throw new Error(String(exhaustive));
+        }
+        }
+      })();
+      const filename = `naidan-llama-cpp-browser-diagnostics-${captured.plan.id}${suffix}.zip`;
+      const openStream = async () => {
+        const { createPerformanceArchiveStream } = await import('@/features/llama-cpp-browser/performance/archive');
+        control.signal.throwIfAborted();
+        runner.beginArchiveExport();
+        return createPerformanceArchiveStream({ snapshot: captured, scope, capturedAt, signal: control.signal });
+      };
+      if (scope === undefined) {
+        await downloadReadableStream({ stream: await openStream(), filename, size: undefined, signal: control.signal });
+      } else {
+        // Call before awaiting imports to preserve the native picker's activation.
+        const outcome = await downloadStreamDirectly({ openStream, filename, signal: control.signal });
+        switch (outcome) {
+        case 'saved': break;
+        case 'cancelled': return;
+        default: {
+          const exhaustive: never = outcome;
+          throw new Error(String(exhaustive));
+        }
+        }
       }
-      }
-      const control = new AbortController();
-      exportController = control;
-      const { createPerformanceArchiveStream } = await import('@/features/llama-cpp-browser/performance/archive');
-      const { downloadReadableStream } = await import('@/utils/stream-download');
-      control.signal.throwIfAborted();
-      await downloadReadableStream({
-        stream: createPerformanceArchiveStream({ snapshot: captured, capturedAt, signal: control.signal }),
-        filename: `naidan-llama-cpp-browser-diagnostics-${captured.plan.id}${suffix}.zip`,
-        size: undefined,
-        signal: control.signal,
-      });
       if (!disposed) {
         downloadStarted.value = true;
       }
@@ -339,10 +409,11 @@ export function useLlamaCppDiagnostics() {
         error.value = cause instanceof Error ? cause.message : String(cause);
       }
     } finally {
+      runner.endArchiveExport();
+      exportController = undefined;
       if (!disposed) {
         exporting.value = false;
       }
-      exportController = undefined;
     }
   }
   function commitModels(): boolean {
@@ -447,6 +518,8 @@ export function useLlamaCppDiagnostics() {
     error.value = '';
     preview.value = '';
     snapshot.value = undefined;
+    scopedExports.value = undefined;
+    exportTracker = undefined;
     partialExportCount = 0;
     const control = new AbortController();
     startController = control;
@@ -502,6 +575,8 @@ export function useLlamaCppDiagnostics() {
         }).catch(() => {});
       } catch { /* Optional; visibility is recorded independently. */ }
       control.signal.throwIfAborted();
+      exportTracker = createScopedExportTracker({ plan });
+      scopedExports.value = exportTracker.progress({ ended: false });
       startedRunner = true;
       await runner.start({ plan, environment });
     } catch (cause) {
@@ -538,6 +613,8 @@ export function useLlamaCppDiagnostics() {
     startController?.abort();
     refreshController?.abort();
     exportController?.abort();
+    downloadProbe?.abort();
+    downloadWorkers?.removeEventListener('controllerchange', refreshDownloadAvailability);
     runner.stop();
     clearInterval(previewTimer);
     document.removeEventListener('visibilitychange', visibilityChanged);
@@ -598,6 +675,8 @@ export function useLlamaCppDiagnostics() {
     otherWork,
     canStart,
     callCount,
+    scopedExports,
+    directDownload,
     refresh,
     download,
     start,

@@ -3,7 +3,8 @@ import { createAbortableByteStream } from '@/utils/abortable-byte-stream';
 import { isGpuProfileTrial, summarizeGpuProfiles } from './gpu-profile-summary';
 import { createMemoryZipCentralDirectoryStore, createReadableZipOutput } from '@/utils/zip-stream/memory';
 import { StreamingZipWriter, createWebZipCompressionCodec } from '@/utils/zip-stream';
-import { performanceProtocol, snapshotSchema, type PerformanceSnapshot } from './types';
+import { performanceProtocol, scopedArchiveSnapshotSchema, snapshotSchema, type PerformanceSnapshot } from './types';
+import type { ScopedArchiveManifest } from './scoped-export';
 import { summarizePerformance, performanceFindings, summarizeQwen4Comparison, trialRates } from './summary';
 import { combinedProtocol, visionProtocol } from './vision-plan';
 import { swaCacheProtocol } from './swa-cache';
@@ -25,6 +26,12 @@ function archiveReadme({ protocol, q2Placement, longContext, hasPromptLookup }: 
 ## Start here
 - manifest.json: collection status, capture and export times, and model-level errors; completed
   means collection ended, not that every model or attempt succeeded.
+- Scoped archives add scope with the original model ID and zero-based model index,
+  measurement lanes, and complete or partial scope status. The manifest ID,
+  run status, settings, and step/attempt IDs retain their original meaning.
+  Index 0 in scoped data refers to the sole model in the scoped plan. Execution
+  clock and dropped-record counters describe the original run. Visibility events
+  are limited to the recorded intervals and timed trials in the selected scope.
 - A running archive shows the state captured during collection. Trials with
   status running can have partial output and no final measurements. Planned
   steps without an attempt in trials.jsonl had not been recorded at capture.
@@ -770,7 +777,10 @@ visibility waits, inventory checks, model acquisition/release and bounded visibi
 changes. These intervals are orchestration wall time, not CPU/GPU kernel time.
 Trial startedMs is relative to runner start. Manual delay before Save ZIP is not
 inference time; elapsed time between trials must not be attributed to the GPU.
-Export happens only after measuring; there is no ZIP compression during generation.
+ZIP creation only starts after a save request. An attempt with the
+archive-export-overlap exclusion shared time with ZIP generation or streaming
+output. It remains available as evidence and is excluded from standard summaries.
+A synthetic Q8 diagnostic with the same overlap records archiveExportOverlap.
 Hidden-page attempts remain recorded but are excluded; the next call waits for
 visibility. Cancellation and failed attempts retain available partial output.
 Model IDs, names, sizes, and import timestamps are identifiers, not content hashes.
@@ -813,11 +823,13 @@ function csvCell({ value }: { value: string | number | undefined }): string {
 // not a stable API or persisted application state. Its shape may change each
 // commit: keep the README/field semantics current instead of adding migrations
 // or old-format readers that obscure the evidence from the measured build.
-export function createPerformanceArchiveStream({ snapshot: input, capturedAt, signal }: { snapshot: PerformanceSnapshot, capturedAt: Date | undefined, signal: AbortSignal }): ReadableStream<Uint8Array> {
+export function createPerformanceArchiveStream({ snapshot: input, capturedAt, signal, scope }: {
+  snapshot: PerformanceSnapshot, capturedAt: Date | undefined, signal: AbortSignal, scope?: ScopedArchiveManifest,
+}): ReadableStream<Uint8Array> {
   signal.throwIfAborted();
   // Capture the input before yielding to the streaming writer. The runner may
   // keep appending trials and updating existing records during export.
-  const snapshot = snapshotSchema.parse(input);
+  const snapshot = (scope === undefined ? snapshotSchema : scopedArchiveSnapshotSchema).parse(input);
   const stepsById = new Map(snapshot.plan.steps.map(step => [step.id, step]));
   const trialsByStep = new Map(snapshot.trials.toReversed().map(trial => [trial.stepId, trial]));
   const output = createReadableZipOutput({ highWaterMarkBytes: 256 * 1024 });
@@ -825,8 +837,8 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
   const writer = new StreamingZipWriter({ output: output.sink, centralDirectoryStore: directory, compressionCodec: createWebZipCompressionCodec() });
   const modifiedAt = new Date();
   const add = async ({ name, text }: { name: string, text: string }) => writer.addFile({ name, modifiedAt, compression: 'deflate', stream: new Blob([text]).stream() });
-  const addLines = async <T>({ name, values, format }: { name: string, values: T[], format: ({ value }: { value: T }) => string }) => {
-    let index = 0;
+  const addChunks = async ({ name, chunks }: { name: string, chunks: Iterable<string> }) => {
+    const iterator = chunks[Symbol.iterator]();
     const encoder = new TextEncoder();
     await writer.addFile({
       name,
@@ -835,19 +847,40 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
       stream: new ReadableStream<Uint8Array>({
         pull(controller) {
           signal.throwIfAborted();
-          const value = values[index++];
-          if (value === undefined) {
-            if (!values.length) {
-              controller.enqueue(encoder.encode('\n'));
-            }
+          const next = iterator.next();
+          if (next.done) {
             controller.close();
           } else {
-            controller.enqueue(encoder.encode(format({ value }) + '\n'));
+            controller.enqueue(encoder.encode(next.value));
           }
+        },
+        cancel() {
+          iterator.return?.();
         },
       }, { highWaterMark: 0 }),
     });
   };
+  function* lines<T>({ values, format }: { values: Iterable<T>, format: ({ value }: { value: T }) => string }): Generator<string> {
+    let written = false;
+    for (const value of values) {
+      yield format({ value }) + '\n';
+      written = true;
+    }
+    if (!written) {
+      yield '\n';
+    }
+  }
+  function* jsonArray({ values }: { values: Iterable<unknown> }): Generator<string> {
+    yield '[';
+    let separator = '\n';
+    for (const value of values) {
+      yield separator + JSON.stringify(value);
+      separator = ',\n';
+    }
+    yield ']\n';
+  }
+  const addLines = async <T>({ name, values, format }: { name: string, values: Iterable<T>, format: ({ value }: { value: T }) => string }) =>
+    addChunks({ name, chunks: lines({ values, format }) });
   const json = ({ value }: { value: unknown }) => JSON.stringify(value, undefined, 2) + '\n';
   const completed = (async () => {
     try {
@@ -866,6 +899,7 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
           value: {
             version: 1,
             id: snapshot.plan.id,
+            ...(scope === undefined ? {} : { scope }),
             mode: snapshot.plan.settings.mode ?? 'standard',
             ...(snapshot.plan.settings.q2Placement === undefined ? {} : { q2Placement: snapshot.plan.settings.q2Placement }),
             ...(snapshot.plan.settings.swaCache === undefined ? {} : { swaCache: snapshot.plan.settings.swaCache }),
@@ -888,7 +922,7 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
       if (qwen4Comparison !== undefined) {
         await add({ name: 'qwen4-comparison.json', text: json({ value: qwen4Comparison }) });
       }
-      await add({ name: 'gpu-profile-summary.json', text: json({ value: summarizeGpuProfiles({ snapshot }) }) });
+      await addChunks({ name: 'gpu-profile-summary.json', chunks: jsonArray({ values: summarizeGpuProfiles({ snapshot, stepsById }) }) });
       await addLines({
         name: 'gpu-profile.jsonl',
         values: snapshot.trials.filter(trial => isGpuProfileTrial({ trial, snapshot, stepsById })),
@@ -962,7 +996,7 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
         'qwen4_optimization_requested', 'qwen4_optimization_selected', 'memory_policy_variant', 'memory_policy_requested', 'chat_sampling_probe',
         'prefill_microbatch_stage', 'prefill_microbatch_requested', 'prefill_microbatch_effective', 'gpu_schedule_requested', 'gpu_schedule_observed',
       ]];
-      if (snapshot.plan.visionFixture) {
+      if (snapshot.plan.visionFixture && (scope === undefined || snapshot.plan.steps.some(step => step.vision))) {
         await add({ name: 'vision-fixture.json', text: json({ value: { ...snapshot.plan.visionFixture, imageBytesIncluded: false, decodedRgbIdentity: 'not-observed', storagePolicy: 'see-trial-vision-storage', storageComparison: 'unavailable', pureLmPrefill: 'unavailable', physicalMemoryPeak: 'unavailable' } }) });
       }
       for (const trial of snapshot.trials) {

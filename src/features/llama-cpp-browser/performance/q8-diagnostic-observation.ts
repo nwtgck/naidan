@@ -9,6 +9,7 @@ export const q8DiagnosticObservationSchema = z.object({
   startedMs: z.number().finite().nonnegative(),
   elapsedMs: z.number().finite().nonnegative().optional(),
   hiddenObserved: z.boolean(),
+  archiveExportOverlap: z.literal(true).optional(),
   progress: q8KernelBenchmarkProgressSchema.optional(),
   result: q8DiagnosticWorkerResultSchema.optional(),
   error: z.string().max(1000).optional(),

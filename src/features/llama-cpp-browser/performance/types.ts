@@ -606,7 +606,7 @@ export const trialSchema = z.object({
   residentMemory: trialResidentMemorySchema.optional(),
   error: z.string().optional(),
   warnings: z.array(z.enum(['incomplete-parent', 'placement-layout-only', 'placement-missing', 'placement-incomplete', 'gpu-profile-missing', 'gpu-profile-incomplete', 'runtime-restarted', 'vision-residency-unconfirmed', 'memory-worker-unresponsive'])),
-  exclusion: z.array(z.enum(['page-hidden', 'missing-summary', 'incomplete-summary', 'unexpected-reuse', 'incomplete-output', 'failed', 'instrumented', 'interrupted', 'dependency-unavailable', 'residency-unconfirmed', 'prompt-lookup-unavailable', 'qwen4-optimization-unconfirmed', 'sampling-unconfirmed'])),
+  exclusion: z.array(z.enum(['archive-export-overlap', 'page-hidden', 'missing-summary', 'incomplete-summary', 'unexpected-reuse', 'incomplete-output', 'failed', 'instrumented', 'interrupted', 'dependency-unavailable', 'residency-unconfirmed', 'prompt-lookup-unavailable', 'qwen4-optimization-unconfirmed', 'sampling-unconfirmed'])),
 }).strict();
 const intervalSchema = z.object({
   runtimeSegment: z.number().int().nonnegative().optional(),
@@ -661,6 +661,9 @@ export const snapshotSchema = z.object({
     error: z.string(),
   }).strict()),
 }).strict();
+// An exported model retains its original step IDs and references. It describes
+// evidence from a validated run, with no requirement to be a runnable plan.
+export const scopedArchiveSnapshotSchema = snapshotSchema.extend({ plan: basePlanSchema });
 export type PerformancePlan = z.infer<typeof planSchema>;
 export type PerformanceStep = z.infer<typeof stepSchema>;
 export type PerformanceTrial = z.infer<typeof trialSchema>;

@@ -78,7 +78,7 @@ describe('GPU profiling archive attribution and quality', () => {
       observationStatus: 'missing',
     };
     expect(JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string'))).toMatchObject(runtime);
-    expect(summarizeGpuProfiles({ snapshot: source })).toMatchObject([runtime]);
+    expect([...summarizeGpuProfiles({ snapshot: source, stepsById: new Map(source.plan.steps.map(step => [step.id, step])) })]).toMatchObject([runtime]);
     const [header, row] = (await zip.file('summary.csv')!.async('string')).trim().split('\r\n');
     const columns = header!.split(',');
     const cells = row!.split(',');
@@ -323,7 +323,7 @@ describe('GPU profiling archive attribution and quality', () => {
     result.ungroupedPasses = 1;
     result.totalGpuMs = 20;
     source.trials[0]!.summary!.performance!.gpuProfile = result;
-    const summary = summarizeGpuProfiles({ snapshot: source })[0]!;
+    const summary = [...summarizeGpuProfiles({ snapshot: source, stepsById: new Map(source.plan.steps.map(step => [step.id, step])) })][0]!;
     expect(summary.observationStatus).toBe('partial');
     expect(summary.phases.map(phase => phase.retainedGpuMs)).toEqual([8, 8, 0, 0]);
   });
