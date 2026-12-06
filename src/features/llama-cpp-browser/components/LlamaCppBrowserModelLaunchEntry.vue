@@ -285,7 +285,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
           <template #quantization="{ disabled }">
             <div tw-class="flex flex-wrap items-center gap-2">
               <LlamaCppBrowserQuantizationPicker :key="entryOwner" :repository="repository" :variant="displayedVariant" :disabled="disabled" :inspection="metadataInspection" @select="selectVariant({ value: $event })" @inspected="inspectedCatalog = $event" />
-              <LlamaCppBrowserNgramTableSelect v-if="ngramTables?.length" :model-value="ngramPath" :files="ngramTables" :disabled="disabled" @update:model-value="selectNgram({ value: $event })" />
+              <LlamaCppBrowserNgramTableSelect v-if="ngramTables?.length" presentation="model-page" :model-value="ngramPath" :files="ngramTables" :disabled="disabled" @update:model-value="selectNgram({ value: $event })" />
             </div>
           </template>
           <template #details>
