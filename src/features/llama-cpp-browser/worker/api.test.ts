@@ -1,3 +1,4 @@
+vi.mock('../model-graph/request-settings', () => ({ readModelGraphRequestSettings: vi.fn(async () => []) }));
 import { MockFileSystemDirectoryHandle } from '@/features/wesh/mocks/InMemoryFileSystem';
 import type { DeletionPlan } from '@/features/llama-cpp-browser/runtime/deletion-plan';
 import { resolvedModelFixture } from './test-utils/resolved-model.test-support';
@@ -11,14 +12,22 @@ import { modelReleaseAdmissionMs, runtimeControlNow, type WorkerPrepareCall } fr
 import type { WorkerAudioCall } from './types';
 import type { LlamaContext, LlamaModel, MtmdContext } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { readDiagnostics } from '@/features/llama-cpp-browser/test-utils/diagnostics.test-support';
-import { performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
-import { logDiagnostic, logNativeDiagnostic, logOperation } from '@/features/llama-cpp-browser/debug-log';
+import { performanceEnvironment, performancePlan, performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
+import { createPerformanceRunner } from '@/features/llama-cpp-browser/performance/runner';
+import { createPerformanceArchiveStream, performanceArchive } from '@/features/llama-cpp-browser/performance/archive';
+import { captureScopedArchive } from '@/features/llama-cpp-browser/performance/scoped-export';
+import { snapshotSchema } from '@/features/llama-cpp-browser/performance/types';
+import { exposeWorkerRemote, wrapWorkerRemote } from '@/utils/worker-transport';
+import JSZip from 'jszip';
+import { Blob as NodeBlob } from 'node:buffer';
+import { diagnosticSchema, logDiagnostic, logNativeDiagnostic, logOperation } from '@/features/llama-cpp-browser/debug-log';
 import type { importStoredModel } from '@/features/llama-cpp-browser/runtime/model-store';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
 import type { importModelDirectory } from '@/features/llama-cpp-browser/runtime/model-directory';
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createWorkerApi } from "./api";
-import type { WorkerGenerateCall } from "./types";
+import type { LlamaCppWorkerApi, WorkerGenerateCall } from "./types";
+import { createLlamaCppWorkerSessionClient } from './client-session';
 import type { generate } from "./generation";
 import type { createLiveSessionController } from './live-session';
 import type { SharedWorkerServerConnection } from '@/utils/shared-worker-connection';
@@ -1629,6 +1638,116 @@ it.each([undefined, { sequence: 'fresh' as const }])('forwards only bounded flas
     { kind: 'requested', mode: 'auto' }, { kind: 'resolved', mode: 'enabled' },
     { kind: 'requested', mode: 'auto' }, { kind: 'resolved', mode: 'disabled' },
   ] : []);
+});
+
+it('delivers measured native evidence on the owned Shared port through the trial and both ZIP formats', async () => {
+  const channel = new MessageChannel(), lifetime = new AbortController(), other = new AbortController();
+  const otherPost = vi.fn();
+  const owner: ReturnType<typeof createSharedLlamaOwner> = createSharedLlamaOwner({
+    api: createWorkerApi({
+      postMeasurementDiagnostic: ({ generationId, diagnostic }) => owner.postMeasurementDiagnostic({ generationId, diagnostic }),
+    }),
+    retire: vi.fn(),
+    releaseTemporarySourceScope: async () => {},
+  });
+  const connection = { ...testConnection({ connectionId: 'measurement', lifetime, isOwnerAlive: async () => true }), endpoint: channel.port2 };
+  owner.forConnection({ connection: testConnection({ connectionId: 'other', lifetime: other, isOwnerAlive: async () => true, postMessage: otherPost }) });
+  const server = owner.forConnection({ connection });
+  const generate: typeof server.generate = (request, ...callbacks) => {
+    // Node's MessagePort can carry the diagnostics and RPC frames but does
+    // not preserve the jsdom File. Restore the sole test model on receipt.
+    const { directory } = request.resolvedModel;
+    const primaryFile = { ...directory.primaryFile, file: new File(['fixture'], 'model.gguf') };
+    return server.generate({
+      ...request,
+      resolvedModel: { ...request.resolvedModel, directory: { ...directory, primaryFile, files: [primaryFile] } },
+    }, ...callbacks);
+  };
+  exposeWorkerRemote({ endpoint: channel.port2, api: { ...server, generate } });
+  const client = createLlamaCppWorkerSessionClient({
+    worker: channel.port1,
+    remote: wrapWorkerRemote<LlamaCppWorkerApi>({ endpoint: channel.port1 }),
+    transportSignal: lifetime.signal,
+    connectionId: connection.connectionId,
+    getAssetBaseURL: () => new URL('/profiles/', location.href).href,
+    disposeTransport() {
+      channel.port1.close();
+      channel.port2.close();
+    },
+  });
+  await using _cleanup = {
+    async [Symbol.asyncDispose]() {
+      lifetime.abort();
+      other.abort();
+      await client.dispose();
+    },
+  };
+  const execution = { kind: 'nativeArchitecture', qwen4Optimization: { requested: 'enabled', selected: 'enabled' } } as const;
+  calls.generate.mockImplementation(async ({ onSummary }) => {
+    logDiagnostic({ diagnostic: { event: 'context-start', contextTokens: 4096 } });
+    logDiagnostic({ diagnostic: { event: 'native-info', nativeMetric: 'n_ctx', nativeValue: 4096 } });
+    logDiagnostic({ diagnostic: { event: 'native-info', nativeMetric: 'model_buffer_mib', nativeBackend: 'CPU', nativeValue: 77 } });
+    logDiagnostic({ diagnostic: { event: 'runtime-ready', modelExecution: execution } });
+    const summary = performanceReport();
+    onSummary?.({ diagnostic: { ...summary, modelExecution: execution } });
+    return completed();
+  });
+  const plan = performancePlan();
+  const runner = createPerformanceRunner({
+    service: {
+      listModelEntries: async () => plan.models,
+      runPerformanceOperation: async ({ options, signal, operation }) => operation({
+        scope: {
+          options,
+          workerMode: 'shared',
+          signal: signal ?? lifetime.signal,
+          generate: ({ input, sequence, signal, onSummary, onEvent, onProgress, onQwen4Optimization, onMemoryDiagnostics }) =>
+            client.generate({
+              request: { ...input, resolvedModel: resolvedModelFixture({ modelId: input.modelId }), options, measurement: { sequence } },
+              signal,
+              onSummary,
+              onEvent,
+              onProgress: onProgress ?? (() => {}),
+              onQwen4Optimization,
+              onMemoryDiagnostics,
+            }),
+        },
+      }),
+    },
+    runKernelDiagnostic: undefined,
+    now: () => 0,
+    date: () => plan.createdAt,
+    hidden: () => false,
+    publish: () => {},
+    waitUntilVisible: async () => {},
+  });
+  await runner.start({ plan, environment: performanceEnvironment() });
+  const snapshot = snapshotSchema.parse(runner.snapshot());
+  const trial = snapshot.trials[0]!;
+  expect(snapshot.modelErrors).toEqual([]);
+  expect(trial).toMatchObject({
+    status: 'succeeded',
+    workerMode: 'shared',
+    qwen4Optimization: execution.qwen4Optimization,
+    summary: { modelExecution: execution },
+    memoryDiagnostics: {
+      nativeSettings: [{ contextEvent: 'context-start' }, { nativeMetric: 'n_ctx', nativeValue: 4096 }],
+      nativeAllocations: [{ nativeMetric: 'model_buffer_mib', nativeBackend: 'CPU', nativeValue: 77 }],
+    },
+  });
+  expect(otherPost.mock.calls.some(([value]) => diagnosticSchema.safeParse(value).success)).toBe(false);
+  const scoped = captureScopedArchive({ snapshot, selection: { kind: 'standard', modelIndex: 0, modelId: plan.models[0]!.modelId, status: 'complete' } });
+  vi.stubGlobal('Blob', NodeBlob);
+  const archivedMemory = JSON.parse(JSON.stringify(trial.memoryDiagnostics));
+  const fullBytes = await (await performanceArchive({ snapshot })).arrayBuffer();
+  const scopedStream = createPerformanceArchiveStream({ ...scoped, capturedAt: undefined, signal: lifetime.signal });
+  for (const bytes of [fullBytes, await new Response(scopedStream).arrayBuffer()]) {
+    const zip = await JSZip.loadAsync(bytes);
+    const firstLine = (await zip.file('trials.jsonl')!.async('string')).trim().split('\n')[0]!;
+    const record = JSON.parse(firstLine);
+    expect(record).toMatchObject({ workerMode: 'shared', qwen4Optimization: execution.qwen4Optimization, summary: { modelExecution: execution } });
+    expect(JSON.parse(await zip.file(record.memoryDiagnosticsFile)!.async('string'))).toMatchObject(archivedMemory);
+  }
 });
 
 it('forwards partial flash evidence before initialization failure without a terminal performance report', async () => {

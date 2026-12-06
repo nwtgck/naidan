@@ -81,7 +81,11 @@ function eventQueue() {
   };
 }
 
-export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleModelRelease }: { coordinatedReads?: true, idleModelRelease?: IdleModelRelease } = {}): WorkerServerApi<LlamaCppWorkerApi> {
+export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleModelRelease, postMeasurementDiagnostic }: {
+  coordinatedReads?: true,
+  idleModelRelease?: IdleModelRelease,
+  postMeasurementDiagnostic?: ({ generationId, diagnostic }: { generationId: number, diagnostic: Diagnostic }) => void,
+} = {}): WorkerServerApi<LlamaCppWorkerApi> {
   const live = createLiveSessionController();
   let coordinatedReads = useCoordinatedReads === true;
   let liveModel: WorkerResolvedModel | undefined;
@@ -646,7 +650,11 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
             && (diagnostic.nativeMetric !== undefined || diagnostic.nativeFlashAttention !== undefined || diagnostic.loadedModelDescriptor !== undefined
               || (accepted.measurement.swaCacheMode !== undefined && diagnostic.slidingWindowTokens !== undefined));
           if (measuredContext || measuredSetting || (accepted.measurement !== undefined && diagnostic.modelExecution !== undefined)) {
-            postWorkerNotification({ endpoint: undefined, schema: diagnosticSchema, value: diagnostic });
+            if (postMeasurementDiagnostic) {
+              postMeasurementDiagnostic({ generationId, diagnostic });
+            } else {
+              postWorkerNotification({ endpoint: undefined, schema: diagnosticSchema, value: diagnostic });
+            }
           }
           // Existing operational diagnostics keep their separate callback contract.
           if (onDiagnostic && (diagnostic.event === 'operation-start' || diagnostic.event === 'operation-complete' || diagnostic.event === 'native-error' || diagnostic.event === 'native-node-start' || diagnostic.event === 'native-node-complete' || (diagnostic.event === 'native-info' && diagnostic.nativeOperation !== undefined) || diagnostic.modelExecution !== undefined)) {
