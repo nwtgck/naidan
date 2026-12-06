@@ -6,6 +6,7 @@ import { swaCacheProtocol, swaCacheSteps } from './swa-cache';
 import { libraryPrompt, longContextFixture, longContextPrompt, shortPrompt } from './text-prompts';
 import { promptLookupTrial } from './prompt-lookup';
 import { promptLookupCandidateLimits, promptLookupModes } from '@/features/llama-cpp-browser/prompt-lookup-mode';
+import { prefillMicrobatchSteps } from './prefill-microbatch-probe';
 
 const longPrompt = libraryPrompt({ weeks: 12 });
 const followUp = 'Choose the most important limitation from your previous explanation and describe a concrete way to reduce its impact. Answer in English.';
@@ -42,9 +43,10 @@ function createTextPlan({ input, protocol }: {
   input: Parameters<typeof createPerformancePlan>[0], protocol: typeof performanceProtocol | typeof combinedProtocol,
 }): PerformancePlan {
   const { id, createdAt, models, settings: requestedSettings, options, notes } = input;
-  const { longContext: requestedLongContext, ...baseSettings } = requestedSettings;
+  const { longContext: requestedLongContext, prefillMicrobatchProbe: requestedPrefillMicrobatchProbe, ...baseSettings } = requestedSettings;
   const longContext = baseSettings.q2Placement === undefined && baseSettings.swaCache === undefined ? requestedLongContext : undefined;
-  const settings = { ...baseSettings, ...(longContext === undefined ? {} : { longContext }) };
+  const prefillMicrobatchProbe = longContext === '16k' && baseSettings.qwen4Comparison === undefined && requestedPrefillMicrobatchProbe === true;
+  const settings = { ...baseSettings, ...(longContext === undefined ? {} : { longContext }), ...(prefillMicrobatchProbe ? { prefillMicrobatchProbe: true as const } : {}) };
   const measuredLongPrompt = longContext === undefined ? longPrompt : longContextPrompt();
   const combined = protocol === combinedProtocol;
   if (new Set(models.map(model => model.modelId)).size !== models.length) {
@@ -96,6 +98,8 @@ function createTextPlan({ input, protocol }: {
         sequence: dependsOn === undefined ? 'fresh' : 'continue',
         ...(sampling === undefined ? {} : { sampling }),
         ...(scenario === 'long' && longContext !== undefined ? { promptFixture: longContextFixture.id } : {}),
+        ...(prefillMicrobatchProbe && scenario === 'long' && repetition === 1
+          ? { prefillMicrobatch: { stage: 'long-reference' as const, width: 128 as const } } : {}),
       });
       return id;
     };
@@ -120,6 +124,19 @@ function createTextPlan({ input, protocol }: {
       // Identical fresh input before/after: expose drift instead of blending it
       // into an apparently more precise median of exchangeable repetitions.
       add({ scenario: 'short', position: 'after', repetition, dependsOn: undefined, prompt: shortPrompt, maxTokens: settings.maxTokens });
+    }
+    if (prefillMicrobatchProbe) {
+      for (const step of prefillMicrobatchSteps({ maxTokens: settings.maxTokens })) {
+        steps.push({
+          ...step,
+          ...scope,
+          id: `m${modelIndex}-${lane}-ubatch-${step.prefillMicrobatch.stage}-${step.prefillMicrobatch.width}`,
+          position: 'diagnostic',
+          role: 'measurement',
+          repetition: 0,
+          sequence: 'fresh',
+        });
+      }
     }
     switch (diagnostics) {
     case 'placement':
@@ -247,7 +264,7 @@ export function createVisionPerformancePlan({ id, createdAt, models, settings, o
 }
 
 const createVisionPlan: typeof createPerformancePlan = ({ id, createdAt, models, settings, options, notes }) => {
-  const { longContext: _longContext, ...imageSettings } = settings;
+  const { longContext: _longContext, prefillMicrobatchProbe: _prefillMicrobatchProbe, ...imageSettings } = settings;
   const steps: PerformanceStep[] = [];
   const lanes = performanceLanes({ mode: settings.mode });
   const arms = qwen4OptimizationArms({ order: settings.qwen4Comparison });

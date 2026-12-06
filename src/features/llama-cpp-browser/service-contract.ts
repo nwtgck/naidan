@@ -11,6 +11,7 @@ import type { DeletionPlan, DeletionResult } from '@/features/llama-cpp-browser/
 import type { ModelDirectoryInput, EngineState, GenerateInput, GenerationResult, GenerationCallback, LocalModel, RuntimeOptions, Progress } from './types';
 import type { ModelImportReceipt } from './model-files';
 import type { PromptLookupMode } from './prompt-lookup-mode';
+import type { DiagnosticMicrobatchWidth } from './performance/prefill-batch-schema';
 
 export interface LlamaCppBrowserService {
   runLiveSession({ modelId, instructions, tools, signal, onProgress, operation }: {
@@ -64,7 +65,7 @@ export interface LlamaCppPerformanceScope {
   readonly workerMode: BrowserInferenceWorkerMode;
   /** Optional observation after the timed call. A control timeout requires a new Worker. */
   readTrialResidentMemory?({ output }: { output: GenerationResult }): Promise<TrialResidentMemory | undefined>;
-  generate({ input, sequence, observation, q2Placement, swaCacheMode, promptLookup, samplingSeed, onVisionAdmission, onEvent, onSummary, onMemoryDiagnostics, onQwen4Optimization, onProgress, signal }: {
+  generate({ input, sequence, observation, q2Placement, swaCacheMode, promptLookup, samplingSeed, prefillMicrobatchWidth, onVisionAdmission, onEvent, onSummary, onMemoryDiagnostics, onQwen4Optimization, onProgress, signal }: {
     input: Omit<GenerateInput, 'options'>,
     sequence: 'fresh' | 'continue',
     observation?: 'placement' | 'vision',
@@ -72,6 +73,7 @@ export interface LlamaCppPerformanceScope {
     swaCacheMode?: 'full' | 'compact',
     promptLookup?: PromptLookupMode,
     samplingSeed?: number,
+    prefillMicrobatchWidth?: DiagnosticMicrobatchWidth,
     onVisionAdmission?: ({ admission }: { admission: VisionAdmission }) => void,
     onEvent: GenerationCallback,
     onSummary: ({ diagnostic }: { diagnostic: Diagnostic }) => void,

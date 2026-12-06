@@ -10,6 +10,7 @@ import { q8KernelBenchmarkProgressSchema } from './q8-kernel-schema';
 import { performanceTools, toolCallForContinuation } from './tool-continuation';
 import { swaCacheModeForLane } from './swa-cache';
 import { observedQwen4Optimization } from './model-execution';
+import { selectLongPrefillMicrobatch } from './prefill-microbatch-probe';
 
 function scopeKey({ modelIndex, lane, qwen4Optimization, memoryPolicyVariant }: {
   modelIndex: number, lane?: PerformanceStep['lane'], qwen4Optimization?: PerformanceStep['qwen4Optimization'],
@@ -180,6 +181,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
             let textContextFull = false;
             let longContextFull = false;
             let restartAfterMemoryFailure = false;
+            let restartAfterMicrobatchFailure = false;
             try {
               await visible({ modelIndex, lane, runtimeSegment, memoryPolicyVariant });
               control.signal.throwIfAborted();
@@ -227,6 +229,23 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                         }
                         await visible({ modelIndex, stepId: step.id, lane, runtimeSegment, memoryPolicyVariant });
                         control.signal.throwIfAborted();
+                        const probe = step.prefillMicrobatch;
+                        if (probe) {
+                          switch (probe.stage) {
+                          case 'long-candidate':
+                            if (probe.width !== selectLongPrefillMicrobatch({ steps, trialsByStep, runtimeSegment })) {
+                              skip({ step, options: scope.options, error: 'The screening run did not select this width for the long fixture', skipReason: 'prefill-microbatch-not-selected', runtimeSegment });
+                              notify();
+                              continue;
+                            }
+                            break;
+                          case 'screen': case 'long-reference': break;
+                          default: {
+                            const exhaustive: never = probe.stage;
+                            throw new Error(String(exhaustive));
+                          }
+                          }
+                        }
                         let image: Blob | undefined;
                         if (step.vision) {
                           try {
@@ -375,6 +394,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                             ...(swaCacheMode === undefined ? {} : { swaCacheMode }),
                             ...(promptLookup === undefined ? {} : { promptLookup }),
                             ...(step.sampling === undefined ? {} : { samplingSeed: step.sampling.seed }),
+                            ...(probe === undefined ? {} : { prefillMicrobatchWidth: probe.width }),
                             sequence: step.sequence,
                             observation,
                             onVisionAdmission: ({ admission }) => {
@@ -456,6 +476,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                           trial.status = 'succeeded';
                         } catch (error) {
                           const code = errorCode({ error });
+                          restartAfterMicrobatchFailure = probe !== undefined && !local.signal.aborted;
                           textContextFull = !step.vision && code === 'context-full' && !local.signal.aborted;
                           longContextFull = textContextFull && step.promptFixture !== undefined;
                           if (toolWorkload && code === 'template-unsupported' && !local.signal.aborted) {
@@ -657,9 +678,9 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                 notify();
                 break;
               }
-              if (longContextFull && !control.signal.aborted && errorCode({ error }) === 'context-full') {
-                // The oversized fixture is already recorded as failed. A new scope
-                // can still run fresh requests. Continuations verify their segment.
+              if (!control.signal.aborted && (restartAfterMicrobatchFailure || longContextFull && errorCode({ error }) === 'context-full')) {
+                // The failed measurement already has a record. Run the remaining
+                // requests in a new scope, without retrying the failing width.
                 remaining = steps.filter(step => !trialsByStep.has(step.id));
                 runtimeSegment++;
                 notify();

@@ -2,6 +2,7 @@ import { webGpuBufferCapacitySchema } from '@/01-models/browser-inference-resour
 import { modelGraphRequestRegistrationsSchema } from '@/features/llama-cpp-browser/model-graph/request-registry';
 import { FILE_SYSTEM_HANDLE_CLONING_REQUIRES_SUCCESSFUL_RUNTIME_FEATURE_DETECTION } from '@/utils/worker-transport-capabilities';
 import { promptLookupModes } from '@/features/llama-cpp-browser/prompt-lookup-mode';
+import { diagnosticMicrobatchWidthSchema } from '@/features/llama-cpp-browser/performance/prefill-batch-schema';
 import type { LiveRequest, LiveResult, LiveEvent, LiveEventHandler } from '@/features/llama-cpp-browser/live-types';
 import type { VisionAdmission } from '@/features/llama-cpp-browser/performance/vision-admission-schema';
 import { workerResolvedModelSchema, type PortableModelRequest } from './model-transport-schema';
@@ -118,6 +119,7 @@ const workerMeasurementSchema = z.object({
   swaCacheMode: z.enum(['full', 'compact']).optional(),
   promptLookup: z.enum(promptLookupModes).optional(),
   samplingSeed: measurementSamplingSeedSchema.optional(),
+  prefillMicrobatchWidth: diagnosticMicrobatchWidthSchema.optional(),
 }).strict().refine(({ swaCacheMode, observation, q2Placement }) =>
   swaCacheMode === undefined || (observation !== 'vision' && q2Placement === undefined), {
   path: ['swaCacheMode'],
@@ -126,6 +128,11 @@ const workerMeasurementSchema = z.object({
   promptLookup === undefined || (observation === undefined && q2Placement === undefined && swaCacheMode === undefined), {
   path: ['promptLookup'],
   error: 'Prompt lookup requires a regular text measurement.',
+}).refine(({ prefillMicrobatchWidth, observation, q2Placement, swaCacheMode, promptLookup, sequence }) =>
+  prefillMicrobatchWidth === undefined || (observation === undefined && q2Placement === undefined
+    && swaCacheMode === undefined && promptLookup === undefined && sequence === 'fresh'), {
+  path: ['prefillMicrobatchWidth'],
+  error: 'Prefill microbatch comparisons require a fresh text measurement.',
 });
 
 const workerGenerateBaseSchema = generateInputSchema.extend({ options: runtimeOptionsSchema.extend({ profile: profileSchema }), measurement: workerMeasurementSchema.optional(), assetBaseURL: z.url().optional(), resolvedModel: workerResolvedModelSchema, modelGraphRegistrations: modelGraphRequestRegistrationsSchema.optional(), maxResidentModels: maxResidentModelsSchema.optional() }).strict();

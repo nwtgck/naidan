@@ -4,7 +4,7 @@ import { nativeGraphCountersSchema } from './performance/native-graph-counters-s
 import { visionBf16StorageObservationSchema } from './runtime/vision-bf16-storage-schema';
 import { visionDiagnosticSchema } from './performance/vision-diagnostic-schema';
 import { earlyGenerationTimingSchema } from './performance/early-generation-timing-schema';
-import { prefillBatchTraceSchema } from './performance/prefill-batch-schema';
+import { prefillBatchTraceSchema, prefillMicrobatchObservationSchema } from './performance/prefill-batch-schema';
 import { loadedModelDescriptorSchema } from './loaded-model-descriptor';
 import { checkpointPerformanceSchema } from './performance/checkpoint-schema';
 import { backendCensusSchema } from './performance/backend-census-schema';
@@ -244,6 +244,7 @@ export const diagnosticSchema = z.object({
     prefillDecodedTokens: z.number().int().nonnegative(),
     prefillDecodeCalls: z.number().int().nonnegative(),
     prefillBatches: prefillBatchTraceSchema.optional(),
+    prefillMicrobatch: prefillMicrobatchObservationSchema.optional(),
     retainedModelReads: z.object({
       shardOrdinal: z.number().int().positive().max(65535),
       prefill: retainedModelReadPhaseSchema,

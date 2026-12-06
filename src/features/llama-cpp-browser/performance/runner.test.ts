@@ -157,6 +157,31 @@ it('pairs the same confirmed Qwen4 workloads and leaves mismatched results witho
   expect(rejected?.optimizedToBaselineRatio).toBeUndefined();
 });
 
+it.each([256, 128])('selects at most one measured microbatch width for the longer input when 256 takes effect as %i', async effective => {
+  const test = setup();
+  const plan = createPerformancePlan({ ...test.plan, settings: { ...test.plan.settings, longContext: '16k', prefillMicrobatchProbe: true } });
+  test.generate.mockImplementation(async ({ input, sequence, prefillMicrobatchWidth, onSummary }) => {
+    const diagnostic = performanceReport({ reused: sequence === 'fresh' ? 0 : 32 });
+    const metrics = diagnostic.performance!;
+    if (prefillMicrobatchWidth !== undefined) {
+      metrics.prefillMicrobatch = { requested: prefillMicrobatchWidth, effective: prefillMicrobatchWidth === 256 ? effective : prefillMicrobatchWidth };
+      metrics.prefillDecodeCalls = 4;
+      metrics.promptTokens = metrics.prefillDecodedTokens = 1920;
+      const elapsedMs = { 64: 90, 128: 100, 256: 75 }[prefillMicrobatchWidth];
+      metrics.stages = [{ stage: 'prefill-decode', elapsedMs, visits: 1 }];
+    }
+    onSummary({ diagnostic });
+    return { content: input.maxTokens === 1 ? 'A' : 'Long answer', reasoningContent: '', toolCalls: [], finishReason: 'stop' };
+  });
+  await test.runner.start({ plan, environment: performanceEnvironment() });
+  const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  const marked = plan.steps.filter(step => step.prefillMicrobatch !== undefined);
+  const completed = [128, 128, 64, 256, effective === 256 ? 256 : 64];
+  expect(test.generate.mock.calls.map(([{ prefillMicrobatchWidth }]) => prefillMicrobatchWidth).filter(width => width !== undefined)).toEqual(completed);
+  const skipped = marked[effective === 256 ? 4 : 5];
+  expect(snapshot.trials.find(item => item.stepId === skipped?.id)).toMatchObject({ status: 'skipped', skipReason: 'prefill-microbatch-not-selected' });
+});
+
 it('sends each prompt lookup mode only for its matching verification request', async () => {
   const test = setup({ promptLookup: true });
   await test.start();

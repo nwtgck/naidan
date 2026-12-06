@@ -4567,6 +4567,28 @@ describe('measurement contracts with supplied native Wasm', () => {
     await releaseSession({ releaseRuntime: true });
   });
 
+  it('sets and reports the native prefill microbatch only for a comparison request', async () => {
+    host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
+    const input = { ...request({ messages: [{ role: 'user', content: 'English fixture' }] }), debug: 'off' as const };
+    const args = { signal: undefined, onEvent: () => {}, onProgress: () => {} };
+    const { core } = await prepareSession({ request: input, ...args });
+    using read = vi.spyOn(core.api, 'llama_n_ubatch');
+    const baseline = await generate({ request: input, ...args });
+    expect(read).not.toHaveBeenCalled();
+    const reports: Diagnostic[] = [];
+    const result = await generate({
+      request: { ...input, measurement: { sequence: 'fresh', prefillMicrobatchWidth: 64 } },
+      ...args,
+      onSummary: ({ diagnostic }) => reports.push(diagnostic),
+    });
+    expectSameGenerationResult({ actual: result, expected: baseline });
+    expect(diagnosticSchema.parse(reports[0]).performance?.prefillMicrobatch).toEqual({ requested: 64, effective: 64 });
+    expect(read).toHaveBeenCalledOnce();
+    const ordinary = await generate({ request: input, ...args });
+    expectSameGenerationResult({ actual: ordinary, expected: baseline });
+    expect(read).toHaveBeenCalledOnce();
+  }, 30000);
+
   it.each(['available', 'failed'] as const)('reads native model memory placement only during measurement after context initialization (%s)', async mode => {
     host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
     const input = { ...request({ messages: [{ role: 'user', content: 'English fixture' }] }), debug: 'off' as const };

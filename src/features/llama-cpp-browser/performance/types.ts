@@ -8,10 +8,11 @@ import { diagnosticSchema, type Diagnostic } from '@/features/llama-cpp-browser/
 import { architectureOptimizationPreferenceSchema, generateInputSchema, generationResultSchema, gpuProfilingProfile, measurementSamplingSeedSchema, modelSchema, progressSchema, runtimeOptionsSchema, toolCallSchema } from '@/features/llama-cpp-browser/types';
 import { toolCallPrompt, toolCallTokenLimit, toolChatSampling, toolContinuationTokenLimit, toolResult } from './tool-continuation';
 import { swaCacheLanes, swaCacheProtocol, swaCacheSteps } from './swa-cache';
-import { longContextFixture, shortPrompt } from './text-prompts';
+import { longContextFixture, longContextPrompt, shortPrompt } from './text-prompts';
 import { promptLookupTrial } from './prompt-lookup';
 import { promptLookupCandidateLimits, promptLookupModes } from '@/features/llama-cpp-browser/prompt-lookup-mode';
 import { LLAMA_CPP_BROWSER_MEMORY_POLICIES } from '@/01-models/llama-cpp-browser-memory-policy';
+import { prefillMicrobatchProbeSchema, prefillMicrobatchSteps } from './prefill-microbatch-probe';
 
 export const maximumExecutionIntervals = 8192;
 
@@ -72,6 +73,7 @@ export const protocolSchema = z.object({
   memoryPolicyVariants: z.array(memoryPolicyVariantSchema).min(1).refine(values => new Set(values).size === values.length).optional(),
   chatSamplingProbe: z.literal(true).optional(),
   longContext: longContextModeSchema.optional(),
+  prefillMicrobatchProbe: z.literal(true).optional(),
 }).strict();
 const textMessageSchema = z.discriminatedUnion('role', [
   z.object({ role: z.literal('user'), content: z.string() }).strict(),
@@ -110,6 +112,7 @@ export const stepSchema = z.object({
   qwen4Optimization: architectureOptimizationPreferenceSchema.optional(),
   memoryPolicyVariant: memoryPolicyVariantSchema.optional(),
   chatSamplingProbe: z.literal(true).optional(),
+  prefillMicrobatch: prefillMicrobatchProbeSchema.optional(),
   sampling: pairedSamplingSchema.optional(),
 }).strict();
 const basePlanSchema = z.object({
@@ -217,6 +220,7 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
     context.addIssue({ code: 'custom', message: 'Image protocol requires its fixed fixture metadata' });
   }
   const allowed = measurementLanes({ mode: plan.settings.mode, q2Placement: plan.settings.q2Placement, swaCache: plan.settings.swaCache });
+  validatePrefillMicrobatchProbe({ plan, allowed, context });
   // Earlier paired archives scheduled tool requests only in the standard lane.
   // Once a profiling tool pair is present, require both lanes for every model.
   const pairedToolRoundTrips = hasToolRoundTrip && plan.settings.mode === 'both'
@@ -301,7 +305,7 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
         ...imageOrder.map(step => ({ ...step, ...scope, image: true, probe: undefined })),
       ];
     })));
-    const ordinary = plan.steps.filter(step => step.promptLookup === undefined);
+    const ordinary = plan.steps.filter(step => step.promptLookup === undefined && !isExtraMicrobatchStep({ step }));
     const inOrder = expected.length === ordinary.length && expected.every((value, index) => {
       const step = ordinary[index];
       return step && step.modelIndex === value.modelIndex && step.lane === value.lane && step.qwen4Optimization === value.qwen4Optimization && step.scenario === value.scenario
@@ -458,6 +462,58 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
   }
 }
 
+function isExtraMicrobatchStep({ step }: { step: PerformanceStep }): boolean {
+  if (!step.prefillMicrobatch) {
+    return false;
+  }
+  switch (step.prefillMicrobatch.stage) {
+  case 'screen': case 'long-candidate': return true;
+  case 'long-reference': return false;
+  default: {
+    const exhaustive: never = step.prefillMicrobatch.stage;
+    throw new Error(String(exhaustive));
+  }
+  }
+}
+
+function validatePrefillMicrobatchProbe({ plan, allowed, context }: {
+  plan: z.infer<typeof basePlanSchema>, allowed: MeasurementLane[], context: z.RefinementCtx,
+}): void {
+  const marked = plan.steps.filter(step => step.prefillMicrobatch !== undefined);
+  if (!plan.settings.prefillMicrobatchProbe) {
+    if (marked.length) {
+      context.addIssue({ code: 'custom', message: 'Unexpected prefill microbatch step' });
+    }
+    return;
+  }
+  if (plan.settings.longContext !== '16k' || plan.protocol === visionProtocol || plan.settings.qwen4Comparison !== undefined
+    || plan.settings.q2Placement !== undefined || plan.settings.swaCache !== undefined) {
+    context.addIssue({ code: 'custom', message: 'Prefill microbatch comparisons require the regular 16K text workload' });
+    return;
+  }
+  const maxTokens = Math.min(plan.settings.maxTokens, longContextFixture.maximumOutputTokens);
+  const workloads = [{
+    scenario: 'long',
+    prompt: longContextPrompt(),
+    maxTokens,
+    promptFixture: longContextFixture.id,
+    position: 'workload',
+    repetition: 1,
+    prefillMicrobatch: { stage: 'long-reference', width: 128 },
+  }, ...prefillMicrobatchSteps({ maxTokens }).map(step => ({ ...step, position: 'diagnostic', repetition: 0 }))];
+  const conditions = plan.models.flatMap((_, modelIndex) => allowed.flatMap(lane => workloads.map(workload => ({ ...workload, modelIndex, lane }))));
+  if (marked.length !== conditions.length || conditions.some((expected, index) => {
+    const step = marked[index];
+    return !step || step.modelIndex !== expected.modelIndex || step.lane !== expected.lane
+      || step.prefillMicrobatch?.stage !== expected.prefillMicrobatch.stage || step.prefillMicrobatch.width !== expected.prefillMicrobatch.width
+      || step.scenario !== expected.scenario || step.prompt !== expected.prompt || step.maxTokens !== expected.maxTokens
+      || step.position !== expected.position || step.repetition !== expected.repetition || step.vision !== undefined
+      || step.dependsOn !== undefined || step.sequence !== 'fresh' || step.role !== 'measurement' || step.promptLookup !== undefined;
+  })) {
+    context.addIssue({ code: 'custom', message: 'Expected one reference and matched screening and long-candidate prefill microbatch steps per lane' });
+  }
+}
+
 const interruptionSchema = z.object({
   reason: z.literal('user-skip'),
   // Both clocks are relative to the interrupted trial, not the complete run.
@@ -475,7 +531,7 @@ export const trialSchema = z.object({
   interruption: interruptionSchema.optional(),
   // Segment is local to model/lane. Omitted in older archives (segment zero).
   runtimeSegment: z.number().int().nonnegative().optional(),
-  skipReason: z.enum(['dependency-interrupted', 'dependency-runtime-reset', 'missing-projector', 'native-no-vision', 'tool-template-unsupported', 'no-usable-tool-call']).optional(),
+  skipReason: z.enum(['dependency-interrupted', 'dependency-runtime-reset', 'missing-projector', 'native-no-vision', 'tool-template-unsupported', 'no-usable-tool-call', 'prefill-microbatch-not-selected']).optional(),
   startedAt: z.string(),
   startedMs: milliseconds.optional(),
   elapsedMs: milliseconds.optional(),

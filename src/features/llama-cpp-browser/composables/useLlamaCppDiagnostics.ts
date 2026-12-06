@@ -416,7 +416,7 @@ export function useLlamaCppDiagnostics() {
         maxTokens: maxTokens.value,
         timeoutMs: timeoutMinutes.value * 60000,
         diagnostics: diagnostics.value ? 'placement' : 'none',
-        ...(!includeText.value || comparing.value || longContext.value === undefined ? {} : { longContext: longContext.value }),
+        ...(!includeText.value || comparing.value || longContext.value === undefined ? {} : { longContext: longContext.value, prefillMicrobatchProbe: true }),
         ...(q2Placement.value === undefined ? {} : { q2Placement: q2Placement.value }),
         ...(swaCache.value === undefined ? {} : { swaCache: swaCache.value }),
         ...(qwen4Comparison.value === undefined ? {} : { qwen4Comparison: qwen4Comparison.value }),

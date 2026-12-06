@@ -354,6 +354,16 @@ with an unconfirmed long-context result. Ranked QSA is additional evidence when
 the runtime and model report it. See gpu-profile.jsonl for shader labels and raw
 distribution coverage.
 
+If plan.settings.prefillMicrobatchProbe is true, the first long trial explicitly
+requests a native microbatch width of 128. A fixed shorter input screens widths
+128, 64 and 256. At most one different width proceeds to the same full input.
+The screen requires the requested width to take effect, matching workloads,
+and at least a five percent reduction in worker prefill-decode time. Results in
+summary.csv identify the stage and report requested and effective widths.
+prefillBatches records the logical calls into llama.cpp. GPU Profile attribution
+reports native subdivisions when the core provides them. A requested width
+that could not be tested appears as a failed or skipped trial.
+
 `}
 ${textSchedule ? `## Text measurement schedule
 The baseline is one block: initial short (up to 8 output tokens), short before
@@ -883,6 +893,7 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
         'wasm_end_bytes', 'wasm_max_observed_bytes',
         'webgpu_memory_status', 'webgpu_buffer_bytes', 'webgpu_weights_bytes', 'webgpu_state_bytes', 'webgpu_kv_cache_bytes', 'webgpu_compute_bytes', 'webgpu_projector_bytes',
         'qwen4_optimization_requested', 'qwen4_optimization_selected', 'memory_policy_variant', 'memory_policy_requested', 'chat_sampling_probe',
+        'prefill_microbatch_stage', 'prefill_microbatch_requested', 'prefill_microbatch_effective',
       ]];
       if (snapshot.plan.visionFixture) {
         await add({ name: 'vision-fixture.json', text: json({ value: { ...snapshot.plan.visionFixture, imageBytesIncluded: false, decodedRgbIdentity: 'not-observed', storagePolicy: 'see-trial-vision-storage', storageComparison: 'unavailable', pureLmPrefill: 'unavailable', physicalMemoryPeak: 'unavailable' } }) });
@@ -931,7 +942,8 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
           usage?.maximumOutputTokens, usage?.mediaInputTokens, usage?.outputTokens, usage === undefined ? undefined : usage.reusedInputTokens * 100 / usage.inputTokens,
           trial.residentMemory?.wasmCapacityBytes, wasmCapacityMaxObserved({ trial }), webGpu?.status,
           capacity?.trackedBytes, capacity?.weightsBytes, capacity?.stateBytes, capacity?.kvCacheBytes, capacity?.computeBytes, capacity?.projectorBytes,
-          qwen4Optimization?.requested, qwen4Optimization?.selected, step?.memoryPolicyVariant, trial.options.memoryPolicy, step?.chatSamplingProbe === true ? 'true' : undefined]);
+          qwen4Optimization?.requested, qwen4Optimization?.selected, step?.memoryPolicyVariant, trial.options.memoryPolicy, step?.chatSamplingProbe === true ? 'true' : undefined,
+          step?.prefillMicrobatch?.stage, step?.prefillMicrobatch?.width, metrics?.prefillMicrobatch?.effective]);
         const output = trial.output === undefined ? undefined : { ...trial.output, contextUsage: usage };
         await add({ name: `outputs/${trial.id}.json`, text: json({ value: { attemptId: trial.id, status: trial.status, interruption: trial.interruption, runtimeSegment: trial.runtimeSegment, input: trial.input, tools: trial.tools, vision: trial.vision, output, partialText: trial.partialText, partialReasoning: trial.partialReasoning } }) });
       }

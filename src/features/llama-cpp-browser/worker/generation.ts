@@ -166,6 +166,10 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       if (diagnostic) {
         if (request.measurement) {
           let performance = diagnostic.performance;
+          const requested = request.measurement.prefillMicrobatchWidth;
+          if (performance && requested !== undefined) {
+            performance = { ...performance, prefillMicrobatch: session?.prefillMicrobatch ?? { requested } };
+          }
           if (performance && firstLogits) {
             performance = { ...performance, firstLogits };
           }

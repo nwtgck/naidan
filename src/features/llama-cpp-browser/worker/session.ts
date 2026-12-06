@@ -3,6 +3,7 @@ import { fileBackedRowsCapability } from '@/features/llama-cpp-browser/runtime/f
 import { createModelFileDiagnostics } from '@/features/llama-cpp-browser/runtime/model-file-diagnostics';
 import { readLoadedModelArchitecture, readLoadedModelDescriptor } from './loaded-model-descriptor';
 import type { Qwen4ModelOptimization } from '@/features/llama-cpp-browser/performance/model-execution-schema';
+import type { DiagnosticMicrobatchWidth } from '@/features/llama-cpp-browser/performance/prefill-batch-schema';
 import { DEFAULT_LLAMA_CPP_BROWSER_ARCHITECTURE_OPTIMIZATIONS } from '@/01-models/types';
 import { DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY, type LlamaCppBrowserMemoryPolicy } from '@/01-models/llama-cpp-browser-memory-policy';
 import type { LoadedModelDescriptor } from '@/features/llama-cpp-browser/loaded-model-descriptor';
@@ -38,7 +39,7 @@ export type PromptCache = { tokens: number[], validity: 'valid' | 'invalid', che
 };
 
 type SwaCacheMode = NonNullable<WorkerGenerateInput['measurement']>['swaCacheMode'];
-type ResidentChatMetadata = { requestedContextTokens: number, vocab: LlamaVocabulary, contextTokens: number, memory: LlamaMemory, nativeRollbackTokens: number, prefillBatchTokens: number, promptLookupCandidates?: PromptLookupCandidateLimit, retireQwen4PairContext?: () => Promise<void> };
+type ResidentChatMetadata = { requestedContextTokens: number, vocab: LlamaVocabulary, contextTokens: number, memory: LlamaMemory, nativeRollbackTokens: number, prefillBatchTokens: number, prefillMicrobatch?: { requested: DiagnosticMicrobatchWidth, effective: number }, promptLookupCandidates?: PromptLookupCandidateLimit, retireQwen4PairContext?: () => Promise<void> };
 type RetainedModelReads = {
   shardOrdinal: number,
   counters: Readonly<ReturnType<typeof createModelReadCache>['counters']>,
@@ -752,6 +753,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     throw new LlamaCppBrowserError({ code: 'missing-model' });
   }
   const swaCacheMode = request.measurement?.swaCacheMode;
+  const requestedMicrobatch = request.measurement?.prefillMicrobatchWidth;
   // Validate before acquiring a runtime or any model resources, including
   // direct native callers that did not pass through worker message validation.
   const requestedChatContext = (() => {
@@ -759,6 +761,9 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     case 'chat':
       if (swaCacheMode !== undefined) {
         requireSupportedSwaCacheMeasurement({ measurement: request.measurement, textGeneration: purpose.projector === 'defer' });
+      }
+      if (requestedMicrobatch !== undefined && purpose.projector !== 'defer') {
+        throw new LlamaCppBrowserError({ code: 'unsupported-input', details: 'Prefill microbatch comparisons require text input.' });
       }
       return chatContextTokensSchema.parse(request.options.contextTokens ?? defaultChatContextTokens);
     case 'audio': case 'live': return undefined;
@@ -788,7 +793,10 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   }
   const boundedOutputLoader = purpose.kind === 'chat' && directory.projectorFile === undefined &&
     q2Placement === undefined && usesWebGpu({ profile }) ? expertStorageRecovery?.loadWithOutputLimit : undefined;
-  const outputColumnLimit = boundedOutputLoader === undefined ? undefined : prefillMicroBatchTokens;
+  // Preserve the same bounded model storage while comparing smaller widths.
+  // Larger widths need matching output storage for every requested column.
+  const nativeMicrobatch = requestedMicrobatch ?? prefillMicroBatchTokens;
+  const outputColumnLimit = boundedOutputLoader === undefined ? undefined : Math.max(prefillMicroBatchTokens, nativeMicrobatch);
   const sourceId = (() => {
     const location = request.resolvedModel.location;
     switch (location.kind) {
@@ -1152,6 +1160,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   const initializeQwen4Pair = wantsQwen4Pair && !deferPairForTools;
   const reuseQwen4Pair = wantsQwen4Pair && (!deferPairForTools || current.contextQwen4Pair === true);
   const changedContext = purpose.kind === 'chat' && (current.chatMetadata?.requestedContextTokens !== requestedChatContext
+    || current.chatMetadata?.prefillMicrobatch?.requested !== requestedMicrobatch
     || current.contextSwaCacheMode !== swaCacheMode || current.contextPromptLookup !== promptLookupMode
     || (textContext && Boolean(current.contextQwen4Pair) !== reuseQwen4Pair));
   if (current.context !== 0n && (Boolean(current.census) !== wantsCensus || changedContext)) {
@@ -1265,7 +1274,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         throw new LlamaCppBrowserError({ code: 'runtime-error', details: 'The requested SWA cache mode did not reach the native context parameters.' });
       }
       current.slidingWindow = swaFull ? 0 : (measuredSwa?.slidingWindowTokens ?? await api.llama_model_n_swa(current.model));
-      for (const [field, value] of Object.entries({ n_ubatch: prefillMicroBatchTokens, n_threads: 1, n_threads_batch: 1 })) {
+      for (const [field, value] of Object.entries({ n_ubatch: nativeMicrobatch, n_threads: 1, n_threads_batch: 1 })) {
         core.setField({ name: "llama_context_params", pointer: cp, field: field, value: value });
       }
       const trainingSize = await api.llama_model_n_ctx_train(current.model);
@@ -1444,6 +1453,9 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
           current.contextQwen4Pair = initializeQwen4Pair;
           break;
         }
+        if (requestedMicrobatch !== undefined) {
+          throw new LlamaCppBrowserError({ code: 'runtime-error', details: 'Unable to allocate the requested prefill microbatch context.' });
+        }
         // Preserve context capacity before sacrificing it for a performance-only
         // logical batch increase. The microbatch remains conservative in both cases.
         if (configuredPrefillBatchTokens > prefillMicroBatchTokens) {
@@ -1483,6 +1495,10 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         const memory = verifiedMemory ?? await api.llama_get_memory(current.context);
         const nativeRollbackTokens = await api.llama_n_rs_seq(current.context);
         const nativeBatchTokens = await api.llama_n_batch(current.context);
+        const effectiveMicrobatch = requestedMicrobatch === undefined ? undefined : await api.llama_n_ubatch(current.context);
+        if (effectiveMicrobatch !== undefined && (!Number.isSafeInteger(effectiveMicrobatch) || effectiveMicrobatch < 1)) {
+          throw new LlamaCppBrowserError({ code: 'runtime-error', details: 'The native context returned an invalid prefill microbatch size.' });
+        }
         if (!Number.isSafeInteger(nativeBatchTokens) || nativeBatchTokens < 1) {
           throw new LlamaCppBrowserError({ code: 'runtime-error' });
         }
@@ -1505,6 +1521,9 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
           }
         } : undefined;
         current.chatMetadata = { requestedContextTokens: requestedChatContext!, vocab, contextTokens, memory, nativeRollbackTokens, prefillBatchTokens: Math.min(configuredPrefillBatchTokens, nativeBatchTokens), ...(canVerify && { promptLookupCandidates }), ...(retireQwen4PairContext && { retireQwen4PairContext }) };
+        if (requestedMicrobatch !== undefined && effectiveMicrobatch !== undefined) {
+          current.chatMetadata.prefillMicrobatch = { requested: requestedMicrobatch, effective: effectiveMicrobatch };
+        }
         // The probe's finally block completed both clear and synchronize. Do
         // not infer this from sequence-removal support or an empty token list.
         current.cache.initialMemoryState = memory === 0n ? 'unknown' : 'probe-cleared';

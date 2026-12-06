@@ -45,6 +45,29 @@ it('schedules a fixed chat sampler control and tool round trip in both measured 
   expect(planSchema.safeParse({ ...plan, steps: plan.steps.map(step => step === continuation ? { ...step, dependsOn: greedy?.id } : step) }).success).toBe(false);
 });
 
+it('keeps each native microbatch comparison in its own model, lane and memory policy', () => {
+  const source = performancePlan({ models: 2, mode: 'both' });
+  const plan = createCombinedPerformancePlan({
+    ...source,
+    settings: {
+      ...source.settings,
+      longContext: '16k',
+      prefillMicrobatchProbe: true,
+      memoryPolicyVariants: ['balanced', 'speed-priority'],
+    },
+  });
+  const marked = plan.steps.filter(step => step.prefillMicrobatch !== undefined);
+  expect(marked).toHaveLength(2 * 2 * 2 * 6);
+  const first = marked.slice(0, 6);
+  expect(first.map(step => [step.prefillMicrobatch?.stage, step.prefillMicrobatch?.width])).toEqual([
+    ['long-reference', 128], ['screen', 128], ['screen', 64], ['screen', 256], ['long-candidate', 64], ['long-candidate', 256],
+  ]);
+  expect(first.every(step => step.sequence === 'fresh' && step.vision === undefined)).toBe(true);
+  expect(first[4]?.prompt).toBe(first[0]?.prompt);
+  expect(first[4]?.maxTokens).toBe(first[0]?.maxTokens);
+  expect(planSchema.safeParse({ ...plan, steps: plan.steps.map(step => step === first[2] ? { ...step, prompt: 'Different input' } : step) }).success).toBe(false);
+});
+
 it('keeps the bounded baseline and adds a tool round trip once per model', () => {
   const source = performancePlan();
   const plan = createPerformancePlan({ ...source, settings: { ...source.settings, repeats: 1, maxTokens: 64, diagnostics: 'placement' } });
