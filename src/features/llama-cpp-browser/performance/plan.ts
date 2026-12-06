@@ -7,7 +7,7 @@ import { libraryPrompt, longContextFixture, longContextPrompt, shortPrompt } fro
 import { promptLookupTrial } from './prompt-lookup';
 import { promptLookupCandidateLimits, promptLookupModes } from '@/features/llama-cpp-browser/prompt-lookup-mode';
 import { prefillMicrobatchSteps } from './prefill-microbatch-probe';
-import { isQwen4DiagnosticModel, productionProfileProbeSteps } from './production-profile-probe';
+import { isQwen4DiagnosticModel, longChatSamplingWorkload, productionProfileProbeSteps } from './production-profile-probe';
 
 const longPrompt = libraryPrompt({ weeks: 12 });
 const followUp = 'Choose the most important limitation from your previous explanation and describe a concrete way to reduce its impact. Answer in English.';
@@ -44,17 +44,21 @@ function createTextPlan({ input, protocol }: {
   input: Parameters<typeof createPerformancePlan>[0], protocol: typeof performanceProtocol | typeof combinedProtocol,
 }): PerformancePlan {
   const { id, createdAt, models, settings: requestedSettings, options, notes } = input;
-  const { longContext: requestedLongContext, prefillMicrobatchProbe: requestedPrefillMicrobatchProbe, gpuProductionProbe: requestedProductionProbe, ...baseSettings } = requestedSettings;
+  const { longContext: requestedLongContext, prefillMicrobatchProbe: requestedPrefillMicrobatchProbe, gpuProductionProbe: requestedProductionProbe, standardLongChatProbe: _standardLongChatProbe, ...baseSettings } = requestedSettings;
   const longContext = baseSettings.q2Placement === undefined && baseSettings.swaCache === undefined ? requestedLongContext : undefined;
   const prefillMicrobatchProbe = longContext === '16k' && baseSettings.qwen4Comparison === undefined && requestedPrefillMicrobatchProbe === true;
   const gpuProductionProbe = requestedProductionProbe === true && baseSettings.chatSamplingProbe === true
     && baseSettings.swaCache === undefined && baseSettings.q2Placement === undefined && baseSettings.qwen4Comparison === undefined
     && (baseSettings.mode === 'both' || baseSettings.mode === 'gpu-profile');
+  const standardLongChatProbe = longContext === '16k' && baseSettings.chatSamplingProbe === true
+    && baseSettings.qwen4Comparison === undefined && performanceLanes({ mode: baseSettings.mode }).includes('standard')
+    && models.some(model => isQwen4DiagnosticModel({ model }));
   const settings = {
     ...baseSettings,
     ...(longContext === undefined ? {} : { longContext }),
     ...(prefillMicrobatchProbe ? { prefillMicrobatchProbe: true as const } : {}),
     ...(gpuProductionProbe ? { gpuProductionProbe: true as const } : {}),
+    ...(standardLongChatProbe ? { standardLongChatProbe: true as const } : {}),
   };
   const measuredLongPrompt = longContext === undefined ? longPrompt : longContextPrompt();
   const combined = protocol === combinedProtocol;
@@ -88,6 +92,7 @@ function createTextPlan({ input, protocol }: {
   let baselineIndex = 0;
   for (const { modelIndex, lane, qwen4Optimization } of models.flatMap((_, modelIndex) =>
     lanes.flatMap(lane => arms.map(qwen4Optimization => ({ modelIndex, lane, qwen4Optimization }))))) {
+    const qwen4 = isQwen4DiagnosticModel({ model: models[modelIndex]! });
     const scope = { modelIndex, lane, ...(qwen4Optimization === undefined ? {} : { qwen4Optimization }) };
     const add = ({ scenario, position, repetition, dependsOn, prompt, maxTokens }: { scenario: PerformanceStep['scenario'], position: PerformanceStep['position'], repetition: PerformanceStep['repetition'], dependsOn?: PerformanceStep['dependsOn'], prompt: PerformanceStep['prompt'], maxTokens: PerformanceStep['maxTokens'] }): string => {
       const id = `m${modelIndex}-${baselineIndex++}`;
@@ -176,6 +181,9 @@ function createTextPlan({ input, protocol }: {
             prompt: shortPrompt,
             maxTokens: settings.maxTokens,
           });
+          if (standardLongChatProbe && qwen4 && lane === 'standard') {
+            steps.push({ ...scope, id: `${prefix}-long`, ...longChatSamplingWorkload({ maxTokens: settings.maxTokens }) });
+          }
         }
         const id = `${prefix}-tool-call`;
         steps.push({
@@ -205,8 +213,6 @@ function createTextPlan({ input, protocol }: {
     if (combined) {
       appendVisionSteps({ steps, ...scope, settings, idPrefix: `m${modelIndex}-image` });
     }
-    const model = models[modelIndex]!;
-    const qwen4 = isQwen4DiagnosticModel({ model });
     if (qwen4 && qwen4Optimization === undefined && (lane === 'standard' || lane === 'gpu-profile') && settings.maxTokens >= 8) {
       const trial = promptLookupTrial({ maxTokens: settings.maxTokens, longContext: longContext !== undefined });
       for (const promptLookup of ['baseline', ...promptLookupModes] as const) {
@@ -275,7 +281,7 @@ export function createVisionPerformancePlan({ id, createdAt, models, settings, o
 }
 
 const createVisionPlan: typeof createPerformancePlan = ({ id, createdAt, models, settings, options, notes }) => {
-  const { longContext: _longContext, prefillMicrobatchProbe: _prefillMicrobatchProbe, gpuProductionProbe: _gpuProductionProbe, ...imageSettings } = settings;
+  const { longContext: _longContext, prefillMicrobatchProbe: _prefillMicrobatchProbe, gpuProductionProbe: _gpuProductionProbe, standardLongChatProbe: _standardLongChatProbe, ...imageSettings } = settings;
   const steps: PerformanceStep[] = [];
   const lanes = performanceLanes({ mode: settings.mode });
   const arms = qwen4OptimizationArms({ order: settings.qwen4Comparison });

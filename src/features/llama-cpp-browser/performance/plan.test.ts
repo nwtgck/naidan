@@ -71,6 +71,31 @@ it('adds a separate production-schedule probe only for Qwen4 in the profiling la
   expect(planSchema.safeParse({ ...plan, settings: { ...plan.settings, gpuProductionProbe: undefined } }).success).toBe(false);
 });
 
+it('matches the 16K Qwen4 chat workload across standard and production-schedule profiling', () => {
+  const source = performancePlan({ models: 2, mode: 'both' });
+  const models = [{ ...source.models[0]!, modelId: 'hf.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF:IQ3_S' }, source.models[1]!];
+  const plan = createCombinedPerformancePlan({
+    ...source,
+    models,
+    settings: { ...source.settings, maxTokens: 128, longContext: '16k', chatSamplingProbe: true, gpuProductionProbe: true, memoryPolicyVariants: ['balanced', 'speed-priority'] },
+  });
+  expect(plan.settings.standardLongChatProbe).toBe(true);
+  const candidates = plan.steps.filter(step => step.scenario === 'long' && step.chatSamplingProbe);
+  expect(candidates.map(step => [step.modelIndex, step.memoryPolicyVariant, step.lane, step.gpuProfileProduction ?? false])).toEqual([
+    [0, 'balanced', 'standard', false], [0, 'balanced', 'gpu-profile', true],
+    [0, 'speed-priority', 'standard', false], [0, 'speed-priority', 'gpu-profile', true],
+  ]);
+  expect(candidates.every(step => step.prompt === candidates[0]?.prompt && step.sequence === 'fresh')).toBe(true);
+  for (const step of candidates) {
+    expect(step).toMatchObject({ promptFixture: 'public-library-16k-en-v1', maxTokens: 64, sampling: toolChatSampling });
+  }
+  const standard = plan.steps.filter(step => step.scenario === 'long' && step.chatSamplingProbe && step.lane === 'standard');
+  const legacySteps = plan.steps.filter(step => !standard.includes(step));
+  expect(planSchema.safeParse({ ...plan, steps: legacySteps }).success).toBe(false);
+  expect(planSchema.safeParse({ ...plan, steps: legacySteps, settings: { ...plan.settings, standardLongChatProbe: undefined } }).success).toBe(true);
+  expect(planSchema.safeParse({ ...plan, steps: plan.steps.map(step => standard.includes(step) ? { ...step, prompt: 'Different input' } : step) }).success).toBe(false);
+});
+
 it('keeps each native microbatch comparison in its own model, lane and memory policy', () => {
   const source = performancePlan({ models: 2, mode: 'both' });
   const plan = createCombinedPerformancePlan({

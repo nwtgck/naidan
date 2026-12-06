@@ -7,6 +7,21 @@ export function isQwen4DiagnosticModel({ model }: { model: LocalModel }): boolea
     .some(value => value !== undefined && /\bqwen4\b/i.test(value));
 }
 
+export function longChatSamplingWorkload({ maxTokens }: { maxTokens: number }) {
+  return {
+    scenario: 'long' as const,
+    position: 'diagnostic' as const,
+    sequence: 'fresh' as const,
+    role: 'measurement' as const,
+    repetition: 0,
+    chatSamplingProbe: true as const,
+    sampling: toolChatSampling,
+    prompt: longContextPrompt(),
+    promptFixture: longContextFixture.id,
+    maxTokens: Math.min(maxTokens, longContextFixture.maximumOutputTokens),
+  };
+}
+
 export function productionProfileProbeSteps({ modelIndex, maxTokens, longContext }: {
   modelIndex: number, maxTokens: number, longContext: boolean,
 }) {
@@ -31,13 +46,7 @@ export function productionProfileProbeSteps({ modelIndex, maxTokens, longContext
   }, ...(longContext ? [{
     ...scope,
     id: `${prefix}-long`,
-    scenario: 'long' as const,
-    position: 'diagnostic' as const,
-    sequence: 'fresh' as const,
-    role: 'measurement' as const,
-    prompt: longContextPrompt(),
-    promptFixture: longContextFixture.id,
-    maxTokens: Math.min(maxTokens, longContextFixture.maximumOutputTokens),
+    ...longChatSamplingWorkload({ maxTokens }),
   }] : []), {
     ...scope,
     id: `${prefix}-tool-call`,

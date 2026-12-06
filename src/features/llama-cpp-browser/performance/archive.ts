@@ -232,6 +232,9 @@ settings and a fixed seed. These attempts retain their own configuration,
 status and counters. In summary.csv the chat_sampling_probe column identifies
 them. Compare these trials with the greedy attempts in the same lane and check
 the amount of evaluated work before attributing time savings to sampling.
+When plan.settings.standardLongChatProbe is true, the standard Qwen4 lane also
+runs the 16K chat request. It matches the prompt, sampler and output limit of
+the long attempt in the production-schedule GPU Profile probe.
 
 ## Measurement modes and GPU timestamp boundaries
 plan.settings.mode is gpu-profile, standard, or both. Missing means the older

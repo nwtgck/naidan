@@ -13,7 +13,7 @@ import { promptLookupTrial } from './prompt-lookup';
 import { promptLookupCandidateLimits, promptLookupModes } from '@/features/llama-cpp-browser/prompt-lookup-mode';
 import { LLAMA_CPP_BROWSER_MEMORY_POLICIES } from '@/01-models/llama-cpp-browser-memory-policy';
 import { prefillMicrobatchProbeSchema, prefillMicrobatchSteps } from './prefill-microbatch-probe';
-import { isQwen4DiagnosticModel, productionProfileProbeSteps } from './production-profile-probe';
+import { isQwen4DiagnosticModel, longChatSamplingWorkload, productionProfileProbeSteps } from './production-profile-probe';
 
 export const maximumExecutionIntervals = 8192;
 
@@ -73,6 +73,7 @@ export const protocolSchema = z.object({
   qwen4Comparison: qwen4ComparisonSchema.optional(),
   memoryPolicyVariants: z.array(memoryPolicyVariantSchema).min(1).refine(values => new Set(values).size === values.length).optional(),
   chatSamplingProbe: z.literal(true).optional(),
+  standardLongChatProbe: z.literal(true).optional(),
   longContext: longContextModeSchema.optional(),
   prefillMicrobatchProbe: z.literal(true).optional(),
   gpuProductionProbe: z.literal(true).optional(),
@@ -173,6 +174,7 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
   const qwen4Comparison = plan.settings.qwen4Comparison;
   const qwen4Arms = qwen4OptimizationArms({ order: qwen4Comparison });
   const chatSamplingProbe = plan.settings.chatSamplingProbe === true;
+  const standardLongChatProbe = plan.settings.standardLongChatProbe === true;
   if (chatSamplingProbe && (!hasToolRoundTrip || qwen4Comparison !== undefined || swaCache)) {
     context.addIssue({ code: 'custom', message: 'The chat sampling probe requires a regular text workload' });
   }
@@ -223,6 +225,10 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
     context.addIssue({ code: 'custom', message: 'Image protocol requires its fixed fixture metadata' });
   }
   const allowed = measurementLanes({ mode: plan.settings.mode, q2Placement: plan.settings.q2Placement, swaCache: plan.settings.swaCache });
+  if (standardLongChatProbe && (!chatSamplingProbe || plan.settings.longContext !== '16k' || !allowed.includes('standard')
+    || !plan.models.some(model => isQwen4DiagnosticModel({ model })))) {
+    context.addIssue({ code: 'custom', message: 'Long chat sampling requires standard 16K Qwen4 workloads' });
+  }
   validatePrefillMicrobatchProbe({ plan, allowed, context });
   const productionToolPairs = validateProductionProfileProbe({ plan, allowed, hasToolRoundTrip, context });
   // Earlier paired archives scheduled tool requests only in the standard lane.
@@ -299,9 +305,13 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
     const imageOrder = Array.from({ length: combined ? plan.settings.repeats + 1 : 0 }, (_, repetition) =>
       ({ scenario: repetition === 0 ? 'initial' : 'short', position: repetition === 0 ? 'initial' : 'workload', repetition }));
     const toolOrder = ['tool-call', 'tool-continuation'].map(scenario => ({ scenario, position: 'workload', repetition: 0 }));
-    const probeOrder = [{ scenario: 'short', position: 'diagnostic', repetition: 0 }, ...toolOrder];
-    const expected = plan.models.flatMap((_, modelIndex) => allowed.flatMap(lane => qwen4Arms.flatMap(qwen4Optimization => {
+    const expected = plan.models.flatMap((model, modelIndex) => allowed.flatMap(lane => qwen4Arms.flatMap(qwen4Optimization => {
       const scope = { modelIndex, lane, qwen4Optimization };
+      const probeOrder = [
+        { scenario: 'short', position: 'diagnostic', repetition: 0 },
+        ...(standardLongChatProbe && lane === 'standard' && isQwen4DiagnosticModel({ model }) ? [{ scenario: 'long', position: 'diagnostic', repetition: 0 }] : []),
+        ...toolOrder,
+      ];
       return [
         ...textOrder.map(step => ({ ...step, ...scope, image: false, probe: undefined })),
         ...(toolLanes.includes(lane) ? toolOrder.map(step => ({ ...step, ...scope, image: false, probe: undefined })) : []),
@@ -326,12 +336,16 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
   let lookupBaseline: PerformanceStep | undefined;
   let previous: PerformanceStep | undefined;
   const comparisonWorkloads = new Map<string, { prompt: string, maxTokens: number, sampling: string | undefined }>();
+  const longChat = standardLongChatProbe ? longChatSamplingWorkload({ maxTokens: plan.settings.maxTokens }) : undefined;
   for (const step of plan.steps) {
     if (step.chatSamplingProbe === true) {
       if (!chatSamplingProbe || step.vision !== undefined || step.promptLookup !== undefined || !step.sampling
         || step.sampling.temperature !== toolChatSampling.temperature || step.sampling.topP !== toolChatSampling.topP
         || step.sampling.seed !== toolChatSampling.seed || step.scenario === 'short' && (step.prompt !== shortPrompt || step.maxTokens !== plan.settings.maxTokens)) {
         context.addIssue({ code: 'custom', message: 'The chat sampling probe requires the same inputs and fixed sampler settings' });
+      }
+      if (step.scenario === 'long' && !step.gpuProfileProduction && (step.prompt !== longChat?.prompt || step.maxTokens !== longChat?.maxTokens)) {
+        context.addIssue({ code: 'custom', message: 'The standard long chat workload must match the production GPU Profile input and output limit' });
       }
     } else if (step.sampling !== undefined && (qwen4Comparison === undefined || step.vision !== undefined
       || step.promptLookup !== undefined || step.scenario === 'placement' || step.scenario === 'tool-call' || step.scenario === 'tool-continuation')) {

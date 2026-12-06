@@ -18,6 +18,7 @@ import { resolveProfilePreference, type ProfileCapabilities } from '@/features/l
 import { createCombinedPerformancePlan, createPerformancePlan, createVisionPerformancePlan } from '@/features/llama-cpp-browser/performance/plan';
 import { createPerformanceRunner } from '@/features/llama-cpp-browser/performance/runner';
 import { runQ8Diagnostic } from '@/features/llama-cpp-browser/performance/run-q8-diagnostic';
+import { isQwen4DiagnosticModel } from '@/features/llama-cpp-browser/performance/production-profile-probe';
 import { measurementLanes, protocolSchema, type MeasurementMode, type MemoryPolicyVariant, type PerformanceSnapshot, type PerformanceTrial } from '@/features/llama-cpp-browser/performance/types';
 
 export function useLlamaCppDiagnostics() {
@@ -171,7 +172,8 @@ export function useLlamaCppDiagnostics() {
     && qwen4ComparisonSupported.value
     && (comparing.value || mode.value === 'standard' || profilingSupported.value));
   const callCount = computed(() => {
-    const lanes = measurementLanes({ mode: mode.value, q2Placement: q2Placement.value, swaCache: swaCache.value }).length;
+    const measurementModes = measurementLanes({ mode: mode.value, q2Placement: q2Placement.value, swaCache: swaCache.value });
+    const lanes = measurementModes.length;
     if (q2Placement.value !== undefined) {
       return selectedModels.value.length * lanes * (2 + repeats.value * 3) * memoryPolicyVariants.value.length;
     }
@@ -179,7 +181,9 @@ export function useLlamaCppDiagnostics() {
     const images = includeImages.value ? 1 + repeats.value : 0;
     const toolCalls = includeText.value && !comparing.value ? 2 : 0;
     const chatSamples = chatSamplingProbe.value ? 3 : 0;
-    return selectedModels.value.length * lanes * (text + images + toolCalls + chatSamples) * (qwen4Comparison.value === undefined ? 1 : 2) * memoryPolicyVariants.value.length;
+    const longChatSamples = chatSamplingProbe.value && longContext.value === '16k' && measurementModes.includes('standard')
+      ? selectedModels.value.filter(model => isQwen4DiagnosticModel({ model })).length : 0;
+    return (selectedModels.value.length * lanes * (text + images + toolCalls + chatSamples) + longChatSamples) * (qwen4Comparison.value === undefined ? 1 : 2) * memoryPolicyVariants.value.length;
   });
   const runner = createPerformanceRunner({
     service,
