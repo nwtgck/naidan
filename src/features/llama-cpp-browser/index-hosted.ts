@@ -9,7 +9,7 @@ import { recordOfflineProfile } from './runtime/offline-profile-preferences';
 import { audioGenerationInputSchema } from '@/features/audio-generation/types';
 import { profileCapabilitiesSchema, resolveProfilePreference, type ProfileCapabilities, type ProfileState } from './runtime/profile-capabilities';
 import { defaultRuntimeOptions, parseRuntimeOptions } from '@/features/llama-cpp-browser/runtime/profile-policy';
-import { createLlamaCppWorkerClient } from '@/features/llama-cpp-browser/worker/client';
+import { confirmMeasurementWorkerRelease, createLlamaCppWorkerClient } from '@/features/llama-cpp-browser/worker/client';
 import { DEFAULT_LLAMA_CPP_BROWSER_MODEL_PLACEMENT, getBrowserInferenceWorkerAvailability, getBrowserInferenceWorkerMode, getLlamaCppBrowserMaxResidentModelsPreference, getLlamaCppBrowserModelPlacementPreference, setBrowserInferenceWorkerActualMode, subscribeBrowserInferenceWorkerState } from '@/logic/browser-inference-worker-config';
 import { observeSharedInferenceWorkers } from '@/logic/shared-inference-worker-discovery';
 import type { createSharedLlamaResourceClient } from '@/features/llama-cpp-browser/worker/shared-resource-client';
@@ -122,7 +122,7 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
       if (route?.measurement) {
         // Closing a SharedWorker port only schedules native cleanup. Wait for
         // the owner to acknowledge release before detaching.
-        if (!worker.canReuse() || !worker.stopAndReleaseSharedRuntime) {
+        if (!worker.stopAndReleaseSharedRuntime) {
           throw new LlamaCppBrowserError({ code: 'worker-failed' });
         }
         await worker.stopAndReleaseSharedRuntime();
@@ -1856,10 +1856,20 @@ export const llamaCppBrowserService: LlamaCppBrowserService = {
     if (measurementCompletion || [...observedLanes].some(({ lane }) => !lane.isIdle())) {
       return Promise.reject(new LlamaCppBrowserError({ code: 'busy' }));
     }
-    const measurement = withMeasurementLane({
-      workerMode,
-      operation: ({ lane }) => lane.service.runPerformanceOperation({ options, signal, operation }),
-    }).finally(() => {
+    const measurement = (async () => {
+      try {
+        await confirmMeasurementWorkerRelease({ signal });
+      } catch (cause) {
+        if (signal?.aborted) {
+          throw new LlamaCppBrowserError({ code: 'aborted', cause });
+        }
+        throw new MeasurementWorkerReleaseError({ cause, previous: true });
+      }
+      return withMeasurementLane({
+        workerMode,
+        operation: ({ lane }) => lane.service.runPerformanceOperation({ options, signal, operation }),
+      });
+    })().finally(() => {
       measurementCompletion = undefined;
       publishResourceStatus();
     });

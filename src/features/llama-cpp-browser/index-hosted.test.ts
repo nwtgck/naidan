@@ -26,11 +26,12 @@ const resourceWorker = vi.hoisted(() => ({
   releaseLoadedModel: vi.fn<NonNullable<LlamaCppWorkerClient['releaseLoadedModel']>>(),
   releaseSharedLoadedModel: vi.fn<NonNullable<LlamaCppWorkerClient['releaseSharedLoadedModel']>>(),
 }));
+const confirmRelease = vi.hoisted(() => vi.fn<({ signal }: { signal: AbortSignal | undefined }) => Promise<void>>());
 const factory = vi.hoisted(() => vi.fn(() => ({ ...worker, ...resourceWorker })));
 const mutationLock = vi.hoisted(() => vi.fn());
 const observeWorkers = vi.hoisted(() => vi.fn<typeof observeSharedInferenceWorkers>());
 const openSharedConnection = vi.hoisted(() => vi.fn());
-vi.mock('@/features/llama-cpp-browser/worker/client', () => ({ createLlamaCppWorkerClient: factory }));
+vi.mock('@/features/llama-cpp-browser/worker/client', () => ({ confirmMeasurementWorkerRelease: confirmRelease, createLlamaCppWorkerClient: factory }));
 vi.mock('@/logic/shared-inference-worker-discovery', () => ({ observeSharedInferenceWorkers: observeWorkers }));
 vi.mock('@/utils/shared-worker-connection', async importOriginal => ({
   ...await importOriginal<typeof import('@/utils/shared-worker-connection')>(),
@@ -48,6 +49,7 @@ let storage: typeof storageService;
 beforeEach(async () => {
   vi.resetModules();
   vi.resetAllMocks();
+  confirmRelease.mockResolvedValue(undefined);
   vi.stubGlobal('SharedWorker', vi.fn());
   observeWorkers.mockReturnValue(() => {});
   mutationLock.mockImplementation(async ({ operation }: { operation: () => Promise<unknown> }) => operation());
@@ -2202,4 +2204,33 @@ it('retires the measured Shared connection if the runtime cannot acknowledge rel
     operation: async () => {},
   })).rejects.toMatchObject({ name: 'MeasurementWorkerReleaseError' });
   expect(worker.dispose).toHaveBeenCalledOnce();
+});
+
+it.each(['dedicated', 'shared'] as const)('blocks a new %s measurement until the abandoned Shared worker acknowledges release', async workerMode => {
+  const resources = (await import('./index-hosted')).llamaCppBrowserResources;
+  const recovered = Promise.withResolvers<void>();
+  confirmRelease.mockReturnValueOnce(recovered.promise);
+  const operation = vi.fn(async () => {});
+  const stopAndReleaseSharedRuntime = vi.fn(async () => {});
+  factory.mockImplementationOnce(() => ({ ...worker, ...resourceWorker, stopAndReleaseSharedRuntime }));
+  const args = { options: { profile: 'cpu-wasm32' as const }, signal: undefined, workerMode, operation };
+  const pending = service.runPerformanceOperation(args);
+  try {
+    await vi.waitFor(() => expect(confirmRelease).toHaveBeenCalledOnce());
+    expect(resources.getStatus()).toBe('busy');
+    expect(factory).not.toHaveBeenCalled();
+    expect(operation).not.toHaveBeenCalled();
+  } finally {
+    recovered.resolve();
+  }
+  await pending;
+  expect(operation).toHaveBeenCalledOnce();
+
+  confirmRelease.mockRejectedValueOnce(new Error('Old runtime stopped responding'));
+  await expect(service.runPerformanceOperation(args)).rejects.toMatchObject({
+    name: 'MeasurementWorkerReleaseError',
+    message: 'A previous diagnostics SharedWorker has not confirmed release',
+  });
+  expect(factory).toHaveBeenCalledOnce();
+  expect(operation).toHaveBeenCalledOnce();
 });

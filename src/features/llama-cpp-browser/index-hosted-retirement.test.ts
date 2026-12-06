@@ -16,7 +16,11 @@ const harness = vi.hoisted(() => ({
 vi.mock('@/features/llama-cpp-browser/worker/client', async () => {
   const hosted = await import('./worker/client-hosted');
   const standalone = await import('./worker/client-standalone');
-  return { createLlamaCppWorkerClient: () => (harness.mode === 'hosted' ? hosted : standalone).createLlamaCppWorkerClient() };
+  return {
+    confirmMeasurementWorkerRelease: ({ signal }: { signal: AbortSignal | undefined }) =>
+      (harness.mode === 'hosted' ? hosted : standalone).confirmMeasurementWorkerRelease({ signal }),
+    createLlamaCppWorkerClient: () => (harness.mode === 'hosted' ? hosted : standalone).createLlamaCppWorkerClient(),
+  };
 });
 vi.mock('virtual:file-protocol-standalone/worker/llama-cpp-browser', () => ({
   createStandaloneWorker: () => harness.factoryGate ?? Promise.resolve(new RetirementWorker() as unknown as Worker),

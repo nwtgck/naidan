@@ -155,5 +155,9 @@ export function createLlamaCppWorkerClient({ route }: { route?: LlamaCppWorkerRo
   };
 }
 
+export async function confirmMeasurementWorkerRelease({ signal }: { signal: AbortSignal | undefined }): Promise<void> {
+  signal?.throwIfAborted();
+}
+
 export const TEST_ONLY = {
 };

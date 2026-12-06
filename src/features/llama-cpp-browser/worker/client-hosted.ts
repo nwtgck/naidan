@@ -1,5 +1,6 @@
+import { z } from 'zod';
 import { releaseWorkerRemote, subscribeWorkerNotifications, wrapWorkerRemote } from '@/utils/worker-transport';
-import { openSharedWorkerConnection, SharedWorkerConnectionError, sharedWorkerStartupTimeoutMs } from '@/utils/shared-worker-connection';
+import { openSharedWorkerConnection, SharedWorkerConnectionError, sharedWorkerStartupTimeoutMs, type SharedWorkerConnection } from '@/utils/shared-worker-connection';
 import { LlamaCppBrowserError, usesWebGpu, type RuntimeOptions } from '@/features/llama-cpp-browser/types';
 import { resolveProfilePreference } from '@/features/llama-cpp-browser/runtime/profile-capabilities';
 import { isLiveCloseCommand } from '@/features/llama-cpp-browser/live-types';
@@ -65,6 +66,72 @@ async function sharedWorkerName({ route }: { route: LlamaCppWorkerRoute }): Prom
   return `${llamaCppSharedWorkerPageNamePrefix()}${visibility}${key}`;
 }
 
+function openLlamaCppSharedConnection({ name, role }: { name: string, role: string }) {
+  const worker = new SharedWorker(new URL('./shared-entry.ts', import.meta.url), { type: 'module', name });
+  return openSharedWorkerConnection<LlamaCppSharedWorkerApi>({
+    worker,
+    buildId: __PWA_BUILD_ID__,
+    engine: llamaCppSharedWorkerEngine,
+    role,
+    startupTimeoutMs: sharedWorkerStartupTimeoutMs,
+  });
+}
+
+async function stopSharedRuntimeOnConnection({ connection }: { connection: SharedWorkerConnection<LlamaCppSharedWorkerApi> }): Promise<void> {
+  const expiresAt = runtimeControlNow() + modelReleaseAdmissionMs;
+  await waitForRuntimeControl({ result: connection.call({ operation: ({ remote }) => remote.stopAndReleaseRuntime({ expiresAt }) }) });
+}
+
+// Only abandoned measurement connections are kept here. A tab opened by an
+// active measuring page can inherit sessionStorage, so never add live owners.
+const recoveryNameSchema = z.string().max(4096)
+  .regex(/^naidan-llama-cpp-browser:[^:]+:[^:]+:local:[0-9a-f-]+$/u)
+  .refine(name => z.uuid().safeParse(name.slice(name.lastIndexOf(':') + 1)).success);
+let unconfirmedMeasurementWorker: string | undefined;
+
+function recoveryStorageKey(): string {
+  return `naidan:llama-cpp-browser:diagnostics-release:${encodeURIComponent(new URL(llamaCppRuntimeAssetBaseURL()).pathname)}`;
+}
+
+function unconfirmedMeasurementName(): string | undefined {
+  try {
+    return unconfirmedMeasurementWorker ?? recoveryNameSchema.safeParse(sessionStorage.getItem(recoveryStorageKey())).data;
+  } catch {
+    return unconfirmedMeasurementWorker;
+  }
+}
+
+function rememberUnconfirmedMeasurement({ name }: { name: string }): void {
+  unconfirmedMeasurementWorker = name;
+  try {
+    sessionStorage.setItem(recoveryStorageKey(), name);
+  } catch { /* Retain the fence in memory if storage is unavailable. */ }
+}
+
+/** Reopen the original private Worker address and await its native release.
+ * A failed connection or a timed-out response leaves the fence in place. */
+export async function confirmMeasurementWorkerRelease({ signal }: { signal: AbortSignal | undefined }): Promise<void> {
+  signal?.throwIfAborted();
+  const name = unconfirmedMeasurementName();
+  if (name === undefined) {
+    return;
+  }
+  const connection = await openLlamaCppSharedConnection({ name, role: llamaCppSharedWorkerRole });
+  const abort = () => connection.close();
+  signal?.addEventListener('abort', abort, { once: true });
+  try {
+    signal?.throwIfAborted();
+    await stopSharedRuntimeOnConnection({ connection });
+    unconfirmedMeasurementWorker = undefined;
+    try {
+      sessionStorage.removeItem(recoveryStorageKey());
+    } catch { /* A later retry may harmlessly verify release again. */ }
+  } finally {
+    signal?.removeEventListener('abort', abort);
+    connection.close();
+  }
+}
+
 function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCppWorkerClient {
   let dedicated: LlamaCppWorkerClient | undefined;
   let shared: LlamaCppWorkerClient | undefined;
@@ -86,6 +153,7 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
   let sharedLoadedModels: WorkerLoadedModels | undefined;
   let sharedModelActivity: WorkerModelActivity | undefined;
   let stopSharedRuntime: (() => Promise<void>) | undefined;
+  let measuredRuntimeUnconfirmed = false;
   let releaseSharedLoadedModel: LlamaCppWorkerClient['releaseSharedLoadedModel'];
   let unsubscribeRuntimeNotifications: (() => void) | undefined;
 
@@ -142,24 +210,14 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
       if (disposed) {
         return undefined;
       }
-      const worker = new SharedWorker(new URL('./shared-entry.ts', import.meta.url), { type: 'module', name });
-      const connection = await openSharedWorkerConnection<LlamaCppSharedWorkerApi>({
-        worker,
-        buildId: __PWA_BUILD_ID__,
-        engine: llamaCppSharedWorkerEngine,
-        role: sharedWorkerRoles[route.residency],
-        startupTimeoutMs: sharedWorkerStartupTimeoutMs,
-      });
+      const connection = await openLlamaCppSharedConnection({ name, role: sharedWorkerRoles[route.residency] });
       try {
         if (disposed) {
           connection.close();
           return undefined;
         }
         connectedSharedName = name;
-        stopSharedRuntime = () => {
-          const expiresAt = runtimeControlNow() + modelReleaseAdmissionMs;
-          return waitForRuntimeControl({ result: connection.call({ operation: ({ remote }) => remote.stopAndReleaseRuntime({ expiresAt }) }) });
-        };
+        stopSharedRuntime = () => stopSharedRuntimeOnConnection({ connection });
         releaseSharedLoadedModel = async ({ modelId }) => {
           const expiresAt = runtimeControlNow() + modelReleaseAdmissionMs;
           return releaseLoadedModelResultSchema.parse(await waitForRuntimeControl({
@@ -252,7 +310,17 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
           getAssetBaseURL: llamaCppRuntimeAssetBaseURL,
           transportSignal: connection.signal,
           connectionId: connection.connectionId,
-          disposeTransport: connection.close,
+          disposeTransport() {
+            if (measuredRuntimeUnconfirmed) {
+              rememberUnconfirmedMeasurement({ name });
+            }
+            connection.close();
+          },
+          ...(route.measurement ? {
+            onMeasuredModelDispatch: () => {
+              measuredRuntimeUnconfirmed = true;
+            },
+          } : {}),
           residency: route.residency,
         });
         shared = client;
@@ -432,7 +500,17 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
       }
     },
     async stopAndReleaseSharedRuntime() {
-      await stopSharedRuntime?.();
+      if (route.measurement && !measuredRuntimeUnconfirmed) {
+        return;
+      }
+      if (!stopSharedRuntime) {
+        if (measuredRuntimeUnconfirmed) {
+          throw new LlamaCppBrowserError({ code: 'worker-failed' });
+        }
+        return;
+      }
+      await stopSharedRuntime();
+      measuredRuntimeUnconfirmed = false;
     },
     async releaseSharedLoadedModel({ modelId }) {
       return sharedLoadedModels?.modelIds?.includes(modelId) ? (await releaseSharedLoadedModel?.({ modelId })) ?? 'idle' : 'idle';
@@ -511,4 +589,5 @@ export function createLlamaCppWorkerClient({ route }: { route?: LlamaCppWorkerRo
 }
 
 export const TEST_ONLY = {
+  recoveryStorageKey,
 };

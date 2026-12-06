@@ -15,8 +15,10 @@ import type { DiagnosticMicrobatchWidth } from './performance/prefill-batch-sche
 
 /** A subsequent measurement cannot safely start without runtime release. */
 export class MeasurementWorkerReleaseError extends Error {
-  constructor({ cause }: { cause: unknown }) {
-    super('Could not confirm release of the diagnostics SharedWorker runtime', { cause });
+  constructor({ cause, previous }: { cause: unknown, previous?: true }) {
+    super(previous
+      ? 'A previous diagnostics SharedWorker has not confirmed release'
+      : 'Could not confirm release of the diagnostics SharedWorker runtime', { cause });
     this.name = 'MeasurementWorkerReleaseError';
   }
 }

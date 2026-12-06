@@ -26,7 +26,7 @@ export async function waitForRuntimeControl<T>({ result }: { result: Promise<T> 
 }
 
 // Both transports share cancellation, validation and callback lifetime rules.
-export function createLlamaCppWorkerSessionClient({ worker, remote, disposeTransport, getAssetBaseURL, transportSignal, connectionId, ready, residency }: {
+export function createLlamaCppWorkerSessionClient({ worker, remote, disposeTransport, getAssetBaseURL, transportSignal, connectionId, ready, residency, onMeasuredModelDispatch }: {
   worker: Worker | MessagePort,
   remote: WorkerRemote<LlamaCppWorkerApi>,
   disposeTransport: ({ active }: { active: boolean }) => void | Promise<void>,
@@ -35,6 +35,7 @@ export function createLlamaCppWorkerSessionClient({ worker, remote, disposeTrans
   connectionId?: string,
   ready?: Promise<void>,
   residency?: 'single' | 'multiple',
+  onMeasuredModelDispatch?: () => void,
 }): LlamaCppWorkerClient {
   const stopObservingMemory = observeWorkerMemory({ worker });
   let loadedModels: WorkerLoadedModels = { loadedModelCount: 0, modelIds: [] };
@@ -525,7 +526,7 @@ export function createLlamaCppWorkerSessionClient({ worker, remote, disposeTrans
             case 'vision': {
               const { visionAdmissionSchema } = await import('@/features/llama-cpp-browser/performance/vision-admission-schema');
               signal?.throwIfAborted();
-              const admission = visionAdmissionSchema.parse(await remote.prepareVision(await prepareModelCall({
+              const prepared = await prepareModelCall({
                 request: {
                   modelId: accepted.modelId,
                   resolvedModel: accepted.resolvedModel,
@@ -536,7 +537,9 @@ export function createLlamaCppWorkerSessionClient({ worker, remote, disposeTrans
                   generationId: accepted.generationId,
                 },
                 signal,
-              }), workerProxy({
+              });
+              onMeasuredModelDispatch?.();
+              const admission = visionAdmissionSchema.parse(await remote.prepareVision(prepared, workerProxy({
                 // eslint-disable-next-line local-rules-named-args/require-named-args -- Direct Comlink progress proxy.
                 value: (progress: Progress) => {
                   if (acceptingEvents && !disposed && !signal?.aborted) {
@@ -567,7 +570,11 @@ export function createLlamaCppWorkerSessionClient({ worker, remote, disposeTrans
               throw new Error(String(exhaustive));
             }
             }
-            return remote.generate(await prepareModelCall({ request: accepted, signal }),
+            const prepared = await prepareModelCall({ request: accepted, signal });
+            if (accepted.measurement) {
+              onMeasuredModelDispatch?.();
+            }
+            return remote.generate(prepared,
               workerProxy({
                 value: async ({ event }) => {
                   if (acceptingEvents && !disposed) {
