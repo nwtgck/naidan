@@ -36,7 +36,7 @@
     "he": "^2.0.0",
     "highlight.js": "^11.12.0",
     "katex": "0.18.10",
-    "llama-cpp-browser-core": "github:nwtgck/browser-inference-core#ab8a6c183e4b27d8bd1702c4541d53886ae27734",
+    "llama-cpp-browser-core": "github:nwtgck/browser-inference-core#991f188a014849759d1342f39877efde73ca4664",
     "lucide-vue-next": "^0.577.0",
     "marked": "^18.1.2",
     "marked-highlight": "^2.2.4",
