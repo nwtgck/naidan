@@ -14,6 +14,9 @@ import { modelLaunchPresentation } from '@/features/llama-cpp-browser/model-laun
 import WelcomeScreenFrame from '@/components/layout/WelcomeScreenFrame.vue';
 import LlamaCppBrowserModelLaunchEntry from './LlamaCppBrowserModelLaunchEntry.vue';
 import HuggingFaceDownloadFailureHint from '@/components/HuggingFaceDownloadFailureHint.vue';
+import { groupModelFiles } from '@/features/llama-cpp-browser/hugging-face/catalog';
+import { resolveModelLaunchConfiguration } from '@/features/llama-cpp-browser/model-launch/target';
+import { modelConfigurationControl } from './model-configuration.test-support';
 const settings = ref<Settings>({ ...DEFAULT_SETTINGS, storageType: 'memory', endpoint: { type: 'openai', url: '' }, defaultModelId: undefined });
 const inspect = vi.hoisted(() => vi.fn());
 vi.mock('@/features/llama-cpp-browser/hugging-face/metadata-session', () => ({ getMetadataSession: () => ({ inspect }) }));
@@ -308,6 +311,51 @@ describe('immediate model link presentation', () => {
 });
 
 describe('repository model entry with the existing rich component', () => {
+  it('selects and launches the exact n-gram table from the public ISTA-DASLab model URL', async () => {
+    const repository = 'ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF';
+    const previous = window.location.href;
+    const pathname = `/llama-cpp-browser/hf.co/${repository}`;
+    window.history.replaceState(undefined, '', pathname);
+    using _location = { [Symbol.dispose]: () => window.history.replaceState(undefined, '', previous) };
+    const main = 'Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf';
+    const bf16 = 'ngram/Qwen4-35B-A3B-ngram-BF16.gguf';
+    const q8 = 'ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf';
+    const catalog = { repository, revision: 'a'.repeat(40), ...groupModelFiles({ files: [{ path: main, size: 16 * 1024 ** 3 }, { path: q8, size: 20 * 1024 ** 3 }, { path: bf16, size: 38 * 1024 ** 3 }] }) };
+    inspect.mockResolvedValue(catalog);
+    const history = createAppHistory();
+    using _history = { [Symbol.dispose]: () => history.destroy() };
+    const router = createRouter({ history, routes: [{ path: '/', component: LlamaCppBrowserModelLaunchEntry, props: route => ({ input: route.query['llama-cpp-browser-model'] }) }] });
+    const host = defineComponent({
+      setup() {
+        provideAppEntry({ startupState: shallowRef<StartupState>({ kind: 'ready', mainApp: LlamaCppBrowserModelLaunchEntry }) });
+        return () => h(RouterView);
+      },
+    });
+    const wrapper = mount(host, { global: { plugins: [router], stubs: { Teleport: true } } });
+    using _wrapper = { [Symbol.dispose]: () => wrapper.unmount() };
+    await router.isReady();
+    await flushPromises();
+    await wrapper.get('[data-testid="model-preview-quantization"]').trigger('click');
+    expect(wrapper.get(`[data-testid="quantization-option-${main}"]`).text()).toContain('16.00 GiB');
+    const control = modelConfigurationControl({ view: wrapper, field: 'ngram-table' });
+    expect(control.props('modelValue')).toBe(q8);
+    expect(control.props('options').map(option => option.detail)).toEqual(['20.00 GiB', '38.00 GiB']);
+    await control.setValue(bf16);
+    expect(modelLaunchCommand.value).toBeUndefined();
+    await wrapper.get('[data-testid="start-preview-model"]').trigger('click');
+    const command = modelLaunchCommand.value;
+    expect(command?.kind).toBe('start');
+    if (command?.kind !== 'start') {
+      throw new Error('Expected the public model page to start a launch');
+    }
+    expect(command.request.ngramTablePath).toBe(bf16);
+    expect(resolveModelLaunchConfiguration({ ...command.request, catalog })).toMatchObject({
+      status: 'resolved',
+      target: { selection: { files: [{ path: main }, { path: bf16 }] } },
+    });
+    expect(window.location.pathname).toBe(pathname);
+  });
+
   it.each([
     { repository: 'LiquidAI/LFM2.5-230M-GGUF', heading: 'LFM2.5 230M', label: 'LFM2.5-230M', quant: 'Q4_K_M', initialQuant: 'Q4_K_M' },
     { repository: 'owner/Unknown-GGUF', heading: 'Unknown', label: 'Unknown', quant: undefined, initialQuant: 'Q4_K_M' },

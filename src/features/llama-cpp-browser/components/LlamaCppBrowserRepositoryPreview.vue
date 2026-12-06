@@ -28,6 +28,7 @@ const heading = ref<HTMLElement>();
 const catalog = shallowRef<RepositoryCatalog>();
 const metadataStatus = ref<'loading' | 'ready' | 'failed'>('loading');
 const mainPath = ref('');
+const ngramPath = ref('');
 const companionPath = ref('');
 const multimodal = ref<'on' | 'off'>('off');
 let controller: AbortController | undefined;
@@ -44,6 +45,7 @@ const choices = computed(() => {
   const available = catalog.value === undefined ? [] : modelLaunchChoices({ catalog: catalog.value });
   return available.map(choice => ({ ...choice, size: choice.models.reduce((sum, model) => sum + model.size, 0), displayLabel: available.filter(other => other.label === choice.label).length > 1 ? `${choice.label} (${choice.primaryRelativePath})` : choice.label }));
 });
+const ngramTables = computed(() => catalog.value?.models.find(model => model.files[0]?.path === mainPath.value)?.ngramTables);
 const selectedCompanionPath = computed(() => {
   const mode = multimodal.value;
   switch (mode) {
@@ -60,7 +62,7 @@ const target = computed(() => {
     return undefined;
   }
   try {
-    return confirmModelLaunchConfiguration({ catalog: catalog.value, mainFilePath: mainPath.value, companionFilePath: selectedCompanionPath.value, multimodal: multimodal.value });
+    return confirmModelLaunchConfiguration({ catalog: catalog.value, mainFilePath: mainPath.value, companionFilePath: selectedCompanionPath.value, multimodal: multimodal.value, ngramTablePath: ngramTables.value?.find(table => table.path === ngramPath.value)?.path });
   } catch {
     return undefined;
   }
@@ -149,6 +151,7 @@ async function inspect(): Promise<void> {
     }
     const initial = initialRepositorySelection({ catalog: found, requestedVariant: parsed.requestedVariant });
     mainPath.value = initial.mainPath;
+    ngramPath.value = '';
     companionPath.value = initial.companionPath;
     multimodal.value = initial.multimodal;
     rememberLaunchCatalog({ catalog: found });
@@ -256,7 +259,7 @@ defineExpose({
       <div v-if="metadataStatus === 'loading'" role="status" data-testid="repository-preview-loading" tw-class="mt-8 flex items-center gap-2 text-sm text-gray-500 dark:text-gray-400"><Loader2Icon aria-hidden="true" tw-class="h-4 w-4 animate-spin motion-reduce:animate-none" />{{ lazyStrings.BrowserModelPreparation__checking_model() }}</div>
       <div v-else-if="metadataStatus === 'failed'" data-testid="repository-preview-error" tw-class="mt-6 space-y-3 text-sm text-gray-600 dark:text-gray-400"><p role="alert">{{ lazyStrings.LlamaCppBrowserModelLaunch__could_not_prepare_model() }}</p><button type="button" :disabled="blocked" data-testid="repository-preview-retry" tw-class="min-h-9 rounded-lg border border-gray-200 px-3 text-blue-600 dark:border-gray-700 dark:text-blue-400" @click="inspect">{{ lazyStrings.LlamaCppBrowserModelLaunch__retry() }}</button><HuggingFaceDownloadFailureHint><LlamaCppBrowserLocalFileRecovery :disabled="blocked" :accept-local-input="undefined" /></HuggingFaceDownloadFailureHint></div>
       <div v-else-if="catalog" tw-class="mt-7 space-y-5 border-t border-gray-100 pt-5 dark:border-gray-800">
-        <LlamaCppBrowserModelConfiguration v-model:quantization="mainPath" v-model:multimodal="multimodal" v-model:projector="companionPath" :choices="choices" :projectors="catalog.projectors" :disabled="blocked" :multimodal-description-id="undefined" />
+        <LlamaCppBrowserModelConfiguration v-model:quantization="mainPath" v-model:ngram="ngramPath" v-model:multimodal="multimodal" v-model:projector="companionPath" :choices="choices" :projectors="catalog.projectors" :ngram-tables="ngramTables" :disabled="blocked" :multimodal-description-id="undefined" />
         <p v-if="!mainPath" role="status" tw-class="text-xs text-amber-600 dark:text-amber-400">{{ lazyStrings.LlamaCppBrowserModelLaunch__variant_not_found() }}</p>
         <dl tw-class="grid grid-cols-2 gap-5">
           <div tw-class="space-y-2"><dt tw-class="inline-flex items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400"><HardDriveIcon aria-hidden="true" tw-class="h-3.5 w-3.5" />{{ lazyStrings.ModelDiscoveryPanel__model_size() }}</dt><dd data-testid="repository-preview-size" tw-class="text-base tabular-nums text-gray-700 dark:text-gray-300">{{ bytes === undefined ? lazyStrings.llamaCppBrowser__size_not_checked() : formatDownloadBytes({ bytes }) }}</dd></div>

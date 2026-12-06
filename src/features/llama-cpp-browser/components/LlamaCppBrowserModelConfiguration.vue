@@ -5,10 +5,12 @@ import SettingsSelect from '@/components/SettingsSelect.vue';
 import { lazyStrings } from '@/strings';
 import { compareModelVariantsBySize, projectorChoices } from '@/features/llama-cpp-browser/hugging-face/presentation';
 import type { RepositoryFile } from '@/features/llama-cpp-browser/hugging-face/types';
+import LlamaCppBrowserNgramTableSelect from './LlamaCppBrowserNgramTableSelect.vue';
 
 // Selection presentation only. Owners retain metadata, defaults and actions.
-const props = defineProps<{ choices: readonly { primaryRelativePath: string, displayLabel: string, size: number }[], projectors: RepositoryFile[], disabled: boolean, multimodalDescriptionId: string | undefined }>();
+const props = defineProps<{ choices: readonly { primaryRelativePath: string, displayLabel: string, size: number }[], projectors: RepositoryFile[], ngramTables?: readonly RepositoryFile[] | undefined, disabled: boolean, multimodalDescriptionId: string | undefined }>();
 const quantization = defineModel<string>('quantization', { required: true });
+const ngram = defineModel<string>('ngram', { default: '' });
 const multimodal = defineModel<'on' | 'off'>('multimodal', { required: true });
 const projector = defineModel<string>('projector', { required: true });
 const id = useId();
@@ -67,6 +69,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
         </SettingsSelect>
       </div>
     </div>
+    <LlamaCppBrowserNgramTableSelect v-if="ngramTables?.length" v-model="ngram" :files="ngramTables" :disabled="disabled" />
     <div v-if="projectors.length" tw-class="flex items-center gap-2.5">
       <span :id="`${id}-multimodal-label`" :tw-class="['font-medium text-gray-500 dark:text-gray-400', isSettingsTypography ? 'text-xs' : 'text-[11px]']">{{ lazyStrings.LlamaCppBrowserHuggingFaceManager__multimodal_support() }}</span>
       <button type="button" role="switch" data-testid="llama-model-multimodal" :aria-checked="multimodal === 'on'" :aria-labelledby="`${id}-multimodal-label`" :aria-describedby="multimodalDescriptionId" :tw-class="['relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-blue-500 motion-reduce:transition-none', multimodal === 'on' ? 'bg-blue-500 dark:bg-blue-500' : 'bg-gray-200 dark:bg-gray-700']" @click="toggleMultimodal"><span aria-hidden="true" :tw-class="['h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform duration-200 motion-reduce:transition-none', multimodal === 'on' ? 'translate-x-[18px]' : 'translate-x-[3px]']" /></button>

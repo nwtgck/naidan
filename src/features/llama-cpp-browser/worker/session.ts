@@ -31,6 +31,8 @@ import { inspectQ2Placement, resolveQ2BaselineBuffer, resolveQ2PlacementDevice, 
 import { createMemoryAllocationIdentity } from './memory-identity';
 import { promptLookupCandidateLimits, type PromptLookupCandidateLimit, type PromptLookupMode } from '@/features/llama-cpp-browser/prompt-lookup-mode';
 import type { BrowserInferenceAllocationIdentity, BrowserInferenceWebGpuBufferCapacity } from '@/01-models/browser-inference-resources';
+import { ngramTableName } from '@/features/llama-cpp-browser/ngram-table';
+import { inspectModelFileDetails } from '@/logic/model-file-inspection/metadata';
 
 export type PromptCache = { tokens: number[], validity: 'valid' | 'invalid', checkpoint: PromptCheckpoint | undefined,
   // A one-use proof, published only after the new-context probe has cleared
@@ -848,7 +850,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     setWorkerModelActivity({ model: request.resolvedModel, phase: 'loading' });
     sampleMemoryDiagnostics({ core, checkpoint: 'before-model-load' });
     const fileRows = fileBackedRowsCapability({ core });
-    const weights = directory.files.filter(entry => entry !== directory.projectorFile);
+    const weights = [directory.primaryFile, ...directory.files.filter(entry => entry.relativePath !== directory.primaryFile.relativePath && entry.relativePath !== directory.projectorFile?.relativePath)];
     const shardReads: ReturnType<typeof createModelFileDiagnostics>['counters'][] = [];
     let retainedReadCache = false;
     let loadFailure: { error: unknown } | undefined;
@@ -874,6 +876,16 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     const started = performance.now();
     logDiagnostic({ diagnostic: { event: "load-start", profile } });
     try {
+      const table = weights.find(entry => ngramTableName({ path: entry.relativePath }) !== undefined);
+      if (table !== undefined) {
+        const header = await inspectModelFileDetails({ file: table.file, signal });
+        const tensor = header.status === 'weights' && header.value.format === 'gguf' && header.value.tensors.length === 1 ? header.value.tensors[0] : undefined;
+        // Names discover candidates. Only a real PLE-only GGUF may stand in
+        // for the omitted numbered shard. The native loader checks its shape.
+        if (tensor?.name !== 'per_layer_token_embd.weight' || tensor.dtype !== ngramTableName({ path: table.relativePath })?.precision) {
+          throw new LlamaCppBrowserError({ code: 'invalid-gguf' });
+        }
+      }
       const placementDevice = q2Placement === undefined ? undefined : await resolveQ2PlacementDevice({ core, profile });
       for (const [index, entry] of weights.entries()) {
         checkCancelled();

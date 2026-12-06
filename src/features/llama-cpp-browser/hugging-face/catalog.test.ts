@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { discoverRepository, groupModelFiles, parseRepository, searchGgufModels, searchModels } from './catalog';
+import { discoverRepository, groupModelFiles, modelCandidateDownloadFiles, parseRepository, searchGgufModels, searchModels } from './catalog';
+import { confirmModelLaunchConfiguration } from '@/features/llama-cpp-browser/model-launch/target';
 import { createSearchParameterFilter } from './parameter-filter';
 import { privacyFetchStream } from '@/features/privacy-fetch';
 vi.mock('@/features/privacy-fetch', () => ({ privacyFetchStream: vi.fn() }));
@@ -24,6 +25,33 @@ function jsonResponse({ value, headers }: { value: unknown, headers: Headers }):
 }
 
 describe('Hugging Face model discovery', () => {
+  const backbone = 'Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf';
+  const bf16 = 'ngram/Qwen4-35B-A3B-ngram-BF16.gguf';
+  const q8 = 'ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf';
+
+  it('keeps a separate n-gram table in its original directory and downloads exactly the chosen precision', () => {
+    const files = [bf16, q8, backbone].map((path, index) => ({ path, size: (index + 1) * 32 }));
+    const catalog = { repository: 'ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF', revision: 'a'.repeat(40), ...groupModelFiles({ files }) };
+    expect(catalog.models).toHaveLength(1);
+    const model = catalog.models[0]!;
+    expect(model.size).toBe(96);
+    expect(model.files.map(file => file.path)).toEqual([backbone, q8]);
+    expect(model.ngramTables?.map(file => file.path)).toEqual([q8, bf16]);
+    expect(modelCandidateDownloadFiles({ model, ngramTablePath: bf16 }).map(file => file.path)).toEqual([backbone, bf16]);
+    const target = confirmModelLaunchConfiguration({ catalog, mainFilePath: backbone, companionFilePath: undefined, multimodal: 'off', ngramTablePath: bf16 });
+    expect(target.mainFilePath).toBe(backbone);
+    expect(target.selection.files.map(file => file.path)).toEqual([backbone, bf16]);
+  });
+
+  it('uses BF16 when it is the only compatible table and preserves complete numbered sets', () => {
+    const alternate = 'other/checkpoint-ngram-Q8_0.gguf';
+    const ordinary = backbone.replace('00001-of', '00002-of');
+    const catalogFor = ({ paths }: { paths: string[] }) => groupModelFiles({ files: paths.map(path => ({ path, size: 64 })) });
+    expect(catalogFor({ paths: [alternate, backbone] }).models).toEqual([]);
+    expect(catalogFor({ paths: [alternate, backbone, bf16] }).models[0]?.files.map(file => file.path)).toEqual([backbone, bf16]);
+    expect(catalogFor({ paths: [bf16, backbone, ordinary, q8] }).models[0]?.files.map(file => file.path)).toEqual([backbone, ordinary]);
+  });
+
   it('keeps complete split groups and variants distinct without pairing projectors by quantization', () => {
     const paths = ['Q4/model-00002-of-00002.gguf', 'Q4/model-00001-of-00002.gguf', 'Q4/model-QAD.gguf', 'Q8/model-00001-of-00002.gguf', 'model-mmproj-F16.gguf'];
     const result = groupModelFiles({ files: paths.map(path => ({ path, size: 64 })) });

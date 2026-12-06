@@ -583,6 +583,23 @@ describe('directory model imports', () => {
     }
   });
 
+  it('keeps the external table in its original folder and resolves Q8_0 over BF16 on an imported model', async () => {
+    const rootName = 'Qwen4 split PLE';
+    const backbone = 'Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf';
+    const q8 = 'ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf';
+    const bf16 = 'ngram/Qwen4-35B-A3B-ngram-BF16.gguf';
+    function input({ relativePath }: { relativePath: string }) {
+      return { relativePath, file: fixture({ name: relativePath.split('/').at(-1)! }) };
+    }
+    await importModelDirectory({ signal: undefined, directory: { rootName, files: [backbone, bf16, q8].map(relativePath => input({ relativePath })) }, onProgress: () => {} });
+    const first = await resolvedDirectory({ modelId: `user/${rootName}` });
+    expect(first.primaryFile.relativePath).toBe(backbone);
+    expect(first.files.map(file => file.relativePath)).toEqual([backbone, q8]);
+    const folder = await (await userFolder()).getDirectoryHandle(rootName);
+    await (await folder.getDirectoryHandle('ngram')).removeEntry(q8.split('/')[1]!);
+    expect((await resolvedDirectory({ modelId: `user/${rootName}` })).files.map(file => file.relativePath)).toEqual([backbone, bf16]);
+  });
+
   it('does not overwrite existing user data or import unsafe directory names', async () => {
     const folder = await (await userFolder()).getDirectoryHandle('Existing', { create: true });
     await folder.getFileHandle('notes.txt', { create: true });

@@ -13,6 +13,7 @@ import type { RepositoryCatalog } from '@/features/llama-cpp-browser/hugging-fac
 import { quantizationChoices, selectedQuantizationChoice } from '@/features/llama-cpp-browser/hugging-face/presentation';
 import { artifactRole } from '@/features/llama-cpp-browser/hugging-face/artifact-role';
 import LlamaCppBrowserQuantizationPicker from './LlamaCppBrowserQuantizationPicker.vue';
+import LlamaCppBrowserNgramTableSelect from './LlamaCppBrowserNgramTableSelect.vue';
 import WelcomeScreenFrame from '@/components/layout/WelcomeScreenFrame.vue';
 import LanguageSelector from '@/components/LanguageSelector.vue';
 import ThemeToggle from '@/features/theme/components/ThemeToggle.vue';
@@ -25,6 +26,7 @@ const props = defineProps<{ input?: string | (string | null)[] | null, interacti
 const appEntry = useAppEntry();
 const localOperation = ref<symbol>();
 const inspectedCatalog = shallowRef<RepositoryCatalog>();
+const ngramPath = ref('');
 const repairInput = ref(typeof props.input === 'string' ? props.input : '');
 const repairInputId = useId();
 const originalPresentation = computed(() => modelLaunchPresentation({ input: props.input }));
@@ -61,6 +63,7 @@ watch([() => props.input, entryOwner], () => {
   repairInput.value = typeof props.input === 'string' ? props.input : '';
   localOperation.value = undefined;
   inspectedCatalog.value = undefined;
+  ngramPath.value = '';
 });
 const repository = computed(() => presentation.value?.repository ?? '');
 const requestedVariant = computed(() => {
@@ -100,7 +103,9 @@ const displayedVariant = computed(() => {
   }
   }
 });
-const checkedSize = computed(() => selectedQuantizationChoice({ choices: inspectedChoices.value, variant: displayedVariant.value })?.models.reduce((total, model) => total + model.size, 0));
+const selectedChoice = computed(() => selectedQuantizationChoice({ choices: inspectedChoices.value, variant: displayedVariant.value }));
+const checkedSize = computed(() => selectedChoice.value?.models.reduce((total, model) => total + model.size, 0));
+const ngramTables = computed(() => selectedChoice.value?.models[0]?.ngramTables);
 const model = computed(() => browserModelRepositoryPresentation({ repository: repository.value, bytes: inspectedCatalog.value === undefined ? selectedHint.value?.approximateModelBytes : checkedSize.value }));
 const state = computed(() => {
   const current = modelLaunchEntryState.value;
@@ -194,12 +199,21 @@ usePageDocumentMetadata({
   }),
 });
 
-function selectVariant({ value }: { value: string }): void {
+function retireCurrentLaunch(): void {
   if (state.value) {
     retireModelLaunch({ operation: state.value.operation });
   }
   localOperation.value = undefined;
+}
+
+function selectVariant({ value }: { value: string }): void {
+  retireCurrentLaunch();
   appEntry.previewVariantSelection.value = { kind: 'selected', requestedVariant: value.trim() || undefined };
+}
+
+function selectNgram({ value }: { value: string }): void {
+  retireCurrentLaunch();
+  ngramPath.value = value;
 }
 
 function repairRepository({ event }: { event: Event }): void {
@@ -215,11 +229,9 @@ function repairRepository({ event }: { event: Event }): void {
   if (!(event.target instanceof HTMLInputElement)) {
     return;
   }
-  if (state.value !== undefined) {
-    retireModelLaunch({ operation: state.value.operation });
-  }
-  localOperation.value = undefined;
+  retireCurrentLaunch();
   repairInput.value = event.target.value;
+  ngramPath.value = '';
   appEntry.previewVariantSelection.value = { kind: 'initial' };
 }
 
@@ -248,7 +260,8 @@ function start(): void {
     }
     }
   }
-  localOperation.value = startModelLaunch({ request: { input: originalPresentation.value === undefined ? repairInput.value.trim() : repository.value, requestedVariant: displayedVariant.value, multimodal: 'auto', destination: { kind: 'opfs' }, source: 'model-url' } });
+  const table = ngramTables.value?.find(file => file.path === ngramPath.value);
+  localOperation.value = startModelLaunch({ request: { input: originalPresentation.value === undefined ? repairInput.value.trim() : repository.value, requestedVariant: displayedVariant.value, multimodal: 'auto', destination: { kind: 'opfs' }, source: 'model-url', ...(table === undefined ? {} : { ngramTablePath: table.path }) } });
 }
 
 defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
@@ -269,7 +282,12 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
           <p v-if="presentation === undefined" role="alert" tw-class="text-xs leading-relaxed text-red-600 dark:text-red-400">{{ error }}</p>
         </section>
         <BrowserModelPreparation v-if="presentation" :model="model" entry="model-url" :stage="stage" :interaction="interaction" :variant="displayedVariant" :quantization-options="[]" :start-status="state?.status === 'checking' ? 'starting' : 'idle'" :error="error" :selection-state="selectionState" @start="start" @select-quantization="selectVariant({ value: $event })" @confirm-selection="confirmModelLaunchSelection($event)">
-          <template #quantization="{ disabled }"><LlamaCppBrowserQuantizationPicker :key="entryOwner" :repository="repository" :variant="displayedVariant" :disabled="disabled" :inspection="metadataInspection" @select="selectVariant({ value: $event })" @inspected="inspectedCatalog = $event" /></template>
+          <template #quantization="{ disabled }">
+            <div tw-class="flex flex-wrap items-center gap-2">
+              <LlamaCppBrowserQuantizationPicker :key="entryOwner" :repository="repository" :variant="displayedVariant" :disabled="disabled" :inspection="metadataInspection" @select="selectVariant({ value: $event })" @inspected="inspectedCatalog = $event" />
+              <LlamaCppBrowserNgramTableSelect v-if="ngramTables?.length" :model-value="ngramPath" :files="ngramTables" :disabled="disabled" @update:model-value="selectNgram({ value: $event })" />
+            </div>
+          </template>
           <template #details>
             <HuggingFaceDownloadFailureHint v-if="state?.status === 'failed' && state.problem === 'failed'" :key="state.operation"><LlamaCppBrowserLocalFileRecovery :disabled="interaction !== 'ready'" :accept-local-input="undefined" /></HuggingFaceDownloadFailureHint>
             <CspMessageHint v-else :target="{ kind: 'huggingface-download' }" activity-for-display-only="download" presentation="compact" />

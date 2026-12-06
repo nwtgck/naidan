@@ -1746,6 +1746,7 @@ import { LlamaCppBrowserModelParameterFilter__no_parameter_limit } from '@/strin
 import { LlamaCppBrowserModelParameterFilter__parameter_count_in_billions } from '@/strings/messages/LlamaCppBrowserModelParameterFilter__parameter_count_in_billions/ja';
 import { LlamaCppBrowserModelParameterFilter__parameters_between } from '@/strings/messages/LlamaCppBrowserModelParameterFilter__parameters_between/ja';
 import { LlamaCppBrowserModelParameterFilter__up_to_parameters } from '@/strings/messages/LlamaCppBrowserModelParameterFilter__up_to_parameters/ja';
+import { LlamaCppBrowserNgramTableSelect__ngram_table } from '@/strings/messages/LlamaCppBrowserNgramTableSelect__ngram_table/ja';
 import { LlamaCppBrowserQuantizationPicker__could_not_fetch_options } from '@/strings/messages/LlamaCppBrowserQuantizationPicker__could_not_fetch_options/ja';
 import { LlamaCppBrowserQuantizationPicker__fetch_options } from '@/strings/messages/LlamaCppBrowserQuantizationPicker__fetch_options/ja';
 import { LlamaCppBrowserQuantizationPicker__fetching_options } from '@/strings/messages/LlamaCppBrowserQuantizationPicker__fetching_options/ja';
@@ -6423,6 +6424,7 @@ export const catalog = {
   LlamaCppBrowserModelParameterFilter__parameter_count_in_billions,
   LlamaCppBrowserModelParameterFilter__parameters_between,
   LlamaCppBrowserModelParameterFilter__up_to_parameters,
+  LlamaCppBrowserNgramTableSelect__ngram_table,
   LlamaCppBrowserQuantizationPicker__could_not_fetch_options,
   LlamaCppBrowserQuantizationPicker__fetch_options,
   LlamaCppBrowserQuantizationPicker__fetching_options,

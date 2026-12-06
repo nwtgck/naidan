@@ -7,6 +7,7 @@ import type { ModelLaunchDefaultSnapshot } from './defaults';
 export type ModelLaunchStartRequest = {
   input: string,
   requestedVariant: string | undefined,
+  ngramTablePath?: string,
   multimodal: 'auto' | 'on' | 'off',
   destination: DownloadDestination,
   source: 'model-url' | 'home' | 'catalog' | 'hugging-face',
