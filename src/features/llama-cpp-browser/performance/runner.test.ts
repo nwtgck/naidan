@@ -1402,3 +1402,21 @@ it('excludes only timed attempts overlapping a ZIP stream', async () => {
     .toEqual([true, true, false, false, false]);
   expect(summarizePerformance({ snapshot: measured }).every(group => group.scenario !== 'initial')).toBe(true);
 });
+
+it('retains the requested memory policy in cancellation records for unstarted scopes', async () => {
+  const test = setup({ memoryPolicyVariants: ['balanced', 'speed-priority'] });
+  test.generate.mockImplementationOnce(async ({ signal }) => {
+    test.runner.stop();
+    signal.throwIfAborted();
+    throw new Error('Expected the runner to stop');
+  });
+  await test.start();
+  const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  expect(snapshot.status).toBe('cancelled');
+  expect(snapshot.trials.map(trial => trial.options.memoryPolicy))
+    .toEqual(test.plan.steps.map(step => step.memoryPolicyVariant));
+  const speedSteps = new Set(test.plan.steps.filter(step => step.memoryPolicyVariant === 'speed-priority').map(step => step.id));
+  expect(snapshot.trials.filter(trial => speedSteps.has(trial.stepId))).toMatchObject(
+    [...speedSteps].map(() => ({ status: 'skipped', error: 'cancelled', options: { memoryPolicy: 'speed-priority' } })),
+  );
+});

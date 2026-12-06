@@ -30,6 +30,7 @@ export function* summarizeGpuProfiles({ snapshot, stepsById }: { snapshot: Perfo
       scenario: step?.scenario,
       position: step?.position,
       status: trial.status,
+      exclusion: trial.exclusion,
       interruption: trial.interruption,
       runtimeSegment: trial.runtimeSegment,
       observationStatus: profile?.status ?? 'missing',

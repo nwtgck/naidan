@@ -872,7 +872,11 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
         activeSnapshot.status = control.signal.aborted ? 'cancelled' : 'completed';
         for (const step of plan.steps) {
           if (!trialsByStep.has(step.id)) {
-            skip({ step, options: optionsForLane({ plan, lane: step.lane ?? 'standard', qwen4Optimization: step.qwen4Optimization }), error: 'cancelled' });
+            skip({
+              step,
+              options: optionsForLane({ plan, lane: step.lane ?? 'standard', qwen4Optimization: step.qwen4Optimization, memoryPolicyVariant: step.memoryPolicyVariant }),
+              error: 'cancelled',
+            });
           }
         }
         execution.finishedAt = date();

@@ -239,44 +239,61 @@ export async function downloadStreamDirectly({ openStream, filename, signal }: {
     await downloadSource({ openStream, filename, size: undefined, signal, fallback: { kind: 'none' } });
     return 'saved';
   }
-  let handle: FileSystemFileHandle;
+  const lifecycle = createDownloadLifecycle({ signal });
   try {
-    handle = await picker.showSaveFilePicker({ suggestedName: normalizeDownloadFilename({ filename }) });
-  } catch (reason) {
-    if (reason instanceof DOMException && reason.name === 'AbortError') {
-      return 'cancelled';
+    let handle: FileSystemFileHandle;
+    try {
+      handle = await picker.showSaveFilePicker({ suggestedName: normalizeDownloadFilename({ filename }) });
+    } catch (reason) {
+      lifecycle.signal.throwIfAborted();
+      if (reason instanceof DOMException && reason.name === 'AbortError') {
+        return 'cancelled';
+      }
+      // A context or policy restriction can block a present picker. The worker
+      // still works if a streaming registration is available.
+      if (reason instanceof DOMException && reason.name === 'SecurityError') {
+        await downloadSource({ openStream, filename, size: undefined, signal: lifecycle.signal, fallback: { kind: 'none' } });
+        return 'saved';
+      }
+      throw reason;
     }
-    // A context or policy restriction can block a present picker. The worker
-    // still works if a streaming registration is available.
-    if (reason instanceof DOMException && reason.name === 'SecurityError') {
-      await downloadSource({ openStream, filename, size: undefined, signal, fallback: { kind: 'none' } });
+    lifecycle.signal.throwIfAborted();
+    const writable = await handle.createWritable();
+    try {
+      lifecycle.signal.throwIfAborted();
+      const stream = await openStream();
+      await createAbortableByteStream({ stream, signal: lifecycle.signal, onCancel: undefined }).pipeTo(writable, { signal: lifecycle.signal });
       return 'saved';
+    } catch (reason) {
+      if (!writable.locked) {
+        await writable.abort(reason).catch(() => undefined);
+      }
+      throw reason;
     }
-    throw reason;
-  }
-  signal.throwIfAborted();
-  const writable = await handle.createWritable();
-  try {
-    signal.throwIfAborted();
-    const stream = await openStream();
-    await createAbortableByteStream({ stream, signal, onCancel: undefined }).pipeTo(writable, { signal });
-    return 'saved';
-  } catch (reason) {
-    if (!writable.locked) {
-      await writable.abort(reason).catch(() => undefined);
-    }
-    throw reason;
+  } finally {
+    lifecycle.dispose();
   }
 }
 
-async function downloadSource({ openStream, filename, size, signal, fallback }: { openStream: StreamFactory, filename: StreamDownloadOptions['filename'], size: StreamDownloadOptions['size'], signal: StreamDownloadOptions['signal'], fallback: DownloadFallback }): Promise<void> {
-  signal?.throwIfAborted();
-  const metadata = downloadMetadataSchema.parse({ filename: normalizeDownloadFilename({ filename }), size });
+function createDownloadLifecycle({ signal }: { signal: AbortSignal | undefined }) {
   const lifecycle = new AbortController();
   const onAbort = () => lifecycle.abort(signal?.reason);
   const onPageHide = () => lifecycle.abort(new DOMException('Download page closed', 'AbortError'));
   signal?.addEventListener('abort', onAbort, { once: true });
   window.addEventListener('pagehide', onPageHide, { once: true });
+  return {
+    signal: lifecycle.signal,
+    dispose() {
+      signal?.removeEventListener('abort', onAbort);
+      window.removeEventListener('pagehide', onPageHide);
+    },
+  };
+}
+
+async function downloadSource({ openStream, filename, size, signal, fallback }: { openStream: StreamFactory, filename: StreamDownloadOptions['filename'], size: StreamDownloadOptions['size'], signal: StreamDownloadOptions['signal'], fallback: DownloadFallback }): Promise<void> {
+  signal?.throwIfAborted();
+  const metadata = downloadMetadataSchema.parse({ filename: normalizeDownloadFilename({ filename }), size });
+  const lifecycle = createDownloadLifecycle({ signal });
   let sourceOpened = false;
   let responseClaimed = false;
   try {
@@ -326,8 +343,7 @@ async function downloadSource({ openStream, filename, size, signal, fallback }: 
     }
     }
   } finally {
-    signal?.removeEventListener('abort', onAbort);
-    window.removeEventListener('pagehide', onPageHide);
+    lifecycle.dispose();
   }
 }
 

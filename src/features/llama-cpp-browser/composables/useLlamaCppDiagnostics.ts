@@ -355,7 +355,7 @@ export function useLlamaCppDiagnostics() {
       const capturedAt = new Date();
       // Fix the input before imports or the destination picker can yield. Closed
       // model scopes only need to copy their containers, even during a live run.
-      const { snapshot: captured, scope, suffix } = (() => {
+      const capture = () => {
         if (available) {
           const capture = captureScopedArchive({ snapshot: value, selection: available });
           let statusSuffix: string;
@@ -378,6 +378,16 @@ export function useLlamaCppDiagnostics() {
           const exhaustive: never = value.status;
           throw new Error(String(exhaustive));
         }
+        }
+      };
+      const { snapshot: captured, scope, suffix } = (() => {
+        // Copying the evidence can compete with inference. End this interval
+        // before waiting for either the destination or the archive module.
+        runner.beginArchiveExport();
+        try {
+          return capture();
+        } finally {
+          runner.endArchiveExport();
         }
       })();
       const filename = `naidan-llama-cpp-browser-diagnostics-${captured.plan.id}${suffix}.zip`;

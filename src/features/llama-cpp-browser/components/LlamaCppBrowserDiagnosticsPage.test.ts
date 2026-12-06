@@ -1560,14 +1560,16 @@ it('offers one action for a single mode and leaves full ZIP saving enabled when 
   expect(mocks.downloadScope).not.toHaveBeenCalled();
 });
 
-it('clears the timing exclusion for future attempts when a scoped stream fails', async () => {
+it.each([false, true])('excludes capture but not time waiting for a scoped ZIP picker (cancelled: %s)', async cancelled => {
   await router.replace('/llama-cpp-browser/diagnostics?all-models&mode=standard&image=0');
   const runScope = mocks.runPerformanceOperation.getMockImplementation()!;
   const inTrial = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
+  const picker = Promise.withResolvers<void>();
   using _cleanup = {
     [Symbol.dispose]() {
       resume.resolve();
+      picker.resolve();
     },
   };
   let paused = false;
@@ -1588,6 +1590,10 @@ it('clears the timing exclusion for future attempts when a scoped stream fails',
     }),
   }));
   mocks.downloadScope.mockImplementationOnce(async ({ openStream }) => {
+    if (cancelled) {
+      await picker.promise;
+      return 'cancelled';
+    }
     await openStream();
     throw new Error('Scoped write failed');
   });
@@ -1599,12 +1605,20 @@ it('clears the timing exclusion for future attempts when a scoped stream fails',
   section.element.open = true;
   await section.trigger('toggle');
   await section.get('[data-testid="llama-diagnostics-scope-0-standard"]').trigger('click');
-  await vi.waitFor(() => expect(wrapper!.get('[role="alert"]').text()).toContain('Scoped write failed'));
+  if (!cancelled) {
+    await vi.waitFor(() => expect(wrapper!.get('[role="alert"]').text()).toContain('Scoped write failed'));
+  }
   resume.resolve();
+  await vi.waitFor(() => expect(wrapper!.find('[data-testid="llama-performance-stop"]').exists()).toBe(false));
+  if (cancelled) {
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-download"]').element.disabled).toBe(true);
+    expect(mocks.archive).not.toHaveBeenCalled();
+    picker.resolve();
+  }
   await vi.waitFor(() => expect(wrapper!.get('[data-testid="llama-performance-download"]').text()).toBe('Save results ZIP'));
   await wrapper.get('[data-testid="llama-performance-download"]').trigger('click');
-  await vi.waitFor(() => expect(mocks.archive).toHaveBeenCalledTimes(2));
-  const completed: PerformanceSnapshot = mocks.archive.mock.calls[1]![0].snapshot;
+  await vi.waitFor(() => expect(mocks.archive).toHaveBeenCalledTimes(cancelled ? 1 : 2));
+  const completed: PerformanceSnapshot = mocks.archive.mock.calls.at(-1)![0].snapshot;
   const overlapped = completed.trials.filter(trial => trial.exclusion.includes('archive-export-overlap'));
   expect(overlapped).toEqual([completed.trials.find(trial => trial.modelIndex === 1)]);
   expect(wrapper.text()).toContain('archive-export-overlap');

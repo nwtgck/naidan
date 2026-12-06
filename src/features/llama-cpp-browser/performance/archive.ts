@@ -778,8 +778,10 @@ changes. These intervals are orchestration wall time, not CPU/GPU kernel time.
 Trial startedMs is relative to runner start. Manual delay before Save ZIP is not
 inference time; elapsed time between trials must not be attributed to the GPU.
 ZIP creation only starts after a save request. An attempt with the
-archive-export-overlap exclusion shared time with ZIP generation or streaming
-output. It remains available as evidence and is excluded from standard summaries.
+archive-export-overlap exclusion shared time with snapshot capture, ZIP
+generation, or streaming output. It remains available as evidence and is
+excluded from standard summaries. Both GPU profile entries retain this exclusion
+alongside the observed timings and rankings.
 A synthetic Q8 diagnostic with the same overlap records archiveExportOverlap.
 Hidden-page attempts remain recorded but are excluded; the next call waits for
 visibility. Cancellation and failed attempts retain available partial output.
@@ -948,6 +950,7 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
             observation: trial.summary?.performance?.gpuProfile,
             memoryCheckpoints: memoryCheckpoints.length === 0 ? undefined : memoryCheckpoints,
             warnings: trial.warnings,
+            exclusion: trial.exclusion,
             error: trial.error,
           });
         },

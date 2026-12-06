@@ -316,16 +316,30 @@ describe('GPU profiling archive attribution and quality', () => {
     expect(gpuProfileSchema.parse({ ...profile(), distributions }).distributions).toEqual(distributions);
   });
 
-  it('ranks only retained rows and preserves partial coverage rather than pretending all GPU time was attributed', () => {
+  it('retains raw GPU timings and rankings with the ZIP overlap exclusion in both profiling entries', async () => {
     const source = snapshot();
     const result = profile();
     result.status = 'partial';
     result.ungroupedPasses = 1;
     result.totalGpuMs = 20;
     source.trials[0]!.summary!.performance!.gpuProfile = result;
-    const summary = [...summarizeGpuProfiles({ snapshot: source, stepsById: new Map(source.plan.steps.map(step => [step.id, step])) })][0]!;
-    expect(summary.observationStatus).toBe('partial');
-    expect(summary.phases.map(phase => phase.retainedGpuMs)).toEqual([8, 8, 0, 0]);
+    source.trials[0]!.exclusion.push('archive-export-overlap');
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    expect(JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string'))).toMatchObject({
+      observation: { totalGpuMs: 20, rows: result.rows },
+      exclusion: ['archive-export-overlap'],
+    });
+    const [summary] = JSON.parse(await zip.file('gpu-profile-summary.json')!.async('string'));
+    expect(summary).toMatchObject({
+      observationStatus: 'partial',
+      exclusion: ['archive-export-overlap'],
+      phases: [
+        { phase: 'prefill', retainedGpuMs: 8 },
+        { phase: 'decode', retainedGpuMs: 8, rows: [{ totalGpuMs: 6 }, { totalGpuMs: 2 }] },
+        { retainedGpuMs: 0 },
+        { retainedGpuMs: 0 },
+      ],
+    });
   });
 
   it('rejects unbounded or non-finite GPU reports at the schema boundary', () => {

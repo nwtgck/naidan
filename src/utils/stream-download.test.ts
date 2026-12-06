@@ -1036,6 +1036,36 @@ describe('streaming-only saves', () => {
     expect(createObjectURL).not.toHaveBeenCalled();
   });
 
+  it('aborts the native destination and source on pagehide instead of completing the save', async () => {
+    const control = new AbortController();
+    const release = Promise.withResolvers<void>();
+    using _cleanup = {
+      [Symbol.dispose]() {
+        control.abort();
+        release.resolve();
+      },
+    };
+    const write = vi.fn(() => release.promise);
+    const abort = vi.fn(), close = vi.fn(), cancel = vi.fn();
+    const createWritable = vi.fn(async () => new WritableStream<Uint8Array>({ write, abort, close }));
+    Object.assign(page, { showSaveFilePicker: vi.fn(async () => ({ createWritable })), top: page });
+    const openStream = vi.fn(async () => new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array([1]));
+      },
+      cancel,
+    }, { highWaterMark: 0 }));
+    const saved = downloadStreamDirectly({ openStream, filename: 'report.zip', signal: control.signal });
+    const rejected = expect(saved).rejects.toMatchObject({ name: 'AbortError', message: 'Download page closed' });
+    await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+    page.dispatchEvent(new Event('pagehide'));
+    release.resolve();
+    await rejected;
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(abort).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+  });
+
   it('does not open the stream when the user dismisses the native save picker', async () => {
     const showSaveFilePicker = vi.fn().mockRejectedValue(new DOMException('User cancelled', 'AbortError'));
     Object.assign(page, { showSaveFilePicker, top: page });
