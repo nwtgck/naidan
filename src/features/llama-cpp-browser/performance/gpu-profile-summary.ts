@@ -5,6 +5,7 @@ import type { PerformanceSnapshot, PerformanceTrial, PerformanceStep } from './t
 
 export function isGpuProfileTrial({ trial, snapshot, stepsById }: { trial: PerformanceTrial, snapshot: PerformanceSnapshot, stepsById?: ReadonlyMap<string, PerformanceStep> }): boolean {
   return trial.lane === 'gpu-profile' || trial.options.profile === gpuProfilingProfile
+    || trial.summary?.profile === gpuProfilingProfile
     || (stepsById ? stepsById.get(trial.stepId) : snapshot.plan.steps.find(step => step.id === trial.stepId))?.lane === 'gpu-profile'
     || trial.summary?.performance?.gpuProfile !== undefined;
 }
@@ -22,12 +23,16 @@ export function summarizeGpuProfiles({ snapshot }: { snapshot: PerformanceSnapsh
       stepId: trial.stepId,
       modelIndex: trial.modelIndex,
       lane: trial.lane ?? step?.lane,
+      requestedProfile: trial.options.profile,
+      observedProfile: trial.summary?.profile,
       scenario: step?.scenario,
       position: step?.position,
       status: trial.status,
       interruption: trial.interruption,
       runtimeSegment: trial.runtimeSegment,
       observationStatus: profile?.status ?? 'missing',
+      requestedSchedule: step?.gpuProfileProduction ? 'production' : undefined,
+      observedSchedule: profile?.schedule,
       readbacks: profile?.readbacks,
       computePassTimeline: profile?.computePassTimeline,
       decodeTimeline: profile?.decodeTimeline,

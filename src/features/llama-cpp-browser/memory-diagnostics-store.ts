@@ -36,7 +36,7 @@ export function observeWorkerMemory({ worker }: { worker: Pick<Worker, 'postMess
         latestLoad = { ordinal: (latestLoad?.ordinal ?? 0) + 1, baselineBytes: sample.capacityBytes, gpuRequests: sample.gpuRequests };
         status = 'observed';
         break;
-      case 'decode': case 'runtime-ready': case 'model-loaded': case 'model-load-failed': case 'context-ready': case 'prefill-start': case 'prefill-complete': case 'generation-complete': case 'generation-interrupted': case 'generation-cleaned': case 'model-released': status = 'observed';
+      case 'decode': case 'runtime-ready': case 'model-loaded': case 'model-load-failed': case 'context-ready': case 'prefill-start': case 'prefill-complete': case 'generation-complete': case 'generation-interrupted': case 'generation-cleaned': case 'model-released': case 'measurement-ended': status = 'observed';
         break;
       default: {
         const exhaustive: never = sample.checkpoint;

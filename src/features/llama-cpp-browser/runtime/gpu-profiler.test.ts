@@ -1,9 +1,53 @@
 import { describe, expect, it } from 'vitest';
 import { maximumGpuDecodeTimelineCalls, maximumGpuDistributionRowsPerKind, maximumGpuNativePhaseRecords, maximumGpuProfileGroups, maximumPendingGpuProfilePasses } from '@/features/llama-cpp-browser/performance/gpu-profile-schema';
-import { captureGpuDistributionLine, captureGpuNativePhaseLine } from './gpu-profiler';
+import { beginGpuProductionProfileMeasurement, captureGpuDistributionLine, captureGpuNativePhaseLine } from './gpu-profiler';
 import { createGpuProfileFixture, createMeasurementFixture, nativeDistributionLines, nativePhaseLines } from './gpu-profiler.test-support';
 
 describe('diagnostic-only public WebGPU timestamp observation', () => {
+  it('times an existing mixed-pipeline production pass without splitting it or adding a submit', async () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    using gpu = createGpuProfileFixture({ production: true });
+    scope.enter({ phase: 'decode' });
+    scope.beginDecodeStep();
+    const pass = gpu.encoder.beginComputePass();
+    pass.setPipeline({ label: 'first' } as GPUComputePipeline);
+    pass.dispatchWorkgroups(2);
+    pass.setPipeline({ label: 'second' } as GPUComputePipeline);
+    pass.dispatchWorkgroups(4);
+    pass.end();
+    const command = gpu.encoder.finish();
+    expect(gpu.calls.maps).toBe(0);
+    gpu.device.queue.submit([command]);
+    scope.endDecodeStep({ succeeded: true });
+    await scope.drain?.({ signal: undefined });
+    const result = scope.finish();
+    expect(result).toMatchObject({
+      schedule: 'production',
+      status: 'complete',
+      observedPasses: 1,
+      measuredPasses: 1,
+      ambiguousPasses: 0,
+      totalGpuMs: 1,
+      readbacks: { source: 'profile-owned-buffer-mapAsync' },
+      scheduleWork: { commandBuffers: 1, computePasses: 1, copyBytes: 0, unknownCopySizes: 0, mapRequests: 0, unobservedMapBuffers: 0 },
+    });
+    expect(result.rows).toMatchObject([{ shader: 'profile_production_pass', passes: 1, dispatches: 2, multiDispatchPasses: 1 }]);
+    expect(gpu.calls).toEqual({ buffers: 2, passes: 1, dispatches: 2, resolves: 1, copies: 1, maps: 1, reads: 1, submits: 1 });
+  });
+
+  it('leaves commands that were never submitted as incomplete observations', async () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    using gpu = createGpuProfileFixture({ production: true });
+    gpu.encoder.beginComputePass().end();
+    gpu.encoder.finish();
+    await scope.drain?.({ signal: undefined });
+    expect(scope.finish()).toMatchObject({ status: 'unavailable', pendingPasses: 1, measuredPasses: 0 });
+    expect(gpu.calls.maps).toBe(0);
+    expect(gpu.calls.submits).toBe(0);
+  });
+
   it('reuses existing query readback without adding GPU work and keeps native receivers and buffer identity', () => {
     using scope = createMeasurementFixture();
     using gpu = createGpuProfileFixture();
@@ -196,6 +240,110 @@ describe('diagnostic-only public WebGPU timestamp observation', () => {
     expect(scope.finish()).toMatchObject({ status: 'partial', ambiguousPasses: 1, rows: [{ shader: '[multiple-pipelines]', dispatches: 2 }] });
   });
 
+  it('uses only the exact native HC pass labels and keeps each labeled pass separate', () => {
+    using scope = createMeasurementFixture();
+    using gpu = createGpuProfileFixture();
+    const labels = [
+      'profile_hc_k8192_m260_warm_r8',
+      'profile_hc_k8192_m260_warm_r4',
+      'profile_hc_k8192_m260_aa0_r8',
+      'profile_hc_k8192_m260_aa1_r8',
+      'profile_hc_k8192_m260_aa2_r8',
+      'profile_hc_k8192_m260_aa3_r8',
+      'profile_hc_k8192_m260_abba0_r8',
+      'profile_hc_k8192_m260_abba1_r4',
+      'profile_hc_k8192_m260_abba2_r4',
+      'profile_hc_k8192_m260_abba3_r8',
+      'profile_hc_k8192_m260_baab0_r4',
+      'profile_hc_k8192_m260_baab1_r8',
+      'profile_hc_k8192_m260_baab2_r8',
+      'profile_hc_k8192_m260_baab3_r4',
+    ];
+    const querySets: GPUQuerySet[] = [];
+    for (const profilePassLabel of labels) {
+      const querySet = gpu.query();
+      querySets.push(querySet);
+      gpu.pass({ querySet, profilePassLabel }).end();
+    }
+    for (const querySet of querySets) {
+      gpu.read({ querySet });
+    }
+    const result = scope.finish();
+    expect(result.rows.map(row => row.shader)).toEqual(labels);
+    expect(result.rows).toHaveLength(14);
+    expect(result.rows.every(row => row.dispatches === 1 && row.passes === 1)).toBe(true);
+    expect(gpu.calls).toMatchObject({ passes: 14, dispatches: 14, resolves: 14, copies: 14, maps: 0, reads: 14, submits: 0 });
+  });
+
+  it('keeps unknown and accessor pass labels on the pipeline label path without re-reading getters', () => {
+    using scope = createMeasurementFixture();
+    using gpu = createGpuProfileFixture();
+    let descriptorLabelReads = 0;
+    let pipelineLabelReads = 0;
+    const firstQuery = gpu.query();
+    gpu.pass({ querySet: firstQuery, profilePassLabel: 'profile_hc_k8192_m260_unknown_r8', shader: 'stock_hc_projection' }).end();
+    const secondQuery = gpu.query();
+    gpu.pass({
+      querySet: secondQuery,
+      shader: 'stock_hc_projection',
+      labelDescriptor: {
+        configurable: true,
+        get() {
+          descriptorLabelReads++;
+          return 'profile_hc_k8192_m260_aa0_r8';
+        },
+      },
+    }).end();
+    const thirdQuery = gpu.query();
+    const pass = gpu.pass({ querySet: thirdQuery, profilePassLabel: 'profile_hc_k8192_m260_aa0_r8', shader: 'stock_hc_projection' });
+    pass.setPipeline(Object.defineProperty({}, 'label', {
+      configurable: true,
+      get() {
+        pipelineLabelReads++;
+        return 'stock_hc_projection';
+      },
+    }) as GPUComputePipeline);
+    pass.dispatchWorkgroups(1);
+    pass.end();
+    gpu.read({ querySet: firstQuery });
+    gpu.read({ querySet: secondQuery });
+    gpu.read({ querySet: thirdQuery });
+    expect(scope.finish().rows).toMatchObject([
+      { shader: 'stock_hc_projection', passes: 2 },
+      { shader: 'profile_hc_k8192_m260_aa0_r8', passes: 1 },
+    ]);
+    expect(descriptorLabelReads).toBe(0);
+    expect(pipelineLabelReads).toBe(1);
+    expect(gpu.calls).toMatchObject({ passes: 3, dispatches: 4, resolves: 3, copies: 3, maps: 0, reads: 3, submits: 0 });
+  });
+
+  it('keeps mixed-pipeline ambiguity when an HC profile label is present', () => {
+    using scope = createMeasurementFixture();
+    using gpu = createGpuProfileFixture();
+    const querySet = gpu.query();
+    const pass = gpu.pass({ querySet, profilePassLabel: 'profile_hc_k8192_m260_aa0_r8' });
+    pass.setPipeline({ label: 'second_pipeline' } as GPUComputePipeline);
+    pass.dispatchWorkgroups(1);
+    pass.end();
+    gpu.read({ querySet });
+    expect(scope.finish()).toMatchObject({
+      status: 'partial',
+      ambiguousPasses: 1,
+      rows: [{ shader: '[multiple-pipelines]', dispatches: 2 }],
+    });
+  });
+
+  it('does not retain HC pass labels from work encoded outside a measurement', () => {
+    using scope = createMeasurementFixture();
+    using gpu = createGpuProfileFixture();
+    scope.finish();
+    const querySet = gpu.query();
+    gpu.pass({ querySet, profilePassLabel: 'profile_hc_k8192_m260_aa0_r8' }).end();
+    gpu.read({ querySet });
+    expect(scope.finish().rows).toEqual([]);
+    expect(gpu.calls).toMatchObject({ passes: 1, dispatches: 1, resolves: 1, copies: 1, maps: 0, reads: 1, submits: 0 });
+  });
+
   it('records indirect dispatches without claiming to know their grid', () => {
     using scope = createMeasurementFixture();
     using gpu = createGpuProfileFixture();
@@ -360,17 +508,60 @@ describe('native WebGPU workload distributions', () => {
     scope.enter({ phase: 'prefill' });
     expect(captureGpuDistributionLine({ message: nativeDistributionLines.q4 })).toBe(true);
     expect(captureGpuDistributionLine({ message: nativeDistributionLines.coverage })).toBe(true);
+    expect(captureGpuDistributionLine({ message: nativeDistributionLines.prefillRoute })).toBe(true);
+    expect(captureGpuDistributionLine({ message: nativeDistributionLines.prefillRouteCoverage })).toBe(true);
     scope.enter({ phase: 'decode' });
     expect(captureGpuDistributionLine({ message: nativeDistributionLines.qsa })).toBe(true);
+    expect(captureGpuDistributionLine({ message: `${nativeDistributionLines.topology}\r\n` })).toBe(true);
+    expect(captureGpuDistributionLine({ message: nativeDistributionLines.topologyCoverage })).toBe(true);
     expect(scope.finish().distributions).toEqual({
       source: 'webgpu_distribution_v1',
       droppedRows: 0,
       rows: [
         { phase: 'prefill', record: { kind: 'q4k', tokens: 128, tile: 32, slots: 7, skipped: 1017, tiles: 2, tilesWithOneToFourSlots: 1, maximumExpertSlots: 5, expertHistogram: [254, 0, 1, 0, 0, 1, 0, 0, 0, 0] } },
         { phase: 'prefill', record: { kind: 'coverage', sampleKind: 'q4k', seen: 4, copied: 2, valid: 2, duplicate: 2, budget: 0, unavailable: 0 } },
+        { phase: 'prefill', record: { kind: 'qsa_prefill_route', kv: 8192, tokens: 33, visible: 55296, visited: 73728, unsupported: false, indexed: true } },
+        { phase: 'prefill', record: { kind: 'coverage', sampleKind: 'qsa_prefill_route', seen: 4, copied: 1, valid: 1, duplicate: 0, budget: 2, unavailable: 1 } },
         { phase: 'decode', record: { kind: 'qsa_t1', kv: 16384, tile: 32, visible: 33, empty: 510, mixed: 1, full: 1 } },
+        { phase: 'decode', record: { kind: 'qsa_t1_topology', kv: 17664, heads: 16, reported: 32, subgroups: 2, active: 16, firstLane: 0, run: 16, full: false } },
+        { phase: 'decode', record: { kind: 'coverage', sampleKind: 'qsa_t1_topology', seen: 2, copied: 1, valid: 1, duplicate: 0, budget: 1, unavailable: 0 } },
       ],
     });
+  });
+
+  it('retains the native raw ballot run and the WG32 full flag', () => {
+    using scope = createMeasurementFixture();
+    scope.enter({ phase: 'decode' });
+    captureGpuDistributionLine({ message: 'webgpu_distribution_v1 qsa_t1_topology kv=4294967295 heads=16 reported=128 subgroups=2 active=17 first_lane=111 run=17 full=0' });
+    captureGpuDistributionLine({ message: 'webgpu_distribution_v1 qsa_t1_topology kv=8192 heads=16 reported=32 subgroups=1 active=32 first_lane=0 run=32 full=1' });
+    expect(scope.finish().distributions?.rows).toEqual([
+      { phase: 'decode', record: { kind: 'qsa_t1_topology', kv: 4294967295, heads: 16, reported: 128, subgroups: 2, active: 17, firstLane: 111, run: 17, full: false } },
+      { phase: 'decode', record: { kind: 'qsa_t1_topology', kv: 8192, heads: 16, reported: 32, subgroups: 1, active: 32, firstLane: 0, run: 32, full: true } },
+    ]);
+  });
+
+  it('retains observed partial topology and a prefill route that falls back to stock', () => {
+    using scope = createMeasurementFixture();
+    scope.enter({ phase: 'decode' });
+    captureGpuDistributionLine({ message: 'webgpu_distribution_v1 qsa_t1_topology kv=32768 heads=4 reported=32 subgroups=2 active=11 first_lane=8 run=8 full=0' });
+    scope.enter({ phase: 'prefill' });
+    captureGpuDistributionLine({ message: nativeDistributionLines.prefillRoute.replace('indexed=1', 'indexed=0') });
+    captureGpuDistributionLine({ message: nativeDistributionLines.prefillRoute.replace('unsupported=0 indexed=1', 'unsupported=1 indexed=0') });
+    expect(scope.finish().distributions?.rows).toEqual([
+      { phase: 'decode', record: { kind: 'qsa_t1_topology', kv: 32768, heads: 4, reported: 32, subgroups: 2, active: 11, firstLane: 8, run: 8, full: false } },
+      { phase: 'prefill', record: { kind: 'qsa_prefill_route', kv: 8192, tokens: 33, visible: 55296, visited: 73728, unsupported: false, indexed: false } },
+      { phase: 'prefill', record: { kind: 'qsa_prefill_route', kv: 8192, tokens: 33, visible: 55296, visited: 73728, unsupported: true, indexed: false } },
+    ]);
+  });
+
+  it('retains prefill route coverage when no sample copy was available', () => {
+    using scope = createMeasurementFixture();
+    scope.enter({ phase: 'prefill' });
+    const message = 'webgpu_distribution_v1 coverage kind=qsa_prefill_route seen=2 copied=0 valid=0 duplicate=0 budget=0 unavailable=2';
+    expect(captureGpuDistributionLine({ message })).toBe(true);
+    expect(scope.finish().distributions?.rows).toEqual([
+      { phase: 'prefill', record: { kind: 'coverage', sampleKind: 'qsa_prefill_route', seen: 2, copied: 0, valid: 0, duplicate: 0, budget: 0, unavailable: 2 } },
+    ]);
   });
 
   it('omits distributions from empty and older profilers and consumes only reserved lines', () => {
@@ -386,6 +577,37 @@ describe('native WebGPU workload distributions', () => {
       nativeDistributionLines.qsa.replace('visible=33', 'visible=10000000000000000000000000'),
       nativeDistributionLines.coverage.replace('seen=4', 'seen=1'),
       nativeDistributionLines.coverage.replace('valid=2', 'valid=3'),
+      nativeDistributionLines.legacyTopology.replace('reported=16', 'reported=64'),
+      nativeDistributionLines.legacyTopology.replace('run=16', 'run=12'),
+      nativeDistributionLines.legacyTopology.replace('full=1', 'full=0'),
+      nativeDistributionLines.topology.replace('kv=17664', 'kv=8191'),
+      nativeDistributionLines.topology.replace('kv=17664', 'kv=4294967296'),
+      nativeDistributionLines.topology.replace('heads=16', 'heads=32'),
+      nativeDistributionLines.topology.replace('reported=32', 'reported=24'),
+      nativeDistributionLines.topology.replace('reported=32', 'reported=256'),
+      nativeDistributionLines.topology.replace('active=16', 'active=33'),
+      nativeDistributionLines.topology.replace('subgroups=2', 'subgroups=33'),
+      nativeDistributionLines.topology.replace('subgroups=2', 'subgroups=1'),
+      nativeDistributionLines.topology.replace('first_lane=0', 'first_lane=17'),
+      nativeDistributionLines.topology.replace('reported=32 subgroups=2 active=16 first_lane=0', 'reported=64 subgroups=2 active=16 first_lane=17'),
+      nativeDistributionLines.topology.replace('run=16', 'run=0'),
+      nativeDistributionLines.topology.replace('full=0', 'full=1'),
+      nativeDistributionLines.topology.replace('subgroups=2 active=16 first_lane=0 run=16', 'subgroups=1 active=32 first_lane=0 run=32'),
+      nativeDistributionLines.topology + ' lane_ids=0,1',
+      nativeDistributionLines.topologyCoverage.replace('copied=1 valid=1 duplicate=0 budget=1', 'copied=2 valid=1 duplicate=0 budget=0'),
+      nativeDistributionLines.topologyCoverage.replace('duplicate=0 budget=1', 'duplicate=1 budget=0'),
+      nativeDistributionLines.prefillRoute.replace('tokens=33', 'tokens=31'),
+      nativeDistributionLines.prefillRoute.replace('tokens=33', 'tokens=32'),
+      nativeDistributionLines.prefillRoute.replace('visited=73728', 'visited=55295'),
+      nativeDistributionLines.prefillRoute.replace('visible=55296 visited=73728', 'visible=0 visited=0'),
+      nativeDistributionLines.prefillRoute.replace('visible=55296', 'visible=55297'),
+      nativeDistributionLines.prefillRoute.replace('unsupported=0', 'unsupported=1'),
+      nativeDistributionLines.prefillRoute.replace('indexed=1', 'indexed=2'),
+      nativeDistributionLines.prefillRouteCoverage.replace('seen=4', 'seen=5'),
+      nativeDistributionLines.prefillRouteCoverage.replace('valid=1', 'valid=2'),
+      nativeDistributionLines.prefillRouteCoverage.replace('copied=1 valid=1 duplicate=0 budget=2', 'copied=2 valid=1 duplicate=0 budget=1'),
+      nativeDistributionLines.prefillRouteCoverage.replace('duplicate=0 budget=2', 'duplicate=1 budget=1'),
+      nativeDistributionLines.prefillRouteCoverage.replace(' duplicate=0', ''),
       `${nativeDistributionLines.q4}\n${nativeDistributionLines.qsa}`,
     ]) {
       expect(captureGpuDistributionLine({ message })).toBe(true);
@@ -396,15 +618,29 @@ describe('native WebGPU workload distributions', () => {
   it('bounds each record category independently and closes interrupted measurements', () => {
     using interrupted = createMeasurementFixture();
     interrupted.enter({ phase: 'prefill' });
-    for (let i = 0; i <= maximumGpuDistributionRowsPerKind; i++) {
-      captureGpuDistributionLine({ message: nativeDistributionLines.q4 });
+    const { q4, coverage, qsa, qsaCoverage, topology, topologyCoverage, prefillRoute, prefillRouteCoverage } = nativeDistributionLines;
+    for (const message of [q4, coverage, prefillRoute, prefillRouteCoverage]) {
+      for (let i = 0; i <= maximumGpuDistributionRowsPerKind; i++) {
+        captureGpuDistributionLine({ message });
+      }
     }
     interrupted.enter({ phase: 'decode' });
-    captureGpuDistributionLine({ message: nativeDistributionLines.qsa });
+    for (const message of [qsa, qsaCoverage, topologyCoverage, topology]) {
+      for (let i = 0; i <= maximumGpuDistributionRowsPerKind; i++) {
+        captureGpuDistributionLine({ message });
+      }
+    }
     const result = interrupted.finish();
-    expect(result.distributions?.droppedRows).toBe(1);
-    expect(result.distributions?.rows).toHaveLength(maximumGpuDistributionRowsPerKind + 1);
-    expect(result.distributions?.rows.at(-1)).toMatchObject({ phase: 'decode', record: { kind: 'qsa_t1' } });
+    expect(result.distributions?.droppedRows).toBe(8);
+    expect(result.distributions?.rows).toHaveLength(8 * maximumGpuDistributionRowsPerKind);
+    for (const kind of ['q4k', 'qsa_t1', 'qsa_t1_topology', 'qsa_prefill_route']) {
+      expect(result.distributions?.rows.filter(row => row.record.kind === kind)).toHaveLength(maximumGpuDistributionRowsPerKind);
+    }
+    for (const sampleKind of ['q4k', 'qsa_t1', 'qsa_t1_topology', 'qsa_prefill_route']) {
+      expect(result.distributions?.rows.filter(({ record }) => record.kind === 'coverage' && record.sampleKind === sampleKind))
+        .toHaveLength(maximumGpuDistributionRowsPerKind);
+    }
+    expect(result.distributions?.rows.at(-1)).toMatchObject({ phase: 'decode', record: { kind: 'qsa_t1_topology' } });
     expect(captureGpuDistributionLine({ message: nativeDistributionLines.coverage })).toBe(true);
     expect(interrupted.finish()).toBe(result);
     using next = createMeasurementFixture();
@@ -473,6 +709,36 @@ describe('native WebGPU phases', () => {
     });
   });
 
+  it('aggregates the required unmasked grammar rank and counts samples without a rank', () => {
+    using scope = createMeasurementFixture();
+    scope.enter({ phase: 'decode' });
+    for (const message of [
+      'webgpu_phase_v1 grammar-rank result=rank eligible=44 required=96 observe_us=7',
+      'webgpu_phase_v1 grammar-rank result=rank eligible=61 required=128 observe_us=12',
+      'webgpu_phase_v1 grammar-rank result=rank eligible=40 required=129 observe_us=5',
+      'webgpu_phase_v1 grammar-rank result=waiting eligible=0 required=0 observe_us=1',
+      'webgpu_phase_v1 grammar-rank result=tied eligible=52 required=0 observe_us=8',
+      'webgpu_phase_v1 grammar-rank result=rank eligible=40 required=39 observe_us=4',
+      'webgpu_phase_v1 grammar-rank result=waiting eligible=0 required=1 observe_us=1',
+    ]) {
+      expect(captureGpuNativePhaseLine({ message })).toBe(true);
+    }
+    expect(scope.finish().nativePhases).toEqual({
+      source: 'webgpu_phase_v1',
+      capturedRecords: 5,
+      invalidRecords: 2,
+      droppedRecords: 0,
+      samples: [],
+      logits: [],
+      grammarRanks: [
+        { bucket: 'le-128', calls: 2, eligibleTotal: 105, maximumRequired: 128, observeUs: 19 },
+        { bucket: 'le-256', calls: 1, eligibleTotal: 40, maximumRequired: 129, observeUs: 5 },
+        { bucket: 'waiting', calls: 1, eligibleTotal: 0, maximumRequired: 0, observeUs: 1 },
+        { bucket: 'tied', calls: 1, eligibleTotal: 52, maximumRequired: 0, observeUs: 8 },
+      ],
+    });
+  });
+
   it('caps aggregation and leaves attempts with no native records unchanged', () => {
     using closed = createMeasurementFixture();
     for (let i = 0; i <= maximumGpuNativePhaseRecords; i++) {
@@ -489,5 +755,84 @@ describe('native WebGPU phases', () => {
     expect(result.nativePhases?.logits).toEqual([]);
     using next = createMeasurementFixture();
     expect(next.finish()).not.toHaveProperty('nativePhases');
+  });
+});
+
+describe('native prefill attribution', () => {
+  it('joins existing timestamps to the encode owner and aggregates after the first 64 samples', () => {
+    using scope = createMeasurementFixture();
+    using gpu = createGpuProfileFixture();
+    scope.enter({ phase: 'prefill' });
+    for (let i = 0; i < 80; i++) {
+      const serial = 900 + i;
+      const pos = i < 40 ? 8192 + 128 * i : 16384 + 128 * i;
+      expect(captureGpuNativePhaseLine({ message: `webgpu_prefill_v1 call serial=${serial}\n` })).toBe(true);
+      const querySet = gpu.query();
+      const label = `bicore-prefill-v1 ${serial}/1/${pos}/128/19/17664/3/5/0/256/128/16/1/0/256/16/128/1/17`;
+      gpu.pass({ querySet, profilePassLabel: label, shader: 'flash_attn_ranked_tile_pair_sg32' }).end();
+      captureGpuNativePhaseLine({ message: `webgpu_prefill_v1 selector serial=${serial} ubatch=1 pos=${pos} tokens=128 layer=19 kv=17664 visible=20 visited=100 unsupported=0 indexed=1` });
+      captureGpuNativePhaseLine({ message: `webgpu_prefill_v1 ubatch serial=${serial} ubatch=1 pos=${pos} tokens=128 reuse=1 build_us=0 alloc_us=0 graph_wall_us=2000 encode_us=600 pipelines=1 pipeline_us=100 success=1` });
+      scope.enter({ phase: 'checkpoint' });
+      gpu.read({ querySet });
+      scope.enter({ phase: 'prefill' });
+    }
+    const data = scope.finish().prefillAttribution!;
+    expect(data.calls).toBe(80);
+    expect(data.invalidRecords).toBe(0);
+    expect(data.passes).toEqual(['8-16k', '16k+'].map(position => ({
+      position,
+      query: '65-128',
+      stage: 'qsa-attention',
+      route: 'conditional-indexed',
+      observedPasses: 40,
+      measuredPasses: 40,
+      gpuMs: 80,
+    })));
+    expect(data.ubatches).toEqual(['8-16k', '16k+'].map(position => ({
+      position,
+      query: '65-128',
+      ubatches: 40,
+      reusedGraphs: 40,
+      graphBuildUs: 0,
+      graphAllocUs: 0,
+      graphWallUs: 80000,
+      encodeUs: 24000,
+      pipelines: 40,
+      pipelineUs: 4000,
+      succeeded: 40,
+    })));
+    expect(data.selectors.map(row => [row.samples, row.indexed, row.visibleRows, row.visitedRows])).toEqual([[40, 40, 800, 4000], [40, 40, 800, 4000]]);
+    expect(data.selectorExamples).toHaveLength(2);
+    expect(data.examples).toHaveLength(2);
+    expect(data.examples[0]).toMatchObject({ stage: 'qsa-attention', kv: 17664, layer: 19, tokens: 128, kernel: 'flash_attn_ranked_tile_pair_sg32' });
+    expect(gpu.calls).toEqual({ buffers: 160, passes: 80, dispatches: 80, resolves: 80, copies: 80, maps: 0, reads: 80, submits: 0 });
+  });
+
+  it('retains pending coverage after interruption and rejects stale native attribution', () => {
+    using interrupted = createMeasurementFixture();
+    using gpu = createGpuProfileFixture();
+    interrupted.enter({ phase: 'prefill' });
+    const querySet = gpu.query();
+    captureGpuNativePhaseLine({ message: 'webgpu_prefill_v1 call serial=40' });
+    gpu.pass({ querySet, profilePassLabel: 'bicore-prefill-v1 40/1/24569/32/22/0/10/0/1/4096/8192/1/1/0/8192/32/1/1/23' }).end();
+    const old = interrupted.finish();
+    expect(old.prefillAttribution?.passes).toEqual([{
+      position: '16k+',
+      query: '1-32',
+      stage: 'hc-up',
+      route: 'backend',
+      observedPasses: 1,
+      measuredPasses: 0,
+      gpuMs: 0,
+    }]);
+    using next = createMeasurementFixture();
+    next.enter({ phase: 'prefill' });
+    captureGpuNativePhaseLine({ message: 'webgpu_prefill_v1 call serial=41' });
+    const stale = gpu.query();
+    gpu.pass({ querySet: stale, profilePassLabel: 'bicore-prefill-v1 40/1/24569/32/22/0/10/0/1/4096/8192/1/1/0/8192/32/1/1/23' }).end();
+    gpu.read({ querySet: stale });
+    gpu.read({ querySet });
+    expect(next.finish().prefillAttribution).toMatchObject({ invalidRecords: 1, passes: [], examples: [] });
+    expect(interrupted.finish()).toBe(old);
   });
 });

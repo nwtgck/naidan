@@ -3,12 +3,21 @@ import { optionsForLane, performanceLanes, q2PlacementForLane } from './plan';
 import { nanoid } from 'nanoid';
 import type { LlamaCppBrowserService } from '@/features/llama-cpp-browser/service-contract';
 import { type GenerateInput, type RuntimeOptions, errorCode, RuntimeControlTimeoutError } from '@/features/llama-cpp-browser/types';
-import { maximumExecutionIntervals, planSchema, type PerformanceSnapshot, type PerformanceStep, type PerformanceTrial } from './types';
+import { matchesPlannedSampling, maximumExecutionIntervals, planSchema, qwen4OptimizationArms, type PerformanceSnapshot, type PerformanceStep, type PerformanceTrial } from './types';
 import type { Q8DiagnosticClient } from './q8-diagnostic-worker-types';
 import { q8DiagnosticWorkerResultSchema } from './q8-diagnostic-worker-types';
 import { q8KernelBenchmarkProgressSchema } from './q8-kernel-schema';
 import { performanceTools, toolCallForContinuation } from './tool-continuation';
 import { swaCacheModeForLane } from './swa-cache';
+import { observedQwen4Optimization } from './model-execution';
+import { selectLongPrefillMicrobatch } from './prefill-microbatch-probe';
+
+function scopeKey({ modelIndex, lane, qwen4Optimization, memoryPolicyVariant, gpuProfileProduction }: {
+  modelIndex: number, lane?: PerformanceStep['lane'], qwen4Optimization?: PerformanceStep['qwen4Optimization'],
+  memoryPolicyVariant?: PerformanceStep['memoryPolicyVariant'], gpuProfileProduction?: PerformanceStep['gpuProfileProduction'],
+}): string {
+  return `${modelIndex}/${lane ?? 'standard'}/${qwen4Optimization ?? ''}/${memoryPolicyVariant ?? ''}/${gpuProfileProduction ? 'production' : ''}`;
+}
 
 /** No chat store, alternate inference loop, rendering or archive work here. */
 export function createPerformanceRunner({ service, now, date, hidden, waitUntilVisible, publish, runKernelDiagnostic }: {
@@ -110,18 +119,18 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
       const elapsed = () => Math.max(0, now() - started);
       // Orchestration intervals are not GPU timings. All clocks here are outside
       // token callbacks and keep hidden-page waiting separate from native work.
-      const interval = ({ kind, modelIndex, stepId, lane, runtimeSegment }: { kind: typeof execution.intervals[number]['kind'], modelIndex: number, stepId?: string, lane?: PerformanceStep['lane'], runtimeSegment?: number }) => {
+      const interval = ({ kind, modelIndex, stepId, lane, runtimeSegment, memoryPolicyVariant }: { kind: typeof execution.intervals[number]['kind'], modelIndex: number, stepId?: string, lane?: PerformanceStep['lane'], runtimeSegment?: number, memoryPolicyVariant?: PerformanceStep['memoryPolicyVariant'] }) => {
         const start = elapsed(), hiddenAtStart = hidden();
         return ({ outcome }: { outcome: typeof execution.intervals[number]['outcome'] }) => {
           if (execution.intervals.length < maximumExecutionIntervals) {
-            execution.intervals.push({ kind, modelIndex, stepId, lane, runtimeSegment, startedMs: start, elapsedMs: Math.max(0, elapsed() - start), hiddenAtStart, outcome });
+            execution.intervals.push({ kind, modelIndex, stepId, lane, runtimeSegment, ...(memoryPolicyVariant === undefined ? {} : { memoryPolicyVariant }), startedMs: start, elapsedMs: Math.max(0, elapsed() - start), hiddenAtStart, outcome });
           } else {
             execution.droppedIntervals = (execution.droppedIntervals ?? 0) + 1;
           }
         };
       };
-      const visible = async ({ modelIndex, stepId, lane, runtimeSegment }: { modelIndex: number, stepId?: string, lane?: PerformanceStep['lane'], runtimeSegment?: number }) => {
-        const finish = interval({ kind: 'visibility-wait', modelIndex, stepId, lane, runtimeSegment });
+      const visible = async ({ modelIndex, stepId, lane, runtimeSegment, memoryPolicyVariant }: { modelIndex: number, stepId?: string, lane?: PerformanceStep['lane'], runtimeSegment?: number, memoryPolicyVariant?: PerformanceStep['memoryPolicyVariant'] }) => {
+        const finish = interval({ kind: 'visibility-wait', modelIndex, stepId, lane, runtimeSegment, memoryPolicyVariant });
         let outcome: typeof execution.intervals[number]['outcome'] = 'completed';
         try {
           await waitUntilVisible({ signal: control.signal });
@@ -137,7 +146,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
       trialsByStep.clear();
       const stepsByLane = new Map<string, PerformanceStep[]>();
       for (const step of plan.steps) {
-        const key = `${step.modelIndex}/${step.lane ?? 'standard'}`;
+        const key = scopeKey(step);
         const steps = stepsByLane.get(key) ?? [];
         steps.push(step);
         stepsByLane.set(key, steps);
@@ -147,15 +156,23 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
         let pendingImage: Promise<Blob> | undefined;
         control.signal.throwIfAborted();
         const lanes = performanceLanes({ mode: plan.settings.mode, q2Placement: plan.settings.q2Placement, swaCache: plan.settings.swaCache });
-        for (const { modelIndex, model, lane } of plan.models.flatMap((model, modelIndex) => lanes.map(lane => ({ modelIndex, model, lane })))) {
+        const arms = qwen4OptimizationArms({ order: plan.settings.qwen4Comparison });
+        const scopes = (plan.settings.memoryPolicyVariants ?? [undefined]).flatMap(memoryPolicyVariant =>
+          plan.models.flatMap((model, modelIndex) => lanes.flatMap(lane =>
+            arms.flatMap(qwen4Optimization => {
+              const normal = { modelIndex, model, lane, qwen4Optimization, memoryPolicyVariant, gpuProfileProduction: undefined };
+              const production = { ...normal, gpuProfileProduction: true as const };
+              return stepsByLane.has(scopeKey(production)) ? [normal, production] : [normal];
+            }))));
+        for (const { modelIndex, model, lane, qwen4Optimization, memoryPolicyVariant, gpuProfileProduction } of scopes) {
           if (control.signal.aborted) {
             break;
           }
-          const steps = stepsByLane.get(`${modelIndex}/${lane}`) ?? [];
-          const options = optionsForLane({ plan, lane });
+          const steps = stepsByLane.get(scopeKey({ modelIndex, lane, qwen4Optimization, memoryPolicyVariant, gpuProfileProduction })) ?? [];
+          const options = optionsForLane({ plan, lane, qwen4Optimization, memoryPolicyVariant });
           const q2Placement = q2PlacementForLane({ lane });
           const swaCacheMode = swaCacheModeForLane({ lane });
-          const comparison = q2Placement !== undefined || swaCacheMode !== undefined;
+          const comparison = q2Placement !== undefined || swaCacheMode !== undefined || qwen4Optimization !== undefined || memoryPolicyVariant !== undefined;
           let runtimeSegment = 0;
           let remaining = steps;
           let resuming: PerformanceTrial | undefined;
@@ -168,10 +185,11 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
             let textContextFull = false;
             let longContextFull = false;
             let restartAfterMemoryFailure = false;
+            let restartAfterMicrobatchFailure = false;
             try {
-              await visible({ modelIndex, lane, runtimeSegment });
+              await visible({ modelIndex, lane, runtimeSegment, memoryPolicyVariant });
               control.signal.throwIfAborted();
-              const inventory = interval({ kind: 'model-inventory', modelIndex, lane, runtimeSegment });
+              const inventory = interval({ kind: 'model-inventory', modelIndex, lane, runtimeSegment, memoryPolicyVariant });
               const stored = await service.listModelEntries({ signal: control.signal }).then(value => {
                 inventory({ outcome: 'completed' });
                 return value;
@@ -184,7 +202,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
               if (matching.length !== 1 || matching[0]?.size !== model.size || matching[0]?.importedAt !== model.importedAt) {
                 throw new Error('Selected model inventory changed');
               }
-              const acquired = interval({ kind: 'model-acquire', modelIndex, lane, runtimeSegment });
+              const acquired = interval({ kind: 'model-acquire', modelIndex, lane, runtimeSegment, memoryPolicyVariant });
               let entered = false;
               let release: ReturnType<typeof interval> | undefined;
               let operationOutcome: typeof execution.intervals[number]['outcome'] = 'completed';
@@ -213,8 +231,25 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                         if (control.signal.aborted) {
                           break;
                         }
-                        await visible({ modelIndex, stepId: step.id, lane, runtimeSegment });
+                        await visible({ modelIndex, stepId: step.id, lane, runtimeSegment, memoryPolicyVariant });
                         control.signal.throwIfAborted();
+                        const probe = step.prefillMicrobatch;
+                        if (probe) {
+                          switch (probe.stage) {
+                          case 'long-candidate':
+                            if (probe.width !== selectLongPrefillMicrobatch({ steps, trialsByStep, runtimeSegment })) {
+                              skip({ step, options: scope.options, error: 'The screening run did not select this width for the long fixture', skipReason: 'prefill-microbatch-not-selected', runtimeSegment });
+                              notify();
+                              continue;
+                            }
+                            break;
+                          case 'screen': case 'long-reference': break;
+                          default: {
+                            const exhaustive: never = probe.stage;
+                            throw new Error(String(exhaustive));
+                          }
+                          }
+                        }
                         let image: Blob | undefined;
                         if (step.vision) {
                           try {
@@ -335,8 +370,8 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                           messages: image ? [{ role: 'user', content: [{ type: 'image', blob: image }, { type: 'text', text: step.prompt }] }] : messages,
                           ...(tools === undefined ? {} : { tools }),
                           debug: 'off',
-                          temperature: 0,
-                          topP: 1,
+                          temperature: step.sampling?.temperature ?? 0,
+                          topP: step.sampling?.topP ?? 1,
                           maxTokens: step.maxTokens,
                           presencePenalty: 0,
                           frequencyPenalty: 0,
@@ -362,6 +397,9 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                             ...(q2Placement === undefined ? {} : { q2Placement }),
                             ...(swaCacheMode === undefined ? {} : { swaCacheMode }),
                             ...(promptLookup === undefined ? {} : { promptLookup }),
+                            ...(step.sampling === undefined ? {} : { samplingSeed: step.sampling.seed }),
+                            ...(probe === undefined ? {} : { prefillMicrobatchWidth: probe.width }),
+                            ...(gpuProfileProduction ? { gpuProfileProduction } : {}),
                             sequence: step.sequence,
                             observation,
                             onVisionAdmission: ({ admission }) => {
@@ -387,6 +425,11 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                             onMemoryDiagnostics: ({ memory }) => {
                               if (accepting) {
                                 trial.memoryDiagnostics = memory;
+                              }
+                            },
+                            onQwen4Optimization: ({ optimization }) => {
+                              if (accepting) {
+                                trial.qwen4Optimization = optimization;
                               }
                             },
                             onSummary: ({ diagnostic }) => {
@@ -438,12 +481,13 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                           trial.status = 'succeeded';
                         } catch (error) {
                           const code = errorCode({ error });
+                          restartAfterMicrobatchFailure = probe !== undefined && !local.signal.aborted;
                           textContextFull = !step.vision && code === 'context-full' && !local.signal.aborted;
                           longContextFull = textContextFull && step.promptFixture !== undefined;
                           if (toolWorkload && code === 'template-unsupported' && !local.signal.aborted) {
                             toolSkip = 'tool-template-unsupported';
                           }
-                          const skipReason = modelSkip ?? toolSkip;
+                          const skipReason = modelSkip ?? toolSkip ?? (gpuProfileProduction && code === 'unsupported-input' ? 'gpu-production-profile-unavailable' : undefined);
                           trial.status = control.signal.aborted ? 'cancelled' : trial.interruption ? 'interrupted' : skipReason ? 'skipped' : 'failed';
                           if (skipReason) {
                             trial.skipReason = skipReason;
@@ -544,6 +588,15 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                             && metrics.promptLookup?.enabled !== true) {
                             trial.exclusion.push('prompt-lookup-unavailable');
                           }
+                          if (qwen4Optimization !== undefined && trial.status === 'succeeded') {
+                            const observed = observedQwen4Optimization({ summary: trial.summary });
+                            if (observed?.requested !== qwen4Optimization || observed.selected !== qwen4Optimization) {
+                              trial.exclusion.push('qwen4-optimization-unconfirmed');
+                            }
+                          }
+                          if (trial.status === 'succeeded' && !matchesPlannedSampling({ planned: step.sampling, observed: metrics?.sampling })) {
+                            trial.exclusion.push('sampling-unconfirmed');
+                          }
                           const admissionObservation = trial.visionAdmission?.diagnostic;
                           if (step.vision?.residency === 'warm' && (metrics?.sessionPreparation?.projector !== 'reused'
                             || admissionObservation?.captureStatus !== 'observed'
@@ -584,7 +637,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                       }
                     } finally {
                       scope.signal.removeEventListener('abort', abortOperation);
-                      release = interval({ kind: 'model-release', modelIndex, lane, runtimeSegment });
+                      release = interval({ kind: 'model-release', modelIndex, lane, runtimeSegment, memoryPolicyVariant });
                     }
                   },
                 });
@@ -630,13 +683,22 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                 notify();
                 break;
               }
-              if (longContextFull && !control.signal.aborted && errorCode({ error }) === 'context-full') {
-                // The oversized fixture is already recorded as failed. A new scope
-                // can still run fresh requests. Continuations verify their segment.
+              if (!control.signal.aborted && (restartAfterMicrobatchFailure || longContextFull && errorCode({ error }) === 'context-full')) {
+                // The failed measurement already has a record. Run the remaining
+                // requests in a new scope, without retrying the failing width.
                 remaining = steps.filter(step => !trialsByStep.has(step.id));
                 runtimeSegment++;
                 notify();
                 continue;
+              }
+              if (gpuProfileProduction && !control.signal.aborted && errorCode({ error }) === 'unsupported-input') {
+                for (const step of steps) {
+                  if (!trialsByStep.has(step.id)) {
+                    skip({ step, options, error: 'The runtime could not start this production GPU Profile workload', skipReason: 'gpu-production-profile-unavailable', runtimeSegment });
+                  }
+                }
+                notify();
+                break;
               }
               for (const trial of [interrupted, resuming]) {
                 if (trial?.interruption) {
@@ -649,7 +711,14 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
               const recoverImages = combined && !control.signal.aborted && (textContextFull || skipReason === 'tool-template-unsupported');
               const segment = comparison || combined ? { runtimeSegment } : {};
               if (!skipReason) {
-                activeSnapshot.modelErrors.push({ modelIndex, lane, ...segment, error: errorMessage });
+                activeSnapshot.modelErrors.push({
+                  modelIndex,
+                  lane,
+                  ...(qwen4Optimization === undefined ? {} : { qwen4Optimization }),
+                  ...(memoryPolicyVariant === undefined ? {} : { memoryPolicyVariant }),
+                  ...segment,
+                  error: errorMessage,
+                });
               }
               const imageSteps: PerformanceStep[] = [];
               for (const step of steps) {
@@ -679,7 +748,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
             resuming.interruption.recovery = 'stopped';
           }
         }
-        if (plan.protocol !== visionProtocol && runKernelDiagnostic && !control.signal.aborted && lanes.includes('gpu-profile')) {
+        if (plan.settings.qwen4Comparison === undefined && plan.protocol !== visionProtocol && runKernelDiagnostic && !control.signal.aborted && lanes.includes('gpu-profile')) {
           const diagnostic: NonNullable<PerformanceSnapshot['q8KernelDiagnostic']> = { status: 'running', startedMs: elapsed(), hiddenObserved: hidden() };
           activeSnapshot.q8KernelDiagnostic = diagnostic;
           notify();
@@ -748,7 +817,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
         activeSnapshot.status = control.signal.aborted ? 'cancelled' : 'completed';
         for (const step of plan.steps) {
           if (!trialsByStep.has(step.id)) {
-            skip({ step, options: optionsForLane({ plan, lane: step.lane ?? 'standard' }), error: 'cancelled' });
+            skip({ step, options: optionsForLane({ plan, lane: step.lane ?? 'standard', qwen4Optimization: step.qwen4Optimization }), error: 'cancelled' });
           }
         }
         execution.finishedAt = date();

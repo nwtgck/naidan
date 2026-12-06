@@ -10,13 +10,29 @@ export function observedModelExecution({ summary }: { summary: Diagnostic | unde
   return inner ?? outer;
 }
 
+export function observedQwen4Optimization({ summary }: { summary: Diagnostic | undefined }) {
+  const execution = observedModelExecution({ summary });
+  switch (execution?.kind) {
+  case 'nativeArchitecture': return execution.qwen4Optimization;
+  case 'registeredModelGraph': case undefined: return undefined;
+  default: {
+    const exhaustive: never = execution;
+    throw new Error(String(exhaustive));
+  }
+  }
+}
+
 /** Labels and local registration IDs do not change the mathematical program. */
 export function modelExecutionIdentity({ execution }: { execution: ModelExecution | undefined }): string {
   if (!execution) {
     return 'unobserved';
   }
   switch (execution.kind) {
-  case 'nativeArchitecture': return 'nativeArchitecture';
+  case 'nativeArchitecture': {
+    const { qwen4Optimization } = execution;
+    return qwen4Optimization === undefined
+      ? 'nativeArchitecture' : `nativeArchitecture:qwen4:${qwen4Optimization.requested}:${qwen4Optimization.selected}`;
+  }
   case 'registeredModelGraph': {
     const { kind, architecture, format, definitionSha256, nativeExtensionSha256, label: _label, registrationId: _registrationId, ...rest } = execution;
     rest satisfies Record<PropertyKey, never>;

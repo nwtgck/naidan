@@ -10,7 +10,7 @@ async function acquireInput<T>({ operation }: { operation: () => Promise<T> }): 
   return operation();
 }
 
-export async function loadRuntime({ profile, assetBaseURL }: { profile: LlamaCppProfile, assetBaseURL: string | undefined }): Promise<Core> {
+export async function loadRuntime({ profile, assetBaseURL, gpuProfileProduction }: { profile: LlamaCppProfile, assetBaseURL: string | undefined, gpuProfileProduction?: true }): Promise<Core> {
   const wasmFeatures: object = WebAssembly;
   if (usesWebGpu({ profile }) && (typeof navigator === 'undefined' || !navigator.gpu)) {
     throw new LlamaCppBrowserError({ code: 'unavailable' });
@@ -49,6 +49,7 @@ export async function loadRuntime({ profile, assetBaseURL }: { profile: LlamaCpp
     baseURL: assetBaseURL,
     moduleOptions: {
       wasmBinary,
+      ...(gpuProfileProduction && { bicoreWebGpuProfileMode: 'production' }),
       // Keep only this operation's bounded context for a subsequent failure.
       // eslint-disable-next-line local-rules-named-args/require-named-args -- Emscripten logging callback ABI.
       print(message) {
@@ -60,6 +61,9 @@ export async function loadRuntime({ profile, assetBaseURL }: { profile: LlamaCpp
       },
     },
   });
+  if (gpuProfileProduction && Reflect.get(core.module, 'bicoreWebGpuProductionProfilingVersion') !== 1) {
+    throw new LlamaCppBrowserError({ code: 'unsupported-input', details: 'The profiling core does not support production WebGPU scheduling.' });
+  }
   await core.api.llama_backend_init();
   if (usesWebGpu({ profile })) {
     const device = await core.api.ggml_backend_dev_by_type(core.constant({ name: 'GGML_BACKEND_DEVICE_TYPE_GPU' }));

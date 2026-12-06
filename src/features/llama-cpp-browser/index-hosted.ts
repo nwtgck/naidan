@@ -958,7 +958,7 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
           let completed: { output: GenerationResult, modelId: string, allocation: NonNullable<GenerationResult['contextUsage']>['modelAllocation'] } | undefined;
           let readingMemory = false;
           let discardMeasurementWorker = false;
-          const generate: LlamaCppPerformanceScope['generate'] = ({ input, sequence, observation, q2Placement, swaCacheMode, promptLookup, onVisionAdmission, onEvent, onSummary, onMemoryDiagnostics, onProgress, signal }) => {
+          const generate: LlamaCppPerformanceScope['generate'] = ({ input, sequence, observation, q2Placement, swaCacheMode, promptLookup, samplingSeed, prefillMicrobatchWidth, gpuProfileProduction, onVisionAdmission, onEvent, onSummary, onMemoryDiagnostics, onQwen4Optimization, onProgress, signal }) => {
             if (!open) {
               throw new Error('The performance operation is closed.');
             }
@@ -1000,12 +1000,16 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
                       ...(q2Placement === undefined ? {} : { q2Placement }),
                       ...(swaCacheMode === undefined ? {} : { swaCacheMode }),
                       ...(promptLookup === undefined ? {} : { promptLookup }),
+                      ...(samplingSeed === undefined ? {} : { samplingSeed }),
+                      ...(prefillMicrobatchWidth === undefined ? {} : { prefillMicrobatchWidth }),
+                      ...(gpuProfileProduction === undefined ? {} : { gpuProfileProduction }),
                     },
                   },
                   onVisionAdmission,
                   onEvent,
                   onSummary,
                   onMemoryDiagnostics,
+                  onQwen4Optimization,
                   onProgress: ({ progress: value }) => {
                     progress({ progress: value });
                     onProgress?.({ progress: value });
@@ -1820,7 +1824,16 @@ export const llamaCppBrowserService: LlamaCppBrowserService = {
       profileStateListeners.delete(listener);
     };
   },
-  probeProfiles: ({ signal }) => selectService({ modelId: undefined }).probeProfiles({ signal }),
+  probeProfiles({ signal, purpose }) {
+    switch (purpose) {
+    case 'measurement': return baseline.lane.service.probeProfiles({ signal });
+    case undefined: return selectService({ modelId: undefined }).probeProfiles({ signal });
+    default: {
+      const exhaustive: never = purpose;
+      throw new Error(String(exhaustive));
+    }
+    }
+  },
   async restartRuntime({ modelId, signal }) {
     if (measurementCompletion) {
       throw new LlamaCppBrowserError({ code: 'busy' });

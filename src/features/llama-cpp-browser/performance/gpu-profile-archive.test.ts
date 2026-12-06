@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
 import { performanceEnvironment, performancePlan, performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
 import { gpuProfilingProfile } from '@/features/llama-cpp-browser/types';
-import { captureGpuDistributionLine } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
+import { captureGpuDistributionLine, captureGpuNativePhaseLine } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
 import { createGpuProfileFixture, createMeasurementFixture, nativeDistributionLines } from '@/features/llama-cpp-browser/runtime/gpu-profiler.test-support';
 import { performanceArchive } from './archive';
 import { summarizePerformance } from './summary';
@@ -51,6 +51,7 @@ function profile() {
     measurement.enter({ phase });
     if (phase === 'decode') {
       measurement.beginDecodeStep();
+      captureGpuNativePhaseLine({ message: 'webgpu_phase_v1 grammar-rank result=rank eligible=65 required=80 observe_us=5' });
     }
     const querySet = gpu.query({ values: [start, end] });
     gpu.pass({ querySet, shader }).end();
@@ -63,6 +64,28 @@ function profile() {
 }
 
 describe('GPU profiling archive attribution and quality', () => {
+  it('keeps an observed profiling runtime out of ordinary rates even without timing observations', async () => {
+    const source = snapshot();
+    const trial = source.trials[0]!;
+    trial.options.profile = 'webgpu-wasm64-jspi';
+    trial.summary!.profile = gpuProfilingProfile;
+    trial.summary!.modelExecution = { kind: 'nativeArchitecture', qwen4Optimization: { requested: 'enabled', selected: 'disabled' } };
+    expect(summarizePerformance({ snapshot: source })).toEqual([]);
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    const runtime = {
+      requestedProfile: 'webgpu-wasm64-jspi',
+      observedProfile: gpuProfilingProfile,
+      observationStatus: 'missing',
+    };
+    expect(JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string'))).toMatchObject(runtime);
+    expect(summarizeGpuProfiles({ snapshot: source })).toMatchObject([runtime]);
+    const [header, row] = (await zip.file('summary.csv')!.async('string')).trim().split('\r\n');
+    const columns = header!.split(',');
+    const cells = row!.split(',');
+    expect(cells[columns.indexOf('"qwen4_optimization_requested"')]).toBe('"enabled"');
+    expect(cells[columns.indexOf('"qwen4_optimization_selected"')]).toBe('"disabled"');
+  });
+
   it.each([
     { name: 'confirmed', input: 17001, decode: 48, rankPhase: 'decode', interrupted: false, status: 'confirmed', reason: undefined },
     { name: 'padding alone', input: 16000, decode: 48, rankPhase: 'decode', interrupted: false, status: 'unconfirmed', reason: 'input-below-target' },
@@ -163,7 +186,11 @@ describe('GPU profiling archive attribution and quality', () => {
       ],
     };
     expect(raw.observation.decodeTimeline).toEqual(decodeTimeline);
-    expect(gpuProfileSchema.parse(raw.observation)).not.toHaveProperty('distributions');
+    const observation = gpuProfileSchema.parse(raw.observation);
+    expect(observation).not.toHaveProperty('distributions');
+    expect(observation.nativePhases?.grammarRanks).toEqual([
+      { bucket: 'le-128', calls: 2, eligibleTotal: 130, maximumRequired: 80, observeUs: 10 },
+    ]);
     const summary = JSON.parse(await zip.file('gpu-profile-summary.json')!.async('string'));
     expect(summary[0].computePassTimeline).toEqual(computePassTimeline);
     expect(summary[0].decodeTimeline).toEqual(decodeTimeline);
@@ -227,8 +254,17 @@ describe('GPU profiling archive attribution and quality', () => {
     using measurement = createMeasurementFixture();
     measurement.enter({ phase: 'prefill' });
     captureGpuDistributionLine({ message: nativeDistributionLines.q4 });
+    captureGpuDistributionLine({ message: nativeDistributionLines.prefillRoute });
+    captureGpuDistributionLine({ message: nativeDistributionLines.prefillRouteCoverage });
+    using gpu = createGpuProfileFixture();
+    captureGpuNativePhaseLine({ message: 'webgpu_prefill_v1 call serial=70' });
+    const queries = gpu.query();
+    gpu.pass({ querySet: queries, shader: 'flash_attn_ranked_tile_index', profilePassLabel: 'bicore-prefill-v1 70/1/16384/128/19/17664/0/3/0/256/128/16/1/0/256/16/128/1/17' }).end();
+    gpu.read({ querySet: queries });
     measurement.enter({ phase: 'decode' });
     captureGpuDistributionLine({ message: nativeDistributionLines.qsa });
+    captureGpuDistributionLine({ message: nativeDistributionLines.topology });
+    captureGpuDistributionLine({ message: nativeDistributionLines.topologyCoverage });
     const observation = measurement.finish();
     const source = snapshot();
     const trial = source.trials[0]!;
@@ -241,14 +277,21 @@ describe('GPU profiling archive attribution and quality', () => {
     const retained = gpuProfileSchema.parse(raw.observation);
     expect(raw.status).toBe('interrupted');
     expect(retained.distributions).toEqual(observation.distributions);
+    expect(retained.prefillAttribution).toEqual(observation.prefillAttribution);
+    expect(retained.prefillAttribution?.examples).toMatchObject([{ call: 1, ubatch: 1, layer: 19, kernel: 'flash_attn_ranked_tile_index' }]);
     expect(retained.distributions?.rows).toMatchObject([
       { phase: 'prefill', record: { kind: 'q4k', slots: 7 } },
+      { phase: 'prefill', record: { kind: 'qsa_prefill_route', visible: 55296, visited: 73728, indexed: true } },
+      { phase: 'prefill', record: { kind: 'coverage', sampleKind: 'qsa_prefill_route', copied: 1, budget: 2, unavailable: 1 } },
       { phase: 'decode', record: { kind: 'qsa_t1', visible: 33 } },
+      { phase: 'decode', record: { kind: 'qsa_t1_topology', kv: 17664, heads: 16, reported: 32, subgroups: 2, active: 16, firstLane: 0, run: 16, full: false } },
+      { phase: 'decode', record: { kind: 'coverage', sampleKind: 'qsa_t1_topology', seen: 2, copied: 1, valid: 1, duplicate: 0, budget: 1, unavailable: 0 } },
     ]);
     expect(text).not.toContain(nativeDistributionLines.q4);
     const trialRecord = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
     expect(trialRecord.summary.performance).not.toHaveProperty('gpuProfile');
     expect(trialRecord.gpuProfileCoverage).not.toHaveProperty('distributions');
+    expect(trialRecord.gpuProfileCoverage).not.toHaveProperty('prefillAttribution');
     const distributions = retained.distributions!;
     expect(gpuProfileSchema.safeParse({
       ...retained,
@@ -259,6 +302,18 @@ describe('GPU profiling archive attribution and quality', () => {
         ],
       },
     }).success).toBe(false);
+  });
+
+  it('reads legacy ZIP topology rows with per-workgroup head counts', () => {
+    const distributions = {
+      source: 'webgpu_distribution_v1',
+      droppedRows: 0,
+      rows: [2, 4, 8].map(heads => ({
+        phase: 'decode',
+        record: { kind: 'qsa_t1_topology', kv: 8192, heads, reported: 16, subgroups: 1, active: 16, firstLane: 0, run: 16, full: true },
+      })),
+    };
+    expect(gpuProfileSchema.parse({ ...profile(), distributions }).distributions).toEqual(distributions);
   });
 
   it('ranks only retained rows and preserves partial coverage rather than pretending all GPU time was attributed', () => {

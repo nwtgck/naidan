@@ -1584,6 +1584,9 @@ import { LanguageSelector__language } from '@/strings/messages/LanguageSelector_
 import { LauncherSettings__could_not_save_display_settings } from '@/strings/messages/LauncherSettings__could_not_save_display_settings/ja';
 import { LauncherSettings__only_changes_visibility_on_home_and_in_the_launcher } from '@/strings/messages/LauncherSettings__only_changes_visibility_on_home_and_in_the_launcher/ja';
 import { LauncherSettings__show_unimplemented_launcher_entries } from '@/strings/messages/LauncherSettings__show_unimplemented_launcher_entries/ja';
+import { LlamaCppBrowserArchitectureSettings__applies_on_next_qwen4_use } from '@/strings/messages/LlamaCppBrowserArchitectureSettings__applies_on_next_qwen4_use/ja';
+import { LlamaCppBrowserArchitectureSettings__could_not_save_optimization_settings } from '@/strings/messages/LlamaCppBrowserArchitectureSettings__could_not_save_optimization_settings/ja';
+import { LlamaCppBrowserArchitectureSettings__optimize_qwen4_inference } from '@/strings/messages/LlamaCppBrowserArchitectureSettings__optimize_qwen4_inference/ja';
 import { LlamaCppBrowserDeletionDialog__also_delete_shared_multimodal_files } from '@/strings/messages/LlamaCppBrowserDeletionDialog__also_delete_shared_multimodal_files/ja';
 import { LlamaCppBrowserDeletionDialog__other_variants_will_lose_multimodal_support } from '@/strings/messages/LlamaCppBrowserDeletionDialog__other_variants_will_lose_multimodal_support/ja';
 import { LlamaCppBrowserDownloadDestination__browser_storage } from '@/strings/messages/LlamaCppBrowserDownloadDestination__browser_storage/ja';
@@ -1690,6 +1693,12 @@ import { LlamaCppBrowserLocalFiles__save_in_browser } from '@/strings/messages/L
 import { LlamaCppBrowserLocalFiles__start_now_and_save_in_background } from '@/strings/messages/LlamaCppBrowserLocalFiles__start_now_and_save_in_background/ja';
 import { LlamaCppBrowserLocalFiles__start_without_copying_and_save_later } from '@/strings/messages/LlamaCppBrowserLocalFiles__start_without_copying_and_save_later/ja';
 import { LlamaCppBrowserLocalFiles__use_until_page_closes } from '@/strings/messages/LlamaCppBrowserLocalFiles__use_until_page_closes/ja';
+import { LlamaCppBrowserMemorySettings__applies_when_a_model_loads } from '@/strings/messages/LlamaCppBrowserMemorySettings__applies_when_a_model_loads/ja';
+import { LlamaCppBrowserMemorySettings__balanced } from '@/strings/messages/LlamaCppBrowserMemorySettings__balanced/ja';
+import { LlamaCppBrowserMemorySettings__could_not_save_memory_preference } from '@/strings/messages/LlamaCppBrowserMemorySettings__could_not_save_memory_preference/ja';
+import { LlamaCppBrowserMemorySettings__memory_saving } from '@/strings/messages/LlamaCppBrowserMemorySettings__memory_saving/ja';
+import { LlamaCppBrowserMemorySettings__model_memory_preference } from '@/strings/messages/LlamaCppBrowserMemorySettings__model_memory_preference/ja';
+import { LlamaCppBrowserMemorySettings__speed_priority } from '@/strings/messages/LlamaCppBrowserMemorySettings__speed_priority/ja';
 import { LlamaCppBrowserModelAction__create_a_chat_close_settings_and_open_it } from '@/strings/messages/LlamaCppBrowserModelAction__create_a_chat_close_settings_and_open_it/ja';
 import { LlamaCppBrowserModelAction__create_chat_group } from '@/strings/messages/LlamaCppBrowserModelAction__create_chat_group/ja';
 import { LlamaCppBrowserModelAction__model_actions } from '@/strings/messages/LlamaCppBrowserModelAction__model_actions/ja';
@@ -1737,6 +1746,7 @@ import { LlamaCppBrowserModelParameterFilter__no_parameter_limit } from '@/strin
 import { LlamaCppBrowserModelParameterFilter__parameter_count_in_billions } from '@/strings/messages/LlamaCppBrowserModelParameterFilter__parameter_count_in_billions/ja';
 import { LlamaCppBrowserModelParameterFilter__parameters_between } from '@/strings/messages/LlamaCppBrowserModelParameterFilter__parameters_between/ja';
 import { LlamaCppBrowserModelParameterFilter__up_to_parameters } from '@/strings/messages/LlamaCppBrowserModelParameterFilter__up_to_parameters/ja';
+import { LlamaCppBrowserNgramTableSelect__ngram_table } from '@/strings/messages/LlamaCppBrowserNgramTableSelect__ngram_table/ja';
 import { LlamaCppBrowserQuantizationPicker__could_not_fetch_options } from '@/strings/messages/LlamaCppBrowserQuantizationPicker__could_not_fetch_options/ja';
 import { LlamaCppBrowserQuantizationPicker__fetch_options } from '@/strings/messages/LlamaCppBrowserQuantizationPicker__fetch_options/ja';
 import { LlamaCppBrowserQuantizationPicker__fetching_options } from '@/strings/messages/LlamaCppBrowserQuantizationPicker__fetching_options/ja';
@@ -3807,10 +3817,12 @@ import { llamaCppBrowser__runs_llama_cpp_in_the_browser_and_supports_many_gguf_m
 import { llamaCppBrowser__size_not_checked } from '@/strings/messages/llamaCppBrowser__size_not_checked/ja';
 import { llamaCppBrowser__unavailable_feature } from '@/strings/messages/llamaCppBrowser__unavailable_feature/ja';
 import { llamaCppBrowser__unavailable_in_standalone } from '@/strings/messages/llamaCppBrowser__unavailable_in_standalone/ja';
+import { llamaCppDiagnostics__chat_sampling } from '@/strings/messages/llamaCppDiagnostics__chat_sampling/ja';
 import { llamaCppDiagnostics__context_tokens } from '@/strings/messages/llamaCppDiagnostics__context_tokens/ja';
 import { llamaCppDiagnostics__go_back } from '@/strings/messages/llamaCppDiagnostics__go_back/ja';
 import { llamaCppDiagnostics__image_bf16_storage } from '@/strings/messages/llamaCppDiagnostics__image_bf16_storage/ja';
 import { llamaCppDiagnostics__inference_diagnostics } from '@/strings/messages/llamaCppDiagnostics__inference_diagnostics/ja';
+import { llamaCppDiagnostics__layer_embedding_placement } from '@/strings/messages/llamaCppDiagnostics__layer_embedding_placement/ja';
 import { llamaCppDiagnostics__open_diagnostics } from '@/strings/messages/llamaCppDiagnostics__open_diagnostics/ja';
 import { llamaCppDiagnostics__profiling_requires_wasm64_profile } from '@/strings/messages/llamaCppDiagnostics__profiling_requires_wasm64_profile/ja';
 import { llamaCppDiagnostics__reset_settings } from '@/strings/messages/llamaCppDiagnostics__reset_settings/ja';
@@ -3821,14 +3833,17 @@ import { llamaCppDiagnostics__select_all_saved_models } from '@/strings/messages
 import { llamaCppDiagnostics__select_search_results } from '@/strings/messages/llamaCppDiagnostics__select_search_results/ja';
 import { llamaCppDiagnostics__settings_are_in_the_url } from '@/strings/messages/llamaCppDiagnostics__settings_are_in_the_url/ja';
 import { llamaCppDiagnostics__show_more_results } from '@/strings/messages/llamaCppDiagnostics__show_more_results/ja';
+import { llamaCppDiagnostics__starting_diagnostics_stops_cpp_engines } from '@/strings/messages/llamaCppDiagnostics__starting_diagnostics_stops_cpp_engines/ja';
 import { llamaCppDiagnostics__stop_and_go_back } from '@/strings/messages/llamaCppDiagnostics__stop_and_go_back/ja';
 import { llamaCppDiagnostics__swa_cache_url_conflict } from '@/strings/messages/llamaCppDiagnostics__swa_cache_url_conflict/ja';
 import { llamaCppDiagnostics__url_update_failed } from '@/strings/messages/llamaCppDiagnostics__url_update_failed/ja';
+import { llamaCppDiagnostics__use_global_memory_preference } from '@/strings/messages/llamaCppDiagnostics__use_global_memory_preference/ja';
 import { llamaCppPerformance__add_models } from '@/strings/messages/llamaCppPerformance__add_models/ja';
 import { llamaCppPerformance__advanced_conditions } from '@/strings/messages/llamaCppPerformance__advanced_conditions/ja';
 import { llamaCppPerformance__back_to_settings } from '@/strings/messages/llamaCppPerformance__back_to_settings/ja';
 import { llamaCppPerformance__checking_profiling_support } from '@/strings/messages/llamaCppPerformance__checking_profiling_support/ja';
 import { llamaCppPerformance__clear_selection } from '@/strings/messages/llamaCppPerformance__clear_selection/ja';
+import { llamaCppPerformance__compare_qwen4_optimization } from '@/strings/messages/llamaCppPerformance__compare_qwen4_optimization/ja';
 import { llamaCppPerformance__completed_trials } from '@/strings/messages/llamaCppPerformance__completed_trials/ja';
 import { llamaCppPerformance__copy_model_list } from '@/strings/messages/llamaCppPerformance__copy_model_list/ja';
 import { llamaCppPerformance__creating_zip } from '@/strings/messages/llamaCppPerformance__creating_zip/ja';
@@ -3876,6 +3891,8 @@ import { llamaCppPerformance__preparation_or_measurement } from '@/strings/messa
 import { llamaCppPerformance__profile_checkpoint } from '@/strings/messages/llamaCppPerformance__profile_checkpoint/ja';
 import { llamaCppPerformance__profiling_requires_hosted_mode } from '@/strings/messages/llamaCppPerformance__profiling_requires_hosted_mode/ja';
 import { llamaCppPerformance__profiling_runtime_not_installed } from '@/strings/messages/llamaCppPerformance__profiling_runtime_not_installed/ja';
+import { llamaCppPerformance__qwen4_comparison_uses_matched_sampling } from '@/strings/messages/llamaCppPerformance__qwen4_comparison_uses_matched_sampling/ja';
+import { llamaCppPerformance__qwen4_optimization_status } from '@/strings/messages/llamaCppPerformance__qwen4_optimization_status/ja';
 import { llamaCppPerformance__refresh_models } from '@/strings/messages/llamaCppPerformance__refresh_models/ja';
 import { llamaCppPerformance__remove_model } from '@/strings/messages/llamaCppPerformance__remove_model/ja';
 import { llamaCppPerformance__repeats } from '@/strings/messages/llamaCppPerformance__repeats/ja';
@@ -3883,6 +3900,7 @@ import { llamaCppPerformance__replace_results_and_measure } from '@/strings/mess
 import { llamaCppPerformance__result_details } from '@/strings/messages/llamaCppPerformance__result_details/ja';
 import { llamaCppPerformance__results_are_memory_only } from '@/strings/messages/llamaCppPerformance__results_are_memory_only/ja';
 import { llamaCppPerformance__runtime_profile } from '@/strings/messages/llamaCppPerformance__runtime_profile/ja';
+import { llamaCppPerformance__save_partial_results_zip } from '@/strings/messages/llamaCppPerformance__save_partial_results_zip/ja';
 import { llamaCppPerformance__save_zip } from '@/strings/messages/llamaCppPerformance__save_zip/ja';
 import { llamaCppPerformance__saved_models } from '@/strings/messages/llamaCppPerformance__saved_models/ja';
 import { llamaCppPerformance__search_models } from '@/strings/messages/llamaCppPerformance__search_models/ja';
@@ -6244,6 +6262,9 @@ export const catalog = {
   LauncherSettings__could_not_save_display_settings,
   LauncherSettings__only_changes_visibility_on_home_and_in_the_launcher,
   LauncherSettings__show_unimplemented_launcher_entries,
+  LlamaCppBrowserArchitectureSettings__applies_on_next_qwen4_use,
+  LlamaCppBrowserArchitectureSettings__could_not_save_optimization_settings,
+  LlamaCppBrowserArchitectureSettings__optimize_qwen4_inference,
   LlamaCppBrowserDeletionDialog__also_delete_shared_multimodal_files,
   LlamaCppBrowserDeletionDialog__other_variants_will_lose_multimodal_support,
   LlamaCppBrowserDownloadDestination__browser_storage,
@@ -6350,6 +6371,12 @@ export const catalog = {
   LlamaCppBrowserLocalFiles__start_now_and_save_in_background,
   LlamaCppBrowserLocalFiles__start_without_copying_and_save_later,
   LlamaCppBrowserLocalFiles__use_until_page_closes,
+  LlamaCppBrowserMemorySettings__applies_when_a_model_loads,
+  LlamaCppBrowserMemorySettings__balanced,
+  LlamaCppBrowserMemorySettings__could_not_save_memory_preference,
+  LlamaCppBrowserMemorySettings__memory_saving,
+  LlamaCppBrowserMemorySettings__model_memory_preference,
+  LlamaCppBrowserMemorySettings__speed_priority,
   LlamaCppBrowserModelAction__create_a_chat_close_settings_and_open_it,
   LlamaCppBrowserModelAction__create_chat_group,
   LlamaCppBrowserModelAction__model_actions,
@@ -6397,6 +6424,7 @@ export const catalog = {
   LlamaCppBrowserModelParameterFilter__parameter_count_in_billions,
   LlamaCppBrowserModelParameterFilter__parameters_between,
   LlamaCppBrowserModelParameterFilter__up_to_parameters,
+  LlamaCppBrowserNgramTableSelect__ngram_table,
   LlamaCppBrowserQuantizationPicker__could_not_fetch_options,
   LlamaCppBrowserQuantizationPicker__fetch_options,
   LlamaCppBrowserQuantizationPicker__fetching_options,
@@ -8467,10 +8495,12 @@ export const catalog = {
   llamaCppBrowser__size_not_checked,
   llamaCppBrowser__unavailable_feature,
   llamaCppBrowser__unavailable_in_standalone,
+  llamaCppDiagnostics__chat_sampling,
   llamaCppDiagnostics__context_tokens,
   llamaCppDiagnostics__go_back,
   llamaCppDiagnostics__image_bf16_storage,
   llamaCppDiagnostics__inference_diagnostics,
+  llamaCppDiagnostics__layer_embedding_placement,
   llamaCppDiagnostics__open_diagnostics,
   llamaCppDiagnostics__profiling_requires_wasm64_profile,
   llamaCppDiagnostics__reset_settings,
@@ -8481,14 +8511,17 @@ export const catalog = {
   llamaCppDiagnostics__select_search_results,
   llamaCppDiagnostics__settings_are_in_the_url,
   llamaCppDiagnostics__show_more_results,
+  llamaCppDiagnostics__starting_diagnostics_stops_cpp_engines,
   llamaCppDiagnostics__stop_and_go_back,
   llamaCppDiagnostics__swa_cache_url_conflict,
   llamaCppDiagnostics__url_update_failed,
+  llamaCppDiagnostics__use_global_memory_preference,
   llamaCppPerformance__add_models,
   llamaCppPerformance__advanced_conditions,
   llamaCppPerformance__back_to_settings,
   llamaCppPerformance__checking_profiling_support,
   llamaCppPerformance__clear_selection,
+  llamaCppPerformance__compare_qwen4_optimization,
   llamaCppPerformance__completed_trials,
   llamaCppPerformance__copy_model_list,
   llamaCppPerformance__creating_zip,
@@ -8536,6 +8569,8 @@ export const catalog = {
   llamaCppPerformance__profile_checkpoint,
   llamaCppPerformance__profiling_requires_hosted_mode,
   llamaCppPerformance__profiling_runtime_not_installed,
+  llamaCppPerformance__qwen4_comparison_uses_matched_sampling,
+  llamaCppPerformance__qwen4_optimization_status,
   llamaCppPerformance__refresh_models,
   llamaCppPerformance__remove_model,
   llamaCppPerformance__repeats,
@@ -8543,6 +8578,7 @@ export const catalog = {
   llamaCppPerformance__result_details,
   llamaCppPerformance__results_are_memory_only,
   llamaCppPerformance__runtime_profile,
+  llamaCppPerformance__save_partial_results_zip,
   llamaCppPerformance__save_zip,
   llamaCppPerformance__saved_models,
   llamaCppPerformance__search_models,

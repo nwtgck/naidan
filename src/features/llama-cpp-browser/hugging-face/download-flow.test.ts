@@ -8,7 +8,9 @@ import { MemoryDirectory, MemoryFile } from '@/features/stable-diffusion-cpp-bro
 import { downloadImageRecipeInWorker } from '@/features/stable-diffusion-cpp-browser/download-worker/client';
 import { scanDeletionTree } from '@/features/llama-cpp-browser/runtime/deletion-plan';
 import { prepareRepositoryRemoval } from '@/features/llama-cpp-browser/runtime/model-store';
+import { discoverRepository, modelCandidateDownloadFiles } from './catalog';
 import { downloadRepository, cancelDownload } from './download';
+import { quantizationChoices } from './presentation';
 import { listHuggingFaceModels, repositoryFolder } from './storage';
 import { ggufBytes } from './test-opfs';
 import type { DownloadProgress } from './types';
@@ -98,6 +100,58 @@ async function folder(): Promise<MemoryDirectory> {
 }
 
 describe('shared HF transfer used by llama.cpp and images', () => {
+  it('preserves the exact repository paths and bytes of a selected quantization and n-gram table', async () => {
+    const main = 'IQ3_S/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf';
+    const alternate = 'IQ2_S/Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf';
+    const q8 = 'ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf';
+    const bf16 = 'ngram/Qwen4-35B-A3B-ngram-BF16.gguf';
+    const files = [main, alternate, q8, bf16].map((path, index) => {
+      const bytes = ggufBytes();
+      bytes[bytes.length - 1] = index + 1;
+      return { path, bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
+    });
+    const hub = `https://huggingface.co/api/models/${selection.repository}`;
+    const treePath = `/api/models/${selection.repository}/tree/${selection.revision}`;
+    const resolvePath = `/${selection.repository}/resolve/${selection.revision}/`;
+    vi.mocked(privacyFetchStream).mockImplementation(async args => {
+      const { pathname } = new URL(args.request.url);
+      if (pathname.startsWith(treePath)) {
+        const parent = pathname.slice(treePath.length + 1);
+        const entries = files.filter(file => parent === '' || file.path.startsWith(`${parent}/`));
+        return response({ status: 200, bytes: new TextEncoder().encode(JSON.stringify(entries.map(({ path, bytes, sha256 }) => ({ type: 'file', path, size: bytes.length, lfs: { size: bytes.length, oid: sha256 } })))) });
+      }
+      if (args.request.url === `${hub}/revision/main`) {
+        return response({ status: 200, bytes: new TextEncoder().encode(JSON.stringify({ id: selection.repository, sha: selection.revision })) });
+      }
+      return payload(args);
+    });
+    payload.mockImplementation(async ({ request }) => {
+      const file = files.find(file => request.url === `https://huggingface.co${resolvePath}${file.path}`);
+      if (file === undefined) {
+        throw new Error(`Unexpected download URL: ${request.url}`);
+      }
+      return response({ bytes: file.bytes, status: 200 });
+    });
+
+    const signal = new AbortController().signal;
+    const { repository, revision, models } = await discoverRepository({ input: selection.repository, signal });
+    const choice = quantizationChoices({ repository, models }).find(option => option.quantization === 'IQ3_S');
+    expect(choice?.primaryRelativePath).toBe(main);
+    const model = choice!.models[0]!;
+    const selectedFiles = modelCandidateDownloadFiles({ model, ngramTablePath: bf16 });
+    await downloadRepository({ selection: { repository, revision, files: selectedFiles }, signal, onProgress() {} });
+
+    expect(payload.mock.calls.map(([{ request }]) => new URL(request.url).pathname)).toEqual([resolvePath + main, resolvePath + bf16]);
+    const directory = await repositoryFolder({ repository, create: false });
+    const storedFiles = (await scanDeletionTree({ folder: directory })).files;
+    expect(storedFiles.map(file => file.relativePath).filter(path => path.endsWith('.gguf'))).toEqual([main, bf16]);
+    for (const { path, bytes } of files.filter(file => file.path === main || file.path === bf16)) {
+      const [parent, name] = path.split('/');
+      const stored = await (await directory.getDirectoryHandle(parent!)).getFileHandle(name!);
+      expect(new Uint8Array(await (await stored.getFile()).arrayBuffer())).toEqual(bytes);
+    }
+  });
+
   it('verifies streamed bytes and publishes generic per-file markers', async () => {
     const progress: DownloadProgress[] = [];
     await run({ progress: ({ progress: value }) => progress.push(value) });

@@ -336,6 +336,8 @@ export async function saveHuggingFaceFile({ file, signal, report, fetch, destina
       if (await optionalModelFile({ directory: root, name: '.llama-cpp-import-pending' })) {
         throw new Error('Repository has an unfinished operation; its existing data was not modified');
       }
+      // Publish the verified bytes at their exact repository-relative path.
+      // Variant labels and GGUF shard grouping are only for selection.
       const parts = file.path.split('/');
       const name = parts.pop()!;
       let directory = root;

@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { gpuPrefillAttributionSchema } from './gpu-prefill-attribution-schema';
+import { hcOccupancySchema } from './hc-occupancy-schema';
 
 export const gpuProfilePhaseSchema = z.enum(['prefill', 'decode', 'checkpoint', 'other']);
 export type GpuProfilePhase = z.infer<typeof gpuProfilePhaseSchema>;
@@ -38,8 +40,43 @@ export const gpuDistributionRecordSchema = z.discriminatedUnion('kind', [
     full: kvRows,
   }).refine(row => row.visible <= row.kv && row.empty + row.mixed + row.full === Math.ceil(row.kv / row.tile)),
   z.strictObject({
+    kind: z.literal('qsa_t1_topology'),
+    kv: nativeCount.min(8192),
+    heads: z.literal([2, 4, 8, 16]),
+    reported: z.literal([1, 2, 4, 8, 16, 32, 64, 128]),
+    subgroups: nativeCount.min(1),
+    active: count.min(1).max(32),
+    firstLane: count.max(127),
+    run: count.min(1).max(32),
+    full: z.boolean(),
+  }).refine(row => {
+    if (row.active > row.reported || row.run > row.active || row.firstLane + row.run > row.reported) {
+      return false;
+    }
+    if (row.heads !== 16) {
+      // Older ZIPs store the per-workgroup head count and the power-of-two run.
+      return row.kv <= 32768 && (row.reported === 16 || row.reported === 32) && [1, 2, 4, 8, 16, 32].includes(row.run)
+        && row.full === (row.subgroups === 1 && row.active === row.reported && row.firstLane === 0 && row.run === row.reported);
+    }
+    const otherSubgroups = row.subgroups - 1;
+    const otherInvocations = 32 - row.active;
+    return row.subgroups <= 32 && row.run <= 32 - row.firstLane % 32
+      && otherSubgroups <= otherInvocations && otherInvocations <= otherSubgroups * row.reported
+      && row.full === (row.subgroups === 1 && row.reported === 32);
+  }),
+  z.strictObject({
+    kind: z.literal('qsa_prefill_route'),
+    kv: kvRows.min(8192),
+    tokens: count.min(32).max(128),
+    visible: count,
+    visited: count,
+    unsupported: z.boolean(),
+    indexed: z.boolean(),
+  }).refine(row => row.visible <= row.visited && row.visited <= Math.ceil(row.tokens / 4) * row.kv
+    && (!row.indexed || (!row.unsupported && row.visited > 0 && 4 * row.visible <= 3 * row.visited))),
+  z.strictObject({
     kind: z.literal('coverage'),
-    sampleKind: z.enum(['q4k', 'qsa_t1']),
+    sampleKind: z.enum(['q4k', 'qsa_t1', 'qsa_t1_topology', 'qsa_prefill_route']),
     seen: nativeCount.min(1),
     copied: nativeCount.max(4),
     valid: nativeCount.max(4),
@@ -57,7 +94,7 @@ const gpuProfileDistributionsSchema = z.strictObject({
   rows: z.array(z.strictObject({
     phase: gpuProfilePhaseSchema,
     record: gpuDistributionRecordSchema,
-  })).min(1).max(4 * maximumGpuDistributionRowsPerKind),
+  })).min(1).max(8 * maximumGpuDistributionRowsPerKind),
 });
 export type GpuProfileDistributions = z.infer<typeof gpuProfileDistributionsSchema>;
 
@@ -90,6 +127,9 @@ export const gpuProfileReadbackRowSchema = z.object({
 export type GpuProfileReadbackRow = z.infer<typeof gpuProfileReadbackRowSchema>;
 export const maximumGpuNativePhaseRecords = 4096;
 export const gpuNativeSampleRouteSchema = z.enum(['backend', 'raw', 'grammar', 'full']);
+export const grammarRankUnavailableSchema = z.enum(['too-few', 'tied', 'nonfinite', 'reordered', 'waiting', 'unavailable']);
+const grammarRankBucketSchema = z.enum(['le-64', 'le-128', 'le-256', 'le-512', 'le-1024', 'over-1024', ...grammarRankUnavailableSchema.options]);
+export type GrammarRankBucket = z.infer<typeof grammarRankBucketSchema>;
 const nativePhaseCalls = count.min(1).max(maximumGpuNativePhaseRecords);
 const gpuNativePhasesSchema = z.strictObject({
   source: z.literal('webgpu_phase_v1'),
@@ -114,10 +154,19 @@ const gpuNativePhasesSchema = z.strictObject({
     bytes: count,
     requestUs: count,
   })).max(2 * gpuProfilePhaseSchema.options.length),
+  grammarRanks: z.array(z.strictObject({
+    bucket: grammarRankBucketSchema,
+    calls: nativePhaseCalls,
+    eligibleTotal: count,
+    maximumRequired: count,
+    observeUs: count,
+  })).max(grammarRankBucketSchema.options.length).optional(),
 }).refine(value => value.samples.reduce((sum, row) => sum + row.calls, 0)
-  + value.logits.reduce((sum, row) => sum + row.calls, 0) === value.capturedRecords
+  + value.logits.reduce((sum, row) => sum + row.calls, 0)
+  + (value.grammarRanks?.reduce((sum, row) => sum + row.calls, 0) ?? 0) === value.capturedRecords
   && new Set(value.samples.map(row => row.route)).size === value.samples.length
-  && new Set(value.logits.map(row => `${row.phase}:${row.host}`)).size === value.logits.length);
+  && new Set(value.logits.map(row => `${row.phase}:${row.host}`)).size === value.logits.length
+  && new Set(value.grammarRanks?.map(row => row.bucket)).size === (value.grammarRanks?.length ?? 0));
 export type GpuNativePhases = z.infer<typeof gpuNativePhasesSchema>;
 const gpuProfileComputePassTimelineRowSchema = z.strictObject({
   phase: gpuProfilePhaseSchema,
@@ -151,9 +200,17 @@ const gpuDecodeTimelineSchema = z.strictObject({
 export const gpuProfileSchema = z.object({
   version: z.literal(1),
   source: z.literal('webgpu-pass-timestamps'),
+  schedule: z.literal('production').optional(),
+  scheduleWork: z.strictObject({
+    commandBuffers: count,
+    computePasses: count,
+    copyBytes: count,
+    unknownCopySizes: count,
+    mapRequests: count,
+    unobservedMapBuffers: count,
+  }).optional(),
   status: z.enum(['complete', 'partial', 'unavailable']),
-  // This observer reuses the upstream profiler's readback. It never submits
-  // extra GPU commands, queries, maps or queue waits of its own.
+  // Both schedules retain pass timestamps, with different readback sources.
   observedPasses: count,
   measuredPasses: count,
   pendingPasses: count,
@@ -169,7 +226,7 @@ export const gpuProfileSchema = z.object({
   // Optional so older profiling archives remain valid. This host interval
   // includes GPU completion and Promise delivery; it is not GPU idle time.
   readbacks: z.object({
-    source: z.literal('existing-timestamp-buffer-mapAsync'),
+    source: z.enum(['existing-timestamp-buffer-mapAsync', 'profile-owned-buffer-mapAsync']),
     phaseAt: z.literal('map-request'),
     rows: z.array(gpuProfileReadbackRowSchema).max(4),
   }).strict().optional(),
@@ -177,11 +234,15 @@ export const gpuProfileSchema = z.object({
     .refine(rows => new Set(rows.map(row => row.phase)).size === rows.length).optional(),
   decodeTimeline: gpuDecodeTimelineSchema.optional(),
   distributions: gpuProfileDistributionsSchema.optional(),
+  prefillAttribution: gpuPrefillAttributionSchema.optional(),
+  hcOccupancy: hcOccupancySchema.optional(),
   nativePhases: gpuNativePhasesSchema.optional(),
 }).strict().refine(profile => (profile.computePassTimeline?.reduce((total, row) => total + row.measuredPasses, 0) ?? 0)
   <= profile.measuredPasses
   && (profile.decodeTimeline?.firstCalls.reduce((total, row) => total + row.observedPasses, 0) ?? 0) <= profile.observedPasses
-  && (profile.decodeTimeline?.firstCalls.reduce((total, row) => total + row.measuredPasses, 0) ?? 0) <= profile.measuredPasses);
+  && (profile.decodeTimeline?.firstCalls.reduce((total, row) => total + row.measuredPasses, 0) ?? 0) <= profile.measuredPasses
+  && (profile.prefillAttribution?.passes.reduce((total, row) => total + row.observedPasses, 0) ?? 0) <= profile.observedPasses
+  && (profile.prefillAttribution?.passes.reduce((total, row) => total + row.measuredPasses, 0) ?? 0) <= profile.measuredPasses);
 export type GpuProfile = z.infer<typeof gpuProfileSchema>;
 export type GpuProfileRow = z.infer<typeof gpuProfileRowSchema>;
 

@@ -1,7 +1,7 @@
 import type { VueWrapper } from '@vue/test-utils';
 import SettingsSelect from '@/components/SettingsSelect.vue';
 
-export function modelConfigurationControl({ view, field }: { view: VueWrapper, field: 'quantization' | 'companion' }) {
+export function modelConfigurationControl({ view, field }: { view: VueWrapper, field: 'quantization' | 'companion' | 'ngram-table' }) {
   return selectControl({ view, testId: `llama-model-${field}` });
 }
 

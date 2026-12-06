@@ -5,9 +5,12 @@ import { privacyFetchStream } from '@/features/privacy-fetch';
 import { validatePrivacyFetchUrl } from '@/features/privacy-fetch/validate-url';
 import { normalizeHuggingFaceParameterFilter } from '@/features/privacy-fetch/policies/huggingface';
 import { resolveModelFiles } from '@/features/llama-cpp-browser/runtime/model-directory';
+import { matchingNgramTables, ngramTableName } from '@/features/llama-cpp-browser/ngram-table';
 import { repositoryFileSchema, repositorySchema, repositoryUrlPath, revisionSchema, type RepositoryFile } from './types';
 
-export type ModelCandidate = { label: string, files: RepositoryFile[], size: number };
+// Size describes the selected model quantization. The file plan can include
+// a separately sized n-gram table as well.
+export type ModelCandidate = { label: string, files: RepositoryFile[], size: number, ngramTables?: RepositoryFile[] };
 export type RepositoryCatalog = { repository: string, revision: string, models: ModelCandidate[], projectors: RepositoryFile[] };
 
 // Validate only fields rendered by repository search. Other API fields may
@@ -136,22 +139,32 @@ export function searchGgufModels({ query, cursor, numParameters, signal }: { que
 export { parseRepository } from './repository-input';
 
 export function groupModelFiles({ files }: { files: RepositoryFile[] }): Pick<RepositoryCatalog, 'models' | 'projectors'> {
-  const { models: groups, projectors } = modelGroups({ files: files.map(file => ({ relativePath: file.path, source: file })) });
+  const { models: groups, projectors, ngramTables } = modelGroups({ files: files.map(file => ({ relativePath: file.path, source: file })) });
   const models: ModelCandidate[] = [];
   for (const entries of groups) {
     const group = entries.map(entry => entry.source);
-    group.sort((a, b) => a.path.localeCompare(b.path));
+    let ngramRelativePath: string | undefined;
     try {
-      resolveModelFiles({ files: group.map(file => ({ relativePath: file.path })) });
+      ({ ngramRelativePath } = resolveModelFiles({ files: entries }));
     } catch {
       continue;
     }
-    const size = group.reduce((sum, file) => sum + file.size, 0);
-    if (Number.isSafeInteger(size)) {
-      models.push({ label: group[0]!.path, files: group, size });
+    const total = group.reduce((sum, file) => sum + file.size, 0);
+    if (Number.isSafeInteger(total)) {
+      const size = total - (group.find(file => file.path === ngramRelativePath)?.size ?? 0);
+      const tables = ngramRelativePath === undefined ? [] : matchingNgramTables({ model: entries.filter(entry => entry.relativePath !== ngramRelativePath), tables: ngramTables });
+      models.push({ label: group[0]!.path, files: group, size, ...(tables.length ? { ngramTables: tables.map(table => table.source) } : {}) });
     }
   }
   return { models: models.sort((a, b) => a.label.localeCompare(b.label)), projectors: projectors.map(entry => entry.source).sort((a, b) => a.path.localeCompare(b.path)) };
+}
+
+export function modelCandidateDownloadFiles({ model, ngramTablePath }: { model: ModelCandidate, ngramTablePath: string | undefined }): RepositoryFile[] {
+  const chosen = model.ngramTables?.find(table => table.path === ngramTablePath);
+  if (chosen === undefined) {
+    return model.files;
+  }
+  return [...model.files.filter(file => ngramTableName({ path: file.path }) === undefined), chosen];
 }
 
 async function fetchJson({ url, signal }: { url: string, signal: AbortSignal }): Promise<{ value: unknown, headers: Headers }> {

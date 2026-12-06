@@ -5,16 +5,24 @@ import { resolvePerformanceModelInput } from '@/features/llama-cpp-browser/perfo
 import { runtimeBuild } from 'virtual:llama-cpp-browser-core/runtime-build';
 import { computed, onScopeDispose, ref, shallowRef } from 'vue';
 import { nanoid } from 'nanoid';
-import { llamaCppBrowserService as service } from '@/features/llama-cpp-browser';
+import { llamaCppBrowserResources, llamaCppBrowserService as service } from '@/features/llama-cpp-browser';
+import { speechCppBrowserResources } from '@/features/speech-cpp-browser/resources';
+import { stableDiffusionCppBrowserResources } from '@/features/stable-diffusion-cpp-browser/inference/engine';
+import { promiseAllKeyed } from '@/utils/promise';
+import { DEFAULT_LLAMA_CPP_BROWSER_ARCHITECTURE_OPTIMIZATIONS } from '@/01-models/types';
+import { DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY } from '@/01-models/llama-cpp-browser-memory-policy';
+import { useSettings } from '@/composables/useSettings';
 import { getDownloadQueue, jobIsBusy } from '@/features/llama-cpp-browser/hugging-face/download-queue';
-import { gpuProfilingProfile, type LocalModel, type RuntimeOptions, runtimeOptionsSchema, usesWebGpu } from '@/features/llama-cpp-browser/types';
+import { gpuProfilingProfile, mayUseQwen4Optimization, type LocalModel, type RuntimeOptions, runtimeOptionsSchema, usesWebGpu } from '@/features/llama-cpp-browser/types';
 import { resolveProfilePreference, type ProfileCapabilities } from '@/features/llama-cpp-browser/runtime/profile-capabilities';
 import { createCombinedPerformancePlan, createPerformancePlan, createVisionPerformancePlan } from '@/features/llama-cpp-browser/performance/plan';
 import { createPerformanceRunner } from '@/features/llama-cpp-browser/performance/runner';
 import { runQ8Diagnostic } from '@/features/llama-cpp-browser/performance/run-q8-diagnostic';
-import { measurementLanes, protocolSchema, type MeasurementMode, type PerformanceSnapshot, type PerformanceTrial } from '@/features/llama-cpp-browser/performance/types';
+import { isQwen4DiagnosticModel } from '@/features/llama-cpp-browser/performance/production-profile-probe';
+import { measurementLanes, protocolSchema, type MeasurementMode, type MemoryPolicyVariant, type PerformanceSnapshot, type PerformanceTrial } from '@/features/llama-cpp-browser/performance/types';
 
 export function useLlamaCppDiagnostics() {
+  const { settings, initialized } = useSettings();
   const models = shallowRef<LocalModel[]>([]), query = ref('');
   const defaultModelId = ref<string>();
   const inventoryReady = ref(false);
@@ -32,8 +40,13 @@ export function useLlamaCppDiagnostics() {
   const diagnostics = ref(true);
   const q2Placement = ref<DiagnosticsQueryConfig['q2Placement']>();
   const swaCache = ref<DiagnosticsQueryConfig['swaCache']>();
+  const qwen4Comparison = ref<DiagnosticsQueryConfig['qwen4Comparison']>();
+  const explicitMemoryPolicyVariants = shallowRef<DiagnosticsQueryConfig['memoryPolicyVariants']>();
+  const memoryPolicyVariants = computed<readonly MemoryPolicyVariant[]>(() => explicitMemoryPolicyVariants.value ?? ['global']);
+  const globalMemoryPolicy = computed(() => settings.value.experimental?.llamaCppBrowser?.memoryPolicy ?? DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY);
   const swaCacheConflicts = shallowRef<string[]>([]);
   const comparing = computed(() => q2Placement.value !== undefined || swaCache.value !== undefined);
+  const chatSamplingProbe = computed(() => includeText.value && !comparing.value && qwen4Comparison.value === undefined);
   const hosted = buildAllowsGpuProfiling();
   const mode = ref<MeasurementMode>(hosted ? 'gpu-profile' : 'standard');
   const capabilities = shallowRef<ProfileCapabilities>();
@@ -41,16 +54,42 @@ export function useLlamaCppDiagnostics() {
   let refreshController: AbortController | undefined;
   const profilingUnavailableReason = computed(() => gpuProfilingUnavailableReason({ hosted, capabilities: capabilities.value }));
   const profilingSupported = computed(() => profilingUnavailableReason.value === undefined);
+  const qwen4ComparisonSupported = computed(() => qwen4Comparison.value === undefined
+    || capabilities.value?.profiles.some(entry => entry.profile === 'webgpu-wasm64-jspi' && entry.status === 'available') === true);
   const defaultProfile = service.getOptions().profile;
   const profile = ref<RuntimeOptions['profile']>(defaultProfile);
+  const requestedQwen4 = computed(() => initialized.value
+    ? settings.value.experimental?.llamaCppBrowser?.architectureOptimizations?.qwen4
+      ?? DEFAULT_LLAMA_CPP_BROWSER_ARCHITECTURE_OPTIMIZATIONS.qwen4
+    : undefined);
+  const qwen4ProfileSupported = computed(() => {
+    const preference = mode.value === 'standard' && !comparing.value ? profile.value : 'webgpu-wasm64-jspi';
+    const plannedProfile = resolveProfilePreference({ preference, capabilities: capabilities.value }) ?? preference;
+    return mayUseQwen4Optimization({ profile: plannedProfile });
+  });
+  const plannedQwen4 = computed(() => {
+    if (!qwen4ProfileSupported.value) {
+      return 'profile-unavailable';
+    }
+    switch (requestedQwen4.value) {
+    case 'enabled': return 'planned-on';
+    case 'disabled': return 'planned-off';
+    case undefined: return 'checking';
+    default: {
+      const exhaustive: never = requestedQwen4.value;
+      throw new Error(String(exhaustive));
+    }
+    }
+  });
   const contextTokens = ref<number>();
   const visionBf16Storage = ref<RuntimeOptions['visionBf16Storage']>();
   const profileExplicit = ref(false);
-  const profileConflict = computed(() => !comparing.value && profileExplicit.value && mode.value !== 'standard' && profile.value !== 'auto' && profile.value !== 'webgpu-wasm64-jspi');
+  const profileConflict = computed(() => !comparing.value && qwen4Comparison.value === undefined
+    && profileExplicit.value && mode.value !== 'standard' && profile.value !== 'auto' && profile.value !== 'webgpu-wasm64-jspi');
   const defaults = computed(() => ({
     includeText: true,
     includeImages: true,
-    mode: profilingSupported.value ? 'gpu-profile' as const : 'standard' as const,
+    mode: qwen4Comparison.value === undefined && profilingSupported.value ? 'gpu-profile' as const : 'standard' as const,
     repeats: 1,
     maxTokens: 64,
     timeoutMinutes: 15,
@@ -62,9 +101,14 @@ export function useLlamaCppDiagnostics() {
     visionBf16Storage: undefined,
     notes: '',
   }));
+  function applyMeasurementConfiguration({ qwen4Comparison: optimizationComparison, mode: measurementMode, placement }: { qwen4Comparison: DiagnosticsQueryConfig['qwen4Comparison']; mode: DiagnosticsQueryConfig['mode']; placement: boolean | undefined }): void {
+    qwen4Comparison.value = comparing.value ? undefined : optimizationComparison;
+    mode.value = swaCache.value !== undefined ? 'standard' : (measurementMode ?? defaults.value.mode);
+    diagnostics.value = swaCache.value === undefined && qwen4Comparison.value === undefined && (placement ?? defaults.value.placement);
+  }
   function applyConfiguration({ config }: { config: DiagnosticsQueryConfig }): void {
     const { modelIds: _modelIds, allModels: _allModels, modelFilter, includeText: text, includeImages: images, mode: measurementMode, repeats: count, maxTokens: limit,
-      timeoutMinutes: timeout, longContext: contextWorkload, placement, q2Placement: placementComparison, swaCache: cacheComparison, profile: preference, contextTokens: context, visionBf16Storage: storage, notes: memo, ...unhandled } = config;
+      timeoutMinutes: timeout, longContext: contextWorkload, placement, q2Placement: placementComparison, swaCache: cacheComparison, qwen4Comparison: optimizationComparison, memoryPolicyVariants: variants, profile: preference, contextTokens: context, visionBf16Storage: storage, notes: memo, ...unhandled } = config;
     unhandled satisfies Record<PropertyKey, never>;
     modelSelection.value = diagnosticsModelSelection({ config });
     query.value = modelFilter ?? defaults.value.modelFilter;
@@ -73,13 +117,13 @@ export function useLlamaCppDiagnostics() {
     swaCacheConflicts.value = conflictingSwaCacheSettings({ config });
     includeText.value = comparing.value || (text ?? defaults.value.includeText);
     includeImages.value = !comparing.value && (images ?? defaults.value.includeImages);
-    mode.value = cacheComparison !== undefined ? 'standard' : (measurementMode ?? defaults.value.mode);
+    applyMeasurementConfiguration({ qwen4Comparison: optimizationComparison, mode: measurementMode, placement });
+    explicitMemoryPolicyVariants.value = variants;
     modeInitialized = cacheComparison !== undefined || measurementMode !== undefined;
     repeats.value = count ?? defaults.value.repeats;
     maxTokens.value = limit ?? defaults.value.maxTokens;
     timeoutMinutes.value = timeout ?? defaults.value.timeoutMinutes;
     longContext.value = contextWorkload;
-    diagnostics.value = cacheComparison === undefined && (placement ?? defaults.value.placement);
     profile.value = preference ?? defaults.value.profile;
     profileExplicit.value = preference !== undefined;
     contextTokens.value = context;
@@ -87,6 +131,10 @@ export function useLlamaCppDiagnostics() {
     notes.value = memo ?? defaults.value.notes;
   }
   function configurationEdited({ config }: { config: DiagnosticsQueryConfig }): void {
+    explicitMemoryPolicyVariants.value = config.memoryPolicyVariants;
+    if (!comparing.value && config.qwen4Comparison !== qwen4Comparison.value) {
+      applyMeasurementConfiguration({ qwen4Comparison: config.qwen4Comparison, mode: config.mode, placement: config.placement });
+    }
     // Only explicit actions, not probes or inventory updates, establish intent.
     modeInitialized = swaCache.value !== undefined || config.mode !== undefined;
     profileExplicit.value = config.profile !== undefined;
@@ -95,17 +143,12 @@ export function useLlamaCppDiagnostics() {
   const downloadStarted = ref(false), pageHidden = ref(document.hidden);
   const snapshot = shallowRef<PerformanceSnapshot>(), current = shallowRef<PerformanceTrial>();
   const preview = ref('');
-  const serviceState = shallowRef(service.getState());
-  const unsubscribe = service.subscribe({
-    listener: ({ state }) => {
-      serviceState.value = state;
-    },
-  });
   const queue = getDownloadQueue();
   let disposed = false;
   let currentLive: PerformanceTrial | undefined;
   let startController: AbortController | undefined;
   let exportController: AbortController | undefined;
+  let partialExportCount = 0;
   const filteredModels = computed(() => models.value.filter(model => model.modelId.toLocaleLowerCase().includes(query.value.trim().toLocaleLowerCase())));
   const draftResolution = computed(() => resolvePerformanceModelInput({ text: modelDraft.value, models: models.value, selected: selected.value }));
   const modelInputError = computed(() => draftResolution.value.errors.join('\n'));
@@ -114,7 +157,7 @@ export function useLlamaCppDiagnostics() {
     const model = modelsById.value.get(id);
     return model ? [model] : [];
   }));
-  const otherWork = computed(() => !running.value && (serviceState.value.status === 'working' || queue.jobs.value.some(job => jobIsBusy({ job }))));
+  const otherWork = computed(() => !running.value && queue.jobs.value.some(job => jobIsBusy({ job })));
   const valid = computed(() => !draftResolution.value.errors.length && selectedModels.value.length > 0 && selectedModels.value.length === draftResolution.value.selected.length
     && notes.value.length <= 10000 && new Set(selectedModels.value.map(model => model.modelId)).size === selectedModels.value.length
     && !swaCacheConflicts.value.length
@@ -125,16 +168,22 @@ export function useLlamaCppDiagnostics() {
     && protocolSchema.safeParse({ mode: mode.value, repeats: repeats.value, maxTokens: maxTokens.value, timeoutMs: timeoutMinutes.value * 60000 }).success);
   const canStart = computed(() => inventoryReady.value && !running.value && !exporting.value && !loading.value && !otherWork.value && valid.value
     && (includeText.value || includeImages.value)
+    && initialized.value
+    && qwen4ComparisonSupported.value
     && (comparing.value || mode.value === 'standard' || profilingSupported.value));
   const callCount = computed(() => {
-    const lanes = measurementLanes({ mode: mode.value, q2Placement: q2Placement.value, swaCache: swaCache.value }).length;
+    const measurementModes = measurementLanes({ mode: mode.value, q2Placement: q2Placement.value, swaCache: swaCache.value });
+    const lanes = measurementModes.length;
     if (q2Placement.value !== undefined) {
-      return selectedModels.value.length * lanes * (2 + repeats.value * 3);
+      return selectedModels.value.length * lanes * (2 + repeats.value * 3) * memoryPolicyVariants.value.length;
     }
     const text = includeText.value ? 1 + repeats.value * 4 + Number(diagnostics.value) : 0;
     const images = includeImages.value ? 1 + repeats.value : 0;
     const toolCalls = includeText.value && !comparing.value ? 2 : 0;
-    return selectedModels.value.length * lanes * (text + images + toolCalls);
+    const chatSamples = chatSamplingProbe.value ? 3 : 0;
+    const longChatSamples = chatSamplingProbe.value && longContext.value === '16k' && measurementModes.includes('standard')
+      ? selectedModels.value.filter(model => isQwen4DiagnosticModel({ model })).length : 0;
+    return (selectedModels.value.length * lanes * (text + images + toolCalls + chatSamples) + longChatSamples) * (qwen4Comparison.value === undefined ? 1 : 2) * memoryPolicyVariants.value.length;
   });
   const runner = createPerformanceRunner({
     service,
@@ -176,7 +225,7 @@ export function useLlamaCppDiagnostics() {
         return;
       }
       // Trials are append-only; a fresh shell notifies the UI without copying
-      // all previous attempts on each publication. Export is disabled while running.
+      // all previous attempts on each publication. Download takes its own copy.
       snapshot.value = { ...value };
       currentLive = trial;
       current.value = trial ? { ...trial } : undefined;
@@ -218,7 +267,7 @@ export function useLlamaCppDiagnostics() {
       inventoryReady.value = true;
       defaultModelId.value = defaultModel;
       try {
-        const detected = await service.probeProfiles({ signal: control.signal });
+        const detected = await service.probeProfiles({ signal: control.signal, purpose: 'measurement' });
         if (!disposed && !control.signal.aborted) {
           capabilities.value = detected;
         }
@@ -230,7 +279,7 @@ export function useLlamaCppDiagnostics() {
       // Only initialize the default. Never silently change a user's selected
       // mode when a later probe fails; keep it disabled with its explanation.
       if (!modeInitialized && !disposed) {
-        mode.value = profilingSupported.value ? 'gpu-profile' : 'standard';
+        mode.value = defaults.value.mode;
         modeInitialized = true;
       }
     } catch (cause) {
@@ -246,21 +295,39 @@ export function useLlamaCppDiagnostics() {
   }
   async function download(): Promise<void> {
     const value = snapshot.value;
-    if (!value || running.value || exporting.value || disposed) {
+    if (!value || exporting.value || disposed) {
       return;
     }
     exporting.value = true;
     error.value = '';
     downloadStarted.value = false;
     try {
+      const capturedAt = new Date();
+      let captured: PerformanceSnapshot;
+      let suffix = '';
+      switch (value.status) {
+      case 'running':
+        // Fix the input before the imports or the download can yield. Only a
+        // download of a live run needs a copy of the mutable runner data.
+        captured = structuredClone(value);
+        suffix = `-partial-${++partialExportCount}`;
+        break;
+      case 'completed': case 'cancelled':
+        captured = value;
+        break;
+      default: {
+        const exhaustive: never = value.status;
+        throw new Error(String(exhaustive));
+      }
+      }
       const control = new AbortController();
       exportController = control;
       const { createPerformanceArchiveStream } = await import('@/features/llama-cpp-browser/performance/archive');
       const { downloadReadableStream } = await import('@/utils/stream-download');
       control.signal.throwIfAborted();
       await downloadReadableStream({
-        stream: createPerformanceArchiveStream({ snapshot: value, signal: control.signal }),
-        filename: `naidan-llama-cpp-browser-diagnostics-${value.plan.id}.zip`,
+        stream: createPerformanceArchiveStream({ snapshot: captured, capturedAt, signal: control.signal }),
+        filename: `naidan-llama-cpp-browser-diagnostics-${captured.plan.id}${suffix}.zip`,
         size: undefined,
         signal: control.signal,
       });
@@ -341,6 +408,8 @@ export function useLlamaCppDiagnostics() {
     const createPlan = includeText.value
       ? (includeImages.value ? createCombinedPerformancePlan : createPerformancePlan)
       : createVisionPerformancePlan;
+    const qwen4 = qwen4Comparison.value === undefined ? requestedQwen4.value : undefined;
+    const memoryPolicy = globalMemoryPolicy.value;
     let plan = createPlan({
       id: nanoid(),
       createdAt: new Date().toISOString(),
@@ -351,11 +420,15 @@ export function useLlamaCppDiagnostics() {
         maxTokens: maxTokens.value,
         timeoutMs: timeoutMinutes.value * 60000,
         diagnostics: diagnostics.value ? 'placement' : 'none',
-        ...(!includeText.value || comparing.value || longContext.value === undefined ? {} : { longContext: longContext.value }),
+        ...(!includeText.value || comparing.value || longContext.value === undefined ? {} : { longContext: longContext.value, prefillMicrobatchProbe: true }),
         ...(q2Placement.value === undefined ? {} : { q2Placement: q2Placement.value }),
         ...(swaCache.value === undefined ? {} : { swaCache: swaCache.value }),
+        ...(qwen4Comparison.value === undefined ? {} : { qwen4Comparison: qwen4Comparison.value }),
+        ...(explicitMemoryPolicyVariants.value === undefined ? {} : { memoryPolicyVariants: explicitMemoryPolicyVariants.value }),
+        ...(chatSamplingProbe.value ? { chatSamplingProbe: true } : {}),
+        ...(includeText.value && chatSamplingProbe.value ? { gpuProductionProbe: true } : {}),
       },
-      options: { profile: profile.value, ...(contextTokens.value !== undefined ? { contextTokens: contextTokens.value } : {}), ...(visionBf16Storage.value !== undefined ? { visionBf16Storage: visionBf16Storage.value } : {}) },
+      options: { profile: profile.value, memoryPolicy, ...(contextTokens.value !== undefined ? { contextTokens: contextTokens.value } : {}), ...(visionBf16Storage.value !== undefined ? { visionBf16Storage: visionBf16Storage.value } : {}), ...(qwen4 === undefined ? {} : { architectureOptimizations: { qwen4 } }) },
       notes: notes.value,
     });
     const environment: PerformanceSnapshot['environment'] = {
@@ -374,16 +447,29 @@ export function useLlamaCppDiagnostics() {
     error.value = '';
     preview.value = '';
     snapshot.value = undefined;
+    partialExportCount = 0;
     const control = new AbortController();
     startController = control;
     let wakeLock: WakeLockSentinel | undefined;
     let acceptWakeLock = true;
     let startedRunner = false;
     try {
+      // A diagnostic deliberately stops even active C++ inference. Waiting for
+      // every release keeps chat, image and speech allocations out of the run.
+      const releases = await promiseAllKeyed({
+        'llama.cpp': llamaCppBrowserResources.release().catch(() => 'failed' as const),
+        'stable-diffusion.cpp': stableDiffusionCppBrowserResources.release().catch(() => 'failed' as const),
+        'speech.cpp': speechCppBrowserResources.release().catch(() => 'failed' as const),
+      });
+      control.signal.throwIfAborted();
+      const unsuccessful = Object.entries(releases).flatMap(([engine, result]) => result === 'failed' || result === 'busy' ? [engine] : []);
+      if (unsuccessful.length) {
+        throw new Error(`Could not release ${unsuccessful.join(', ')} before measurement`);
+      }
       // The comparison pins the ordinary profile. Let each scope report any
       // load or capability failure into that arm's archive evidence.
       if (plan.settings.q2Placement === undefined && plan.settings.swaCache === undefined) {
-        const capabilities = await service.probeProfiles({ signal: control.signal });
+        const capabilities = await service.probeProfiles({ signal: control.signal, purpose: 'measurement' });
         control.signal.throwIfAborted();
         if (plan.settings.mode === 'gpu-profile' || plan.settings.mode === 'both') {
           for (const required of [gpuProfilingProfile, 'webgpu-wasm64-jspi'] as const) {
@@ -453,7 +539,6 @@ export function useLlamaCppDiagnostics() {
     refreshController?.abort();
     exportController?.abort();
     runner.stop();
-    unsubscribe();
     clearInterval(previewTimer);
     document.removeEventListener('visibilitychange', visibilityChanged);
   });
@@ -473,6 +558,11 @@ export function useLlamaCppDiagnostics() {
     mode,
     comparing,
     q2Placement,
+    qwen4Comparison,
+    qwen4ComparisonSupported,
+    memoryPolicyVariants,
+    globalMemoryPolicy,
+    plannedQwen4,
     swaCache,
     swaCacheConflicts,
     profilingUnavailableReason,
@@ -503,7 +593,6 @@ export function useLlamaCppDiagnostics() {
     snapshot,
     current,
     preview,
-    serviceState,
     filteredModels,
     selectedModels,
     otherWork,

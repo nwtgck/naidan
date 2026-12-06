@@ -2,7 +2,7 @@ import { isLiveCloseCommand, liveControlSchema, liveEventSchema, liveResultSchem
 import { liveRequestSchema } from './live-protocol';
 import { createLiveSessionController } from './live-session';
 import type { VisionDiagnostic } from '@/features/llama-cpp-browser/performance/vision-diagnostic-schema';
-import { beginGpuMeasurement } from '@/features/llama-cpp-browser/runtime/webgpu-request-diagnostics';
+import { beginGpuMeasurement, observeGpuAllocationStage } from '@/features/llama-cpp-browser/runtime/webgpu-request-diagnostics';
 import { createProgressQueue } from './progress-queue';
 import { audioGenerationResultSchema, audioPreviewEventSchema } from '@/features/audio-generation/types';
 import { generateAudio } from './audio-generation';
@@ -16,10 +16,10 @@ import { logDiagnostic, logFailure, subscribeDiagnostics, diagnosticSchema, type
 import { captureNativeErrorContext } from '@/features/llama-cpp-browser/error-details';
 import { z } from "zod";
 import type { WorkerServerApi } from "@/utils/worker-transport";
-import { errorCode, progressSchema, modelDirectoryInputSchema, generationResultSchema, generationEventSchema, LlamaCppBrowserError, modelSchema, modelsSchema, type LocalModel, type Progress } from "@/features/llama-cpp-browser/types";
+import { errorCode, gpuProfilingProfile, progressSchema, modelDirectoryInputSchema, generationResultSchema, generationEventSchema, LlamaCppBrowserError, modelSchema, modelsSchema, type LocalModel, type Progress } from "@/features/llama-cpp-browser/types";
 import { importStoredModel, listStoredModels, removeStoredModel, withModelReadLocks, withModelStoreLock } from "@/features/llama-cpp-browser/runtime/model-store";
 import { withModelMutationLock } from '@/features/llama-cpp-browser/runtime/model-mutation-lock';
-import { configureModelResidency, invalidateStoredModel, readNativeLoadedModels, readNativeModelMemory, readRuntimeMemory, releaseNativeLoadedModel, releaseSession, prepareSession } from "./session";
+import { configureModelResidency, invalidateStoredModel, readNativeLoadedModels, readNativeModelMemory, readRuntimeMemory, releaseNativeLoadedModel, releaseSession, prepareSession, sampleCompletedMemoryMeasurement } from "./session";
 import { generate } from "./generation";
 import { releaseLoadedModelRequestSchema, runtimeControlNow, workerAudioCallSchema, workerPrepareCallSchema, workerGenerateCallSchema, workerResidencySchema, workerRuntimeModelIdsSchema, type LlamaCppWorkerApi, type WorkerLoadedModels, type WorkerPrepareInput } from "./types";
 import { canReportModelId, type WorkerResolvedModel } from './model-transport-schema';
@@ -124,7 +124,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
         onEvent,
         onProgress,
         onSummary: ({ diagnostic }: { diagnostic: Diagnostic }) => {
-          const modelExecution = { kind: 'nativeArchitecture' } as const;
+          const modelExecution = diagnostic.performance?.modelExecution ?? diagnostic.modelExecution ?? { kind: 'nativeArchitecture' } as const;
           onSummary?.({ diagnostic: { ...diagnostic, modelExecution, ...(diagnostic.performance ? { performance: { ...diagnostic.performance, modelExecution } } : {}) } });
         },
       };
@@ -609,27 +609,33 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
       active = { generationId, controller };
       const events = eventQueue();
       const progressQueue = createProgressQueue({ signal: controller.signal, deliver: ({ progress }) => onProgress(progress) });
-      const stopGpuMeasurement = accepted.measurement ? beginGpuMeasurement({ now: () => performance.now() }) : undefined;
+      const observeAllocations = accepted.options.profile === gpuProfilingProfile;
+      const stopGpuMeasurement = accepted.measurement ? beginGpuMeasurement({ now: () => performance.now(), ...(observeAllocations && { observeAllocations: true as const }) }) : undefined;
       const unsubscribe = subscribeDiagnostics({
         debug: accepted.debug ?? 'off',
         listener: ({ diagnostic }) => {
-          if (measuredAt !== undefined && diagnostic.event === 'file-read-performance' && diagnostic.fileReads?.target === 'model') {
-            (modelReadAttempts ??= []).push(diagnostic.fileReads);
-          }
-          if (measuredAt !== undefined && preparationEvents.length < 64) {
-            switch (diagnostic.event) {
-            case 'runtime-ready': case 'load-start': case 'load-complete': case 'model-reused':
-            case 'context-start': case 'context-retry': case 'context-ready':
-              preparationEvents.push({
-                event: diagnostic.event,
-                observedMs: Math.max(0, performance.now() - measuredAt),
-                elapsedMs: diagnostic.elapsedMs,
-                contextTokens: diagnostic.contextTokens,
-                batchTokens: diagnostic.batchTokens,
-                reason: diagnostic.reason,
-              });
-              break;
-            default: break;
+          if (measuredAt !== undefined) {
+            if (observeAllocations) {
+              observeGpuAllocationStage({ diagnostic });
+            }
+            if (diagnostic.event === 'file-read-performance' && diagnostic.fileReads?.target === 'model') {
+              (modelReadAttempts ??= []).push(diagnostic.fileReads);
+            }
+            if (preparationEvents.length < 64) {
+              switch (diagnostic.event) {
+              case 'runtime-ready': case 'load-start': case 'load-complete': case 'model-reused':
+              case 'context-start': case 'context-retry': case 'context-ready':
+                preparationEvents.push({
+                  event: diagnostic.event,
+                  observedMs: Math.max(0, performance.now() - measuredAt),
+                  elapsedMs: diagnostic.elapsedMs,
+                  contextTokens: diagnostic.contextTokens,
+                  batchTokens: diagnostic.batchTokens,
+                  reason: diagnostic.reason,
+                });
+                break;
+              default: break;
+              }
             }
           }
           // Post measured settings on the RPC's own Worker endpoint. Its ordered
@@ -710,7 +716,12 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
       } finally {
         clearWorkerModelActivity();
         unsubscribe();
-        stopGpuMeasurement?.();
+        if (stopGpuMeasurement) {
+          if (observeAllocations) {
+            sampleCompletedMemoryMeasurement();
+          }
+          stopGpuMeasurement();
+        }
         let visionSummary: VisionDiagnostic | undefined;
         if (vision && summary?.performance?.visionStorage) {
           vision.recordStorage({ value: summary.performance.visionStorage });

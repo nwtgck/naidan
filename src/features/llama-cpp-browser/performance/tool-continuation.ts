@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { GenerateInput, GenerationResult } from '@/features/llama-cpp-browser/types';
+import { defaultLlamaCppSampling } from '@/features/llama-cpp-browser/types';
 
 const toolName = 'record_sample';
 const sample = [
@@ -13,6 +14,7 @@ ${sample}`;
 export const toolResult = '{"ok":true}';
 export const toolCallTokenLimit = 512;
 export const toolContinuationTokenLimit = 32;
+export const toolChatSampling = { ...defaultLlamaCppSampling, seed: 8 } as const;
 
 export const performanceTools: NonNullable<GenerateInput['tools']> = [{
   type: 'function',

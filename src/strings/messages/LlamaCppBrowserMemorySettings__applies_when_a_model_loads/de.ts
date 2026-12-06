@@ -1,0 +1,1 @@
+export const LlamaCppBrowserMemorySettings__applies_when_a_model_loads = (): string => 'Gilt beim Laden eines Modells. Die Auswirkung hängt vom Modell und Gerät ab. Um die Änderung sofort anzuwenden, entlade das Modell und lade es erneut.';

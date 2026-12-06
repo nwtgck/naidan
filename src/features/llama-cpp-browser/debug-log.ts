@@ -4,10 +4,12 @@ import { nativeGraphCountersSchema } from './performance/native-graph-counters-s
 import { visionBf16StorageObservationSchema } from './runtime/vision-bf16-storage-schema';
 import { visionDiagnosticSchema } from './performance/vision-diagnostic-schema';
 import { earlyGenerationTimingSchema } from './performance/early-generation-timing-schema';
-import { prefillBatchTraceSchema } from './performance/prefill-batch-schema';
+import { prefillBatchTraceSchema, prefillMicrobatchObservationSchema } from './performance/prefill-batch-schema';
 import { loadedModelDescriptorSchema } from './loaded-model-descriptor';
 import { checkpointPerformanceSchema } from './performance/checkpoint-schema';
 import { backendCensusSchema } from './performance/backend-census-schema';
+import { modelMemoryPlacementSchema } from './runtime/model-memory-placement';
+import { qwen4WindowRoundsSchema } from './performance/qwen4-window-round-schema';
 import { z } from 'zod';
 import { errorCode, errorCodeSchema, profileSchema } from './types';
 import { errorDetails, maximumErrorDetailsLength, recordNativeErrorContext } from './error-details';
@@ -114,6 +116,7 @@ export const diagnosticSchema = z.object({
   }).strict().optional(),
   performance: z.object({
     modelExecution: modelExecutionSchema.optional(),
+    modelMemoryPlacement: modelMemoryPlacementSchema.optional(),
     registeredGraphTiming: registeredGraphTimingSchema.optional(),
     visionStorage: visionBf16StorageObservationSchema.optional(),
     vision: visionDiagnosticSchema.optional(),
@@ -162,7 +165,7 @@ export const diagnosticSchema = z.object({
       topP: z.number().finite().min(0).max(1),
       presencePenalty: z.number().finite().min(-2).max(2),
       frequencyPenalty: z.number().finite().min(-2).max(2),
-      // The generated seed is recorded, never overridden by measurement.
+      // Record the effective seed for stochastic generation and paired measurements.
       seed: z.number().int().min(0).max(4294967295).optional(),
     }).strict().optional(),
     preparationEvents: z.array(z.object({
@@ -175,6 +178,27 @@ export const diagnosticSchema = z.object({
     }).strict()).max(64).optional(),
     sampledTokens: z.number().int().nonnegative(),
     decodedTokens: z.number().int().nonnegative(),
+    qwen4DecodePair: z.strictObject({
+      attempts: z.number().int().nonnegative(),
+      tickets: z.number().int().nonnegative(),
+      accepted: z.number().int().nonnegative(),
+      rejected: z.number().int().nonnegative(),
+      discarded: z.number().int().nonnegative(),
+    }).optional(),
+    qwen4DecodeWindow: z.strictObject({
+      capacity: z.number().int().min(0).max(3),
+      attempts: z.number().int().nonnegative(),
+      tickets: z.number().int().nonnegative(),
+      evaluated: z.number().int().nonnegative(),
+      accepted: z.number().int().nonnegative(),
+      maximumAccepted: z.number().int().min(0).max(3),
+      discarded: z.number().int().nonnegative(),
+      rounds: qwen4WindowRoundsSchema.optional(),
+      ranked: z.strictObject({
+        mismatches: z.number().int().nonnegative(),
+      }).optional(),
+    }).optional(),
+    qwen4ProductionWindowAdmission: z.enum(['tools', 'vision', 'context', 'sampler', 'unavailable', 'output-limit', 'capacity', 'allocation', 'admitted']).optional(),
     promptLookup: z.strictObject({
       enabled: z.boolean(),
       batches: z.number().int().nonnegative(),
@@ -223,6 +247,7 @@ export const diagnosticSchema = z.object({
     prefillDecodedTokens: z.number().int().nonnegative(),
     prefillDecodeCalls: z.number().int().nonnegative(),
     prefillBatches: prefillBatchTraceSchema.optional(),
+    prefillMicrobatch: prefillMicrobatchObservationSchema.optional(),
     retainedModelReads: z.object({
       shardOrdinal: z.number().int().positive().max(65535),
       prefill: retainedModelReadPhaseSchema,

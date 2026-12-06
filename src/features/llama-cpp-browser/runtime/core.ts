@@ -1,4 +1,4 @@
-import { associateGpuRequests, createGpuRequestObserver } from './webgpu-request-diagnostics';
+import { associateGpuRequests, createGpuRequestObserver, gpuAllocationWindow } from './webgpu-request-diagnostics';
 import { copyNativeUtf8 } from './native-utf8';
 import type { LlamaAllocation, LlamaCharBuffer, LlamaConstant, LlamaContext, LlamaModel, LlamaModelPathTable, LlamaRecordAllocation } from './native-handles';
 import { loadCoreModule, type CoreModuleOptions } from '@/features/llama-cpp-browser/runtime/artifacts';
@@ -15,6 +15,8 @@ import type { ModelGraphNativeExports } from '@/features/llama-cpp-browser/model
 import type { Q8DiagnosticFunctions } from 'llama-cpp-browser-core/llama-cpp/api/extensions';
 import { attachVisionBf16Diagnostics } from './vision-bf16-diagnostics';
 import { attachWebGpuMemoryReader } from './webgpu-memory';
+import { attachModelMemoryPlacementReader } from './model-memory-placement';
+import type { LlamaCppBrowserMemoryPolicy } from '@/01-models/llama-cpp-browser-memory-policy';
 
 // Direct access is limited to metadata, allocation and fixed optional extensions.
 // C calls use the shared marshaler; correlated Embind handles use chat-bindings.
@@ -84,16 +86,56 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
   // The typed invoker owns one completion Promise through native decoding and
   // gate release. The generated facade returns that Promise without wrapping it.
   const api = createLowLevelFunctions({ invoker: calls.invoker });
+  const hasExport = ({ name }: { name: string }) => {
+    const entry = schema.functions.find(fn => fn.name === name);
+    return entry !== undefined && typeof Reflect.get(module, entry.export) === 'function';
+  };
+  const contextInitializationAbortSupported = (() => {
+    const record = schema.records.find(entry => entry.name === 'llama_context_params');
+    const callbackField = record?.fields.find(field => field.name === 'abort_callback');
+    const dataField = record?.fields.find(field => field.name === 'abort_callback_data');
+    const callback = schema.callbacks?.find(entry => entry.name === 'ggml_abort_callback');
+    const dataParameter = callback?.parameters[0];
+    const clear = schema.functions.find(entry => entry.name === 'llama_set_abort_callback');
+    return callbackField?.kind === 'pointer' && callbackField.size === pointerBytes && callbackField.abiType.callback === callback?.name
+      && dataField?.kind === 'pointer' && dataField.size === pointerBytes && dataField.cType === 'void *'
+      && callback?.returnKind === 'boolean' && callback.parameters.length === 1
+      && dataParameter?.kind === 'pointer' && dataParameter.cType === 'void *' && dataParameter.abiType.bits === pointerBytes * 8
+      && clear?.returnKind === 'void' && clear.parameters.length === 3
+      && clear.parameters[1]?.abiType.callback === callback.name && clear.parameters[2]?.cType === 'void *'
+      && hasExport({ name: clear.name }) && typeof module.addFunction === 'function' && typeof module.removeFunction === 'function';
+  })();
+  type BatchPointer = Parameters<typeof api.llama_decode>[1];
+  type SamplerPointer = Exclude<Parameters<typeof api.llama_sampler_sample>[0], 0n>;
+  const samplerDecodeName = 'llama_decode_bicore_with_sampler';
+  const decodeWithSampler = hasExport({ name: samplerDecodeName })
+    ? ({ context, batch, sampler }: { context: LlamaContext, batch: BatchPointer, sampler: SamplerPointer }) =>
+      calls.invoker.number({ name: samplerDecodeName, args: [context, batch, sampler] })
+    : undefined;
+  const pairDecodeName = 'llama_decode_bicore_qwen4_pair';
+  const pairFinishName = 'llama_finish_bicore_qwen4_pair';
+  const pairContinueName = 'llama_finish_bicore_qwen4_pair_and_continue';
+  const finishAndContinue = callMode === 'jspi' && hasExport({ name: pairContinueName })
+    ? ({ context, ticket, sampled, sampler, nextTicket }: { context: LlamaContext, ticket: bigint, sampled: number, sampler: SamplerPointer, nextTicket: bigint }) =>
+      calls.invoker.number({ name: pairContinueName, args: [context, ticket, sampled, sampler, nextTicket] })
+    : undefined;
+  const qwen4Pair = hasExport({ name: pairDecodeName }) && hasExport({ name: pairFinishName })
+    ? {
+      decode({ context, batch, sampler, ticket }: { context: LlamaContext, batch: BatchPointer, sampler: SamplerPointer, ticket: bigint }) {
+        return calls.invoker.number({ name: pairDecodeName, args: [context, batch, sampler, ticket] });
+      },
+      finish({ context, ticket, sampled, continuing }: { context: LlamaContext, ticket: bigint, sampled: number, continuing: boolean }) {
+        return calls.invoker.number({ name: pairFinishName, args: [context, ticket, sampled, Number(continuing)] });
+      },
+      ...(finishAndContinue && { finishAndContinue }),
+    }
+    : undefined;
   const expertStorageRecovery = (() => {
     const initialize = 'llama_init_from_model_with_allocation_status';
     const reload = 'llama_model_load_without_optional_expert_storage';
     const loadWithOutputLimit = 'llama_model_load_with_output_limit';
     const retryStatus = 'LLAMA_CONTEXT_INIT_RETRY_WITHOUT_OPTIONAL_EXPERT_STORAGE';
     const terminalStatus = 'LLAMA_CONTEXT_INIT_WEBGPU_ALLOCATION_FAILED';
-    const hasExport = ({ name }: { name: string }) => {
-      const entry = schema.functions.find(fn => fn.name === name);
-      return entry !== undefined && typeof Reflect.get(module, entry.export) === 'function';
-    };
     if (!hasExport({ name: initialize }) || !hasExport({ name: reload }) || ![retryStatus, terminalStatus].every(name => schema.constants.includes(name))) {
       return undefined;
     }
@@ -131,6 +173,63 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
   // request/model pointers here: heap growth and allocator reuse are unrelated
   // to the immutable record layouts. Only known schema entries enter the maps.
   const records = new Map(schema.records.map(entry => [entry.name, entry]));
+  const qwen4Window = (() => {
+    const capacityName = 'llama_bicore_qwen4_window_capacity';
+    const decodeName = 'llama_decode_bicore_qwen4_window';
+    const finishName = 'llama_finish_bicore_qwen4_window';
+    if (callMode !== 'jspi' || pointerBytes !== 8
+      || ![capacityName, decodeName, finishName].every(name => hasExport({ name }))) {
+      return undefined;
+    }
+    const result = records.get('llama_qwen4_window_result');
+    const ticket = result?.fields.find(field => field.name === 'ticket' && field.kind === 'u64' && field.size === 8);
+    const evaluated = result?.fields.find(field => field.name === 'evaluated' && field.kind === 'unsigned' && field.size === 4);
+    const ids = result?.fields.find(field => field.name === 'ids' && field.kind === 'array' && field.size === 16);
+    if (!result || !ticket || !evaluated || !ids) {
+      return undefined;
+    }
+    const view = ({ output }: { output: bigint }) => {
+      const span = bytes({ pointer: output, length: result.size });
+      return new DataView(span.buffer, span.byteOffset, span.byteLength);
+    };
+    const rankedCapacity = 'llama_bicore_qwen4_ranked_window_capacity';
+    const rankedDecode = 'llama_decode_bicore_qwen4_ranked_window';
+    const rankedSample = 'llama_sample_bicore_qwen4_ranked_window';
+    const ranked = [rankedCapacity, rankedDecode, rankedSample].every(name => hasExport({ name })) ? {
+      capacity({ context, sampler }: { context: LlamaContext, sampler: SamplerPointer }) {
+        return calls.invoker.number({ name: rankedCapacity, args: [context, sampler] });
+      },
+      decode({ context, batch, sampler, limit, output }: { context: LlamaContext, batch: BatchPointer, sampler: SamplerPointer, limit: number, output: bigint }) {
+        return calls.invoker.number({ name: rankedDecode, args: [context, batch, sampler, limit, output] });
+      },
+      sample({ context, ticket, sampler, ordinal }: { context: LlamaContext, ticket: bigint, sampler: SamplerPointer, ordinal: number }) {
+        return calls.invoker.number({ name: rankedSample, args: [context, ticket, sampler, ordinal] });
+      },
+    } : undefined;
+    return {
+      resultSize: result.size,
+      ...(ranked && { ranked }),
+      capacity({ context, sampler }: { context: LlamaContext, sampler: SamplerPointer }) {
+        return calls.invoker.number({ name: capacityName, args: [context, sampler] });
+      },
+      decode({ context, batch, sampler, limit, output }: { context: LlamaContext, batch: BatchPointer, sampler: SamplerPointer, limit: number, output: bigint }) {
+        return calls.invoker.number({ name: decodeName, args: [context, batch, sampler, limit, output] });
+      },
+      finish({ context, ticket, sampled, accepted, commit }: { context: LlamaContext, ticket: bigint, sampled: number, accepted: number, commit: boolean }) {
+        return calls.invoker.number({ name: finishName, args: [context, ticket, sampled, accepted, Number(commit)] });
+      },
+      ticket({ output }: { output: bigint }) {
+        return view({ output }).getBigUint64(ticket.offset, true);
+      },
+      read({ output }: { output: bigint }) {
+        const result = view({ output });
+        return {
+          evaluated: result.getUint32(evaluated.offset, true),
+          ids: Array.from({ length: 4 }, (_, index) => result.getInt32(ids.offset + index * 4, true)),
+        };
+      },
+    };
+  })();
   const recordSizes = new Map<string, number>();
   const fieldLayouts = new Map<string, Map<string, Readonly<{ kind: PublicKind, offset: bigint, size: number }>>>();
   function record({ name }: { name: string }) {
@@ -210,6 +309,55 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     }
     return value as LlamaConstant<Name>;
   }
+  const setModelMemoryPolicy = (() => {
+    const name = 'llama_model_params';
+    const policy = 'bicore_memory_policy';
+    const constants = {
+      'memory-saving': 'LLAMA_BICORE_MEMORY_POLICY_SAVE_MEMORY',
+      balanced: 'LLAMA_BICORE_MEMORY_POLICY_BALANCED',
+      'speed-priority': 'LLAMA_BICORE_MEMORY_POLICY_PREFER_SPEED',
+    } as const satisfies Record<LlamaCppBrowserMemoryPolicy, string>;
+    const layout = records.get(name)?.fields.find(entry => entry.name === policy);
+    if (layout?.kind !== 'unsigned' || layout.size !== 4 || Object.values(constants).some(key => !schema.constants.includes(key))) {
+      return undefined;
+    }
+    return ({ params, requested }: { params: LlamaRecordAllocation<'llama_model_params'>, requested: LlamaCppBrowserMemoryPolicy }): void => {
+      assertIdle();
+      const { view } = field({ name, pointer: params, field: policy });
+      view.setUint32(0, constant({ name: constants[requested] }), true);
+    };
+  })();
+  const qwen4ModelOptimization = (() => {
+    const flagName = 'LLAMA_BICORE_ARCH_OPTIMIZATION_QWEN4';
+    const paramsName = 'llama_model_params';
+    const fieldName = 'bicore_arch_optimizations';
+    const getterName = 'llama_model_bicore_arch_optimizations';
+    const getter = schema.functions.find(entry => entry.name === getterName);
+    const flagField = records.get(paramsName)?.fields.find(entry => entry.name === fieldName);
+    // The worktree can still run with the pinned package until the new
+    // native artifact is installed. Require the getter and request field together.
+    if (!getter || typeof Reflect.get(module, getter.export) !== 'function' || !schema.constants.includes(flagName)
+      || !schema.callbackMetadata.getters.some(entry => entry.name === getterName && entry.export === getter.export)
+      || flagField?.kind !== 'unsigned' || flagField.size !== 4) {
+      return undefined;
+    }
+    const flag = constant({ name: flagName });
+    return {
+      request({ params, enabled }: { params: bigint, enabled: boolean }): void {
+        const { view } = field({ name: paramsName, pointer: params, field: fieldName });
+        const current = view.getUint32(0, true);
+        view.setUint32(0, enabled ? current | flag : current & ~flag, true);
+      },
+      read({ model }: { model: LlamaModel }): boolean {
+        assertIdle();
+        const flags = calls.callSync({ name: getterName, args: [model] });
+        if (typeof flags !== 'number') {
+          throw new Error('Invalid native model optimization flags');
+        }
+        return (flags & flag) !== 0;
+      },
+    };
+  })();
   function q8KernelDiagnosticAvailability(): 'available' | 'unavailable' {
     assertIdle();
     const exports = [module._lcb_webgpu_q8_diagnostic_version, module._lcb_webgpu_q8_diagnostic_run_v1];
@@ -335,6 +483,13 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     recordSize,
     fieldLayout,
     expertStorageRecovery,
+    decodeWithSampler,
+    qwen4Pair,
+    qwen4Window,
+    qwen4ModelOptimization,
+    contextInitializationAbortSupported,
+    setModelMemoryPolicy,
+    readModelMemoryPlacement: attachModelMemoryPlacementReader({ schema, module, call: calls.call, tryAlloc, bytes, free }),
     visionBf16Diagnostics: attachVisionBf16Diagnostics({ schema, module, invoker: calls.invoker, assertIdle, alloc, bytes, free }),
     readWebGpuMemory: attachWebGpuMemoryReader({ schema, module, callSync: calls.callSync, assertIdle, tryAlloc, bytes, free }),
     hasFunction({ name }: { name: string }): boolean {
@@ -562,12 +717,31 @@ export async function createCore({ profile, baseURL, moduleOptions }: {
   profile: LlamaCppProfile, baseURL: URL | string | undefined, moduleOptions: CoreModuleOptions,
 }): Promise<Core> {
   const wasmBinary = wasmModuleBinary({ binary: moduleOptions.wasmBinary });
-  const gpuRequests = createGpuRequestObserver();
+  const capture = usesWebGpu({ profile }) ? gpuAllocationWindow() : undefined;
+  if (capture) {
+    capture.phase = 'runtime-setup';
+    capture.cleanupReached = false;
+    delete capture.nativeFailurePhase;
+  }
+  const allocations = capture
+    ? (await import('./webgpu-allocation-diagnostics')).createGpuAllocationObserver({ window: gpuAllocationWindow })
+    : undefined;
+  const gpuRequests = createGpuRequestObserver({ allocations });
   // No diagnostic import, buffer hooks or timestamp resources in ordinary chat.
-  const profiler = profile === gpuProfilingProfile ? (await import('./gpu-profiler')).createGpuProfileObserver() : undefined;
+  const profiler = profile === gpuProfilingProfile ? await import('./gpu-profiler').then(({ createGpuProfileObserver, createGpuProductionProfileObserver }) => {
+    switch (moduleOptions.bicoreWebGpuProfileMode) {
+    case 'production': return createGpuProductionProfileObserver();
+    case undefined: return createGpuProfileObserver();
+    default: {
+      const exhaustive: never = moduleOptions.bicoreWebGpuProfileMode;
+      throw new Error(String(exhaustive));
+    }
+    }
+  }) : undefined;
   const options: CoreModuleOptions = usesWebGpu({ profile }) ? {
     ...moduleOptions,
     wasmBinary,
+    ...(profile === gpuProfilingProfile && allocations ? { hostGpuBufferOwnershipObserver: allocations.nativeOwnershipObserver } : {}),
     hostNavigator: createCoreWebGpuNavigator({
       navigator: globalThis.navigator,
       observeDevice: profiler ? ({ device, adapter, gpu }) => gpuRequests.wrapDevice({ device: profiler.wrapDevice({ device }), adapter, gpu }) : gpuRequests.wrapDevice,
@@ -590,13 +764,18 @@ export async function createCore({ profile, baseURL, moduleOptions }: {
   switch (profile) {
   case 'webgpu-wasm32-asyncify': {
     const core = { ...attachCore({ module, callMode: 'asyncify' }), chat };
-    associateGpuRequests({ core, snapshot: gpuRequests.snapshot });
+    associateGpuRequests({ core, snapshot: gpuRequests.snapshot, closeAllocations: allocations?.close });
     return core;
   }
   case 'webgpu-wasm64-jspi-gpu-profile':
   case 'webgpu-wasm64-jspi': case 'webgpu-wasm32-jspi': {
     const core = { ...attachCore({ module, callMode: 'jspi' }), chat };
-    associateGpuRequests({ core, snapshot: gpuRequests.snapshot });
+    associateGpuRequests({
+      core,
+      snapshot: gpuRequests.snapshot,
+      closeAllocations: allocations?.close,
+      ...(moduleOptions.bicoreWebGpuProfileMode && { queue: gpuRequests.queueSnapshot, nativeOwners: allocations?.nativeOwners }),
+    });
     return core;
   }
   case 'cpu-wasm32': return { ...attachCore({ module, callMode: 'direct' }), chat };

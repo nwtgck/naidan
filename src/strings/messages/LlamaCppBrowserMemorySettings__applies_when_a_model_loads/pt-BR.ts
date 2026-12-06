@@ -1,0 +1,1 @@
+export const LlamaCppBrowserMemorySettings__applies_when_a_model_loads = (): string => 'É aplicada ao carregar um modelo. O efeito depende do modelo e do dispositivo. Para aplicar a alteração imediatamente, remova o modelo da memória e carregue-o novamente.';

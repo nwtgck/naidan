@@ -2,6 +2,14 @@ import { z } from 'zod';
 
 export const prefillBatchTraceEdge = 64;
 
+export const diagnosticMicrobatchWidths = [128, 64, 256] as const;
+export const diagnosticMicrobatchWidthSchema = z.literal(diagnosticMicrobatchWidths);
+export type DiagnosticMicrobatchWidth = z.infer<typeof diagnosticMicrobatchWidthSchema>;
+export const prefillMicrobatchObservationSchema = z.strictObject({
+  requested: diagnosticMicrobatchWidthSchema,
+  effective: z.number().int().positive().optional(),
+});
+
 /** Requested text batches whose native call returned, in prompt order. */
 export const prefillBatchTraceSchema = z.object({
   records: z.array(z.object({

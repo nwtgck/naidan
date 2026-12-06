@@ -127,6 +127,21 @@ describe('translation model preparation ownership', () => {
     expect(f.prepare).toHaveBeenCalledTimes(3);
   });
 
+  it('reprepares the translation model when its memory policy or architecture optimization changes', async () => {
+    using f = fixture();
+    f.modelId.value = 'one';
+    await flushPromises();
+    f.setOptions({ options: { profile: 'auto', memoryPolicy: 'speed-priority' } });
+    await flushPromises();
+    expect(f.prepare).toHaveBeenCalledTimes(2);
+    f.setOptions({ options: { profile: 'auto', memoryPolicy: 'speed-priority', architectureOptimizations: { qwen4: 'disabled' } } });
+    await flushPromises();
+    expect(f.prepare).toHaveBeenCalledTimes(3);
+    f.setOptions({ options: { profile: 'auto', memoryPolicy: 'speed-priority', architectureOptimizations: { qwen4: 'disabled' } } });
+    await flushPromises();
+    expect(f.prepare).toHaveBeenCalledTimes(3);
+  });
+
   it('does not reprepare on its own generation but rechecks after a foreign operation', async () => {
     using f = fixture();
     f.modelId.value = 'one';

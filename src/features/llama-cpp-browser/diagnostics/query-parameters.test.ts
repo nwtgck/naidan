@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { parseQuery, stringifyQuery } from 'vue-router';
-import { conflictingSwaCacheSettings, diagnosticsQueryParameters, parseDiagnosticsQuery, serializeDiagnosticsQuery, isDiagnosticsEditValid } from './query-parameters';
+import { conflictingSwaCacheSettings, diagnosticsQueryParameters, parseDiagnosticsQuery, serializeDiagnosticsQuery, isDiagnosticsEditValid, type DiagnosticsQueryConfig } from './query-parameters';
 
 describe('disposable diagnostics URL configuration', () => {
   it('ignores unknown, obsolete, version and inherited parameters independently', () => {
@@ -61,13 +61,15 @@ describe('disposable diagnostics URL configuration', () => {
       placement: false,
       q2Placement: 'ab' as const,
       swaCache: 'ab' as const,
+      qwen4Comparison: 'ba' as const,
+      memoryPolicyVariants: ['global', 'balanced', 'speed-priority'],
       profile: 'cpu-wasm32' as const,
       contextTokens: 1048576,
       visionBf16Storage: 'retain-checked' as const,
       notes: `\
 line 1
 日本語`,
-    };
+    } satisfies DiagnosticsQueryConfig;
     expect(Object.keys(diagnosticsQueryParameters)).toHaveLength(Object.keys(config).length + 1);
     expect(parseDiagnosticsQuery({ query: parseQuery(stringifyQuery(serializeDiagnosticsQuery({ config }))) })).toEqual(config);
     expect(parseDiagnosticsQuery({ query: { contextTokens: '511', visionBf16Storage: 'old' } })).toEqual({});
@@ -81,11 +83,23 @@ line 1
     }
   });
 
+  it('accepts several distinct memory policies in display order', () => {
+    const query = parseQuery('memoryPolicy=speed-priority&memoryPolicy=unknown&memoryPolicy=global&memoryPolicy=global');
+    expect(parseDiagnosticsQuery({ query })).toEqual({ memoryPolicyVariants: ['global', 'speed-priority'] });
+    expect(parseDiagnosticsQuery({ query: parseQuery('memoryPolicy=unknown') })).toEqual({});
+  });
+
   it.each(['q2Placement', 'swaCache'] as const)('accepts only one explicit A/B value for %s', key => {
     expect(parseDiagnosticsQuery({ query: parseQuery(`${key}=ab`) })).toEqual({ [key]: 'ab' });
     for (const query of ['', key, `${key}=on`, `${key}=AB`, `${key}=ab&${key}=ab`]) {
       expect(parseDiagnosticsQuery({ query: parseQuery(query) })).toEqual({});
     }
+  });
+
+  it('accepts either order for the Qwen4 comparison', () => {
+    expect(parseDiagnosticsQuery({ query: parseQuery('qwen4Comparison=ab') })).toEqual({ qwen4Comparison: 'ab' });
+    expect(parseDiagnosticsQuery({ query: parseQuery('qwen4Comparison=ba') })).toEqual({ qwen4Comparison: 'ba' });
+    expect(parseDiagnosticsQuery({ query: parseQuery('qwen4Comparison=ab&qwen4Comparison=ba') })).toEqual({});
   });
 
   it('preserves conflicting SWA settings in the URL and detects them together', () => {

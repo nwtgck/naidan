@@ -6,14 +6,14 @@ import { performanceEnvironment, performancePlan, performanceReport } from '@/fe
 import { createPerformanceRunner } from './runner';
 import { createPerformancePlan } from './plan';
 import { maximumExecutionIntervals, planSchema, snapshotSchema, type MeasurementMode } from './types';
-import { summarizePerformance, performanceFindings } from './summary';
+import { summarizePerformance, performanceFindings, summarizeQwen4Comparison } from './summary';
 import type { Q8DiagnosticClient } from './q8-diagnostic-worker-types';
 
-function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, q2Placement, swaCache, promptLookup }: { repeats?: number, models?: number, diagnostics?: 'none' | 'placement', mode?: MeasurementMode, workload?: 'baseline' | 'tool-continuation', q2Placement?: 'ab', swaCache?: 'ab', promptLookup?: true } = {}) {
+function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, q2Placement, swaCache, promptLookup, qwen4Comparison }: { repeats?: number, models?: number, diagnostics?: 'none' | 'placement', mode?: MeasurementMode, workload?: 'baseline' | 'tool-continuation', q2Placement?: 'ab', swaCache?: 'ab', promptLookup?: true, qwen4Comparison?: 'ab' | 'ba' } = {}) {
   const original = performancePlan({ models, diagnostics, mode, repeats, workload });
   const selected = promptLookup ? original.models.map(model => ({ ...model, modelId: `user/Qwen4-${model.modelId}` })) : original.models;
-  const plan = q2Placement === undefined && swaCache === undefined && !promptLookup ? original
-    : createPerformancePlan({ ...original, models: selected, settings: { ...original.settings, q2Placement, swaCache } });
+  const plan = q2Placement === undefined && swaCache === undefined && !promptLookup && qwen4Comparison === undefined ? original
+    : createPerformancePlan({ ...original, models: selected, settings: { ...original.settings, q2Placement, swaCache, qwen4Comparison } });
   const order: string[] = [];
   let clock = 0, hidden = false;
   const generate = vi.fn<LlamaCppPerformanceScope['generate']>(async ({ input, sequence, promptLookup, onEvent, onSummary }) => {
@@ -76,6 +76,135 @@ function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, 
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+it('runs independent Qwen4 optimization arms and keeps an unconfirmed route out of throughput results', async () => {
+  const test = setup({ mode: 'both', qwen4Comparison: 'ab' });
+  await test.start();
+  expect(test.service.runPerformanceOperation.mock.calls.map(([{ options }]) =>
+    [options.profile, options.architectureOptimizations?.qwen4])).toEqual([
+    ['webgpu-wasm64-jspi', 'disabled'],
+    ['webgpu-wasm64-jspi', 'enabled'],
+    ['webgpu-wasm64-jspi-gpu-profile', 'disabled'],
+    ['webgpu-wasm64-jspi-gpu-profile', 'enabled'],
+  ]);
+  const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  const succeeded = snapshot.trials.filter(trial => trial.status === 'succeeded');
+  expect(succeeded.length).toBeGreaterThan(0);
+  expect(succeeded.every(trial => trial.exclusion.includes('qwen4-optimization-unconfirmed'))).toBe(true);
+  expect(succeeded.some(trial => trial.exclusion.includes('sampling-unconfirmed'))).toBe(true);
+  expect(summarizePerformance({ snapshot })).toEqual([]);
+});
+
+it('pairs the same confirmed Qwen4 workloads and leaves mismatched results without a ratio', async () => {
+  const test = setup({ mode: 'standard', qwen4Comparison: 'ab' });
+  const runScope = test.service.runPerformanceOperation.getMockImplementation()!;
+  let preference: 'enabled' | 'disabled' = 'disabled';
+  test.service.runPerformanceOperation.mockImplementation(async args => {
+    preference = args.options.architectureOptimizations?.qwen4 ?? 'disabled';
+    return runScope(args);
+  });
+  test.generate.mockImplementation(async ({ sequence, input, samplingSeed, onSummary }) => {
+    const diagnostic = performanceReport({ reused: sequence === 'fresh' ? 0 : 32 });
+    diagnostic.modelExecution = { kind: 'nativeArchitecture', qwen4Optimization: { requested: preference, selected: preference } };
+    diagnostic.performance!.sampling = {
+      temperature: input.temperature,
+      topP: input.topP,
+      presencePenalty: input.presencePenalty,
+      frequencyPenalty: input.frequencyPenalty,
+      seed: samplingSeed,
+    };
+    if (preference === 'enabled') {
+      diagnostic.performance!.lastNonEogSampleMs! -= 50;
+      if (samplingSeed !== undefined) {
+        diagnostic.performance!.qwen4DecodeWindow = {
+          capacity: 3,
+          attempts: 2,
+          tickets: 1,
+          evaluated: 2,
+          accepted: 1,
+          maximumAccepted: 1,
+          discarded: 0,
+          ranked: { mismatches: 1 },
+        };
+      }
+    }
+    onSummary({ diagnostic });
+    return { content: 'same answer', reasoningContent: '', toolCalls: [], finishReason: 'stop' };
+  });
+  await test.start();
+  const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  const row = summarizeQwen4Comparison({ snapshot })?.pairs.find(pair => pair.position === 'before');
+  expect(row?.reasons).toEqual([]);
+  expect(row?.optimizedToBaselineRatio).toBe(2);
+  expect(row?.sampling).toEqual({ temperature: 0.7, topP: 0.95, seed: 9 });
+  expect(row?.optimizedDecodeWindow).toMatchObject({ accepted: 1, ranked: { mismatches: 1 } });
+  const regular = test.generate.mock.calls.filter(([{ input }]) => input.tools === undefined);
+  const toolCalls = test.generate.mock.calls.filter(([{ input }]) => input.tools !== undefined);
+  expect(regular.length).toBeGreaterThan(0);
+  expect(regular.every(([{ input, samplingSeed }]) => input.temperature === 0.7 && input.topP === 0.95 && samplingSeed !== undefined)).toBe(true);
+  expect(toolCalls.length).toBeGreaterThan(0);
+  expect(toolCalls.every(([{ input, samplingSeed }]) => input.temperature === 0 && input.topP === 1 && samplingSeed === undefined)).toBe(true);
+  const trial = snapshot.trials.find(value => value.id === row?.optimizedAttempt)!;
+  trial.summary!.performance!.sampling!.seed = 10;
+  const changedSeed = summarizeQwen4Comparison({ snapshot })?.pairs.find(pair => pair.position === 'before');
+  expect(changedSeed?.reasons).toContain('different-input-or-sampling');
+  expect(changedSeed?.optimizedToBaselineRatio).toBeUndefined();
+  trial.summary!.performance!.sampling!.seed = 9;
+  trial.output!.content = 'unmatched answer';
+  const rejected = summarizeQwen4Comparison({ snapshot })?.pairs.find(pair => pair.position === 'before');
+  expect(rejected?.reasons).toContain('different-generated-output');
+  expect(rejected?.optimizedToBaselineRatio).toBeUndefined();
+});
+
+it('keeps kernel measurements when the runtime cannot start the separate production schedule', async () => {
+  const test = setup({ mode: 'gpu-profile' });
+  const models = [{ ...test.plan.models[0]!, modelId: 'host/ggml-org/Qwen4-35B-A3B-GGUF/Q4_K_M' }];
+  const plan = createPerformancePlan({ ...test.plan, models, settings: { ...test.plan.settings, chatSamplingProbe: true, gpuProductionProbe: true } });
+  test.service.listModelEntries.mockResolvedValue(models);
+  const generate = test.generate.getMockImplementation()!;
+  test.generate.mockImplementation(async args => {
+    if (args.gpuProfileProduction) {
+      throw new LlamaCppBrowserError({ code: 'unsupported-input' });
+    }
+    return generate(args);
+  });
+  await test.runner.start({ plan, environment: performanceEnvironment() });
+  const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  const production = plan.steps.filter(step => step.gpuProfileProduction);
+  expect(production).toHaveLength(3);
+  expect(test.service.runPerformanceOperation).toHaveBeenCalledTimes(2);
+  expect(test.generate.mock.calls.filter(([args]) => args.gpuProfileProduction)).toHaveLength(1);
+  expect(snapshot.trials.filter(trial => production.some(step => step.id === trial.stepId))).toMatchObject(
+    Array.from({ length: 3 }, () => ({ status: 'skipped', skipReason: 'gpu-production-profile-unavailable' })),
+  );
+  expect(snapshot.trials.some(trial => trial.status === 'succeeded' && trial.lane === 'gpu-profile')).toBe(true);
+  expect(snapshot.modelErrors).toEqual([]);
+});
+
+it.each([256, 128])('selects at most one measured microbatch width for the longer input when 256 takes effect as %i', async effective => {
+  const test = setup();
+  const plan = createPerformancePlan({ ...test.plan, settings: { ...test.plan.settings, longContext: '16k', prefillMicrobatchProbe: true } });
+  test.generate.mockImplementation(async ({ input, sequence, prefillMicrobatchWidth, onSummary }) => {
+    const diagnostic = performanceReport({ reused: sequence === 'fresh' ? 0 : 32 });
+    const metrics = diagnostic.performance!;
+    if (prefillMicrobatchWidth !== undefined) {
+      metrics.prefillMicrobatch = { requested: prefillMicrobatchWidth, effective: prefillMicrobatchWidth === 256 ? effective : prefillMicrobatchWidth };
+      metrics.prefillDecodeCalls = 4;
+      metrics.promptTokens = metrics.prefillDecodedTokens = 1920;
+      const elapsedMs = { 64: 90, 128: 100, 256: 75 }[prefillMicrobatchWidth];
+      metrics.stages = [{ stage: 'prefill-decode', elapsedMs, visits: 1 }];
+    }
+    onSummary({ diagnostic });
+    return { content: input.maxTokens === 1 ? 'A' : 'Long answer', reasoningContent: '', toolCalls: [], finishReason: 'stop' };
+  });
+  await test.runner.start({ plan, environment: performanceEnvironment() });
+  const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  const marked = plan.steps.filter(step => step.prefillMicrobatch !== undefined);
+  const completed = [128, 128, 64, 256, effective === 256 ? 256 : 64];
+  expect(test.generate.mock.calls.map(([{ prefillMicrobatchWidth }]) => prefillMicrobatchWidth).filter(width => width !== undefined)).toEqual(completed);
+  const skipped = marked[effective === 256 ? 4 : 5];
+  expect(snapshot.trials.find(item => item.stepId === skipped?.id)).toMatchObject({ status: 'skipped', skipReason: 'prefill-microbatch-not-selected' });
 });
 
 it('sends each prompt lookup mode only for its matching verification request', async () => {

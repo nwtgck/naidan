@@ -1,9 +1,24 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { MemoryDiagnostic } from '@/features/llama-cpp-browser/memory-diagnostics';
 import { memoryDiagnosticsSchema } from '@/features/llama-cpp-browser/performance/memory-schema';
 import { observeMeasurementMemory } from './memory-observation';
 
 const sample: MemoryDiagnostic = { kind: 'naidan-llama-cpp-memory', instanceId: 'core-one', profile: 'cpu-wasm32', checkpoint: 'runtime-ready', capacityBytes: 65536, timestamp: 100 };
+
+it('receives the selected Qwen4 path on the existing measured diagnostic stream', () => {
+  const worker = Object.assign(new EventTarget(), { postMessage() {} });
+  const onQwen4Optimization = vi.fn();
+  const observer = observeMeasurementMemory({ worker, now: () => 0, onQwen4Optimization });
+  const optimization = { requested: 'enabled', selected: 'disabled' };
+  const data = { event: 'prefill-start', modelExecution: { kind: 'nativeArchitecture', qwen4Optimization: optimization } };
+  worker.dispatchEvent(new MessageEvent('message', { data: { ...data, modelExecution: { kind: 'nativeArchitecture' } } }));
+  expect(onQwen4Optimization).not.toHaveBeenCalled();
+  worker.dispatchEvent(new MessageEvent('message', { data }));
+  expect(onQwen4Optimization).toHaveBeenCalledExactlyOnceWith({ optimization });
+  observer.finish();
+  worker.dispatchEvent(new MessageEvent('message', { data }));
+  expect(onQwen4Optimization).toHaveBeenCalledOnce();
+});
 
 it('keeps SWA row counts associated with their allocation attempt and records the resolved mode', () => {
   const worker = Object.assign(new EventTarget(), { postMessage() {} });

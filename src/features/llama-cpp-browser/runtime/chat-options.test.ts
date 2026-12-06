@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS, type Settings } from '@/01-models/types';
-import { captureChatOptions, captureProjectorOptions, captureChatInputOptions, createOperationOptionsCapture } from './chat-options';
+import { captureChatOptions, captureProjectorOptions, captureChatInputOptions, capturePerformanceOptions, createOperationOptionsCapture } from './chat-options';
 import { defaultChatContextTokens, runtimeOptionsSchema } from '@/features/llama-cpp-browser/types';
 
 const host = vi.hoisted(() => ({ load: vi.fn<() => Promise<Settings | null>>() }));
@@ -29,8 +29,35 @@ describe('accepted chat context preferences', () => {
 
   it('gives explicit runtime options precedence without reading settings', async () => {
     host.load.mockRejectedValue(new Error('must not load'));
-    expect(await captureChatOptions({ options: { profile: 'auto', contextTokens: 65536 } })).toStrictEqual({ profile: 'auto', contextTokens: 65536 });
+    const options = { profile: 'auto', contextTokens: 65536, architectureOptimizations: { qwen4: 'enabled' }, memoryPolicy: 'balanced' } as const;
+    expect(await captureChatOptions({ options })).toStrictEqual(options);
     expect(host.load).not.toHaveBeenCalled();
+  });
+
+  it('captures a saved Qwen4 override for ordinary and profiling WebGPU requests', async () => {
+    const saved = settings({ contextTokens: 65536 });
+    saved.experimental!.llamaCppBrowser!.architectureOptimizations = { qwen4: 'disabled' };
+    host.load.mockResolvedValue(saved);
+    const chat = await captureChatOptions({ options: { profile: 'webgpu-wasm64-jspi', contextTokens: 4096 } });
+    const profile = createOperationOptionsCapture({ options: { profile: 'webgpu-wasm64-jspi-gpu-profile', contextTokens: 4096 }, kind: 'measurement' });
+    expect(chat.architectureOptimizations).toEqual({ qwen4: 'disabled' });
+    expect((await profile.initial).architectureOptimizations).toEqual({ qwen4: 'disabled' });
+    expect(chat.contextTokens).toBe(4096);
+  });
+
+  it('captures the common memory preference per operation and honors a model load override', async () => {
+    const saved = settings({ contextTokens: 4096 });
+    saved.experimental!.llamaCppBrowser!.memoryPolicy = 'speed-priority';
+    host.load.mockResolvedValue(saved);
+    const options = { profile: 'webgpu-wasm64-jspi', contextTokens: 4096, architectureOptimizations: { qwen4: 'disabled' } } as const;
+    const operation = createOperationOptionsCapture({ options, kind: 'chat' });
+    expect((await operation.initial).memoryPolicy).toBe('speed-priority');
+
+    saved.experimental!.llamaCppBrowser!.memoryPolicy = 'memory-saving';
+    expect((await operation.forMessages({ messages: [{ role: 'user', content: 'continue' }] })).memoryPolicy).toBe('speed-priority');
+    expect((await captureChatOptions({ options })).memoryPolicy).toBe('memory-saving');
+    expect((await captureChatOptions({ options: { ...options, memoryPolicy: 'balanced' } })).memoryPolicy).toBe('balanced');
+    expect(host.load).toHaveBeenCalledTimes(2);
   });
 
   it('snapshots caller options before the settings read settles', async () => {
@@ -56,6 +83,22 @@ describe('accepted chat context preferences', () => {
     await Promise.resolve();
     await expect(pending).rejects.toBe(failure);
   });
+
+  it('keeps accepted options when reading only the optional memory preference fails', async () => {
+    const failure = new Error('settings unavailable');
+    host.load.mockRejectedValue(failure);
+    const options = { profile: 'webgpu-wasm64-jspi', contextTokens: 4096, architectureOptimizations: { qwen4: 'enabled' } } as const;
+    await expect(captureChatOptions({ options })).resolves.toStrictEqual(options);
+    await expect(captureProjectorOptions({ options })).rejects.toBe(failure);
+    expect(host.load).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps fully specified GPU profiling requests at zero additional settings reads', async () => {
+    host.load.mockRejectedValue(new Error('must not read settings'));
+    const options = { profile: 'webgpu-wasm64-jspi-gpu-profile', contextTokens: 4096, architectureOptimizations: { qwen4: 'enabled' } } as const;
+    await expect(capturePerformanceOptions({ options })).resolves.toStrictEqual(options);
+    expect(host.load).not.toHaveBeenCalled();
+  });
 });
 
 describe('modality-aware storage preference capture', () => {
@@ -69,13 +112,17 @@ describe('modality-aware storage preference capture', () => {
     expect(await captureProjectorOptions({ options: { profile: 'auto', contextTokens: 4096 } })).toEqual({ profile: 'auto', contextTokens: 4096, visionBf16Storage: 'legacy-expand' });
     expect(host.load).toHaveBeenCalledOnce();
     host.load.mockClear();
-    expect(await captureProjectorOptions({ options: { profile: 'auto', contextTokens: 4096, visionBf16Storage: 'retain-checked' } })).toEqual({ profile: 'auto', contextTokens: 4096, visionBf16Storage: 'retain-checked' });
+    const explicitOptions = { profile: 'auto', contextTokens: 4096, visionBf16Storage: 'retain-checked', architectureOptimizations: { qwen4: 'enabled' }, memoryPolicy: 'balanced' } as const;
+    expect(await captureProjectorOptions({ options: explicitOptions })).toEqual(explicitOptions);
     expect(host.load).not.toHaveBeenCalled();
   });
 
-  it('keeps explicit-context text requests at zero settings reads', async () => {
+  it.each(['cpu-wasm32', 'webgpu-wasm32-jspi', 'webgpu-wasm32-asyncify'] as const)('keeps explicit-context text requests on %s at zero settings reads', async profile => {
     host.load.mockRejectedValue(new Error('must not read settings'));
-    expect(await captureChatInputOptions({ options: { profile: 'auto', contextTokens: 4096 }, messages: text })).toEqual({ profile: 'auto', contextTokens: 4096 });
+    const options = { profile, contextTokens: 4096 };
+    expect(await captureChatInputOptions({ options, messages: text })).toEqual(options);
+    const override = { ...options, memoryPolicy: 'memory-saving' } as const;
+    expect(await captureChatInputOptions({ options: override, messages: text })).toEqual(override);
     expect(host.load).not.toHaveBeenCalled();
   });
 
@@ -86,7 +133,8 @@ describe('modality-aware storage preference capture', () => {
     expect(await captureChatInputOptions({ options: { profile: 'auto' }, messages: image })).toEqual({ profile: 'auto', contextTokens: 65536, visionBf16Storage: 'legacy-expand' });
     expect(host.load).toHaveBeenCalledOnce();
     host.load.mockClear();
-    expect(await captureChatInputOptions({ options: { profile: 'auto', contextTokens: 4096, visionBf16Storage: 'retain-checked' }, messages: image })).toEqual({ profile: 'auto', contextTokens: 4096, visionBf16Storage: 'retain-checked' });
+    const explicitOptions = { profile: 'auto', contextTokens: 4096, visionBf16Storage: 'retain-checked', architectureOptimizations: { qwen4: 'enabled' }, memoryPolicy: 'balanced' } as const;
+    expect(await captureChatInputOptions({ options: explicitOptions, messages: image })).toEqual(explicitOptions);
     expect(host.load).not.toHaveBeenCalled();
   });
 
@@ -94,12 +142,13 @@ describe('modality-aware storage preference capture', () => {
     const saved = settings({ contextTokens: 65536 });
     saved.experimental!.llamaCppBrowser!.visionBf16Storage = 'legacy-expand';
     host.load.mockResolvedValue(saved);
-    const scope = createOperationOptionsCapture({ options: { profile: 'auto', contextTokens: 4096 }, kind: 'chat' });
+    const options = { profile: 'auto', contextTokens: 4096, architectureOptimizations: { qwen4: 'enabled' }, memoryPolicy: 'balanced' } as const;
+    const scope = createOperationOptionsCapture({ options, kind: 'chat' });
     await scope.initial;
     await scope.forMessages({ messages: text });
     expect(host.load).not.toHaveBeenCalled();
     const first = scope.forMessages({ messages: image });
-    expect(await first).toEqual({ profile: 'auto', contextTokens: 4096, visionBf16Storage: 'legacy-expand' });
+    expect(await first).toEqual({ ...options, visionBf16Storage: 'legacy-expand' });
     saved.experimental!.llamaCppBrowser!.visionBf16Storage = 'retain-checked';
     expect(scope.forMessages({ messages: image })).toBe(first);
     expect((await scope.forMessages({ messages: image })).visionBf16Storage).toBe('legacy-expand');
@@ -127,5 +176,31 @@ describe('modality-aware storage preference capture', () => {
     const initial = await scope.initial;
     expect(await scope.forMessages({ messages: image })).toBe(initial);
     expect(host.load).toHaveBeenCalledOnce();
+  });
+
+  it('reuses a successful memory-only read even when projector storage was absent', async () => {
+    const saved = settings({ contextTokens: 4096 });
+    saved.experimental!.llamaCppBrowser!.memoryPolicy = 'speed-priority';
+    host.load.mockResolvedValue(saved);
+    const options = { profile: 'webgpu-wasm64-jspi', contextTokens: 4096, architectureOptimizations: { qwen4: 'enabled' } } as const;
+    const scope = createOperationOptionsCapture({ options, kind: 'chat' });
+    const initial = await scope.initial;
+    saved.experimental!.llamaCppBrowser!.visionBf16Storage = 'legacy-expand';
+    expect(await scope.forMessages({ messages: image })).toBe(initial);
+    expect(initial).toStrictEqual({ ...options, memoryPolicy: 'speed-priority' });
+    expect(host.load).toHaveBeenCalledOnce();
+  });
+
+  it('still reads a required projector preference after an optional memory read failed', async () => {
+    const saved = settings({ contextTokens: 4096 });
+    saved.experimental!.llamaCppBrowser!.visionBf16Storage = 'legacy-expand';
+    saved.experimental!.llamaCppBrowser!.memoryPolicy = 'speed-priority';
+    host.load.mockRejectedValueOnce(new Error('settings temporarily unavailable')).mockResolvedValue(saved);
+    const options = { profile: 'webgpu-wasm64-jspi', contextTokens: 4096, architectureOptimizations: { qwen4: 'enabled' } } as const;
+    const scope = createOperationOptionsCapture({ options, kind: 'chat' });
+    const firstImage = scope.forMessages({ messages: image });
+    await expect(scope.initial).resolves.toStrictEqual(options);
+    expect(await firstImage).toStrictEqual({ ...options, memoryPolicy: 'balanced', visionBf16Storage: 'legacy-expand' });
+    expect(host.load).toHaveBeenCalledTimes(2);
   });
 });

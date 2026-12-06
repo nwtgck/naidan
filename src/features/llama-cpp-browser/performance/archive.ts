@@ -4,7 +4,7 @@ import { isGpuProfileTrial, summarizeGpuProfiles } from './gpu-profile-summary';
 import { createMemoryZipCentralDirectoryStore, createReadableZipOutput } from '@/utils/zip-stream/memory';
 import { StreamingZipWriter, createWebZipCompressionCodec } from '@/utils/zip-stream';
 import { performanceProtocol, snapshotSchema, type PerformanceSnapshot } from './types';
-import { summarizePerformance, performanceFindings, trialRates } from './summary';
+import { summarizePerformance, performanceFindings, summarizeQwen4Comparison, trialRates } from './summary';
 import { combinedProtocol, visionProtocol } from './vision-plan';
 import { swaCacheProtocol } from './swa-cache';
 import { gpuProfileMemoryCheckpoints, performanceContextUsage, wasmCapacityMaxObserved } from './observations';
@@ -23,8 +23,11 @@ function archiveReadme({ protocol, q2Placement, longContext, hasPromptLookup }: 
   return `# Naidan llama.cpp browser performance / ${protocol}
 
 ## Start here
-- manifest.json: collection status, export time, and model-level errors; completed
+- manifest.json: collection status, capture and export times, and model-level errors; completed
   means collection ended, not that every model or attempt succeeded.
+- A running archive shows the state captured during collection. Trials with
+  status running can have partial output and no final measurements. Planned
+  steps without an attempt in trials.jsonl had not been recorded at capture.
 - vision-fixture.json, when present: fixed authored image identity and generator conditions; no image bytes.
 - environment.json: browser/build environment and available runtime asset provenance.
 - execution.json: runner wall time and orchestration intervals; null means unavailable.
@@ -148,6 +151,40 @@ has no captured raw memory history; inspect summary.performance.memoryObservatio
 separately for any terminal heap/checkpoint measurements. Missing evidence is not
 zero memory use. Coverage
 counts describe retained and discarded records, not uninterrupted sampling.
+When the GPU Profile core was created inside a diagnostic operation, its memory
+checkpoints can also contain gpuRequests.allocations. This reports GPUBuffer
+capacity created through the observed device minus successful explicit destroys.
+The stage rows give starting, last observed and peak API capacity, with the
+buffer label families present at that peak. The failure rows record observed
+device/scope failures and capacity still lacking an observed destroy. A lone
+buffer in an out-of-memory scope is a candidate, since other operations in that
+scope may also fail. Synchronous create exceptions cannot supply buffer size
+or usage without reading the descriptor again. Unknown label families,
+unavailable destroy hooks and dropped error scopes are visible in coverage.
+Finalizers, Emscripten handle releases, direct prototype destroy calls and
+driver retention are outside the observer. On device termination the reported
+outstanding value still describes objects without an observed explicit destroy.
+This capacity measures WebGPU API object sizes. Physical RAM, current GPU
+residency and allocator peaks need separate evidence. The production-schedule
+probe records actual path selection alongside this memory evidence.
+residentRowUploads counts calls writing to the combined resident PLE/embedding
+buffers. writtenBytesAtResolvedWait is cumulative write traffic preceding
+existing resolved queue waits. It can include repeated writes and carries no
+independent confirmation of validation success or unique GPU bytes.
+In an instrumented GPU Profile, nativeOwnership separately reports sizes of
+GPUBuffer objects still referenced by the Emdawn handle table. Additional
+native references to the same handle and aliases to the same buffer do not
+duplicate its capacity. Owners disappear on final handle release even without
+explicit destroy. Allocations lacking native handle observations and driver or
+application-only references are outside this view. Coverage reports losses,
+including unmatched releases and buffers beyond the owner tracking limit.
+GPU Profile builds that execute the resident upload may also report
+residentUploadNative. The attempt rows record the requested shard capacity,
+actual host staging vector capacity, model reads, writes, existing drain time
+and bytes in validated and drained upload windows. The failure stage includes
+tracked native owners when available. Upload cleanup refers to the upload
+scope, and committed means the new row directory was installed. Absence leaves
+the resident-upload stages unobserved.
 GPU profiling also reports memory checkpoints in gpu-profile.jsonl. Requested
 buffer bytes are the increase in cumulative GPUBuffer creation requests between
 the preceding and current retained checkpoints on the same runtime. A gap can
@@ -161,13 +198,43 @@ JSON strings, ZIP output chunks and final Blob can coexist while exporting.
 summary.modelExecution and summary.performance.modelExecution are observations of
 actual execution: nativeArchitecture or registeredModelGraph. Missing evidence
 means unknown, including old archives. A graph observation includes its source
-SHA-256, format, architecture and native extension schema identity. Registration
+SHA-256, format, architecture and native extension schema identity. For an
+observed Qwen4 native model, the requested and selected optimization columns
+describe model-level admission. Per-graph fallback can still occur. Registration
 labels are display names, not compatibility proofs. summary.json partitions by
 implementation and graph identity; before/after comparisons reject different
 identities. Matching unknown identities remain explicitly unconfirmed.
 Registered graph timing separates build, allocation, input upload, computation
 and logits readback. These are host wall intervals, not GPU kernel timings.
 Definition source and execution approvals are not exported in diagnostic archives.
+
+The measurement plan records the requested model memory preference. When the
+runtime supplies a placement report, summary.performance.modelMemoryPlacement
+records the preference accepted by the model, PLE placement and the reason.
+pleBytes counts the additional static GPU payload for those rows.
+residentEmbeddingBytes, when present, counts the additional static GPU payload
+for the full token embedding table. A positive value confirms that the table is
+resident. Zero means no resident table, and omission means the runtime did not
+report this value. These byte counts cover the named allocations only.
+
+When plan.settings.qwen4Comparison is present, each selected profile runs both
+optimization settings in the recorded order. Text steps with a sampling entry
+in plan.json use default chat temperature and top-p with the same seed in both
+arms. Tool and image steps use greedy sampling. qwen4-comparison.json pairs the
+same ordinary-runtime workload by attempt ID and includes the optimized
+decode-window counters when measured. Its ratios require confirmed model
+admission and matching inputs, sampling, generated output and effective work.
+GPU-profiling durations remain in the independent profiling records.
+
+When plan.settings.chatSamplingProbe is true, every selected runtime lane runs
+one additional short request and tool round trip with the default chat sampling
+settings and a fixed seed. These attempts retain their own configuration,
+status and counters. In summary.csv the chat_sampling_probe column identifies
+them. Compare these trials with the greedy attempts in the same lane and check
+the amount of evaluated work before attributing time savings to sampling.
+When plan.settings.standardLongChatProbe is true, the standard Qwen4 lane also
+runs the 16K chat request. It matches the prompt, sampler and output limit of
+the long attempt in the production-schedule GPU Profile probe.
 
 ## Measurement modes and GPU timestamp boundaries
 plan.settings.mode is gpu-profile, standard, or both. Missing means the older
@@ -298,9 +365,44 @@ Sampler rows group calls by native route and sum host wall times in microseconds
 Grammar times are part of the surrounding sampler work. Logits rows group
 requests by measurement phase and host or device source. requestUs includes the
 existing output retrieval and any blocking waits it performs. Interpret it as
-host wall time. Up to 4096 records contribute to the
-aggregates. Invalid and dropped records are counted separately. Older profiles
-may omit the field.
+host wall time. Optional grammarRanks rows group full sampler calls by the raw
+vocabulary rank needed to find 40 grammar-eligible candidates. A rank over 256
+would require a shortlist larger than 256. Each bucket includes its call count,
+the sum of eligible candidate counts, the maximum observed rank and the time
+spent inspecting the row. Inspection time is included in sampler applyUs.
+Ties, pending lazy grammars, and rows without a usable rank have separate
+buckets. These observations contain candidate counts only and require a GPU
+profiling core. Up to 4096 native phase records contribute to the aggregates.
+Invalid and dropped records are counted separately. Older profiles may omit
+nativePhases or grammarRanks.
+
+Optional prefillAttribution groups existing prefill timestamps by prompt
+position, actual native ubatch and operation. It preserves a bounded sample of
+kernel shapes and QSA selector outcomes and reports coverage across the request.
+Conditional dispatch labels describe the work the encoder scheduled. The
+selector counts identify the measured route separately.
+
+Optional hcOccupancy compares repeated R4 and R8 HC projections. Compare
+representative weights separately from the full-weight census. The report
+identifies insufficient timing resolution and incomplete weight coverage.
+Normal pass timings exclude those comparison passes.
+
+Qwen4 production-schedule probes use the existing GPU Profile runtime with its
+production command scheduling selected before model load. The profile records
+the time of whole compute passes, which can contain several different kernels.
+Extra timestamp resolves, copies, and maps belong to the profiler. The worker
+freezes inference time before its final drain. Trial elapsed time includes
+that drain. Check requestedSchedule and
+observedSchedule to distinguish a requested test from a verified runtime mode.
+These runs use the GPU Profile lane and do not enter ordinary throughput summaries.
+When the native decode window is admitted, qwen4DecodeWindow.rounds records
+requested and evaluated lookahead, accepted tokens, status, elapsed time and
+queue submissions or waits observed during each retained round. A committed
+round counts the base decode plus accepted lookahead. An unfinished round has
+no committed-token count. The round time includes host work and any waits.
+scheduleWork counts submitted command buffers, their encoded passes and buffer
+copies, and observed map requests. It excludes the profiler's own queries and
+maps. Missing buffer hooks or unknown copy sizes reduce the available coverage.
 
 ${longContext === undefined ? '' : `## Long-context trial
 This plan replaces the usual long input with the versioned prompt named in
@@ -316,6 +418,16 @@ prefill and at least 16 successfully decoded tokens. A model can complete normal
 with an unconfirmed long-context result. Ranked QSA is additional evidence when
 the runtime and model report it. See gpu-profile.jsonl for shader labels and raw
 distribution coverage.
+
+If plan.settings.prefillMicrobatchProbe is true, the first long trial explicitly
+requests a native microbatch width of 128. A fixed shorter input screens widths
+128, 64 and 256. At most one different width proceeds to the same full input.
+The screen requires the requested width to take effect, matching workloads,
+and at least a five percent reduction in worker prefill-decode time. Results in
+summary.csv identify the stage and report requested and effective widths.
+prefillBatches records the logical calls into llama.cpp. GPU Profile attribution
+reports native subdivisions when the core provides them. A requested width
+that could not be tested appears as a failed or skipped trial.
 
 `}
 ${textSchedule ? `## Text measurement schedule
@@ -493,6 +605,13 @@ including sampler preparation. A zero source count can reflect reads served by
 the native or mounted cache. sourceReadMs is present only when the retained
 cache already times source reads. Source bytes count browser API reads,
 including read-ahead.
+In trials.jsonl, summary.performance.qwen4DecodePair counts calls to paired
+decode, successful finish-and-continue requests for a successor, and how many
+of those attempts issued a nonzero ticket. An accepted ticket supplied the
+next decode. Rejection leaves the worker to evaluate the sampled token normally.
+Tickets discarded on stop or cancellation did not supply the next decode.
+Attempts without a ticket include any native fallback. Unresolved tickets on
+failed trials are counted without a recorded resolution.
 memoryObservation describes WebAssembly linear-heap capacity and retained native
 checkpoint bytes. Neither is GPU allocation, resident physical memory, or pressure.
 Each referenced memory file includes the original Wasm instance/profile/checkpoint and
@@ -694,17 +813,11 @@ function csvCell({ value }: { value: string | number | undefined }): string {
 // not a stable API or persisted application state. Its shape may change each
 // commit: keep the README/field semantics current instead of adding migrations
 // or old-format readers that obscure the evidence from the measured build.
-export function createPerformanceArchiveStream({ snapshot: input, signal }: { snapshot: PerformanceSnapshot, signal: AbortSignal }): ReadableStream<Uint8Array> {
+export function createPerformanceArchiveStream({ snapshot: input, capturedAt, signal }: { snapshot: PerformanceSnapshot, capturedAt: Date | undefined, signal: AbortSignal }): ReadableStream<Uint8Array> {
   signal.throwIfAborted();
+  // Capture the input before yielding to the streaming writer. The runner may
+  // keep appending trials and updating existing records during export.
   const snapshot = snapshotSchema.parse(input);
-  switch (snapshot.status) {
-  case 'running': throw new Error('Stop measurement before exporting');
-  case 'completed': case 'cancelled': break;
-  default: {
-    const exhaustive: never = snapshot.status;
-    throw new Error(String(exhaustive));
-  }
-  }
   const stepsById = new Map(snapshot.plan.steps.map(step => [step.id, step]));
   const trialsByStep = new Map(snapshot.trials.toReversed().map(trial => [trial.stepId, trial]));
   const output = createReadableZipOutput({ highWaterMarkBytes: 256 * 1024 });
@@ -758,6 +871,7 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
             ...(snapshot.plan.settings.swaCache === undefined ? {} : { swaCache: snapshot.plan.settings.swaCache }),
             status: snapshot.status,
             modelErrors: snapshot.modelErrors,
+            capturedAt: (capturedAt ?? modifiedAt).toISOString(),
             exportedAt: modifiedAt.toISOString(),
           },
         }),
@@ -770,6 +884,10 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
       }
       await add({ name: 'summary.json', text: json({ value: summarizePerformance({ snapshot }) }) });
       await add({ name: 'findings.json', text: json({ value: performanceFindings({ snapshot }) }) });
+      const qwen4Comparison = summarizeQwen4Comparison({ snapshot });
+      if (qwen4Comparison !== undefined) {
+        await add({ name: 'qwen4-comparison.json', text: json({ value: qwen4Comparison }) });
+      }
       await add({ name: 'gpu-profile-summary.json', text: json({ value: summarizeGpuProfiles({ snapshot }) }) });
       await addLines({
         name: 'gpu-profile.jsonl',
@@ -789,7 +907,10 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
             runtimeSegment: trial.runtimeSegment,
             requestedProfile: trial.options.profile,
             observedProfile: trial.summary?.profile,
+            modelExecution: observedModelExecution({ summary: trial.summary }),
             observationStatus: trial.summary?.performance?.gpuProfile?.status ?? 'missing',
+            requestedSchedule: step?.gpuProfileProduction ? 'production' : undefined,
+            observedSchedule: trial.summary?.performance?.gpuProfile?.schedule,
             observation: trial.summary?.performance?.gpuProfile,
             memoryCheckpoints: memoryCheckpoints.length === 0 ? undefined : memoryCheckpoints,
             warnings: trial.warnings,
@@ -812,7 +933,7 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
             return { samples: samples.length, droppedSamples, nativeAllocations: nativeAllocations.length, droppedNativeAllocations, nativeSettings: nativeSettings.length, droppedNativeSettings };
           })();
           const gpuProfile = record.summary?.performance?.gpuProfile;
-          const { rows: _gpuRows, distributions: _gpuDistributions, nativePhases: _gpuNativePhases,
+          const { rows: _gpuRows, distributions: _gpuDistributions, nativePhases: _gpuNativePhases, prefillAttribution: _gpuPrefillAttribution, hcOccupancy: _gpuHcOccupancy,
             computePassTimeline: _gpuTimeline, decodeTimeline: _gpuDecodeTimeline, ...gpuCoverage } = gpuProfile ?? {};
           const summary = record.summary?.performance && gpuProfile ? { ...record.summary, performance: { ...record.summary.performance, gpuProfile: undefined } } : record.summary;
           return JSON.stringify({
@@ -838,6 +959,8 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
         'input_context_slots', 'remaining_context_slots', 'effective_maximum_output_tokens', 'media_input_tokens', 'output_tokens', 'reused_input_percent',
         'wasm_end_bytes', 'wasm_max_observed_bytes',
         'webgpu_memory_status', 'webgpu_buffer_bytes', 'webgpu_weights_bytes', 'webgpu_state_bytes', 'webgpu_kv_cache_bytes', 'webgpu_compute_bytes', 'webgpu_projector_bytes',
+        'qwen4_optimization_requested', 'qwen4_optimization_selected', 'memory_policy_variant', 'memory_policy_requested', 'chat_sampling_probe',
+        'prefill_microbatch_stage', 'prefill_microbatch_requested', 'prefill_microbatch_effective', 'gpu_schedule_requested', 'gpu_schedule_observed',
       ]];
       if (snapshot.plan.visionFixture) {
         await add({ name: 'vision-fixture.json', text: json({ value: { ...snapshot.plan.visionFixture, imageBytesIncluded: false, decodedRgbIdentity: 'not-observed', storagePolicy: 'see-trial-vision-storage', storageComparison: 'unavailable', pureLmPrefill: 'unavailable', physicalMemoryPeak: 'unavailable' } }) });
@@ -852,10 +975,11 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
         const webGpu = trial.residentMemory?.webGpu;
         const capacity = webGpu?.status === 'measured' || webGpu?.status === 'partial' ? webGpu : undefined;
         const execution = observedModelExecution({ summary: trial.summary });
-        const graph = (() => {
+        const { graph, qwen4Optimization } = (() => {
           switch (execution?.kind) {
-          case undefined: case 'nativeArchitecture': return undefined;
-          case 'registeredModelGraph': return execution;
+          case undefined: return {};
+          case 'nativeArchitecture': return { qwen4Optimization: execution.qwen4Optimization };
+          case 'registeredModelGraph': return { graph: execution };
           default: {
             const exhaustive: never = execution;
             throw new Error(String(exhaustive));
@@ -884,7 +1008,10 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
           usage?.inputContextSlots, usage === undefined ? undefined : usage.contextCapacityTokens - usage.inputContextSlots,
           usage?.maximumOutputTokens, usage?.mediaInputTokens, usage?.outputTokens, usage === undefined ? undefined : usage.reusedInputTokens * 100 / usage.inputTokens,
           trial.residentMemory?.wasmCapacityBytes, wasmCapacityMaxObserved({ trial }), webGpu?.status,
-          capacity?.trackedBytes, capacity?.weightsBytes, capacity?.stateBytes, capacity?.kvCacheBytes, capacity?.computeBytes, capacity?.projectorBytes]);
+          capacity?.trackedBytes, capacity?.weightsBytes, capacity?.stateBytes, capacity?.kvCacheBytes, capacity?.computeBytes, capacity?.projectorBytes,
+          qwen4Optimization?.requested, qwen4Optimization?.selected, step?.memoryPolicyVariant, trial.options.memoryPolicy, step?.chatSamplingProbe === true ? 'true' : undefined,
+          step?.prefillMicrobatch?.stage, step?.prefillMicrobatch?.width, metrics?.prefillMicrobatch?.effective,
+          step?.gpuProfileProduction ? 'production' : undefined, metrics?.gpuProfile?.schedule]);
         const output = trial.output === undefined ? undefined : { ...trial.output, contextUsage: usage };
         await add({ name: `outputs/${trial.id}.json`, text: json({ value: { attemptId: trial.id, status: trial.status, interruption: trial.interruption, runtimeSegment: trial.runtimeSegment, input: trial.input, tools: trial.tools, vision: trial.vision, output, partialText: trial.partialText, partialReasoning: trial.partialReasoning } }) });
       }
@@ -905,7 +1032,7 @@ export function createPerformanceArchiveStream({ snapshot: input, signal }: { sn
 /** Buffered convenience for callers that explicitly need a Blob. The page uses
  * the stream API, so model count is not limited by an archive byte ceiling. */
 export async function performanceArchive({ snapshot }: { snapshot: PerformanceSnapshot }): Promise<Blob> {
-  const reader = createPerformanceArchiveStream({ snapshot, signal: new AbortController().signal }).getReader();
+  const reader = createPerformanceArchiveStream({ snapshot, capturedAt: undefined, signal: new AbortController().signal }).getReader();
   const parts: Uint8Array<ArrayBuffer>[] = [];
   try {
     while (true) {

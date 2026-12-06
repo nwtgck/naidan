@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { profileSchema } from './types';
 
-export const memoryCheckpointSchema = z.enum(['runtime-ready', 'before-model-load', 'model-loaded', 'model-load-failed', 'context-ready', 'prefill-start', 'prefill-complete', 'decode', 'generation-complete', 'generation-interrupted', 'generation-cleaned', 'model-released', 'runtime-released']);
+export const memoryCheckpointSchema = z.enum(['runtime-ready', 'before-model-load', 'model-loaded', 'model-load-failed', 'context-ready', 'prefill-start', 'prefill-complete', 'decode', 'generation-complete', 'generation-interrupted', 'generation-cleaned', 'model-released', 'runtime-released', 'measurement-ended']);
 export type MemoryCheckpoint = z.infer<typeof memoryCheckpointSchema>;
 const gpuCapabilitySnapshotSchema = z.object({
   capture: z.enum(['device-created', 'retained-device']),
@@ -46,10 +46,118 @@ const gpuQueueSchema = z.object({
 }).strict();
 export type GpuQueueObservation = z.infer<typeof gpuQueueSchema>;
 
+const allocationCount = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const allocationPhaseSchema = z.enum(['runtime-setup', 'model-load', 'context-initialization', 'prefill', 'decode', 'cleanup']);
+const allocationFamilySchema = z.enum(['tensor-buffer', 'row-cache', 'resident-rows', 'undo', 'logits', 'window', 'upload-buffer', 'unknown']);
+const byFamilySchema = z.partialRecord(allocationFamilySchema, allocationCount);
+export type GpuAllocationPhase = z.infer<typeof allocationPhaseSchema>;
+export type GpuAllocationFamily = z.infer<typeof allocationFamilySchema>;
+
+const nativeBufferOwnersSchema = z.object({
+  bytes: allocationCount,
+  buffers: allocationCount,
+  handles: allocationCount,
+  byFamily: byFamilySchema,
+}).strict();
+const gpuNativeBufferOwnershipSchema = z.object({
+  kind: z.literal('emdawn-native-buffer-handles'),
+  owners: nativeBufferOwnersSchema,
+  phases: z.array(z.object({
+    phase: allocationPhaseSchema,
+    startBytes: allocationCount,
+    lastObservedBytes: allocationCount,
+    peakBytes: allocationCount,
+    peakByFamily: byFamilySchema,
+  }).strict()).max(6),
+  coverage: z.object({
+    invalidBuffers: allocationCount,
+    untrackedBuffers: allocationCount,
+    unmatchedReleases: allocationCount,
+    retainedHandles: allocationCount,
+    releasedHandles: allocationCount,
+    deduplicatedHandles: allocationCount,
+  }).strict(),
+}).strict();
+export type GpuNativeBufferOwnership = z.infer<typeof gpuNativeBufferOwnershipSchema>;
+
+const residentUploadEvidenceSchema = z.object({
+  attempts: z.array(z.object({
+    gpuAllocationRequestedBytes: allocationCount.optional(),
+    wasmStagingPeakBytes: allocationCount,
+    readBytes: allocationCount,
+    writtenBytes: allocationCount,
+    checkedAndDrainedBytes: allocationCount,
+    uploadedBytes: allocationCount.optional(),
+    drainWaits: allocationCount,
+    drainWallMs: z.number().finite().nonnegative(),
+    uploadCleanupReached: z.boolean(),
+    commitAttempted: z.literal(true).optional(),
+    committed: z.boolean(),
+    failure: z.object({
+      stage: z.enum(['allocate', 'allocate-out-of-memory', 'staging-out-of-memory', 'read', 'drain', 'upload', 'upload-out-of-memory', 'cancelled', 'device-limits', 'unsupported', 'commit', 'commit-out-of-memory']),
+      bytes: allocationCount.optional(),
+      nativeOwners: nativeBufferOwnersSchema.optional(),
+    }).strict().optional(),
+  }).strict()).max(8),
+  omittedAttempts: allocationCount,
+  rejectedEvents: allocationCount,
+}).strict();
+export type GpuResidentUploadEvidence = z.infer<typeof residentUploadEvidenceSchema>;
+
+const gpuAllocationEvidenceSchema = z.object({
+  kind: z.literal('gpu-buffer-created-minus-explicitly-destroyed'),
+  deviceEnded: z.boolean(),
+  cleanupReached: z.boolean(),
+  outstandingBytes: allocationCount,
+  outstandingByFamily: byFamilySchema,
+  nativeOwnership: gpuNativeBufferOwnershipSchema.optional(),
+  residentUploadNative: residentUploadEvidenceSchema.optional(),
+  residentRowUploads: z.object({
+    writeCalls: allocationCount,
+    writtenBytes: allocationCount,
+    writtenBytesAtResolvedWait: allocationCount,
+    waitCalls: allocationCount,
+    resolvedWaits: allocationCount,
+    rejectedWaits: allocationCount,
+    unobservedWaits: allocationCount,
+  }).strict().optional(),
+  phases: z.array(z.object({
+    phase: allocationPhaseSchema,
+    startBytes: allocationCount,
+    lastObservedBytes: allocationCount,
+    peakBytes: allocationCount,
+    peakByFamily: byFamilySchema,
+    createdBytes: allocationCount,
+    explicitlyDestroyedBytes: allocationCount,
+    largestReturnedBufferBytes: allocationCount,
+  }).strict()).max(6),
+  failures: z.array(z.object({
+    phase: allocationPhaseSchema,
+    kind: z.enum(['out-of-memory', 'validation', 'internal', 'unclassified', 'device-lost', 'create-threw', 'native-buffer-allocation']),
+    source: z.enum(['error-scope', 'uncaptured-error', 'device-lost', 'create-buffer', 'native-diagnostic']),
+    candidateBuffer: z.object({ bytes: allocationCount, usage: allocationCount, family: allocationFamilySchema }).strict().optional(),
+    nativeOwners: nativeBufferOwnersSchema.optional(),
+    notExplicitlyDestroyedBytes: allocationCount,
+    notExplicitlyDestroyedByFamily: byFamilySchema,
+  }).strict()).max(16),
+  coverage: z.object({
+    returnedBuffers: allocationCount,
+    invalidMetadata: allocationCount,
+    destroyHooksInstalled: allocationCount,
+    destroyHooksUnavailable: allocationCount,
+    explicitDestroys: allocationCount,
+    droppedErrorScopes: allocationCount,
+    droppedFailures: allocationCount,
+    observationErrors: allocationCount,
+  }).strict(),
+}).strict();
+export type GpuAllocationEvidence = z.infer<typeof gpuAllocationEvidenceSchema>;
+
 // Requested API traffic, not live allocation or physical GPU memory.
 const gpuRequestsSchema = z.object({
   metadata: gpuMetadataSchema.optional(),
   queue: gpuQueueSchema.optional(),
+  allocations: gpuAllocationEvidenceSchema.optional(),
   bufferCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   bufferBytes: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   writeCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),

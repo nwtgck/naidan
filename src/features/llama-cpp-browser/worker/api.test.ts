@@ -470,7 +470,7 @@ it('releases a visible idle model from another port at a native boundary and res
   calls.generate.mockImplementationOnce(async ({ onNativeIdle, signal }) => {
     reachedNative.resolve();
     await allowBoundary.promise;
-    await onNativeIdle?.();
+    await onNativeIdle?.({ beforeRelease: undefined });
     expect(signal?.aborted).toBe(false);
     resumed();
     await finishNative.promise;
@@ -1009,6 +1009,7 @@ describe('audio RPC ownership', () => {
       chatMetadata: undefined,
       preparation: { projector: 'reused', releasedTextContext: false },
       retainedModelReads: undefined,
+      qwen4Optimization: undefined,
     });
     const input: WorkerAudioCall = { ...audioRequest({ generationId: 11 }), assetBaseURL: 'https://example.invalid/profiles/', modelGraphRegistrations: registrations };
     await expect(createWorkerApi().generateAudio(input, () => {}, () => {})).resolves.toEqual(audioResult());
