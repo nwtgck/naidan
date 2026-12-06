@@ -9,6 +9,11 @@ function readErrorField({ error, key }: { error: object, key: 'name' | 'message'
   }
 }
 
+export function downloadFailureDetails({ error }: { error: unknown }): string | undefined {
+  const message = typeof error === 'object' && error !== null ? readErrorField({ error, key: 'message' }) : error;
+  return typeof message === 'string' ? message.trim().slice(0, 2048) || undefined : undefined;
+}
+
 export function errorDetails({ error }: { error: unknown }): string | undefined {
   const parts: string[] = [];
   const seen = new Set<unknown>();

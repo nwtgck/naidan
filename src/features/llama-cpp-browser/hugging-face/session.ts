@@ -10,6 +10,7 @@ function createSession() {
     catalog: shallowRef<RepositoryCatalog>(),
     requestedVariantUnresolved: ref(false),
     quantization: ref(''),
+    ngram: ref(''),
     candidate: ref(''),
     projector: ref(''),
     multimodal: ref<'off' | 'on'>('off'),

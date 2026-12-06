@@ -260,8 +260,11 @@ export async function prepareModelRemoval({ modelId, signal }: { modelId: string
               throw new LlamaCppBrowserError({ code: 'missing-model' });
             }
             projectorRelativePaths = directory.projectorFile ? [directory.projectorFile.relativePath] : [];
-            selectedRelativePaths = directory.files.filter(file => !projectorRelativePaths.includes(file.relativePath)).map(file => file.relativePath);
-            affectedVariants = Math.max(0, (await repositoryDirectories({ repository: location.repository, destination: repositoryDestination({ location }), signal })).length - 1);
+            const siblings = (await repositoryDirectories({ repository: location.repository, destination: repositoryDestination({ location }), signal }))
+              .filter(other => other.primaryFile.relativePath !== directory?.primaryFile.relativePath);
+            const shared = new Set(siblings.flatMap(other => other.files.map(file => file.relativePath)));
+            selectedRelativePaths = directory.files.filter(file => !projectorRelativePaths.includes(file.relativePath) && !shared.has(file.relativePath)).map(file => file.relativePath);
+            affectedVariants = siblings.length;
             break;
           }
           default: {

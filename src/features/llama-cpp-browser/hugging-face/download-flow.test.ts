@@ -3,11 +3,14 @@ import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { privacyFetchStream } from '@/features/privacy-fetch';
 import { createFileDownloadWorker } from '@/logic/hugging-face-download/worker/impl';
+import { TEST_ONLY as fileDownloadClient } from '@/logic/hugging-face-download/client';
 import { MemoryDirectory, MemoryFile } from '@/features/stable-diffusion-cpp-browser/test-utils/storage.test-support';
 import { downloadImageRecipeInWorker } from '@/features/stable-diffusion-cpp-browser/download-worker/client';
 import { scanDeletionTree } from '@/features/llama-cpp-browser/runtime/deletion-plan';
 import { prepareRepositoryRemoval } from '@/features/llama-cpp-browser/runtime/model-store';
+import { discoverRepository, modelCandidateDownloadFiles } from './catalog';
 import { downloadRepository, cancelDownload } from './download';
+import { quantizationChoices } from './presentation';
 import { listHuggingFaceModels, repositoryFolder } from './storage';
 import { ggufBytes } from './test-opfs';
 import type { DownloadProgress } from './types';
@@ -60,6 +63,7 @@ function response({ bytes, status, headers }: { bytes: Uint8Array<ArrayBuffer>, 
 
 beforeEach(() => {
   vi.clearAllMocks();
+  fileDownloadClient.clearKnownFiles();
   root = new MemoryDirectory('root');
   vi.stubGlobal('navigator', { storage: { getDirectory: async () => root }, locks: { request: async (_name: string, optionsOrOperation: object | (() => Promise<unknown>), operation?: (lock: object) => Promise<unknown>) => typeof optionsOrOperation === 'function' ? optionsOrOperation() : operation!({}) } });
   vi.stubGlobal('Worker', class extends EventTarget {
@@ -96,6 +100,58 @@ async function folder(): Promise<MemoryDirectory> {
 }
 
 describe('shared HF transfer used by llama.cpp and images', () => {
+  it('preserves the exact repository paths and bytes of a selected quantization and n-gram table', async () => {
+    const main = 'IQ3_S/Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf';
+    const alternate = 'IQ2_S/Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf';
+    const q8 = 'ngram/Qwen4-35B-A3B-ngram-Q8_0.gguf';
+    const bf16 = 'ngram/Qwen4-35B-A3B-ngram-BF16.gguf';
+    const files = [main, alternate, q8, bf16].map((path, index) => {
+      const bytes = ggufBytes();
+      bytes[bytes.length - 1] = index + 1;
+      return { path, bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
+    });
+    const hub = `https://huggingface.co/api/models/${selection.repository}`;
+    const treePath = `/api/models/${selection.repository}/tree/${selection.revision}`;
+    const resolvePath = `/${selection.repository}/resolve/${selection.revision}/`;
+    vi.mocked(privacyFetchStream).mockImplementation(async args => {
+      const { pathname } = new URL(args.request.url);
+      if (pathname.startsWith(treePath)) {
+        const parent = pathname.slice(treePath.length + 1);
+        const entries = files.filter(file => parent === '' || file.path.startsWith(`${parent}/`));
+        return response({ status: 200, bytes: new TextEncoder().encode(JSON.stringify(entries.map(({ path, bytes, sha256 }) => ({ type: 'file', path, size: bytes.length, lfs: { size: bytes.length, oid: sha256 } })))) });
+      }
+      if (args.request.url === `${hub}/revision/main`) {
+        return response({ status: 200, bytes: new TextEncoder().encode(JSON.stringify({ id: selection.repository, sha: selection.revision })) });
+      }
+      return payload(args);
+    });
+    payload.mockImplementation(async ({ request }) => {
+      const file = files.find(file => request.url === `https://huggingface.co${resolvePath}${file.path}`);
+      if (file === undefined) {
+        throw new Error(`Unexpected download URL: ${request.url}`);
+      }
+      return response({ bytes: file.bytes, status: 200 });
+    });
+
+    const signal = new AbortController().signal;
+    const { repository, revision, models } = await discoverRepository({ input: selection.repository, signal });
+    const choice = quantizationChoices({ repository, models }).find(option => option.quantization === 'IQ3_S');
+    expect(choice?.primaryRelativePath).toBe(main);
+    const model = choice!.models[0]!;
+    const selectedFiles = modelCandidateDownloadFiles({ model, ngramTablePath: bf16 });
+    await downloadRepository({ selection: { repository, revision, files: selectedFiles }, signal, onProgress() {} });
+
+    expect(payload.mock.calls.map(([{ request }]) => new URL(request.url).pathname)).toEqual([resolvePath + main, resolvePath + bf16]);
+    const directory = await repositoryFolder({ repository, create: false });
+    const storedFiles = (await scanDeletionTree({ folder: directory })).files;
+    expect(storedFiles.map(file => file.relativePath).filter(path => path.endsWith('.gguf'))).toEqual([main, bf16]);
+    for (const { path, bytes } of files.filter(file => file.path === main || file.path === bf16)) {
+      const [parent, name] = path.split('/');
+      const stored = await (await directory.getDirectoryHandle(parent!)).getFileHandle(name!);
+      expect(new Uint8Array(await (await stored.getFile()).arrayBuffer())).toEqual(bytes);
+    }
+  });
+
   it('verifies streamed bytes and publishes generic per-file markers', async () => {
     const progress: DownloadProgress[] = [];
     await run({ progress: ({ progress: value }) => progress.push(value) });
@@ -120,7 +176,8 @@ describe('shared HF transfer used by llama.cpp and images', () => {
   });
 
   it.each([64, 160])('does not publish a payload with %s bytes instead of its declared size', async length => {
-    payload.mockResolvedValue(response({ bytes: new Uint8Array(length), status: 200 }));
+    payload.mockResolvedValueOnce(response({ bytes: new Uint8Array(length), status: 200 }));
+    payload.mockResolvedValueOnce(response({ bytes: new Uint8Array(0), status: 416 }));
     await expect(run({})).rejects.toThrow();
     expect(await listHuggingFaceModels()).toEqual([]);
     expect((await folder()).children.has('.model.gguf.pending')).toBe(true);
@@ -148,21 +205,27 @@ describe('shared HF transfer used by llama.cpp and images', () => {
     expect(payload).toHaveBeenCalledOnce();
   });
 
-  it('continues from a durable generic checkpoint with validated Range and hashes the prefix', async () => {
-    payload.mockResolvedValueOnce(response({ bytes: ggufBytes().slice(0, 64), status: 200 }));
-    await expect(run({})).rejects.toThrow();
+  it('uses Range in the same job after the response ends before the full file', async () => {
+    payload.mockResolvedValueOnce(response({ bytes: ggufBytes().slice(0, 1), status: 200 }));
     payload.mockImplementationOnce(async ({ request }) => {
-      expect(new Headers(request.headers).get('Range')).toBe('bytes=64-');
-      return response({ bytes: ggufBytes().slice(64), status: 206, headers: new Headers({ 'Content-Range': 'bytes 64-127/128' }) });
+      expect(new Headers(request.headers).get('Range')).toBe('bytes=1-');
+      return response({ bytes: ggufBytes().slice(1), status: 206, headers: new Headers({ 'Content-Range': 'bytes 1-127/128' }) });
     });
     await run({});
+    expect(payload).toHaveBeenCalledTimes(2);
     expect(await listHuggingFaceModels()).toHaveLength(1);
   });
 
-  it('restarts safely when the server ignores Range and returns the entire file', async () => {
+  it('reuses pinned metadata on explicit retry and safely accepts a full response to Range', async () => {
     payload.mockResolvedValueOnce(response({ bytes: ggufBytes().slice(0, 64), status: 200 }));
-    await expect(run({})).rejects.toThrow();
-    await run({});
+    payload.mockResolvedValueOnce(response({ bytes: new Uint8Array(0), status: 416 }));
+    await expect(run({})).rejects.toThrow('Download HTTP 416');
+    expect(payload).toHaveBeenCalledTimes(2);
+    const progress: DownloadProgress[] = [];
+    await run({ progress: ({ progress: current }) => progress.push(current) });
+    expect(new Headers(payload.mock.calls[2]?.[0].request.headers).get('Range')).toBe('bytes=64-');
+    expect(vi.mocked(privacyFetchStream).mock.calls.filter(([{ request }]) => request.url.includes('/api/models/'))).toHaveLength(1);
+    expect(progress[0]?.fileProgress?.[0]?.state).toBe('transferring');
     expect(await listHuggingFaceModels()).toHaveLength(1);
     expect((await (await folder()).getFileHandle('model.gguf')).data).toEqual(ggufBytes());
   });

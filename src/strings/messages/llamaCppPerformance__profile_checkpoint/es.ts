@@ -1,4 +1,4 @@
-export const llamaCppPerformance__profile_checkpoint = ({ stage }: { stage: 'runtime-ready' | 'before-model-load' | 'model-loaded' | 'model-load-failed' | 'context-ready' | 'prefill-start' | 'prefill-complete' | 'decode' | 'generation-complete' | 'generation-interrupted' | 'generation-cleaned' | 'model-released' | 'runtime-released' | 'prefill' | 'checkpoint' | 'other' }): string => ({
+export const llamaCppPerformance__profile_checkpoint = ({ stage }: { stage: 'runtime-ready' | 'before-model-load' | 'model-loaded' | 'model-load-failed' | 'context-ready' | 'prefill-start' | 'prefill-complete' | 'decode' | 'generation-complete' | 'generation-interrupted' | 'generation-cleaned' | 'model-released' | 'runtime-released' | 'measurement-ended' | 'prefill' | 'checkpoint' | 'other' }): string => ({
   'runtime-ready': "Entorno listo",
   'before-model-load': "Antes de cargar el modelo",
   'model-loaded': "Modelo cargado",
@@ -12,6 +12,7 @@ export const llamaCppPerformance__profile_checkpoint = ({ stage }: { stage: 'run
   'generation-cleaned': "Limpieza finalizada",
   'model-released': "Modelo liberado",
   'runtime-released': "Entorno liberado",
+  'measurement-ended': "Medición finalizada",
   prefill: "Prellenado",
   checkpoint: "Punto de control de caché",
   other: "Otros",

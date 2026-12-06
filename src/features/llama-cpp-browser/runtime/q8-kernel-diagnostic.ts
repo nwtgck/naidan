@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { isQ8Revision2AutoReport } from './q8-kernel-codegen';
+import { isQ8NativeLaunchReport } from './q8-kernel-codegen';
 
 type Scalar = number | bigint;
 /** Internal capability, passed only by attachCore's private ownership lease. */
@@ -29,14 +29,6 @@ const variantConstants = {
 const phaseConstants = { prepare: 'PREPARE', execute: 'EXECUTE' } as const;
 const statusConstants = { ok: 'OK', unavailable: 'UNAVAILABLE', 'bad-request': 'BAD_REQUEST', unsupported: 'UNSUPPORTED', 'not-prepared': 'NOT_PREPARED', busy: 'BUSY' } as const;
 const algorithmConstants = { none: 'ALGORITHM_NONE', cooperative: 'ALGORITHM_COOPERATIVE', independent: 'ALGORITHM_INDEPENDENT' } as const;
-const forcedLaunches = {
-  auto: undefined,
-  'cooperative-wg256-r4': { algorithm: 'cooperative', workgroup: 256, rows: 4 },
-  'independent-wg128-r4': { algorithm: 'independent', workgroup: 128, rows: 4 },
-  'independent-wg128-r1': { algorithm: 'independent', workgroup: 128, rows: 1 },
-  'independent-wg128-r2': { algorithm: 'independent', workgroup: 128, rows: 2 },
-  'cooperative-wg128-r2': { algorithm: 'cooperative', workgroup: 128, rows: 2 },
-} as const satisfies Record<Q8KernelDiagnosticVariant, unknown>;
 export type Q8KernelDiagnosticVariant = keyof typeof variantConstants;
 export type Q8KernelDiagnosticPhase = keyof typeof phaseConstants;
 export type Q8KernelDiagnosticStatus = keyof typeof statusConstants;
@@ -289,57 +281,8 @@ export async function createQ8KernelDiagnosticAdapter({ schema: metadata, access
                 const digest = owner.bytes({ pointer: reportPointer + BigInt(shaField.offset), length: shaField.size });
                 const shaderSha256 = digest.some(byte => byte !== 0) ? hex({ bytes: digest }) : undefined;
                 const dispatches = read({ name: 'dispatches' });
-                const shaped = status === 'ok' || status === 'not-prepared';
-                if (shaped) {
-                  const wg = read({ name: 'workgroup_size' }), sg = read({ name: 'logical_subgroup_size' }), rows = read({ name: 'rows_per_tile' });
-                  const minimum = read({ name: 'real_min_subgroup_size' }), maximum = read({ name: 'real_max_subgroup_size' });
-                  const revision = read({ name: 'codegen_revision' });
-                  const revision2Auto = isQ8Revision2AutoReport({
-                    codegenRevision: revision,
-                    variant: variantName,
-                    algorithm,
-                    workgroupSize: wg,
-                    logicalSubgroupSize: sg,
-                    realMinSubgroupSize: minimum,
-                    realMaxSubgroupSize: maximum,
-                    rowsPerTile: rows,
-                    outputsPerWorkgroup: read({ name: 'outputs_per_workgroup' }),
-                    cooperativeSubgroupReduction: read({ name: 'cooperative_subgroup_reduction' }) !== 0,
-                  });
-                  if (wg < 32 || wg > 256 || (wg & (wg - 1)) || ![1, 2, 4].includes(rows) || minimum > maximum
-                    || !read({ name: 'grid_x' }) || !read({ name: 'grid_y' }) || read({ name: 'grid_z' }) !== 1 || revision !== 1 && !revision2Auto
-                    || read({ name: 'cooperative_subgroup_reduction' }) > 1) {
-                    throw new Error('Invalid Q8 diagnostic launch report');
-                  }
-                  switch (algorithm) {
-                  case 'none': throw new Error('Missing Q8 diagnostic algorithm');
-                  case 'independent':
-                    if (wg !== 128 || sg < 4 || sg > 64 || (sg & (sg - 1)) || revision === 1 && (sg !== minimum || sg !== maximum)
-                    || read({ name: 'cooperative_subgroup_reduction' }) !== 0 || read({ name: 'outputs_per_workgroup' }) !== rows * wg / sg) {
-                      throw new Error('Invalid Q8 diagnostic independent launch');
-                    }
-                    break;
-                  case 'cooperative':
-                    if (sg !== 0 || read({ name: 'outputs_per_workgroup' }) !== rows) {
-                      throw new Error('Invalid Q8 diagnostic cooperative launch');
-                    }
-                    break;
-                  default: {
-                    const exhaustive: never = algorithm;
-                    throw new Error(`Unhandled Q8 diagnostic algorithm: ${exhaustive}`);
-                  }
-                  }
-                  const forced = forcedLaunches[variantName];
-                  if (forced && (algorithm !== forced.algorithm || wg !== forced.workgroup || rows !== forced.rows)) {
-                    throw new Error('Q8 diagnostic forced variant mismatch');
-                  }
-                } else if (reportFields.slice(5).filter(name => name !== 'shader_sha256').some(name => read({ name }) !== 0)) {
-                  throw new Error('Unexpected Q8 diagnostic failure metadata');
-                }
-                if (dispatches !== (status === 'ok' && phaseName === 'execute' ? repetitions : 0) || (status === 'ok') !== (shaderSha256 !== undefined)) {
-                  throw new Error('Invalid Q8 diagnostic dispatch count or digest');
-                }
-                return Object.freeze({
+                const cooperativeSubgroupReduction = read({ name: 'cooperative_subgroup_reduction' });
+                const decodedReport = {
                   status,
                   variant: variantName,
                   phase: phaseName,
@@ -350,13 +293,25 @@ export async function createQ8KernelDiagnosticAdapter({ schema: metadata, access
                   realMaxSubgroupSize: read({ name: 'real_max_subgroup_size' }),
                   rowsPerTile: read({ name: 'rows_per_tile' }),
                   outputsPerWorkgroup: read({ name: 'outputs_per_workgroup' }),
-                  cooperativeSubgroupReduction: read({ name: 'cooperative_subgroup_reduction' }) === 1,
+                  cooperativeSubgroupReduction: cooperativeSubgroupReduction === 1,
                   grid: Object.freeze({ x: read({ name: 'grid_x' }), y: read({ name: 'grid_y' }), z: read({ name: 'grid_z' }) }),
                   dispatches,
                   codegenRevision: read({ name: 'codegen_revision' }),
                   shaderSha256,
                   nativeWallMs,
-                });
+                } satisfies Q8KernelDiagnosticResult;
+                const shaped = status === 'ok' || status === 'not-prepared';
+                if (shaped) {
+                  if (cooperativeSubgroupReduction > 1 || !isQ8NativeLaunchReport({ report: decodedReport })) {
+                    throw new Error('Invalid Q8 diagnostic launch report');
+                  }
+                } else if (reportFields.slice(5).filter(name => name !== 'shader_sha256').some(name => read({ name }) !== 0)) {
+                  throw new Error('Unexpected Q8 diagnostic failure metadata');
+                }
+                if (dispatches !== (status === 'ok' && phaseName === 'execute' ? repetitions : 0) || (status === 'ok') !== (shaderSha256 !== undefined)) {
+                  throw new Error('Invalid Q8 diagnostic dispatch count or digest');
+                }
+                return Object.freeze(decodedReport);
               } catch (error) {
                 owner.poison();
                 throw error;

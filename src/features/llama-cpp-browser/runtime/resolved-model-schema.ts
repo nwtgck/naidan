@@ -10,6 +10,7 @@ import { parsePublicHostModelReference } from './model-destination-types';
 import { parseTemporaryModelReference } from '@/features/llama-cpp-browser/temporary-model-reference';
 import { resolveModelFiles } from './model-file-selection';
 import type { ModelDirectory, ModelRootLocation, ResolvedModel } from './model-directory';
+import { ngramTableName } from '@/features/llama-cpp-browser/ngram-table';
 
 export const modelRootLocationSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('opfs-user'), rootName: z.string().refine(name => isModelSourceSegment({ name }) && !name.startsWith('.')) }).strict(),
@@ -94,6 +95,9 @@ export function createModelDirectorySchema<Entry extends { relativePath: string,
     const projector = directory.projectorFile;
     if (directory.files.filter(entry => isProjector({ path: entry.relativePath })).length > 1) {
       context.addIssue({ code: 'custom', path: ['files'], message: 'Model directory contains an unselected projector' });
+    }
+    if (directory.files.filter(entry => ngramTableName({ path: entry.relativePath }) !== undefined).length > 1) {
+      context.addIssue({ code: 'custom', path: ['files'], message: 'Model directory contains an unselected n-gram table' });
     }
     if (projector && !directory.files.some(entry => sameEntry({ entry, selected: projector }))) {
       context.addIssue({ code: 'custom', path: ['projectorFile'], message: 'Projector file is not the captured file entry' });

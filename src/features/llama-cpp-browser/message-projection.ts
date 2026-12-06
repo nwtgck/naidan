@@ -3,7 +3,7 @@ import type { TextOrBinaryObject } from '@/01-models/tool';
 import { formatToolExecutionOutcomeForLm } from '@/01-models/tool';
 import { idToRaw } from '@/01-models/ids';
 import { snapshotChatRequest } from '@/features/lm/chat-request';
-import { LlamaCppBrowserError, type GenerateInput } from './types';
+import { defaultLlamaCppSampling, LlamaCppBrowserError, type GenerateInput } from './types';
 
 /** Resolve local content before loading a model; never rebuild history from UI text. */
 export async function prepareLlamaCppRequest({ messages, model, parameters, tools, readBinaryObject, debug, signal }: { messages: Parameters<LmProvider['chat']>[0]['messages'], model: Parameters<LmProvider['chat']>[0]['model'], parameters: Parameters<LmProvider['chat']>[0]['parameters'], tools: Parameters<LmProvider['chat']>[0]['tools'], readBinaryObject: Parameters<LmProvider['chat']>[0]['readBinaryObject'], debug: Parameters<LmProvider['chat']>[0]['debug'], signal: Parameters<LmProvider['chat']>[0]['signal'] }): Promise<Omit<GenerateInput, 'options'>> {
@@ -178,8 +178,8 @@ export async function prepareLlamaCppRequest({ messages, model, parameters, tool
     messages: accepted,
     tools: snapshot.tools?.map(tool => ({ type: 'function', function: { ...tool } })),
     reasoningEffort: snapshot.parameters?.reasoning.effort,
-    temperature: snapshot.parameters?.temperature ?? 0.7,
-    topP: snapshot.parameters?.topP ?? 0.95,
+    temperature: snapshot.parameters?.temperature ?? defaultLlamaCppSampling.temperature,
+    topP: snapshot.parameters?.topP ?? defaultLlamaCppSampling.topP,
     maxTokens: snapshot.parameters?.maxCompletionTokens,
     presencePenalty: snapshot.parameters?.presencePenalty ?? 0,
     frequencyPenalty: snapshot.parameters?.frequencyPenalty ?? 0,

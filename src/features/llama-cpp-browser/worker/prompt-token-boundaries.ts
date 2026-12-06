@@ -23,7 +23,15 @@ function isWhitespace({ byte }: { byte: number | undefined }): boolean {
 }
 
 function matchesBytes({ piece, source, offset, end }: { piece: Uint8Array, source: Uint8Array, offset: number, end: number }): boolean {
-  return piece.length > 0 && piece.length <= end - offset && piece.every((byte, index) => byte === source[offset + index]);
+  if (piece.length === 0 || piece.length > end - offset) {
+    return false;
+  }
+  for (let index = 0; index < piece.length; index++) {
+    if (piece[index] !== source[offset + index]) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /** Candidates may reduce the final token count; byte fidelity and special-token
@@ -72,11 +80,7 @@ export async function coalescePromptTokenBoundaries({ core, vocab, prompt, token
   let cachedBytes = 0;
   let scratch: LlamaCharBuffer | undefined;
   let capacity = 256;
-  const readPiece = async ({ token }: { token: number }): Promise<Piece | undefined> => {
-    const previous = cache.get(token);
-    if (previous) {
-      return previous;
-    }
+  const readMissingPiece = async ({ token }: { token: number }): Promise<Piece | undefined> => {
     const attributes = await core.api.llama_vocab_get_attr(vocab, token);
     if (!Number.isInteger(attributes) || attributes < 0) {
       throw new LlamaCppBrowserError({ code: 'runtime-error' });
@@ -137,7 +141,7 @@ export async function coalescePromptTokenBoundaries({ core, vocab, prompt, token
       const end = offset + part.byteLength;
       for (let index = part.tokenOffset; index < part.tokenOffset + part.tokenCount; index++) {
         const token = tokens[index]!;
-        const piece = await readPiece({ token });
+        const piece = cache.get(token) ?? await readMissingPiece({ token });
         if (!piece || !matchesBytes({ piece: piece.bytes, source, offset, end })) {
           return undefined;
         }
@@ -227,7 +231,7 @@ export async function coalescePromptTokenBoundaries({ core, vocab, prompt, token
           let offset = run.byteOffset;
           const end = offset + run.byteLength;
           for (const token of result.tokens) {
-            const piece = await readPiece({ token });
+            const piece = cache.get(token) ?? await readMissingPiece({ token });
             if (!piece || piece.special || !matchesBytes({ piece: piece.bytes, source, offset, end })) {
               return undefined;
             }

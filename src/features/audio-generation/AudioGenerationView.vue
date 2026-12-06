@@ -26,6 +26,8 @@ import SettingsFormSelect from '@/components/SettingsFormSelect.vue';
 import ModelSelector from '@/components/ModelSelector.vue';
 import type { ModelSelectorItem } from '@/components/model-selector-item';
 import { audioModelCatalog, defaultAudioModel } from './model-catalog';
+import { downloadFailureDetails } from '@/features/llama-cpp-browser/error-details';
+import LlamaCppBrowserErrorDetails from '@/features/llama-cpp-browser/components/LlamaCppBrowserErrorDetails.vue';
 import { acquireRepositoryModel } from '@/features/llama-cpp-browser/model-launch/acquire-repository-model';
 import { preferredProjector } from '@/features/llama-cpp-browser/hugging-face/presentation';
 import type { RepositoryModelSelection } from '@/features/llama-cpp-browser/model-launch/bundled-repository-target';
@@ -74,6 +76,7 @@ const preparingReference = ref(false);
 const acquiringModel = ref(false);
 const activeDownloadId = ref<number>();
 const downloadFailed = ref(false);
+const downloadDetails = ref<string>();
 const chosenRepositoryModel = shallowRef<RepositoryModelSelection>();
 const parameters = ref<ReturnType<typeof defaultAudioParameters>>({ ...defaultAudioParameters(), language: defaultAudioLanguage({ locale: currentLocale.value }) });
 const form = ref<HTMLFormElement>();
@@ -237,6 +240,7 @@ function chooseModel({ modelId: chosenId }: { modelId: string | undefined }): vo
     if (modelId.value === chosenId) {
       chosenRepositoryModel.value = undefined;
       downloadFailed.value = false;
+      downloadDetails.value = undefined;
       failure.value = undefined;
     }
   }
@@ -247,6 +251,7 @@ function chooseRepositoryModel({ selection, close }: { selection: RepositoryMode
     modelChoiceRevision++;
     chosenRepositoryModel.value = selection;
     downloadFailed.value = false;
+    downloadDetails.value = undefined;
     failure.value = undefined;
     close?.();
   }
@@ -400,6 +405,7 @@ async function generate(): Promise<void> {
   const pending = pendingModel.value;
   failure.value = undefined;
   downloadFailed.value = false;
+  downloadDetails.value = undefined;
   invalidFields.value = [];
   stopped.value = false;
   const accepted = audioGenerationInputSchema.safeParse({ ...parameters.value, modelId: selectedModelId.value, text: text.value, reference: undefined, debug: debug.value ? 'on' : 'off', options: llamaCppBrowserService.getOptions() });
@@ -486,6 +492,9 @@ async function generate(): Promise<void> {
       stopped.value = true;
     } else {
       downloadFailed.value = acquiringModel.value;
+      if (downloadFailed.value) {
+        downloadDetails.value = downloadFailureDetails({ error });
+      }
       failure.value = preparingReference.value ? 'audio-reference-invalid' : code;
     }
   } finally {
@@ -672,7 +681,8 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
           </div>
         </div>
         <div v-if="invalid || failure" role="alert" data-testid="audio-error" tw-class="rounded-xl border border-red-200 dark:border-red-900 bg-red-50 dark:bg-red-900/10 p-4 text-sm text-red-700 dark:text-red-400">
-          <p>{{ errorMessage }}</p>
+          <LlamaCppBrowserErrorDetails v-if="downloadFailed && !invalid" :summary="errorMessage" :details="downloadDetails" />
+          <p v-else>{{ errorMessage }}</p>
           <ul v-if="invalid" tw-class="mt-2 space-y-2">
             <li v-for="field in invalidFields" :key="field"><button type="button" tw-class="text-left underline" @click="revealInvalidField({ field })">{{ audioFieldLabel({ field }) }}: {{ audioFieldValidationMessage({ field }) }}</button></li>
           </ul>

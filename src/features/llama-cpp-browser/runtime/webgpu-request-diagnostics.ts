@@ -1,10 +1,39 @@
-import type { GpuRequests, GpuMetadata, GpuQueueObservation, GpuCapabilitySnapshot } from '@/features/llama-cpp-browser/memory-diagnostics';
-import { isDebugDiagnosticsEnabled } from '@/features/llama-cpp-browser/debug-log';
+import type { GpuRequests, GpuMetadata, GpuQueueObservation, GpuCapabilitySnapshot, GpuNativeBufferOwnership } from '@/features/llama-cpp-browser/memory-diagnostics';
+import { isDebugDiagnosticsEnabled, type Diagnostic } from '@/features/llama-cpp-browser/debug-log';
+import type { createGpuAllocationObserver, GpuAllocationWindow } from './webgpu-allocation-diagnostics';
 
 const readers = new WeakMap<object, () => GpuRequests | undefined>();
+const allocationClosers = new WeakMap<object, () => void>();
+const measuredQueues = new WeakMap<object, () => GpuQueueObservation | undefined>();
+const nativeOwnerReaders = new WeakMap<object, () => GpuNativeBufferOwnership['owners'] | undefined>();
 
-export function associateGpuRequests({ core, snapshot }: { core: object, snapshot: () => GpuRequests | undefined }): void {
+export function associateGpuRequests({ core, snapshot, closeAllocations, queue, nativeOwners }: {
+  core: object, snapshot: () => GpuRequests | undefined, closeAllocations?: () => void,
+  queue?: () => GpuQueueObservation | undefined, nativeOwners?: () => GpuNativeBufferOwnership['owners'] | undefined,
+}): void {
   readers.set(core, snapshot);
+  if (closeAllocations) {
+    allocationClosers.set(core, closeAllocations);
+  }
+  if (queue) {
+    measuredQueues.set(core, queue);
+  }
+  if (nativeOwners) {
+    nativeOwnerReaders.set(core, nativeOwners);
+  }
+}
+
+export function readGpuQueueObservation({ core }: { core: object }): GpuQueueObservation | undefined {
+  return measuredQueues.get(core)?.();
+}
+
+export function readGpuNativeOwners({ core }: { core: object }): GpuNativeBufferOwnership['owners'] | undefined {
+  return nativeOwnerReaders.get(core)?.();
+}
+
+export function closeGpuAllocations({ core }: { core: object }): void {
+  allocationClosers.get(core)?.();
+  allocationClosers.delete(core);
 }
 
 export function readGpuRequests({ core }: { core: object }): GpuRequests | undefined {
@@ -15,15 +44,15 @@ export function readGpuRequests({ core }: { core: object }): GpuRequests | undef
   }
 }
 
-type Measurement = { open: boolean, now: () => number };
+type Measurement = { open: boolean, now: () => number, allocations?: GpuAllocationWindow };
 let measurement: Measurement | undefined;
 
 /** One serialized generate request per Worker; closing also invalidates late promises. */
-export function beginGpuMeasurement({ now }: { now: () => number }): () => void {
+export function beginGpuMeasurement({ now, observeAllocations }: { now: () => number, observeAllocations?: true }): () => void {
   if (measurement) {
     measurement.open = false;
   }
-  const current: Measurement = { open: true, now };
+  const current: Measurement = { open: true, now, ...(observeAllocations ? { allocations: { phase: 'runtime-setup', cleanupReached: false } } : {}) };
   measurement = current;
   return () => {
     current.open = false;
@@ -31,6 +60,37 @@ export function beginGpuMeasurement({ now }: { now: () => number }): () => void 
       measurement = undefined;
     }
   };
+}
+
+export function gpuAllocationWindow(): GpuAllocationWindow | undefined {
+  return measurement?.open ? measurement.allocations : undefined;
+}
+
+export function observeGpuAllocationStage({ diagnostic }: { diagnostic: Diagnostic }): void {
+  const window = gpuAllocationWindow();
+  if (!window) {
+    return;
+  }
+  switch (diagnostic.event) {
+  case 'load-start': window.phase = 'model-load';
+    break;
+  case 'context-start': case 'context-retry': window.phase = 'context-initialization';
+    break;
+  case 'prefill-start': window.phase = 'prefill';
+    break;
+  case 'generation-start': window.phase = 'decode';
+    break;
+  case 'generation-complete': window.phase = 'cleanup';
+    break;
+  case 'native-error': case 'failed':
+    switch (diagnostic.failureKind) {
+    case 'native-buffer-allocation': window.nativeFailurePhase ??= window.phase;
+      break;
+    default: break;
+    }
+    break;
+  default: break;
+  }
 }
 
 function safelyRead<T>({ read }: { read: () => T }): T | undefined {
@@ -174,7 +234,7 @@ function facade<T extends object>({ target, overrides }: { target: T, overrides:
   });
 }
 
-export function createGpuRequestObserver() {
+export function createGpuRequestObserver({ allocations }: { allocations?: ReturnType<typeof createGpuAllocationObserver> | undefined } = {}) {
   let available = true;
   let metadata: GpuMetadata | undefined;
   let capabilitySource: { adapter: GPUAdapter | undefined, gpu: GPU | undefined } | undefined;
@@ -196,7 +256,7 @@ export function createGpuRequestObserver() {
   function increment({ state, key }: { state: GpuQueueObservation, key: 'submitCount' | 'completionWaitCount' | 'completionWaitResolved' | 'completionWaitRejected' | 'completionWaitPending' | 'completionWaitUnobserved' }): void {
     state[key] = Math.min(Number.MAX_SAFE_INTEGER, state[key] + 1);
   }
-  const totals: Omit<GpuRequests, 'metadata' | 'queue'> = { bufferCount: 0, bufferBytes: 0, writeCount: 0, writeBytes: 0, largestWriteBytes: 0, writesAtLeast4MiB: 0 };
+  const totals: Omit<GpuRequests, 'metadata' | 'queue' | 'allocations'> = { bufferCount: 0, bufferBytes: 0, writeCount: 0, writeBytes: 0, largestWriteBytes: 0, writesAtLeast4MiB: 0 };
   function observe({ update }: { update: () => void }): void {
     if (!available) {
       return;
@@ -210,12 +270,14 @@ export function createGpuRequestObserver() {
       available = false;
     }
   }
-  return {
+  const queueSnapshot = () => measurement?.open ? { ...queueState({ current: measurement }) } : undefined;
+  const baseline = {
+    queueSnapshot,
     snapshot(): GpuRequests | undefined {
       if (!available) {
         return undefined;
       }
-      const queue = measurement?.open ? { ...queueState({ current: measurement }) } : undefined;
+      const queue = queueSnapshot();
       const includeCapabilities = capabilityObservationEnabled();
       if (includeCapabilities && capabilitySource && !capabilitySnapshot) {
         // A retained Worker can enter its first diagnostic request after normal
@@ -230,7 +292,7 @@ export function createGpuRequestObserver() {
       capabilitySource = { adapter, gpu };
       capabilitySnapshot = capabilityObservationEnabled() ? readCapabilitySnapshot({ adapter, gpu, capture: 'device-created' }) : undefined;
       const queue = device.queue;
-      return facade({
+      const wrapped = facade({
         target: device,
         overrides: {
           createBuffer(descriptor) {
@@ -325,8 +387,26 @@ export function createGpuRequestObserver() {
           }),
         },
       });
+      if (!allocations) {
+        return wrapped;
+      }
+      const observedQueue = wrapped.queue;
+      return facade({
+        target: wrapped,
+        overrides: {
+          ...allocations.wrap({ device, createBuffer: wrapped.createBuffer }),
+          queue: facade({ target: observedQueue, overrides: allocations.wrapQueue({ queue: observedQueue }) }),
+        },
+      });
     },
   };
+  return allocations ? {
+    ...baseline,
+    snapshot() {
+      const value = baseline.snapshot();
+      return value === undefined ? undefined : { ...value, allocations: allocations.snapshot() };
+    },
+  } : baseline;
 }
 
 export const TEST_ONLY = {

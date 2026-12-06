@@ -1,7 +1,11 @@
 import { sameModelFile } from './model-file-identity';
 import { fileBackedRowsCapability } from '@/features/llama-cpp-browser/runtime/file-backed-rows';
 import { createModelFileDiagnostics } from '@/features/llama-cpp-browser/runtime/model-file-diagnostics';
-import { readLoadedModelDescriptor } from './loaded-model-descriptor';
+import { readLoadedModelArchitecture, readLoadedModelDescriptor } from './loaded-model-descriptor';
+import type { Qwen4ModelOptimization } from '@/features/llama-cpp-browser/performance/model-execution-schema';
+import type { DiagnosticMicrobatchWidth } from '@/features/llama-cpp-browser/performance/prefill-batch-schema';
+import { DEFAULT_LLAMA_CPP_BROWSER_ARCHITECTURE_OPTIMIZATIONS } from '@/01-models/types';
+import { DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY, type LlamaCppBrowserMemoryPolicy } from '@/01-models/llama-cpp-browser-memory-policy';
 import type { LoadedModelDescriptor } from '@/features/llama-cpp-browser/loaded-model-descriptor';
 import { beginMemoryDiagnostics, sampleMemoryDiagnostics } from '@/features/llama-cpp-browser/runtime/memory-diagnostics';
 import { openModelFileAccess, type ModelFileAccessMode } from './model-file-access';
@@ -9,10 +13,10 @@ import { createBackendCensus } from './backend-census';
 import type { AudioBackend } from '@/features/audio-generation/types';
 import { canReportModelId, type WorkerModelFile as ModelFile } from './model-transport-schema';
 import type { Core } from "@/features/llama-cpp-browser/runtime/core";
-import type { LlamaContext, LlamaMemory, LlamaModel, LlamaModelPathTable, LlamaVocabulary, MtmdContext } from '@/features/llama-cpp-browser/runtime/native-handles';
+import type { LlamaContext, LlamaMemory, LlamaModel, LlamaModelPathTable, LlamaRecordAllocation, LlamaVocabulary, MtmdContext } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { mountReadOnlyFile } from "@/features/llama-cpp-browser/runtime/read-only-file";
 import { createModelReadCache } from "@/features/llama-cpp-browser/runtime/model-read-cache";
-import { LlamaCppBrowserError, ResidentModelLimitError, chatContextTokensSchema, defaultChatContextTokens, defaultMaxResidentModels, errorCode, usesWebGpu, type LlamaCppProfile, type Progress, type RuntimeOptions } from "@/features/llama-cpp-browser/types";
+import { LlamaCppBrowserError, ResidentModelLimitError, chatContextTokensSchema, defaultChatContextTokens, defaultMaxResidentModels, errorCode, mayUseQwen4Optimization, usesWebGpu, type LlamaCppProfile, type Progress, type RuntimeOptions } from "@/features/llama-cpp-browser/types";
 import { loadRuntime } from "@/features/llama-cpp-browser/runtime/load-runtime";
 import { resolveRuntimeProfile } from "@/features/llama-cpp-browser/runtime/detect-profile";
 import { logDiagnostic, logFailure } from "@/features/llama-cpp-browser/debug-log";
@@ -25,7 +29,10 @@ import { disposePromptCheckpoint, type PromptCheckpoint } from './prompt-checkpo
 import { prefillBatchTokens, prefillMicroBatchTokens } from './prefill-config';
 import { inspectQ2Placement, resolveQ2BaselineBuffer, resolveQ2PlacementDevice, setQ2PlacementOverrides } from './q2-placement';
 import { createMemoryAllocationIdentity } from './memory-identity';
+import { promptLookupCandidateLimits, type PromptLookupCandidateLimit, type PromptLookupMode } from '@/features/llama-cpp-browser/prompt-lookup-mode';
 import type { BrowserInferenceAllocationIdentity, BrowserInferenceWebGpuBufferCapacity } from '@/01-models/browser-inference-resources';
+import { ngramTableName } from '@/features/llama-cpp-browser/ngram-table';
+import { inspectModelFileDetails } from '@/logic/model-file-inspection/metadata';
 
 export type PromptCache = { tokens: number[], validity: 'valid' | 'invalid', checkpoint: PromptCheckpoint | undefined,
   // A one-use proof, published only after the new-context probe has cleared
@@ -34,11 +41,15 @@ export type PromptCache = { tokens: number[], validity: 'valid' | 'invalid', che
 };
 
 type SwaCacheMode = NonNullable<WorkerGenerateInput['measurement']>['swaCacheMode'];
-type ResidentChatMetadata = { requestedContextTokens: number, vocab: LlamaVocabulary, contextTokens: number, memory: LlamaMemory, nativeRollbackTokens: number, prefillBatchTokens: number };
-type ResidentModel = { modelAllocation: BrowserInferenceAllocationIdentity, releaseFiles: (() => void) | undefined, descriptor?: LoadedModelDescriptor, census?: ReturnType<typeof createBackendCensus>, model: LlamaModel, context: LlamaContext | 0n, sequenceRemoval: SequenceRemoval | undefined, slidingWindow: number, cache: PromptCache, modelId: string, sourceId: string | undefined, files: ModelFile[], projector: ResidentProjector | undefined, chatMetadata: ResidentChatMetadata | undefined, contextProjector: 'absent' | 'present' | undefined, contextSwaCacheMode: SwaCacheMode, q2Placement: NonNullable<WorkerGenerateInput['measurement']>['q2Placement'], outputColumnLimit: number | undefined };
+type ResidentChatMetadata = { requestedContextTokens: number, vocab: LlamaVocabulary, contextTokens: number, memory: LlamaMemory, nativeRollbackTokens: number, prefillBatchTokens: number, prefillMicrobatch?: { requested: DiagnosticMicrobatchWidth, effective: number }, promptLookupCandidates?: PromptLookupCandidateLimit, retireQwen4PairContext?: () => Promise<void> };
+type RetainedModelReads = {
+  shardOrdinal: number,
+  counters: Readonly<ReturnType<typeof createModelReadCache>['counters']>,
+};
+type ResidentModel = { modelAllocation: BrowserInferenceAllocationIdentity, releaseFiles: (() => void) | undefined, retainedModelReads?: RetainedModelReads, descriptor?: LoadedModelDescriptor, qwen4Optimization?: Qwen4ModelOptimization, memoryPolicy?: LlamaCppBrowserMemoryPolicy, census?: ReturnType<typeof createBackendCensus>, model: LlamaModel, context: LlamaContext | 0n, sequenceRemoval: SequenceRemoval | undefined, slidingWindow: number, cache: PromptCache, modelId: string, sourceId: string | undefined, files: ModelFile[], projector: ResidentProjector | undefined, chatMetadata: ResidentChatMetadata | undefined, contextProjector: 'absent' | 'present' | undefined, contextSwaCacheMode: SwaCacheMode, contextPromptLookup?: PromptLookupMode | undefined, contextQwen4Pair?: boolean, q2Placement: NonNullable<WorkerGenerateInput['measurement']>['q2Placement'], outputColumnLimit: number | undefined };
 type ResidentSlot = { resident: ResidentModel | undefined, mountDirectory: string | undefined, sourceScopeId: string | undefined };
 type ResidencyMode = 'single' | 'multiple';
-let runtime: { core: Core, profile: LlamaCppProfile, requestedProfile: RuntimeOptions['profile'], assetBaseURL: string | undefined } | undefined;
+let runtime: { core: Core, profile: LlamaCppProfile, requestedProfile: RuntimeOptions['profile'], assetBaseURL: string | undefined, gpuProfileProduction?: true } | undefined;
 let residencyMode: ResidencyMode = 'single';
 let fileAccessMode: ModelFileAccessMode = 'default';
 let nextMountId = 0;
@@ -260,7 +271,13 @@ export async function releaseSession({ releaseRuntime }: { releaseRuntime: boole
   }
 }
 
-async function releaseSlot({ slot }: { slot: ResidentSlot }): Promise<void> {
+export function sampleCompletedMemoryMeasurement(): void {
+  if (runtime) {
+    sampleMemoryDiagnostics({ core: runtime.core, checkpoint: 'measurement-ended' });
+  }
+}
+
+async function releaseSlot({ slot, deferFailureCleanup }: { slot: ResidentSlot, deferFailureCleanup?: true }): Promise<void> {
   if (slot === singleSlot) {
     await releaseSession({ releaseRuntime: false });
     return;
@@ -272,9 +289,11 @@ async function releaseSlot({ slot }: { slot: ResidentSlot }): Promise<void> {
     await releaseResidentSlot({ slot, core: runtime.core });
   } catch (error) {
     // An incomplete destructor invalidates the whole native runtime.
-    try {
-      await releaseSession({ releaseRuntime: true });
-    } catch { /* Preserve the original cleanup failure. */ }
+    if (!deferFailureCleanup) {
+      try {
+        await releaseSession({ releaseRuntime: true });
+      } catch { /* Preserve the original cleanup failure. */ }
+    }
     throw error;
   }
 }
@@ -302,7 +321,7 @@ export async function invalidateStoredModel({ modelId }: { modelId: string }): P
 
 /** Release the resident native instances of a visible model, preserving all
  * other slots and keeping the shared heap available for subsequent inference. */
-export async function releaseNativeLoadedModel({ modelId, sourceScopeId }: { modelId: string, sourceScopeId: string | undefined }): Promise<boolean> {
+export async function releaseNativeLoadedModel({ modelId, sourceScopeId, deferFailureCleanup }: { modelId: string, sourceScopeId: string | undefined, deferFailureCleanup?: true }): Promise<boolean> {
   const matches = ({ slot }: { slot: ResidentSlot }): boolean => {
     const owner = slot.resident;
     return owner !== undefined && owner.modelId === modelId && canReportModelId({ files: owner.files, sourceScopeId });
@@ -310,14 +329,14 @@ export async function releaseNativeLoadedModel({ modelId, sourceScopeId }: { mod
   let released = false;
   for (const slot of [singleSlot, mediaSlot]) {
     if (matches({ slot })) {
-      await releaseSlot({ slot });
+      await releaseSlot({ slot, ...(deferFailureCleanup && { deferFailureCleanup }) });
       released = true;
     }
   }
   for (const [key, slot] of modelSlots) {
     if (matches({ slot })) {
       modelSlots.delete(key);
-      await releaseSlot({ slot });
+      await releaseSlot({ slot, ...(deferFailureCleanup && { deferFailureCleanup }) });
       released = true;
     }
   }
@@ -343,7 +362,7 @@ function hasResidentForModel({ modelId, sourceScopeId }: { modelId: string, sour
   return false;
 }
 
-type SessionRequest = Pick<WorkerGenerateInput, 'modelId' | 'options' | 'assetBaseURL' | 'debug' | 'measurement' | 'resolvedModel' | 'maxResidentModels'>;
+type SessionRequest = Pick<WorkerGenerateInput, 'modelId' | 'options' | 'assetBaseURL' | 'debug' | 'measurement' | 'resolvedModel' | 'maxResidentModels' | 'tools'>;
 
 function readSourceScopeId({ resolvedModel }: { resolvedModel: SessionRequest['resolvedModel'] }): string | undefined {
   const primaryFile = resolvedModel.directory.primaryFile;
@@ -489,6 +508,8 @@ async function releaseResidentContext({ core, current }: { core: Core, current: 
   current.chatMetadata = undefined;
   current.contextProjector = undefined;
   current.contextSwaCacheMode = undefined;
+  current.contextPromptLookup = undefined;
+  delete current.contextQwen4Pair;
   current.sequenceRemoval = undefined;
   current.slidingWindow = 0;
   current.cache.checkpoint = undefined;
@@ -507,6 +528,23 @@ async function releaseResidentContext({ core, current }: { core: Core, current: 
       current.census = undefined;
     }
   }
+}
+
+function optionalContextField({ core, field }: { core: Core, field: 'n_outputs_max' | 'n_seq_max' | 'n_rs_seq' | 'qsa_compact_pool' | 'bicore_qwen4_pair' }): ReturnType<Core['fieldLayout']> | undefined {
+  try {
+    return core.fieldLayout({ name: 'llama_context_params', field });
+  } catch {
+    return undefined;
+  }
+}
+
+function readContextUint32({ core, params, field }: { core: Core, params: LlamaRecordAllocation<'llama_context_params'>, field: 'n_outputs_max' | 'n_seq_max' | 'n_rs_seq' }): number | undefined {
+  const layout = optionalContextField({ core, field });
+  if (layout?.kind !== 'unsigned' || layout.size !== 4) {
+    return undefined;
+  }
+  const bytes = core.bytes({ pointer: params + layout.offset, length: layout.size });
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(0, true);
 }
 
 /** Audio is a fresh, bounded context, never a chat-cache continuation. The caller
@@ -547,7 +585,7 @@ export async function prepareLiveSession({ request, onProgress, signal }: {
 /** Runtime ownership stays here for both execution implementations. A capability
  * query must not evict an otherwise reusable native model or its prompt cache. */
 export async function prepareRuntime({ request, onProgress, signal }: {
-  request: Pick<SessionRequest, 'options' | 'assetBaseURL'>,
+  request: Pick<SessionRequest, 'options' | 'assetBaseURL' | 'measurement'>,
   onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined,
 }): Promise<{ core: Core, profile: LlamaCppProfile }> {
   if (signal?.aborted) {
@@ -558,10 +596,12 @@ export async function prepareRuntime({ request, onProgress, signal }: {
   if (signal?.aborted) {
     throw new LlamaCppBrowserError({ code: 'aborted', cause: signal.reason });
   }
-  if (!runtime || runtime.profile !== profile || runtime.assetBaseURL !== request.assetBaseURL) {
+  const gpuProfileProduction = request.measurement?.gpuProfileProduction;
+  if (!runtime || runtime.profile !== profile || runtime.assetBaseURL !== request.assetBaseURL || runtime.gpuProfileProduction !== gpuProfileProduction) {
     await releaseSession({ releaseRuntime: true });
     onProgress({ progress: { phase: "initializing", completed: 0, total: 0 } });
-    runtime = { profile, requestedProfile: request.options.profile, assetBaseURL: request.assetBaseURL, core: await loadRuntime({ profile, assetBaseURL: request.assetBaseURL }) };
+    const schedule = gpuProfileProduction === undefined ? {} : { gpuProfileProduction };
+    runtime = { profile, requestedProfile: request.options.profile, assetBaseURL: request.assetBaseURL, ...schedule, core: await loadRuntime({ profile, assetBaseURL: request.assetBaseURL, ...schedule }) };
     beginMemoryDiagnostics({ core: runtime.core, profile });
   }
   runtime.requestedProfile = request.options.profile;
@@ -723,6 +763,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     throw new LlamaCppBrowserError({ code: 'missing-model' });
   }
   const swaCacheMode = request.measurement?.swaCacheMode;
+  const requestedMicrobatch = request.measurement?.prefillMicrobatchWidth;
   // Validate before acquiring a runtime or any model resources, including
   // direct native callers that did not pass through worker message validation.
   const requestedChatContext = (() => {
@@ -730,6 +771,9 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     case 'chat':
       if (swaCacheMode !== undefined) {
         requireSupportedSwaCacheMeasurement({ measurement: request.measurement, textGeneration: purpose.projector === 'defer' });
+      }
+      if (requestedMicrobatch !== undefined && purpose.projector !== 'defer') {
+        throw new LlamaCppBrowserError({ code: 'unsupported-input', details: 'Prefill microbatch comparisons require text input.' });
       }
       return chatContextTokensSchema.parse(request.options.contextTokens ?? defaultChatContextTokens);
     case 'audio': case 'live': return undefined;
@@ -743,6 +787,12 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   checkCancelled();
   const api = core.api;
   const expertStorageRecovery = core.expertStorageRecovery;
+  const qwen4Optimizer = purpose.kind === 'chat' && mayUseQwen4Optimization({ profile }) ? core.qwen4ModelOptimization : undefined;
+  const requestedQwen4 = request.options.architectureOptimizations?.qwen4 ?? DEFAULT_LLAMA_CPP_BROWSER_ARCHITECTURE_OPTIMIZATIONS.qwen4;
+  // BiCore resolves this intent against the actual model and device. Use the
+  // request in this slot's reuse check even when the resulting placement falls back.
+  const memoryPolicy = core.setModelMemoryPolicy === undefined ? undefined
+    : request.options.memoryPolicy ?? DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY;
   if (storage === 'fallback' && !expertStorageRecovery) {
     throw new LlamaCppBrowserError({ code: 'runtime-error' });
   }
@@ -753,7 +803,10 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   }
   const boundedOutputLoader = purpose.kind === 'chat' && directory.projectorFile === undefined &&
     q2Placement === undefined && usesWebGpu({ profile }) ? expertStorageRecovery?.loadWithOutputLimit : undefined;
-  const outputColumnLimit = boundedOutputLoader === undefined ? undefined : prefillMicroBatchTokens;
+  // Preserve the same bounded model storage while comparing smaller widths.
+  // Larger widths need matching output storage for every requested column.
+  const nativeMicrobatch = requestedMicrobatch ?? prefillMicroBatchTokens;
+  const outputColumnLimit = boundedOutputLoader === undefined ? undefined : Math.max(prefillMicroBatchTokens, nativeMicrobatch);
   const sourceId = (() => {
     const location = request.resolvedModel.location;
     switch (location.kind) {
@@ -773,6 +826,8 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     ? sourceId !== undefined && resident.sourceId === sourceId
     : resident.modelId === request.modelId));
   let unchanged = sameIdentity && resident !== undefined && resident.q2Placement === q2Placement &&
+    (resident.qwen4Optimization === undefined || resident.qwen4Optimization.requested === requestedQwen4) &&
+    (resident.memoryPolicy ?? DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY) === (memoryPolicy ?? DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY) &&
     resident.outputColumnLimit === outputColumnLimit && resident.files.length === directory.files.length;
   if (unchanged && resident) {
     for (let index = 0; index < directory.files.length; index++) {
@@ -795,7 +850,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     setWorkerModelActivity({ model: request.resolvedModel, phase: 'loading' });
     sampleMemoryDiagnostics({ core, checkpoint: 'before-model-load' });
     const fileRows = fileBackedRowsCapability({ core });
-    const weights = directory.files.filter(entry => entry !== directory.projectorFile);
+    const weights = [directory.primaryFile, ...directory.files.filter(entry => entry.relativePath !== directory.primaryFile.relativePath && entry.relativePath !== directory.projectorFile?.relativePath)];
     const shardReads: ReturnType<typeof createModelFileDiagnostics>['counters'][] = [];
     let retainedReadCache = false;
     let loadFailure: { error: unknown } | undefined;
@@ -821,6 +876,16 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     const started = performance.now();
     logDiagnostic({ diagnostic: { event: "load-start", profile } });
     try {
+      const table = weights.find(entry => ngramTableName({ path: entry.relativePath }) !== undefined);
+      if (table !== undefined) {
+        const header = await inspectModelFileDetails({ file: table.file, signal });
+        const tensor = header.status === 'weights' && header.value.format === 'gguf' && header.value.tensors.length === 1 ? header.value.tensors[0] : undefined;
+        // Names discover candidates. Only a real PLE-only GGUF may stand in
+        // for the omitted numbered shard. The native loader checks its shape.
+        if (tensor?.name !== 'per_layer_token_embd.weight' || tensor.dtype !== ngramTableName({ path: table.relativePath })?.precision) {
+          throw new LlamaCppBrowserError({ code: 'invalid-gguf' });
+        }
+      }
       const placementDevice = q2Placement === undefined ? undefined : await resolveQ2PlacementDevice({ core, profile });
       for (const [index, entry] of weights.entries()) {
         checkCancelled();
@@ -872,6 +937,10 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
       const params = core.allocRecord({ name: "llama_model_params" });
       allocations.push(params);
       await api.llama_model_default_params(params);
+      qwen4Optimizer?.request({ params, enabled: requestedQwen4 === 'enabled' });
+      if (memoryPolicy !== undefined) {
+        core.setModelMemoryPolicy?.({ params, requested: memoryPolicy });
+      }
       for (const [field, value] of Object.entries({
         n_gpu_layers: usesWebGpu({ profile }) ? 999 : 0,
         load_mode: core.constant({ name: "LLAMA_LOAD_MODE_NONE" }),
@@ -951,6 +1020,14 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         logDiagnostic({ diagnostic: { event: 'native-error', stage: 'model-load', profile, failureKind: 'native-model-load-failed' } });
         throw new LlamaCppBrowserError({ code: 'runtime-error' });
       }
+      let qwen4Optimization: Qwen4ModelOptimization | undefined;
+      if (qwen4Optimizer) {
+        const selected = qwen4Optimizer.read({ model });
+        if (selected || await readLoadedModelArchitecture({ core, model }) === 'qwen4exp') {
+          qwen4Optimization = { requested: requestedQwen4, selected: selected ? 'enabled' : 'disabled' };
+        }
+        checkCancelled();
+      }
       const retainedShard = fileRows?.retainedShard({ model, count: weights.length });
       let releaseFiles: (() => void) | undefined;
       if (retainedShard !== undefined) {
@@ -969,6 +1046,15 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
       // Remember the requested policy even when allocation required an ordinary
       // reload. Reusing that recovered model must not trigger another promotion.
       slot.resident = { modelAllocation: createMemoryAllocationIdentity(), releaseFiles, model, projector: undefined, context: 0n, sequenceRemoval: undefined, slidingWindow: 0, cache: { tokens: [], validity: 'invalid', checkpoint: undefined, initialMemoryState: 'unknown' }, modelId: request.modelId, sourceId, files: directory.files, chatMetadata: undefined, contextProjector: undefined, contextSwaCacheMode: undefined, q2Placement, outputColumnLimit };
+      if (memoryPolicy !== undefined) {
+        slot.resident.memoryPolicy = memoryPolicy;
+      }
+      if (qwen4Optimization !== undefined) {
+        slot.resident.qwen4Optimization = qwen4Optimization;
+      }
+      if (retainedShard !== undefined) {
+        slot.resident.retainedModelReads = { shardOrdinal: retainedShard + 1, counters: readCache.counters };
+      }
       model = 0n;
       sampleMemoryDiagnostics({ core, checkpoint: 'model-loaded' });
       onProgress({ progress: { phase: "loading", completed: 1, total: 1 } });
@@ -1076,8 +1162,27 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     }
   }
   const wantsCensus = request.measurement?.observation === 'placement';
+  const requestedPromptLookup = request.measurement?.promptLookup;
+  const promptLookupMode = requestedPromptLookup !== undefined && purpose.kind === 'chat'
+    && purpose.projector === 'defer' && current.descriptor?.architecture === 'qwen4exp'
+    && request.measurement?.observation === undefined && q2Placement === undefined && swaCacheMode === undefined
+    ? requestedPromptLookup : undefined;
+  const textContext = purpose.kind === 'chat' && (purpose.projector === 'defer' || !directory.projectorFile) && !current.projector;
+  const pairField = textContext && (profile === 'webgpu-wasm64-jspi' || request.measurement?.gpuProfileProduction) && core.qwen4Pair !== undefined
+    && current.qwen4Optimization?.requested === 'enabled' && current.qwen4Optimization.selected === 'enabled'
+    && requestedPromptLookup === undefined && request.measurement?.observation === undefined
+    && q2Placement === undefined && swaCacheMode === undefined ? optionalContextField({ core, field: 'bicore_qwen4_pair' }) : undefined;
+  const wantsQwen4Pair = pairField?.kind === 'boolean' && pairField.size === 1;
+  // Tool-enabled generation does not enter the native pair path. Avoid the
+  // resident PLE upload in a new tool context, while reusing a compatible
+  // pair context and its prompt cache if tools are added to a later turn.
+  const deferPairForTools = memoryPolicy === 'speed-priority' && Boolean(request.tools?.length);
+  const initializeQwen4Pair = wantsQwen4Pair && !deferPairForTools;
+  const reuseQwen4Pair = wantsQwen4Pair && (!deferPairForTools || current.contextQwen4Pair === true);
   const changedContext = purpose.kind === 'chat' && (current.chatMetadata?.requestedContextTokens !== requestedChatContext
-    || current.contextSwaCacheMode !== swaCacheMode);
+    || current.chatMetadata?.prefillMicrobatch?.requested !== requestedMicrobatch
+    || current.contextSwaCacheMode !== swaCacheMode || current.contextPromptLookup !== promptLookupMode
+    || (textContext && Boolean(current.contextQwen4Pair) !== reuseQwen4Pair));
   if (current.context !== 0n && (Boolean(current.census) !== wantsCensus || changedContext)) {
     // A diagnostic callback belongs to a context, not to all future requests.
     // Keep the loaded model when the context size, SWA mode, or callback changes.
@@ -1189,7 +1294,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         throw new LlamaCppBrowserError({ code: 'runtime-error', details: 'The requested SWA cache mode did not reach the native context parameters.' });
       }
       current.slidingWindow = swaFull ? 0 : (measuredSwa?.slidingWindowTokens ?? await api.llama_model_n_swa(current.model));
-      for (const [field, value] of Object.entries({ n_ubatch: prefillMicroBatchTokens, n_threads: 1, n_threads_batch: 1 })) {
+      for (const [field, value] of Object.entries({ n_ubatch: nativeMicrobatch, n_threads: 1, n_threads_batch: 1 })) {
         core.setField({ name: "llama_context_params", pointer: cp, field: field, value: value });
       }
       const trainingSize = await api.llama_model_n_ctx_train(current.model);
@@ -1228,26 +1333,148 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         throw new Error(String(exhaustive));
       }
       }
+      // Text prefill, generation, and the cache probe request at most one
+      // logits row per decode. Keep the full token microbatch for prefill.
+      let defaultOutputs: number | undefined;
+      let verifiedMemory: LlamaMemory | undefined;
+      const promptLookupCandidates = promptLookupMode !== undefined && readContextUint32({ core, params: cp, field: 'n_seq_max' }) === 1
+        && readContextUint32({ core, params: cp, field: 'n_outputs_max' }) !== undefined
+        && readContextUint32({ core, params: cp, field: 'n_rs_seq' }) !== undefined
+        ? promptLookupCandidateLimits[promptLookupMode] : undefined;
+      if (promptLookupCandidates !== undefined) {
+        core.setField({ name: 'llama_context_params', pointer: cp, field: 'n_rs_seq', value: promptLookupCandidates });
+        core.setField({ name: 'llama_context_params', pointer: cp, field: 'n_outputs_max', value: promptLookupCandidates + 1 });
+      }
+      const textOnlyContext = purpose.kind === 'chat' && !current.projector
+        && request.measurement?.observation !== 'vision';
+      let compactPoolEnabled = false;
+      if (textOnlyContext && (purpose.projector === 'defer' || !directory.projectorFile)) {
+        const compactPool = optionalContextField({ core, field: 'qsa_compact_pool' });
+        // The engine checks the actual architecture and cache layout. A later
+        // projector load already releases this context before image input.
+        if (compactPool?.kind === 'boolean' && compactPool.size === 1) {
+          core.setField({ name: 'llama_context_params', pointer: cp, field: 'qsa_compact_pool', value: 1 });
+          compactPoolEnabled = true;
+        }
+      }
+      if (promptLookupCandidates === undefined && textOnlyContext && (purpose.projector === 'defer' || initializeQwen4Pair) && usesWebGpu({ profile })
+        && readContextUint32({ core, params: cp, field: 'n_seq_max' }) === 1) {
+        const outputs = readContextUint32({ core, params: cp, field: 'n_outputs_max' });
+        if (outputs !== undefined && outputs !== 1) {
+          const hasDecoder = await api.llama_model_has_decoder(current.model);
+          checkCancelled();
+          if (hasDecoder) {
+            const hasEncoder = await api.llama_model_has_encoder(current.model);
+            checkCancelled();
+            if (!hasEncoder) {
+              defaultOutputs = outputs;
+              core.setField({ name: 'llama_context_params', pointer: cp, field: 'n_outputs_max', value: 1 });
+            }
+          }
+        }
+      }
+      let qwen4PairEnabled = initializeQwen4Pair && compactPoolEnabled
+        && readContextUint32({ core, params: cp, field: 'n_outputs_max' }) === 1
+        && readContextUint32({ core, params: cp, field: 'n_seq_max' }) === 1
+        && readContextUint32({ core, params: cp, field: 'n_rs_seq' }) === 0;
+      if (qwen4PairEnabled) {
+        core.setField({ name: 'llama_context_params', pointer: cp, field: 'bicore_qwen4_pair', value: 1 });
+      }
+      const wantsInitializationAbort = memoryPolicy === 'speed-priority' && signal !== undefined;
+      if (qwen4PairEnabled && wantsInitializationAbort && !core.contextInitializationAbortSupported) {
+        logDiagnostic({ diagnostic: { event: 'native-info', stage: 'session', details: 'The runtime does not expose a compatible context initialization abort callback.' } });
+      }
       while (true) {
         core.setField({ name: "llama_context_params", pointer: cp, field: "n_batch", value: configuredPrefillBatchTokens });
         core.setField({ name: "llama_context_params", pointer: cp, field: "n_ctx", value: requested });
         let retry = false;
-        if (storage === 'automatic' && expertStorageRecovery) {
-          const result = await expertStorageRecovery.initialize({ model: current.model, params: cp });
-          current.context = result.context;
-          retry = result.retry;
-        } else {
-          current.context = await api.llama_init_from_model(current.model, cp);
+        let initializationAbort: number | bigint | undefined;
+        let canRemoveCallback = true;
+        try {
+          if (qwen4PairEnabled && wantsInitializationAbort && core.contextInitializationAbortSupported) {
+            checkCancelled();
+            initializationAbort = core.module.addFunction(() => signal.aborted ? 1 : 0, core.pointerBytes === 8 ? 'ij' : 'ii');
+            core.setField({ name: 'llama_context_params', pointer: cp, field: 'abort_callback', value: BigInt(initializationAbort) });
+            core.setField({ name: 'llama_context_params', pointer: cp, field: 'abort_callback_data', value: 0n });
+          }
+          if (storage === 'automatic' && expertStorageRecovery) {
+            const result = await expertStorageRecovery.initialize({ model: current.model, params: cp });
+            current.context = result.context;
+            retry = result.retry;
+          } else {
+            current.context = await api.llama_init_from_model(current.model, cp);
+          }
+          if (initializationAbort !== undefined && current.context !== 0n) {
+            const context = current.context;
+            try {
+              await api.llama_set_abort_callback(context, 0n, 0n);
+            } catch (cause) {
+              // A returned context still owns the table entry until we detach
+              // the callback or destroy the context, even if the turn aborted.
+              current.context = 0n;
+              canRemoveCallback = false;
+              try {
+                await api.llama_free(context);
+                canRemoveCallback = true;
+              } catch { /* Retain the callback until this failed runtime is discarded. */ }
+              throw new LlamaCppBrowserError({ code: 'runtime-error', cause });
+            }
+          }
+        } finally {
+          if (initializationAbort !== undefined && canRemoveCallback) {
+            // A capacity retry can turn the optimized context off.
+            try {
+              core.setField({ name: 'llama_context_params', pointer: cp, field: 'abort_callback', value: 0n });
+            } finally {
+              core.module.removeFunction(initializationAbort);
+            }
+          }
         }
         checkCancelled();
         if (retry) {
           throw new RetryWithoutOptionalExpertStorage();
         }
+        if (defaultOutputs !== undefined) {
+          const candidate = current.context;
+          // A model with no context memory runs encode instead of the
+          // memory-backed decode path, even if it reports a decoder.
+          const memory = candidate === 0n ? 0n : await api.llama_get_memory(candidate);
+          checkCancelled();
+          const sequences = memory === 0n || candidate === 0n ? 0 : await api.llama_n_seq_max(candidate);
+          checkCancelled();
+          if (sequences !== 1) {
+            if (candidate !== 0n) {
+              current.context = 0n;
+              try {
+                await api.llama_free(candidate);
+              } catch (error) {
+                try {
+                  await retireFailedSlot({ slot });
+                } catch { /* Preserve the context destructor failure. */ }
+                throw error;
+              }
+              checkCancelled();
+            }
+            core.setField({ name: 'llama_context_params', pointer: cp, field: 'n_outputs_max', value: defaultOutputs });
+            if (qwen4PairEnabled) {
+              core.setField({ name: 'llama_context_params', pointer: cp, field: 'bicore_qwen4_pair', value: 0 });
+              qwen4PairEnabled = false;
+            }
+            defaultOutputs = undefined;
+            continue;
+          }
+          verifiedMemory = memory;
+        }
         if (current.context !== 0n) {
           sampleMemoryDiagnostics({ core, checkpoint: 'context-ready' });
           current.contextProjector = current.projector ? 'present' : 'absent';
           current.contextSwaCacheMode = swaCacheMode;
+          current.contextPromptLookup = promptLookupMode;
+          current.contextQwen4Pair = initializeQwen4Pair;
           break;
+        }
+        if (requestedMicrobatch !== undefined) {
+          throw new LlamaCppBrowserError({ code: 'runtime-error', details: 'Unable to allocate the requested prefill microbatch context.' });
         }
         // Preserve context capacity before sacrificing it for a performance-only
         // logical batch increase. The microbatch remains conservative in both cases.
@@ -1285,16 +1512,38 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
       switch (purpose.kind) {
       case 'chat': {
         const vocab = await api.llama_model_get_vocab(current.model);
-        const memory = await api.llama_get_memory(current.context);
+        const memory = verifiedMemory ?? await api.llama_get_memory(current.context);
         const nativeRollbackTokens = await api.llama_n_rs_seq(current.context);
         const nativeBatchTokens = await api.llama_n_batch(current.context);
+        const effectiveMicrobatch = requestedMicrobatch === undefined ? undefined : await api.llama_n_ubatch(current.context);
+        if (effectiveMicrobatch !== undefined && (!Number.isSafeInteger(effectiveMicrobatch) || effectiveMicrobatch < 1)) {
+          throw new LlamaCppBrowserError({ code: 'runtime-error', details: 'The native context returned an invalid prefill microbatch size.' });
+        }
         if (!Number.isSafeInteger(nativeBatchTokens) || nativeBatchTokens < 1) {
           throw new LlamaCppBrowserError({ code: 'runtime-error' });
         }
         if (vocab === 0n || !Number.isSafeInteger(nativeRollbackTokens) || nativeRollbackTokens < 0) {
           throw new LlamaCppBrowserError({ code: 'runtime-error' });
         }
-        current.chatMetadata = { requestedContextTokens: requestedChatContext!, vocab, contextTokens, memory, nativeRollbackTokens, prefillBatchTokens: Math.min(configuredPrefillBatchTokens, nativeBatchTokens) };
+        const canVerify = promptLookupCandidates !== undefined && memory !== 0n && current.sequenceRemoval === 'bounded' && current.slidingWindow === 0
+          && nativeRollbackTokens >= promptLookupCandidates && nativeBatchTokens > promptLookupCandidates;
+        const pairContext = current.context;
+        const retireQwen4PairContext = qwen4PairEnabled && memory !== 0n && nativeRollbackTokens === 0 ? async () => {
+          if (current.context === pairContext) {
+            try {
+              await releaseResidentContext({ core, current });
+            } catch (error) {
+              try {
+                await retireFailedSlot({ slot });
+              } catch { /* Preserve the context destructor failure. */ }
+              throw error;
+            }
+          }
+        } : undefined;
+        current.chatMetadata = { requestedContextTokens: requestedChatContext!, vocab, contextTokens, memory, nativeRollbackTokens, prefillBatchTokens: Math.min(configuredPrefillBatchTokens, nativeBatchTokens), ...(canVerify && { promptLookupCandidates }), ...(retireQwen4PairContext && { retireQwen4PairContext }) };
+        if (requestedMicrobatch !== undefined && effectiveMicrobatch !== undefined) {
+          current.chatMetadata.prefillMicrobatch = { requested: requestedMicrobatch, effective: effectiveMicrobatch };
+        }
         // The probe's finally block completed both clear and synchronize. Do
         // not infer this from sequence-removal support or an empty token list.
         current.cache.initialMemoryState = memory === 0n ? 'unknown' : 'probe-cleared';
@@ -1333,7 +1582,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   }
   current.census?.reset();
   const projector: MtmdContext | 0n = useProjector ? current.projector?.pointer ?? 0n : 0n;
-  return { core, census: current.census, model: current.model, modelAllocation: current.modelAllocation, context: current.context, sequenceRemoval: current.sequenceRemoval, slidingWindow: current.slidingWindow, cache: current.cache, projector, projectorStorage: useProjector ? current.projector?.visionStorage : undefined, chatMetadata: current.chatMetadata, preparation };
+  return { core, census: current.census, model: current.model, modelAllocation: current.modelAllocation, context: current.context, sequenceRemoval: current.sequenceRemoval, slidingWindow: current.slidingWindow, cache: current.cache, projector, projectorStorage: useProjector ? current.projector?.visionStorage : undefined, chatMetadata: current.chatMetadata, preparation, retainedModelReads: current.retainedModelReads, qwen4Optimization: current.qwen4Optimization };
 }
 
 export const TEST_ONLY = {

@@ -424,6 +424,7 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
     async releaseLoadedModel({ modelId }) {
       return dedicated?.getLoadedModels?.()?.modelIds?.includes(modelId) ? (await dedicated.releaseLoadedModel?.({ modelId })) ?? 'idle' : 'idle';
     },
+    getDedicatedLoadedModels: () => dedicated?.getLoadedModels?.(),
     captureSharedRuntimeStop: () => sharedStop.signal,
     bindInvocationScope({ sharedStopSignal, onSharedStop }) {
       const scope = { stopSignal: sharedStopSignal ?? sharedStop.signal, onSharedStop, owner: undefined };

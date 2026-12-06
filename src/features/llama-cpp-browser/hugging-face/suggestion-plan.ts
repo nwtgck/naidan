@@ -5,6 +5,7 @@ import { preferredProjector, quantizationName } from './presentation';
 import { selectionSchema, type DownloadSelection } from './types';
 import type { SuggestedQuantization, MultimodalDownload } from './model-suggestions';
 import type { LocalModel } from '@/features/llama-cpp-browser/types';
+import { ngramTableName } from '@/features/llama-cpp-browser/ngram-table';
 
 export class SuggestionPlanError extends Error {
   constructor() {
@@ -14,7 +15,7 @@ export class SuggestionPlanError extends Error {
 }
 
 function matchingCandidates({ quantization, models }: { quantization: SuggestedQuantization, models: ModelCandidate[] }): ModelCandidate[] {
-  return models.filter(model => model.files.length > 0 && model.files.every(file => artifactRole({ path: file.path }) === 'model' && quantizationName({ path: file.path }) === quantization.preferredQuantization));
+  return models.filter(model => model.files.length > 0 && model.files.every(file => ngramTableName({ path: file.path }) !== undefined || (artifactRole({ path: file.path }) === 'model' && quantizationName({ path: file.path }) === quantization.preferredQuantization)));
 }
 
 /** Pure resolution: approximate catalog fields never validate or identify files. */

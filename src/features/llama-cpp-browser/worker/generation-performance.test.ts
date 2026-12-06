@@ -12,6 +12,7 @@ describe('bounded generation performance summaries', () => {
     metrics.sampled();
     metrics.rendered({ endOfGeneration: false });
     metrics.delivered();
+    expect(metrics.prefillBatches).toBeUndefined();
     expect(metrics.finish({ outcome: 'completed', profile })).toBeUndefined();
     expect(now).not.toHaveBeenCalled();
   });
@@ -171,6 +172,45 @@ describe('bounded generation performance summaries', () => {
         stages: [{ stage: 'tokenize', visits: 1, elapsedMs: 2, tokenIds: [123] }],
       },
     }).success).toBe(false);
+  });
+});
+
+describe('text prefill batches', () => {
+  it.each([128, 197])('keeps the first and last native decode calls in order when observing %i batches', batchCount => {
+    let at = 30;
+    const metrics = createGenerationPerformance({ enabled: true, now: () => at });
+    const batches = metrics.prefillBatches!;
+    batches.observe();
+    for (let index = 0; index < batchCount; index++) {
+      at += 2; // Batch preparation happens outside the timed native call.
+      const startAt = batches.startBatch();
+      at += 3;
+      batches.completeBatch({
+        startAt,
+        tokenOffset: index * 128,
+        tokenCount: 128,
+        checkpointSplit: false,
+        final: index === batchCount - 1,
+        logits: index === batchCount - 1 ? 'requested' : 'skipped',
+        status: 0,
+      });
+    }
+    const report = diagnosticSchema.parse(metrics.finish({ outcome: 'completed', profile }));
+    const performance = report.performance!;
+    const trace = performance.prefillBatches!;
+    expect(trace.omittedBatches).toBe(batchCount - 128);
+    const firstOffsets = Array.from({ length: 64 }, (_, index) => index * 128);
+    const lastOffsets = Array.from({ length: 64 }, (_, index) => (batchCount - 64 + index) * 128);
+    expect(trace.records.map(batch => batch.tokenOffset)).toEqual([...firstOffsets, ...lastOffsets]);
+    expect(trace.records.every(batch => batch.elapsedMs === 3)).toBe(true);
+    expect(trace.records[0]).toMatchObject({ startMs: 2, final: false, logits: 'skipped', status: 0 });
+    expect(trace.records.at(-1)).toMatchObject({ startMs: batchCount * 5 - 3, final: true, logits: 'requested', status: 0 });
+
+    for (const records of [[...trace.records, trace.records[0]], [{ ...trace.records[0], tokens: [123] }]]) {
+      expect(diagnosticSchema.safeParse({ ...report, performance: { ...performance, prefillBatches: { ...trace, records } } }).success).toBe(false);
+    }
+    const { prefillBatches: _prefillBatches, ...older } = performance;
+    expect(diagnosticSchema.safeParse({ ...report, performance: older }).success).toBe(true);
   });
 });
 

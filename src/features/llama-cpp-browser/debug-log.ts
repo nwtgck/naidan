@@ -4,12 +4,16 @@ import { nativeGraphCountersSchema } from './performance/native-graph-counters-s
 import { visionBf16StorageObservationSchema } from './runtime/vision-bf16-storage-schema';
 import { visionDiagnosticSchema } from './performance/vision-diagnostic-schema';
 import { earlyGenerationTimingSchema } from './performance/early-generation-timing-schema';
+import { prefillBatchTraceSchema, prefillMicrobatchObservationSchema } from './performance/prefill-batch-schema';
 import { loadedModelDescriptorSchema } from './loaded-model-descriptor';
 import { checkpointPerformanceSchema } from './performance/checkpoint-schema';
 import { backendCensusSchema } from './performance/backend-census-schema';
+import { modelMemoryPlacementSchema } from './runtime/model-memory-placement';
+import { qwen4WindowRoundsSchema } from './performance/qwen4-window-round-schema';
 import { z } from 'zod';
 import { errorCode, errorCodeSchema, profileSchema } from './types';
 import { errorDetails, maximumErrorDetailsLength, recordNativeErrorContext } from './error-details';
+import { maxPromptLookupReplayTokens, promptLookupCandidateLimits, promptLookupModes } from './prompt-lookup-mode';
 
 const stageSchema = z.enum(['audio-info', 'audio-reference', 'audio-input', 'audio-prompt', 'audio-frame', 'audio-output', 'media-encode', 'media-decode', 'model-resolve', 'model-load', 'projector-trace', 'projector-load', 'image-decode', 'image-tokenize', 'image-evaluate', 'session', 'cache-prepare', 'cache-probe', 'cache-checkpoint', 'prefill', 'template', 'tokenize', 'prefill-decode', 'sampler-create',
   'reasoning-state', 'grammar-switch', 'native-sample', 'reasoning-accept', 'reasoning-replay',
@@ -43,6 +47,13 @@ const fileReadSchema = z.object({
   allocationFallbacks: z.number().int().nonnegative().max(1),
   sourceReadMs: z.number().finite().nonnegative().optional(),
 }).strict();
+const retainedModelReadPhaseSchema = fileReadSchema.pick({
+  requests: true,
+  deliveredBytes: true,
+  sourceCalls: true,
+  sourceBytes: true,
+  sourceReadMs: true,
+});
 
 // A request-local decision, before prefill and any new checkpoint capture.
 // Keep it in the final summary so unrelated console lines need not be paired.
@@ -105,6 +116,7 @@ export const diagnosticSchema = z.object({
   }).strict().optional(),
   performance: z.object({
     modelExecution: modelExecutionSchema.optional(),
+    modelMemoryPlacement: modelMemoryPlacementSchema.optional(),
     registeredGraphTiming: registeredGraphTimingSchema.optional(),
     visionStorage: visionBf16StorageObservationSchema.optional(),
     vision: visionDiagnosticSchema.optional(),
@@ -153,7 +165,7 @@ export const diagnosticSchema = z.object({
       topP: z.number().finite().min(0).max(1),
       presencePenalty: z.number().finite().min(-2).max(2),
       frequencyPenalty: z.number().finite().min(-2).max(2),
-      // The generated seed is recorded, never overridden by measurement.
+      // Record the effective seed for stochastic generation and paired measurements.
       seed: z.number().int().min(0).max(4294967295).optional(),
     }).strict().optional(),
     preparationEvents: z.array(z.object({
@@ -166,8 +178,81 @@ export const diagnosticSchema = z.object({
     }).strict()).max(64).optional(),
     sampledTokens: z.number().int().nonnegative(),
     decodedTokens: z.number().int().nonnegative(),
+    qwen4DecodePair: z.strictObject({
+      attempts: z.number().int().nonnegative(),
+      tickets: z.number().int().nonnegative(),
+      accepted: z.number().int().nonnegative(),
+      rejected: z.number().int().nonnegative(),
+      discarded: z.number().int().nonnegative(),
+    }).optional(),
+    qwen4DecodeWindow: z.strictObject({
+      capacity: z.number().int().min(0).max(3),
+      attempts: z.number().int().nonnegative(),
+      tickets: z.number().int().nonnegative(),
+      evaluated: z.number().int().nonnegative(),
+      accepted: z.number().int().nonnegative(),
+      maximumAccepted: z.number().int().min(0).max(3),
+      discarded: z.number().int().nonnegative(),
+      rounds: qwen4WindowRoundsSchema.optional(),
+      ranked: z.strictObject({
+        mismatches: z.number().int().nonnegative(),
+      }).optional(),
+    }).optional(),
+    qwen4ProductionWindowAdmission: z.enum(['tools', 'vision', 'context', 'sampler', 'unavailable', 'output-limit', 'capacity', 'allocation', 'admitted']).optional(),
+    promptLookup: z.strictObject({
+      enabled: z.boolean(),
+      batches: z.number().int().nonnegative(),
+      proposed: z.number().int().nonnegative(),
+      accepted: z.number().int().nonnegative(),
+      discarded: z.number().int().nonnegative(),
+      timing: z.strictObject({
+        lookup: z.strictObject({
+          calls: z.number().int().nonnegative(),
+          totalMs: z.number().finite().nonnegative(),
+        }),
+        rollback: z.strictObject({
+          calls: z.number().int().nonnegative(),
+          totalMs: z.number().finite().nonnegative(),
+          retriedBatches: z.number().int().nonnegative().optional(),
+        }),
+        verificationByRows: z.array(z.strictObject({
+          rows: z.number().int().min(2),
+          calls: z.number().int().positive(),
+          prepareMs: z.number().finite().nonnegative(),
+          decodeMs: z.number().finite().nonnegative(),
+        })).max(64),
+      }).optional(),
+    }).optional(),
+    promptLookupReplay: z.strictObject({
+      decodedTokens: z.number().int().positive(),
+      replayedTokens: z.number().int().positive().max(maxPromptLookupReplayTokens),
+      policies: z.array(z.strictObject({
+        mode: z.enum(promptLookupModes),
+        policy: z.enum(['recent', 'corroborated']),
+        pendingCandidates: z.number().int().min(0).max(promptLookupCandidateLimits['verify-wide']),
+        rounds: z.array(z.strictObject({
+          proposed: z.number().int().min(0).max(promptLookupCandidateLimits['verify-wide']),
+          accepted: z.number().int().min(0).max(promptLookupCandidateLimits['verify-wide']),
+          count: z.number().int().positive().max(maxPromptLookupReplayTokens),
+        })).min(1).max(36),
+      })).length(4),
+    }).refine(({ decodedTokens, replayedTokens, policies }) => replayedTokens <= decodedTokens
+      && new Set(policies.map(({ mode, policy }) => `${mode}/${policy}`)).size === policies.length
+      && policies.every(({ mode, pendingCandidates, rounds }) =>
+        new Set(rounds.map(({ proposed, accepted }) => `${proposed}/${accepted}`)).size === rounds.length
+        && rounds.every(({ proposed, accepted }) => accepted <= proposed && proposed <= promptLookupCandidateLimits[mode])
+        && rounds.reduce((total, { accepted, count }) => total + (1 + accepted) * count, 0) === replayedTokens
+        && (pendingCandidates === 0 || rounds.some(({ proposed, accepted }) => proposed - accepted === pendingCandidates))),
+    'Inconsistent prompt lookup replay counts').optional(),
     prefillDecodedTokens: z.number().int().nonnegative(),
     prefillDecodeCalls: z.number().int().nonnegative(),
+    prefillBatches: prefillBatchTraceSchema.optional(),
+    prefillMicrobatch: prefillMicrobatchObservationSchema.optional(),
+    retainedModelReads: z.object({
+      shardOrdinal: z.number().int().positive().max(65535),
+      prefill: retainedModelReadPhaseSchema,
+      generation: retainedModelReadPhaseSchema.optional(),
+    }).strict().optional(),
     maximumPrefillBatchTokens: z.number().int().nonnegative(),
     promptTokens: z.number().int().nonnegative().optional(),
     reusedTokens: z.number().int().nonnegative().optional(),

@@ -1,5 +1,22 @@
 /* eslint-disable local-rules-named-args/require-named-args -- WebGPU fixture methods reproduce the browser API positional signatures and receiver semantics. */
-import { beginGpuProfileMeasurement, createGpuProfileObserver } from './gpu-profiler';
+import { beginGpuProfileMeasurement, createGpuProfileObserver, createGpuProductionProfileObserver } from './gpu-profiler';
+
+export const nativeDistributionLines = {
+  q4: 'webgpu_distribution_v1 q4k tokens=128 tile=32 slots=7 skipped=1017 tiles=2 tiles_1to4=1 max=5 hist=254,0,1,0,0,1,0,0,0,0',
+  qsa: 'webgpu_distribution_v1 qsa_t1 kv=16384 tile=32 visible=33 empty=510 mixed=1 full=1',
+  coverage: 'webgpu_distribution_v1 coverage kind=q4k seen=4 copied=2 valid=2 duplicate=2 budget=0 unavailable=0',
+  qsaCoverage: 'webgpu_distribution_v1 coverage kind=qsa_t1 seen=1 copied=1 valid=1 duplicate=0 budget=0 unavailable=0',
+  legacyTopology: 'webgpu_distribution_v1 qsa_t1_topology kv=8192 heads=8 reported=16 subgroups=1 active=16 first_lane=0 run=16 full=1',
+  topology: 'webgpu_distribution_v1 qsa_t1_topology kv=17664 heads=16 reported=32 subgroups=2 active=16 first_lane=0 run=16 full=0',
+  topologyCoverage: 'webgpu_distribution_v1 coverage kind=qsa_t1_topology seen=2 copied=1 valid=1 duplicate=0 budget=1 unavailable=0',
+  prefillRoute: 'webgpu_distribution_v1 qsa_prefill_route kv=8192 tokens=33 visible=55296 visited=73728 unsupported=0 indexed=1',
+  prefillRouteCoverage: 'webgpu_distribution_v1 coverage kind=qsa_prefill_route seen=4 copied=1 valid=1 duplicate=0 budget=2 unavailable=1',
+};
+
+export const nativePhaseLines = {
+  sample: 'webgpu_phase_v1 sample route=full sync_us=1 prepare_us=2 apply_us=3 accept_us=4 grammar_apply_us=2 grammar_accept_us=1 grammar_calls=1',
+  logits: 'webgpu_phase_v1 logits host=0 bytes=993280 request_us=20',
+};
 
 export function createMeasurementFixture() {
   const scope = beginGpuProfileMeasurement();
@@ -13,7 +30,7 @@ export function createMeasurementFixture() {
 
 /** A strict-receiver WebGPU fixture. Only the application issues GPU work;
  * readback calls and pass/dispatch counts expose accidental observer work. */
-export function createGpuProfileFixture({ now }: { now?: () => number } = {}) {
+export function createGpuProfileFixture({ now, production }: { now?: () => number, production?: true } = {}) {
   const calls = { buffers: 0, passes: 0, dispatches: 0, resolves: 0, copies: 0, maps: 0, reads: 0, submits: 0 };
   const storage = new WeakMap<GPUBuffer, ArrayBuffer>();
   const timestamps = new WeakMap<GPUQuerySet, bigint[]>();
@@ -30,6 +47,22 @@ export function createGpuProfileFixture({ now }: { now?: () => number } = {}) {
   }
   const native = {
     label: 'fixture device',
+    queue: {
+      submit(_commands: GPUCommandBuffer[]) {
+        brand({ received: this, expected: native.queue });
+        calls.submits++;
+      },
+    },
+    createQuerySet({ count }: GPUQuerySetDescriptor) {
+      brand({ received: this, expected: native });
+      const querySet = {
+        destroy() {
+          brand({ received: this, expected: querySet });
+        },
+      } as GPUQuerySet;
+      timestamps.set(querySet, Array.from({ length: count }, (_, index) => BigInt(index + 1) * 1000000n));
+      return querySet;
+    },
     createBuffer(descriptor: GPUBufferDescriptor) {
       brand({ received: this, expected: native });
       calls.buffers++;
@@ -51,6 +84,9 @@ export function createGpuProfileFixture({ now }: { now?: () => number } = {}) {
           return data.slice(offset, offset + size);
         },
         unmap() {
+          brand({ received: this, expected: raw });
+        },
+        destroy() {
           brand({ received: this, expected: raw });
         },
       };
@@ -115,7 +151,7 @@ export function createGpuProfileFixture({ now }: { now?: () => number } = {}) {
       return encoder as unknown as GPUCommandEncoder;
     },
   };
-  const observer = createGpuProfileObserver({ now });
+  const observer = production ? createGpuProductionProfileObserver() : createGpuProfileObserver({ now });
   const device = observer.wrapDevice({ device: native as unknown as GPUDevice });
   const encoder = device.createCommandEncoder();
   function query({ values = [1000000n, 3000000n] }: { values?: bigint[] } = {}): GPUQuerySet {
@@ -123,10 +159,21 @@ export function createGpuProfileFixture({ now }: { now?: () => number } = {}) {
     timestamps.set(result, values);
     return result;
   }
-  function pass({ querySet, start = 0, end = 1, shader = 'mul_mat_vec_q4_K_f32', dispatches = 1 }: {
+  function pass({ querySet, start = 0, end = 1, shader = 'mul_mat_vec_q4_K_f32', dispatches = 1,
+    profilePassLabel, labelDescriptor,
+  }: {
     querySet: GPUQuerySet, start?: number, end?: number, shader?: string, dispatches?: number,
+    profilePassLabel?: string, labelDescriptor?: PropertyDescriptor,
   }): GPUComputePassEncoder {
-    const result = encoder.beginComputePass({ timestampWrites: { querySet, beginningOfPassWriteIndex: start, endOfPassWriteIndex: end } });
+    const descriptor: GPUComputePassDescriptor = {
+      timestampWrites: { querySet, beginningOfPassWriteIndex: start, endOfPassWriteIndex: end },
+    };
+    if (profilePassLabel !== undefined) {
+      Object.defineProperty(descriptor, 'label', { configurable: true, enumerable: true, value: profilePassLabel });
+    } else if (labelDescriptor !== undefined) {
+      Object.defineProperty(descriptor, 'label', labelDescriptor);
+    }
+    const result = encoder.beginComputePass(descriptor);
     result.setPipeline({ label: shader } as GPUComputePipeline);
     for (let i = 0; i < dispatches; i++) {
       result.dispatchWorkgroups(8, 2);

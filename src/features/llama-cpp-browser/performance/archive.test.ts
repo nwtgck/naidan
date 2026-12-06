@@ -10,6 +10,8 @@ import { createBlobZipSource, createWebZipCompressionCodec, StreamingZipReader }
 import type { PerformanceSnapshot } from './types';
 import { performanceTools } from './tool-continuation';
 import { createPerformancePlan } from './plan';
+import { gpuProfilingProfile } from '@/features/llama-cpp-browser/types';
+import { beginGpuProfileMeasurement } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
 
 function snapshot(): PerformanceSnapshot {
   const plan = performancePlan();
@@ -40,6 +42,48 @@ function snapshot(): PerformanceSnapshot {
 }
 
 describe('portable performance results', () => {
+  it.each(['standard', 'gpu-profile'] as const)('preserves worker measurements in %s ZIPs', async mode => {
+    const source = snapshot();
+    const trial = source.trials[0]!;
+    if (mode === 'gpu-profile') {
+      trial.options = { ...trial.options, profile: gpuProfilingProfile };
+      trial.summary!.profile = gpuProfilingProfile;
+      trial.summary!.performance!.gpuProfile = beginGpuProfileMeasurement().finish();
+    }
+    const prefillBatches = {
+      records: [{ tokenOffset: 4, tokenCount: 28, checkpointSplit: false, final: true, logits: 'requested' as const, status: 0, startMs: 12, elapsedMs: 45 }],
+      omittedBatches: 0,
+    };
+    trial.summary!.performance!.prefillBatches = prefillBatches;
+    const retainedModelReads = {
+      shardOrdinal: 2,
+      prefill: { requests: 4, deliveredBytes: 512, sourceCalls: 4, sourceBytes: 512 },
+      generation: { requests: 2, deliveredBytes: 192, sourceCalls: 1, sourceBytes: 128 },
+    };
+    trial.summary!.performance!.retainedModelReads = retainedModelReads;
+    const qwen4DecodePair = mode === 'standard' ? { attempts: 12, tickets: 7, accepted: 4, rejected: 2, discarded: 1 } : undefined;
+    trial.summary!.performance!.qwen4DecodePair = qwen4DecodePair;
+    const modelMemoryPlacement = {
+      requestedPolicy: 'speed-priority',
+      plePlacement: mode === 'standard' ? 'gpu-resident' : 'file-backed',
+      reason: 'none',
+      pleBytes: mode === 'standard' ? '14080315392' : '0',
+      residentEmbeddingBytes: mode === 'standard' ? '694296576' : '0',
+    } as const;
+    trial.summary!.performance!.modelMemoryPlacement = modelMemoryPlacement;
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    const raw: { summary: unknown, gpuProfileFile?: string } = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
+    const performance = diagnosticSchema.parse(raw.summary).performance;
+    expect(performance).toMatchObject({ prefillBatches, retainedModelReads });
+    expect(performance?.qwen4DecodePair).toEqual(qwen4DecodePair);
+    expect(performance?.modelMemoryPlacement).toEqual(modelMemoryPlacement);
+    expect(raw.gpuProfileFile).toBe(mode === 'gpu-profile' ? 'gpu-profile.jsonl' : undefined);
+    const readme = await zip.file('README.md')!.async('string');
+    expect(readme).toContain('summary.performance.prefillBatches');
+    expect(readme).toContain('summary.performance.qwen4DecodePair');
+    expect(readme).toContain('residentEmbeddingBytes');
+  });
+
   it('exports Q2 speed and placement observations with distinct arm identifiers', async () => {
     const source = snapshot();
     const ordinary = source.trials[0]!;
@@ -266,9 +310,7 @@ ordinary chat tok/s`);
     const readme = await zip.file('README.md')!.async('string');
     expect(readme).toContain('cacheReuse records the cache decision before prefill');
     expect(readme).toContain('## Tool result continuation');
-    expect(readme).toContain(`\
-8 planned calls per model in one lane and
-14 in paired mode`);
+    expect(readme).toContain('Current paired runs include both lanes.');
     expect(readme).toContain('generation-overlap includes delivery and decode');
   });
 
@@ -323,10 +365,46 @@ expect(await zip.file('summary.csv')!.async('string')).toContain('"\'=1+1"');
     await expect(performanceArchive({ snapshot: source })).rejects.toThrow();
   });
 
-  it('does not export a mutating run', async () => {
+  it('exports a point-in-time record while the run continues', async () => {
     const source = snapshot();
     source.status = 'running';
-    await expect(performanceArchive({ snapshot: source })).rejects.toThrow('Stop measurement');
+    source.execution = { startedAt: source.plan.createdAt, intervals: [], visibility: [], droppedVisibilityEvents: 0 };
+    const otherStep = source.plan.steps[1]!;
+    const live: PerformanceSnapshot['trials'][number] = {
+      ...source.trials[0]!,
+      id: 'attempt_live',
+      stepId: otherStep.id,
+      status: 'running',
+      partialText: 'in progress',
+      output: undefined,
+      elapsedMs: undefined,
+      summary: undefined,
+    };
+    source.trials.push(live);
+
+    const capturedAt = new Date('2026-11-20T00:00:00.000Z');
+    const stream = createPerformanceArchiveStream({ snapshot: source, capturedAt, signal: new AbortController().signal });
+    const exporting = new Response(stream).arrayBuffer();
+    live.status = 'succeeded';
+    live.partialText = 'continued after export';
+    source.trials.push({ ...live, id: 'attempt_later', stepId: source.plan.steps[2]!.id });
+    source.status = 'completed';
+    source.execution.finishedAt = source.plan.createdAt;
+
+    const zip = await JSZip.loadAsync(await exporting);
+    const manifest = JSON.parse(await zip.file('manifest.json')!.async('string'));
+    expect(manifest).toMatchObject({ status: 'running', capturedAt: capturedAt.toISOString() });
+    expect(Date.parse(manifest.exportedAt)).toBeGreaterThan(capturedAt.getTime());
+    expect(JSON.parse(await zip.file('execution.json')!.async('string')).finishedAt).toBeUndefined();
+    expect(JSON.parse(await zip.file('plan.json')!.async('string')).steps).toHaveLength(source.plan.steps.length);
+    const trials = (await zip.file('trials.jsonl')!.async('string')).trim().split('\n').map(line => JSON.parse(line));
+    expect(trials).toHaveLength(2);
+    expect(trials).toMatchObject([{ id: 'attempt_one', status: 'succeeded' }, { id: 'attempt_live', status: 'running' }]);
+    expect(JSON.parse(await zip.file('outputs/attempt_live.json')!.async('string'))).toMatchObject({
+      status: 'running',
+      partialText: 'in progress',
+    });
+    expect(zip.file('outputs/attempt_later.json')).toBeNull();
   });
 
   it('uses non-EOG intervals, not event/decode counts; one token and zero duration stay missing', () => {
@@ -669,6 +747,14 @@ describe('interrupted observations in the actual ZIP', () => {
         maximumPassMs: 12.5,
         zeroDurationPasses: 0,
       }],
+      nativePhases: {
+        source: 'webgpu_phase_v1',
+        capturedRecords: 2,
+        invalidRecords: 0,
+        droppedRecords: 0,
+        samples: [{ route: 'full', calls: 1, syncUs: 1, prepareUs: 2, applyUs: 3, acceptUs: 4, grammarApplyUs: 2, grammarAcceptUs: 1, grammarCalls: 1 }],
+        logits: [{ phase: 'decode', host: false, calls: 1, bytes: 993280, requestUs: 20 }],
+      },
     };
     trial.memoryDiagnostics = {
       samples: [{ kind: 'naidan-llama-cpp-memory', instanceId: 'interrupted-core', profile: 'webgpu-wasm64-jspi-gpu-profile', checkpoint: 'generation-interrupted', capacityBytes: 65536, timestamp: 190 }],
@@ -682,11 +768,12 @@ describe('interrupted observations in the actual ZIP', () => {
     const record = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
     expect(record).toMatchObject({ status: 'interrupted', interruption: trial.interruption, runtimeSegment: 0, gpuProfileCoverage: { status: 'partial', pendingPasses: 1 } });
     expect(record.summary.performance.gpuProfile).toBeUndefined();
+    expect(record.gpuProfileCoverage.nativePhases).toBeUndefined();
     const output = JSON.parse(await zip.file(`outputs/${trial.id}.json`)!.async('string'));
     expect(output).toMatchObject({ status: 'interrupted', interruption: trial.interruption, partialText: 'partial answer', partialReasoning: 'partial reasoning' });
     expect(output.output).toBeUndefined();
     expect(JSON.parse(await zip.file(`memory/${trial.id}.json`)!.async('string'))).toMatchObject({ status: 'interrupted', interruption: trial.interruption, ...trial.memoryDiagnostics });
-    expect(JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string'))).toMatchObject({ status: 'interrupted', interruption: trial.interruption, observation: { totalGpuMs: 12.5, status: 'partial' } });
+    expect(JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string'))).toMatchObject({ status: 'interrupted', interruption: trial.interruption, observation: { totalGpuMs: 12.5, status: 'partial', nativePhases: trial.summary.performance!.gpuProfile.nativePhases } });
     expect(JSON.parse(await zip.file('gpu-profile-summary.json')!.async('string'))).toMatchObject([{ status: 'interrupted', interruption: trial.interruption, runtimeSegment: 0, observationStatus: 'partial' }]);
     expect(JSON.parse(await zip.file('summary.json')!.async('string'))).toEqual([]);
     const csv = await zip.file('summary.csv')!.async('string');
@@ -740,7 +827,7 @@ describe('Diagnostics streaming archive', () => {
         this.control.abort();
       },
     };
-    const stream = createPerformanceArchiveStream({ snapshot: source, signal: cleanup.control.signal });
+    const stream = createPerformanceArchiveStream({ snapshot: source, capturedAt: undefined, signal: cleanup.control.signal });
     source.trials[0]!.partialText = 'later modification';
     source.trials[0]!.output!.content = 'later output';
     const zip = await JSZip.loadAsync(await new Response(stream).arrayBuffer());
@@ -750,18 +837,18 @@ describe('Diagnostics streaming archive', () => {
   it('rejects an already-aborted export without creating a reader', () => {
     const control = new AbortController();
     control.abort(new DOMException('Stopped export', 'AbortError'));
-    expect(() => createPerformanceArchiveStream({ snapshot: snapshot(), signal: control.signal })).toThrow('Stopped export');
+    expect(() => createPerformanceArchiveStream({ snapshot: snapshot(), capturedAt: undefined, signal: control.signal })).toThrow('Stopped export');
   });
 
   it('cancels a backpressured producer before consuming its ZIP', async () => {
-    const stream = createPerformanceArchiveStream({ snapshot: snapshot(), signal: new AbortController().signal });
+    const stream = createPerformanceArchiveStream({ snapshot: snapshot(), capturedAt: undefined, signal: new AbortController().signal });
     await expect(stream.cancel('download cancelled')).resolves.toBeUndefined();
     expect((await stream.getReader().read()).done).toBe(true);
   });
 
   it('propagates abort to a partially consumed archive rather than returning a truncated successful ZIP', async () => {
     const control = new AbortController();
-    const reader = createPerformanceArchiveStream({ snapshot: snapshot(), signal: control.signal }).getReader();
+    const reader = createPerformanceArchiveStream({ snapshot: snapshot(), capturedAt: undefined, signal: control.signal }).getReader();
     using _cleanup = {
       [Symbol.dispose]() {
         control.abort();
@@ -776,7 +863,7 @@ describe('Diagnostics streaming archive', () => {
   it('retains interval coverage loss separately from complete trial records', async () => {
     const source = snapshot();
     source.execution = { startedAt: source.plan.createdAt, intervals: [], droppedIntervals: 123, visibility: [], droppedVisibilityEvents: 0 };
-    const stream = createPerformanceArchiveStream({ snapshot: source, signal: new AbortController().signal });
+    const stream = createPerformanceArchiveStream({ snapshot: source, capturedAt: undefined, signal: new AbortController().signal });
     const zip = await JSZip.loadAsync(await new Response(stream).arrayBuffer());
     expect(JSON.parse(await zip.file('execution.json')!.async('string')).droppedIntervals).toBe(123);
     expect(JSON.parse(await zip.file('trials.jsonl')!.async('string')).id).toBe('attempt_one');

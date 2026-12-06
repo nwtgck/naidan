@@ -1,10 +1,13 @@
 import { bindNativeChat } from './chat-bindings';
 import { LlamaCppBrowserError, type LlamaCppProfile } from '@/features/llama-cpp-browser/types';
+import type { GpuNativeBufferOwnershipObserver } from './webgpu-native-buffer-ownership';
 
 export type CoreModuleOptions = {
   wasmBinary: Uint8Array | ArrayBuffer;
   // The browser package scopes this optional host facade to its native factory.
   hostNavigator?: Pick<Navigator, 'gpu'>;
+  hostGpuBufferOwnershipObserver?: GpuNativeBufferOwnershipObserver;
+  bicoreWebGpuProfileMode?: 'production';
   // eslint-disable-next-line local-rules-named-args/require-named-args -- Emscripten logging callback ABI.
   print: (message: unknown) => void;
   // eslint-disable-next-line local-rules-named-args/require-named-args -- Emscripten logging callback ABI.

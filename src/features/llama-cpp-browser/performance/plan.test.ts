@@ -1,8 +1,9 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
 import { performancePlan } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
-import { createCombinedPerformancePlan, createPerformancePlan, createVisionPerformancePlan } from './plan';
+import { createCombinedPerformancePlan, createPerformancePlan, createVisionPerformancePlan, optionsForLane } from './plan';
 import { planSchema } from './types';
+import { toolChatSampling } from './tool-continuation';
 
 describe('versioned English performance workload', () => {
   it('uses fixed English inputs for every step, independent of UI locale', () => {
@@ -27,6 +28,97 @@ describe('versioned English performance workload', () => {
   });
 });
 
+it('schedules a fixed chat sampler control and tool round trip in both measured lanes', () => {
+  const source = performancePlan({ repeats: 1, mode: 'both' });
+  const plan = createCombinedPerformancePlan({ ...source, settings: { ...source.settings, chatSamplingProbe: true, memoryPolicyVariants: ['global', 'speed-priority'] } });
+  const probes = plan.steps.filter(step => step.chatSamplingProbe === true);
+  const scenarios = ['short', 'tool-call', 'tool-continuation'];
+  expect(probes.map(step => [step.memoryPolicyVariant, step.lane, step.scenario])).toEqual(
+    ['global', 'speed-priority'].flatMap(policy => ['standard', 'gpu-profile'].flatMap(lane => scenarios.map(scenario => [policy, lane, scenario]))));
+  expect(probes.every(step => step.sampling?.temperature === toolChatSampling.temperature
+    && step.sampling.topP === toolChatSampling.topP && step.sampling.seed === toolChatSampling.seed)).toBe(true);
+  const [short, call, continuation] = probes;
+  expect(continuation?.dependsOn).toBe(call?.id);
+  expect(short?.prompt).toBe(plan.steps.find(step => step.position === 'before')?.prompt);
+  const greedy = plan.steps.find(step => step.scenario === 'tool-call' && !step.chatSamplingProbe);
+  expect(call?.prompt).toBe(greedy?.prompt);
+  expect(planSchema.safeParse({ ...plan, steps: plan.steps.map(step => step === continuation ? { ...step, dependsOn: greedy?.id } : step) }).success).toBe(false);
+});
+
+it('adds a separate production-schedule probe only for Qwen4 in the profiling lane', () => {
+  const source = performancePlan({ models: 2, mode: 'both' });
+  const qwen = { ...source.models[0]!, modelId: 'host/ggml-org/Qwen4-35B-A3B-GGUF/Q4_K_M' };
+  const plan = createCombinedPerformancePlan({
+    ...source,
+    models: [qwen, source.models[1]!],
+    settings: {
+      ...source.settings,
+      gpuProductionProbe: true,
+      chatSamplingProbe: true,
+      memoryPolicyVariants: ['speed-priority', 'balanced'],
+    },
+  });
+  const marked = plan.steps.filter(step => step.gpuProfileProduction);
+  expect(marked.map(step => [step.modelIndex, step.memoryPolicyVariant, step.lane, step.scenario])).toEqual([
+    [0, 'speed-priority', 'gpu-profile', 'short'],
+    [0, 'speed-priority', 'gpu-profile', 'tool-call'],
+    [0, 'speed-priority', 'gpu-profile', 'tool-continuation'],
+    [0, 'balanced', 'gpu-profile', 'short'],
+    [0, 'balanced', 'gpu-profile', 'tool-call'],
+    [0, 'balanced', 'gpu-profile', 'tool-continuation'],
+  ]);
+  expect(marked[2]?.dependsOn).toBe(marked[1]?.id);
+  expect(planSchema.safeParse({ ...plan, settings: { ...plan.settings, gpuProductionProbe: undefined } }).success).toBe(false);
+});
+
+it('matches the 16K Qwen4 chat workload across standard and production-schedule profiling', () => {
+  const source = performancePlan({ models: 2, mode: 'both' });
+  const models = [{ ...source.models[0]!, modelId: 'hf.co/ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF:IQ3_S' }, source.models[1]!];
+  const plan = createCombinedPerformancePlan({
+    ...source,
+    models,
+    settings: { ...source.settings, maxTokens: 128, longContext: '16k', chatSamplingProbe: true, gpuProductionProbe: true, memoryPolicyVariants: ['balanced', 'speed-priority'] },
+  });
+  expect(plan.settings.standardLongChatProbe).toBe(true);
+  const candidates = plan.steps.filter(step => step.scenario === 'long' && step.chatSamplingProbe);
+  expect(candidates.map(step => [step.modelIndex, step.memoryPolicyVariant, step.lane, step.gpuProfileProduction ?? false])).toEqual([
+    [0, 'balanced', 'standard', false], [0, 'balanced', 'gpu-profile', true],
+    [0, 'speed-priority', 'standard', false], [0, 'speed-priority', 'gpu-profile', true],
+  ]);
+  expect(candidates.every(step => step.prompt === candidates[0]?.prompt && step.sequence === 'fresh')).toBe(true);
+  for (const step of candidates) {
+    expect(step).toMatchObject({ promptFixture: 'public-library-16k-en-v1', maxTokens: 64, sampling: toolChatSampling });
+  }
+  const standard = plan.steps.filter(step => step.scenario === 'long' && step.chatSamplingProbe && step.lane === 'standard');
+  const legacySteps = plan.steps.filter(step => !standard.includes(step));
+  expect(planSchema.safeParse({ ...plan, steps: legacySteps }).success).toBe(false);
+  expect(planSchema.safeParse({ ...plan, steps: legacySteps, settings: { ...plan.settings, standardLongChatProbe: undefined } }).success).toBe(true);
+  expect(planSchema.safeParse({ ...plan, steps: plan.steps.map(step => standard.includes(step) ? { ...step, prompt: 'Different input' } : step) }).success).toBe(false);
+});
+
+it('keeps each native microbatch comparison in its own model, lane and memory policy', () => {
+  const source = performancePlan({ models: 2, mode: 'both' });
+  const plan = createCombinedPerformancePlan({
+    ...source,
+    settings: {
+      ...source.settings,
+      longContext: '16k',
+      prefillMicrobatchProbe: true,
+      memoryPolicyVariants: ['balanced', 'speed-priority'],
+    },
+  });
+  const marked = plan.steps.filter(step => step.prefillMicrobatch !== undefined);
+  expect(marked).toHaveLength(2 * 2 * 2 * 6);
+  const first = marked.slice(0, 6);
+  expect(first.map(step => [step.prefillMicrobatch?.stage, step.prefillMicrobatch?.width])).toEqual([
+    ['long-reference', 128], ['screen', 128], ['screen', 64], ['screen', 256], ['long-candidate', 64], ['long-candidate', 256],
+  ]);
+  expect(first.every(step => step.sequence === 'fresh' && step.vision === undefined)).toBe(true);
+  expect(first[4]?.prompt).toBe(first[0]?.prompt);
+  expect(first[4]?.maxTokens).toBe(first[0]?.maxTokens);
+  expect(planSchema.safeParse({ ...plan, steps: plan.steps.map(step => step === first[2] ? { ...step, prompt: 'Different input' } : step) }).success).toBe(false);
+});
+
 it('keeps the bounded baseline and adds a tool round trip once per model', () => {
   const source = performancePlan();
   const plan = createPerformancePlan({ ...source, settings: { ...source.settings, repeats: 1, maxTokens: 64, diagnostics: 'placement' } });
@@ -43,6 +135,68 @@ it('keeps the bounded baseline and adds a tool round trip once per model', () =>
     { scenario: 'tool-call', sequence: 'fresh', role: 'preparation', maxTokens: 512 },
     { scenario: 'tool-continuation', sequence: 'continue', role: 'measurement', dependsOn: plan.steps[6]!.id, maxTokens: 32 },
   ]);
+});
+
+it('compares both prompt lookup widths with one fresh Qwen4 text baseline in each lane', () => {
+  const source = performancePlan({ models: 2, repeats: 1, mode: 'both' });
+  const selected = { ...source.models[0]!, modelId: 'host/ggml-org/Qwen4-35B-A3B-GGUF/Q4_K_M' };
+  const plan = createCombinedPerformancePlan({ ...source, models: [selected, source.models[1]!] });
+  const lookup = plan.steps.filter(step => step.promptLookup !== undefined);
+  expect(lookup.map(step => [step.modelIndex, step.lane, step.promptLookup])).toEqual([
+    [0, 'standard', 'baseline'], [0, 'standard', 'verify'], [0, 'standard', 'verify-wide'],
+    [0, 'gpu-profile', 'baseline'], [0, 'gpu-profile', 'verify'], [0, 'gpu-profile', 'verify-wide'],
+  ]);
+  expect(new Set(lookup.map(step => step.prompt)).size).toBe(1);
+  expect(lookup.every(step => step.sequence === 'fresh' && step.vision === undefined)).toBe(true);
+  expect(planSchema.safeParse({ ...plan, steps: plan.steps.filter(step => step !== lookup[1]) }).success).toBe(false);
+  expect(planSchema.safeParse({ ...plan, steps: plan.steps.filter(step => step.promptLookup !== 'verify-wide') }).success).toBe(true);
+  const short = createCombinedPerformancePlan({ ...source, models: plan.models, settings: { ...source.settings, maxTokens: 8 } });
+  expect(short.steps.filter(step => step.promptLookup !== undefined).map(step => step.promptLookup))
+    .toEqual(['baseline', 'verify', 'baseline', 'verify']);
+});
+
+it('exercises both prompt lookup widths using the same long input when 16K is selected', () => {
+  const source = performancePlan({ repeats: 1, mode: 'both' });
+  const models = [{ ...source.models[0]!, modelId: 'host/ggml-org/Qwen4-35B-A3B-GGUF/Q4_K_M' }];
+  const short = createPerformancePlan({ ...source, models, settings: { ...source.settings, maxTokens: 128 } });
+  const long = createPerformancePlan({ ...source, models, settings: { ...short.settings, longContext: '16k' } });
+  const shortLookup = short.steps.filter(step => step.promptLookup !== undefined);
+  const longLookup = long.steps.filter(step => step.promptLookup !== undefined);
+  expect(longLookup).toHaveLength(shortLookup.length);
+  expect(longLookup).toHaveLength(6);
+  for (const [index, step] of longLookup.entries()) {
+    expect(step).toMatchObject({ scenario: 'long', maxTokens: 64, promptFixture: 'public-library-16k-en-v1' });
+    expect(step.prompt).toContain('Week 176:');
+    expect(step.prompt.endsWith(shortLookup[index]!.prompt)).toBe(true);
+  }
+  const previousArchive = long.steps.map(step => shortLookup.find(shortStep => shortStep.id === step.id) ?? step);
+  expect(planSchema.safeParse({ ...long, steps: previousArchive }).success).toBe(true);
+  const mixed = long.steps.map(step => step.id === longLookup[1]!.id ? shortLookup[1]! : step);
+  expect(planSchema.safeParse({ ...long, steps: mixed }).success).toBe(false);
+});
+
+it('replaces only the regular long text trial and keeps the paired lanes, placement and images', () => {
+  const source = performancePlan({ models: 2, repeats: 2, mode: 'both', diagnostics: 'placement' });
+  const base = createCombinedPerformancePlan({ ...source, settings: { ...source.settings, maxTokens: 128 } });
+  const settings = { ...base.settings, longContext: '16k' as const };
+  const plan = createCombinedPerformancePlan({ ...source, settings });
+  expect(plan.settings.longContext).toBe('16k');
+  const long = plan.steps.filter(step => step.scenario === 'long');
+  expect(long).toHaveLength(8);
+  expect(new Set(long.map(step => step.prompt)).size).toBe(1);
+  for (const step of long) {
+    expect(step).toMatchObject({ promptFixture: 'public-library-16k-en-v1', sequence: 'fresh', maxTokens: 64 });
+    expect(step.prompt).toContain('Week 176:');
+  }
+  expect(plan.steps.filter(step => step.scenario !== 'long')).toEqual(base.steps.filter(step => step.scenario !== 'long'));
+  const image = createVisionPerformancePlan({ ...source, settings });
+  expect(image.settings.longContext).toBeUndefined();
+  expect(image.steps.every(step => step.vision && !step.promptFixture)).toBe(true);
+  for (const comparison of [{ q2Placement: 'ab' as const }, { swaCache: 'ab' as const }]) {
+    const plan = createPerformancePlan({ ...source, settings: { ...settings, ...comparison } });
+    expect(plan.settings.longContext).toBeUndefined();
+    expect(plan.steps.some(step => step.promptFixture)).toBe(false);
+  }
 });
 
 describe('standard and profiling workload lanes', () => {
@@ -87,6 +241,39 @@ it('requires identical input in both Q2 lanes and a placement observation after 
   expect(planSchema.safeParse({ ...plan, options: { profile: 'cpu-wasm32' } }).success).toBe(false);
 });
 
+it.each([createPerformancePlan, createCombinedPerformancePlan, createVisionPerformancePlan])('keeps both Qwen4 arms paired inside each profile', createPlan => {
+  const source = performancePlan({ mode: 'both' });
+  const plan = createPlan({ ...source, settings: { ...source.settings, qwen4Comparison: 'ba', diagnostics: 'placement' } });
+  expect(plan.options.profile).toBe('webgpu-wasm64-jspi');
+  expect(plan.steps.every(step => step.scenario !== 'placement')).toBe(true);
+  for (const lane of ['standard', 'gpu-profile'] as const) {
+    const steps = plan.steps.filter(step => step.lane === lane);
+    const side = steps.length / 2;
+    expect(steps.slice(0, side).map(step => step.qwen4Optimization)).toEqual(Array<string>(side).fill('enabled'));
+    expect(steps.slice(side).map(step => step.qwen4Optimization)).toEqual(Array<string>(side).fill('disabled'));
+    const workload = steps.map(step => [step.prompt, step.maxTokens, step.scenario, step.position, step.vision, step.sampling]);
+    expect(workload.slice(0, side)).toEqual(workload.slice(side));
+    expect(optionsForLane({ plan, lane, qwen4Optimization: 'disabled' })).toMatchObject({
+      profile: lane === 'standard' ? 'webgpu-wasm64-jspi' : 'webgpu-wasm64-jspi-gpu-profile',
+      architectureOptimizations: { qwen4: 'disabled' },
+    });
+  }
+  const modified = { ...plan, steps: plan.steps.map((step, index) => index === 0 ? { ...step, prompt: 'changed input' } : step) };
+  expect(planSchema.safeParse(modified).success).toBe(false);
+  for (const step of plan.steps) {
+    const seeded = step.vision === undefined && step.scenario !== 'tool-call' && step.scenario !== 'tool-continuation';
+    expect(step.sampling).toEqual(seeded ? { temperature: 0.7, topP: 0.95, seed: 8 + step.repetition } : undefined);
+  }
+  const changedSeed = {
+    ...plan,
+    steps: plan.steps.map((step, index) =>
+      index === 0 && step.sampling ? { ...step, sampling: { ...step.sampling, seed: 1 } } : step),
+  };
+  expect(planSchema.safeParse(changedSeed).success).toBe(plan.steps[0]?.sampling === undefined);
+  const previousArchive = { ...plan, steps: plan.steps.map(({ sampling: _sampling, ...step }) => step) };
+  expect(planSchema.safeParse(previousArchive).success).toBe(true);
+});
+
 it('compares both SWA modes with identical ordered long inputs and lane-local continuations', () => {
   const source = performancePlan({ models: 2, repeats: 2 });
   const plan = createPerformancePlan({ ...source, settings: { ...source.settings, swaCache: 'ab' } });
@@ -106,17 +293,43 @@ it('compares both SWA modes with identical ordered long inputs and lane-local co
   expect(planSchema.safeParse({ ...plan, settings: { ...plan.settings, q2Placement: 'ab' } }).success).toBe(false);
 });
 
-it.each(['standard', 'gpu-profile', 'both'] as const)('keeps the tool result adjacent to its real call and in one lane in %s mode', mode => {
+it.each(['standard', 'gpu-profile', 'both'] as const)('keeps the tool result adjacent to its real call in each selected %s lane', mode => {
   const plan = performancePlan({ models: 2, repeats: 3, mode, workload: 'tool-continuation' });
   const pairs = plan.steps.filter(step => step.scenario === 'tool-call' || step.scenario === 'tool-continuation');
-  const lane = mode === 'gpu-profile' ? 'gpu-profile' : 'standard';
-  expect(pairs).toMatchObject([
-    { modelIndex: 0, lane, scenario: 'tool-call' },
-    { modelIndex: 0, lane, scenario: 'tool-continuation', dependsOn: pairs[0]!.id },
-    { modelIndex: 1, lane, scenario: 'tool-call' },
-    { modelIndex: 1, lane, scenario: 'tool-continuation', dependsOn: pairs[2]!.id },
-  ]);
-  expect(planSchema.safeParse({ ...plan, steps: plan.steps.filter(step => step.id !== pairs[3]!.id) }).success).toBe(false);
+  const lanes = mode === 'both' ? ['standard', 'gpu-profile'] : [mode];
+  expect(pairs.map(step => [step.modelIndex, step.lane, step.scenario])).toEqual([0, 1].flatMap(modelIndex =>
+    lanes.flatMap(lane => ['tool-call', 'tool-continuation'].map(scenario => [modelIndex, lane, scenario]))));
+  expect(new Set(pairs.map(step => step.id)).size).toBe(pairs.length);
+  for (const step of pairs.filter(step => step.scenario === 'tool-continuation')) {
+    expect(step.dependsOn).toBe(plan.steps[plan.steps.indexOf(step) - 1]?.id);
+  }
+  const lastContinuation = pairs.at(-1)!;
+  expect(planSchema.safeParse({ ...plan, steps: plan.steps.filter(step => step.id !== lastContinuation.id) }).success).toBe(false);
+});
+
+it.each([
+  { name: 'text', create: createPerformancePlan },
+  { name: 'combined', create: createCombinedPerformancePlan },
+])('reads earlier paired $name plans and requires complete ordered profiling tool pairs in new plans', ({ create }) => {
+  const plan = create(performancePlan({ models: 2, mode: 'both' }));
+  const isProfilingTool = (step: typeof plan.steps[number]) => step.lane === 'gpu-profile' && (step.scenario === 'tool-call' || step.scenario === 'tool-continuation');
+  const legacy = plan.steps.filter(step => !isProfilingTool(step));
+  expect(planSchema.safeParse({ ...plan, steps: legacy }).success).toBe(true);
+  expect(planSchema.safeParse({ ...plan, steps: plan.steps.filter(step => !(step.modelIndex === 1 && isProfilingTool(step))) }).success).toBe(false);
+  const standardCall = plan.steps.find(step => step.lane === 'standard' && step.scenario === 'tool-call')!;
+  const [profileCall, profileContinuation] = plan.steps.filter(isProfilingTool);
+  expect(planSchema.safeParse({
+    ...plan,
+    steps: plan.steps.map(step => step === profileContinuation ? { ...step, dependsOn: standardCall.id } : step),
+  }).success).toBe(false);
+  expect(planSchema.safeParse({
+    ...plan,
+    steps: plan.steps.map(step => step === profileCall ? { ...step, id: standardCall.id } : step),
+  }).success).toBe(false);
+  const firstProfileStep = plan.steps.findIndex(step => step.lane === 'gpu-profile');
+  const reordered = plan.steps.filter(step => step !== profileCall && step !== profileContinuation);
+  reordered.splice(firstProfileStep, 0, profileCall!, profileContinuation!);
+  expect(planSchema.safeParse({ ...plan, steps: reordered }).success).toBe(false);
 });
 
 it('combines the normal text and image steps in the same model-lane order', () => {

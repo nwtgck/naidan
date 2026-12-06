@@ -90,6 +90,26 @@ describe('model launch sharing in download details', () => {
     return wrapper;
   }
 
+  it('switches the download plan from Q8_0 to BF16 without changing the model or flattening paths', async () => {
+    const main = 'Model-IQ3_S-00001-of-00002.gguf';
+    const q8 = 'ngram/Model-ngram-Q8_0.gguf';
+    const bf16 = 'ngram/Model-ngram-BF16.gguf';
+    const projector = 'mmproj-F16.gguf';
+    const wrapper = await inspectModels({ paths: [main, bf16, q8, projector] });
+    const control = modelConfigurationControl({ view: wrapper, field: 'ngram-table' });
+    expect(modelConfigurationControl({ view: wrapper, field: 'quantization' }).props('options')[0]?.detail).toBe('0.1 KiB');
+    expect(modelConfigurationControl({ view: wrapper, field: 'companion' }).props('options')[0]?.detail).toBe('0.1 KiB');
+    expect(wrapper.get('[data-testid="llama-hf-total"]').text()).toContain('0.4 KiB');
+    expect(control.props('modelValue')).toBe(q8);
+    expect(vi.mocked(installedSelection).mock.lastCall?.[0].selection.files.map(file => file.path)).toEqual([main, q8, projector]);
+    await control.setValue(bf16);
+    await flushPromises();
+    expect(vi.mocked(installedSelection).mock.lastCall?.[0].selection.files.map(file => file.path)).toEqual([main, bf16, projector]);
+    await wrapper.get('[data-testid="llama-hf-download"]').trigger('click');
+    await flushPromises();
+    expect(vi.mocked(downloadRepository).mock.lastCall?.[0].selection.files.map(file => file.path)).toEqual([main, bf16, projector]);
+  });
+
   it('shows and copies the complete URL for the selected split UD model without any extra operations', async () => {
     const paths = ['UD-IQ4_NL/Model-UD-IQ4_NL-00001-of-00002.gguf', 'UD-IQ4_NL/Model-UD-IQ4_NL-00002-of-00002.gguf'];
     const wrapper = await inspectModels({ paths });

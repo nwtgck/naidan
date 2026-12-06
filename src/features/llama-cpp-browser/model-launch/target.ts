@@ -2,7 +2,7 @@ import { modelLaunchTargetSchema, type ModelLaunchTarget } from '@/01-models/lla
 import { formatHuggingFaceModelId } from '@/01-models/llama-cpp-browser-model-id';
 import { selectionKey } from '@/features/llama-cpp-browser/hugging-face/download-plan';
 import type { DownloadSelection } from '@/features/llama-cpp-browser/hugging-face/types';
-import { parseRepository, type RepositoryCatalog } from '@/features/llama-cpp-browser/hugging-face/catalog';
+import { modelCandidateDownloadFiles, parseRepository, type RepositoryCatalog } from '@/features/llama-cpp-browser/hugging-face/catalog';
 import { artifactRole } from '@/features/llama-cpp-browser/hugging-face/artifact-role';
 import { variantLabel } from '@/features/llama-cpp-browser/hugging-face/model-variants';
 import { matchesQuantizationChoice, preferredProjector, projectorChoices, quantizationChoices, selectedQuantizationChoice } from '@/features/llama-cpp-browser/hugging-face/presentation';
@@ -83,8 +83,8 @@ export type ModelLaunchConfiguration =
   | { status: 'invalid', problem: ModelLaunchProblem };
 
 /** Resolve only a catalog obtained by the current explicit Start operation. */
-export function resolveModelLaunchConfiguration({ input, requestedVariant, catalog, multimodal }: {
-  input: string, requestedVariant: string | undefined, catalog: RepositoryCatalog, multimodal: 'auto' | 'on' | 'off',
+export function resolveModelLaunchConfiguration({ input, requestedVariant, catalog, multimodal, ngramTablePath }: {
+  input: string, requestedVariant: string | undefined, catalog: RepositoryCatalog, multimodal: 'auto' | 'on' | 'off', ngramTablePath?: string | undefined,
 }): ModelLaunchConfiguration {
   let repository: string;
   try {
@@ -130,18 +130,21 @@ export function resolveModelLaunchConfiguration({ input, requestedVariant, catal
     };
   }
   try {
-    return { status: 'resolved', target: confirmModelLaunchConfiguration({ catalog, mainFilePath: selectedMainPath, companionFilePath: selectedCompanionPath, multimodal }) };
+    return { status: 'resolved', target: confirmModelLaunchConfiguration({ catalog, mainFilePath: selectedMainPath, companionFilePath: selectedCompanionPath, multimodal, ngramTablePath }) };
   } catch (error) {
     return { status: 'invalid', problem: error instanceof ModelLaunchTargetError ? error.problem : 'invalid-input' };
   }
 }
 
 /** Confirmation never refreshes metadata or substitutes a different file. */
-export function confirmModelLaunchConfiguration({ catalog, mainFilePath, companionFilePath, multimodal }: {
-  catalog: RepositoryCatalog, mainFilePath: string, companionFilePath: string | undefined, multimodal: 'auto' | 'on' | 'off',
+export function confirmModelLaunchConfiguration({ catalog, mainFilePath, companionFilePath, multimodal, ngramTablePath }: {
+  catalog: RepositoryCatalog, mainFilePath: string, companionFilePath: string | undefined, multimodal: 'auto' | 'on' | 'off', ngramTablePath?: string | undefined,
 }): ModelLaunchTarget {
   const model = catalog.models.find(candidate => candidate.files[0]?.path === mainFilePath);
   if (model === undefined || artifactRole({ path: mainFilePath }) !== 'model') {
+    throw new ModelLaunchTargetError({ problem: 'variant-unavailable' });
+  }
+  if (ngramTablePath !== undefined && !model.ngramTables?.some(table => table.path === ngramTablePath)) {
     throw new ModelLaunchTargetError({ problem: 'variant-unavailable' });
   }
   const companion = companionFilePath === undefined ? undefined : catalog.projectors.find(file => file.path === companionFilePath);
@@ -166,7 +169,8 @@ export function confirmModelLaunchConfiguration({ catalog, mainFilePath, compani
     throw new Error(String(exhaustive));
   }
   }
-  const target = targetForSelection({ selection: { repository: catalog.repository, revision: catalog.revision, files: [...model.files, ...(companion === undefined ? [] : [companion])] } });
+  const mainFiles = modelCandidateDownloadFiles({ model, ngramTablePath });
+  const target = targetForSelection({ selection: { repository: catalog.repository, revision: catalog.revision, files: [...mainFiles, ...(companion === undefined ? [] : [companion])] } });
   const matching = modelLaunchChoices({ catalog }).filter(choice => formatHuggingFaceModelId({ repository: catalog.repository, mainFilePath: choice.primaryRelativePath }) === target.modelId);
   if (matching.length !== 1) {
     throw new ModelLaunchTargetError({ problem: 'variant-unavailable' });

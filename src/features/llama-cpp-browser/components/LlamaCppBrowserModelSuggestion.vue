@@ -23,6 +23,8 @@ import { repositoryUrlPath, type DownloadSelection } from '@/features/llama-cpp-
 import LlamaCppBrowserDefaultModelAction from './LlamaCppBrowserDefaultModelAction.vue';
 import LlamaCppBrowserModelAction from './LlamaCppBrowserModelAction.vue';
 import LlamaCppBrowserModelActionButton from './LlamaCppBrowserModelActionButton.vue';
+import { downloadFailureDetails } from '@/features/llama-cpp-browser/error-details';
+import LlamaCppBrowserErrorDetails from './LlamaCppBrowserErrorDetails.vue';
 import LlamaCppBrowserDownloadJob from './LlamaCppBrowserDownloadJob.vue';
 import LlamaCppBrowserDownloadPlanFiles from './LlamaCppBrowserDownloadPlanFiles.vue';
 const props = defineProps<{ suggestion: ModelSuggestion, models: LocalModel[], disabled: boolean, defaultModel: DefaultModelContext | undefined, defaultActionDisabled: boolean, selectionAction?: 'default' | 'select', destination?: ModelDestination, destinationUnavailable?: boolean, destinationRevision?: number, destinationLabel?: ({ destination }: { destination: ModelDestination }) => string, authorizeDestination?: ({ destination }: { destination: ModelDestination }) => Promise<AuthorizedModelDestination>, createChatGroup?: ({ model }: { model: LocalModel }) => Promise<void>, creatingChatGroupModelId?: string }>();
@@ -64,7 +66,7 @@ const detailsOpen = ref(false);
 const catalogs = shallowRef<ReadonlyMap<string, RepositoryCatalog>>(new Map());
 const catalog = computed(() => catalogs.value.get(quantization.value.hfRepository.toLowerCase()));
 const inspecting = shallowRef<AbortController>();
-const previewError = ref(false);
+const previewError = ref<{ details: string | undefined }>();
 const localError = ref(false);
 const checkingLocal = ref(false);
 const installed = shallowRef<LocalModel>();
@@ -215,7 +217,7 @@ function selectQuantization({ value }: { value: string }): void {
     return;
   }
   quantizationId.value = choice.id;
-  previewError.value = false;
+  previewError.value = undefined;
   // No inspect(), prefetch or fallback source lookup: this selection is local.
 }
 
@@ -227,7 +229,7 @@ async function checkContents(): Promise<void> {
   const requestedKey = jobKey.value;
   const controller = new AbortController();
   inspecting.value = controller;
-  previewError.value = false;
+  previewError.value = undefined;
   try {
     // Privacy boundary: ONLY this button or Download authorizes metadata I/O.
     // Details expansion and quantization/multimodal changes never call it.
@@ -238,9 +240,9 @@ async function checkContents(): Promise<void> {
       }
       catalogs.value = new Map(catalogs.value).set(requested.hfRepository.toLowerCase(), result);
     }
-  } catch {
+  } catch (error) {
     if (!disposed && !controller.signal.aborted && jobKey.value === requestedKey) {
-      previewError.value = true;
+      previewError.value = { details: downloadFailureDetails({ error }) };
     }
   } finally {
     if (!disposed && inspecting.value === controller) {
@@ -260,7 +262,7 @@ async function download(): Promise<void> {
   const requestedDestination = job.value?.destination ?? destination.value;
   const requestedKey = intentKey.value;
   const pinned = job.value?.selection ?? previewSelection.value;
-  previewError.value = false;
+  previewError.value = undefined;
   authorizationFailed.value = false;
   authorizing.value = true;
   try {
@@ -431,7 +433,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
             <p tw-class="text-right tabular-nums font-medium">{{ lazyStrings.llamaCppBrowserDownloads__total() }} {{ formatDownloadBytes({ bytes: plan.files.reduce((sum, file) => sum + file.size, 0) }) }}</p>
           </template>
           <p v-if="preview.status === 'unavailable'" role="alert" tw-class="flex gap-2 text-amber-700 dark:text-amber-400"><AlertCircleIcon tw-class="w-3.5 h-3.5 shrink-0" />{{ lazyStrings.llamaCppBrowserDownloads__plan_needs_review() }}</p>
-          <p v-if="previewError" role="alert" tw-class="text-red-600 dark:text-red-400">{{ lazyStrings.LlamaCppBrowserHuggingFaceManager__download_failed_retry_or_resume() }}</p>
+          <LlamaCppBrowserErrorDetails v-if="previewError" :summary="lazyStrings.LlamaCppBrowserHuggingFaceManager__download_failed_retry_or_resume()" :details="previewError.details" />
           <CspMessageHint v-if="previewError" :target="{ kind: 'huggingface-metadata' }" activity-for-display-only="model-information" presentation="error" />
         </div>
       </div>

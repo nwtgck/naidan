@@ -1,8 +1,49 @@
 import type { Diagnostic, DiagnosticStage } from '@/features/llama-cpp-browser/debug-log';
 import type { LlamaCppProfile } from '@/features/llama-cpp-browser/types';
 import { earlyGenerationTimingLimit, type EarlyGenerationTiming } from '@/features/llama-cpp-browser/performance/early-generation-timing-schema';
+import { prefillBatchTraceEdge, type PrefillBatchTrace } from '@/features/llama-cpp-browser/performance/prefill-batch-schema';
 
 type PerformanceSummary = NonNullable<Diagnostic['performance']>;
+type RetainedModelReads = NonNullable<PerformanceSummary['retainedModelReads']>;
+type ModelReadCounts = RetainedModelReads['prefill'];
+
+export function observeRetainedModelReads({ shardOrdinal, counters }: { shardOrdinal: number, counters: Readonly<ModelReadCounts> }) {
+  const capture = (): ModelReadCounts => ({
+    requests: counters.requests,
+    deliveredBytes: counters.deliveredBytes,
+    sourceCalls: counters.sourceCalls,
+    sourceBytes: counters.sourceBytes,
+    sourceReadMs: counters.sourceReadMs,
+  });
+  const difference = ({ start, end }: { start: ModelReadCounts, end: ModelReadCounts }): ModelReadCounts => ({
+    requests: end.requests - start.requests,
+    deliveredBytes: end.deliveredBytes - start.deliveredBytes,
+    sourceCalls: end.sourceCalls - start.sourceCalls,
+    sourceBytes: end.sourceBytes - start.sourceBytes,
+    sourceReadMs: start.sourceReadMs === undefined || end.sourceReadMs === undefined ? undefined : end.sourceReadMs - start.sourceReadMs,
+  });
+  let beforePrefill: ModelReadCounts | undefined;
+  let afterPrefill: ModelReadCounts | undefined;
+  return {
+    beginPrefill(): void {
+      beforePrefill = capture();
+    },
+    finishPrefill(): void {
+      afterPrefill = capture();
+    },
+    snapshot(): RetainedModelReads | undefined {
+      if (!beforePrefill) {
+        return undefined;
+      }
+      const end = capture();
+      return {
+        shardOrdinal,
+        prefill: difference({ start: beforePrefill, end: afterPrefill ?? end }),
+        generation: afterPrefill ? difference({ start: afterPrefill, end }) : undefined,
+      };
+    },
+  };
+}
 
 function readClock({ now, state }: { now: () => number, state: { last: number, anomalies: number } }): number {
   try {
@@ -22,6 +63,52 @@ function sampleRate({ sampledTokens, elapsedMs }: { sampledTokens: number, elaps
   return { unit: 't/s', sampledTokens, elapsedMs, tokensPerSecond: rate !== undefined && Number.isFinite(rate) ? rate : undefined };
 }
 
+function createPrefillBatchTrace({ clock, started }: { clock: Parameters<typeof readClock>[0], started: number }) {
+  const records: PrefillBatchTrace['records'] = [];
+  const limit = prefillBatchTraceEdge * 2;
+  let observed = false;
+  let batchCount = 0;
+  return {
+    observe(): void {
+      observed = true;
+    },
+    startBatch(): number {
+      return readClock(clock);
+    },
+    completeBatch({ startAt, tokenOffset, tokenCount, checkpointSplit, final, logits, status }: {
+      startAt: number,
+      tokenOffset: number,
+      tokenCount: number,
+      checkpointSplit: boolean,
+      final: boolean,
+      logits: PrefillBatchTrace['records'][number]['logits'],
+      status: number,
+    }): void {
+      const endAt = readClock(clock);
+      // Preserve the first batches and rotate the last batches in place.
+      const index = batchCount < limit ? batchCount : prefillBatchTraceEdge + (batchCount - limit) % prefillBatchTraceEdge;
+      records[index] = { tokenOffset, tokenCount, checkpointSplit, final, logits, status, startMs: startAt - started, elapsedMs: endAt - startAt };
+      batchCount++;
+    },
+    snapshot(): PrefillBatchTrace | undefined {
+      if (!observed) {
+        return undefined;
+      }
+      const omittedBatches = Math.max(0, batchCount - limit);
+      const oldestTail = prefillBatchTraceEdge + omittedBatches % prefillBatchTraceEdge;
+      const ordered = omittedBatches === 0 ? records.slice() : [
+        ...records.slice(0, prefillBatchTraceEdge),
+        ...records.slice(oldestTail),
+        ...records.slice(prefillBatchTraceEdge, oldestTail),
+      ];
+      return {
+        records: ordered,
+        omittedBatches,
+      };
+    },
+  };
+}
+
 /** Bounded request-local counters; debug-only progress after 100 total samples
  * and at most every 3 seconds on a new sample, plus one final summary. No timer, native callbacks, token
  * unbounded histories, prompt bytes, token IDs or model names. Early stage and
@@ -29,6 +116,7 @@ function sampleRate({ sampledTokens, elapsedMs }: { sampledTokens: number, elaps
 export function createGenerationPerformance({ enabled, now }: { enabled: boolean, now: () => number }) {
   const clock = enabled ? { now, state: { last: 0, anomalies: 0 } } : undefined;
   const started = clock ? readClock(clock) : 0;
+  const prefillBatches = clock ? createPrefillBatchTrace({ clock, started }) : undefined;
   let since = started;
   let stage: DiagnosticStage = 'session';
   let finished = false;
@@ -47,6 +135,7 @@ export function createGenerationPerformance({ enabled, now }: { enabled: boolean
   }
   const counters = {
     modelExecution: undefined as PerformanceSummary['modelExecution'],
+    modelMemoryPlacement: undefined as PerformanceSummary['modelMemoryPlacement'],
     registeredGraphTiming: undefined as PerformanceSummary['registeredGraphTiming'],
     visionStorage: undefined as PerformanceSummary['visionStorage'],
     gpuProfile: undefined as PerformanceSummary['gpuProfile'],
@@ -68,6 +157,9 @@ export function createGenerationPerformance({ enabled, now }: { enabled: boolean
     prefillBatchTokens: undefined as number | undefined,
     runtimeAssetBaseURL: undefined as string | undefined,
     decodedTokens: 0,
+    qwen4DecodePair: undefined as PerformanceSummary['qwen4DecodePair'],
+    qwen4DecodeWindow: undefined as PerformanceSummary['qwen4DecodeWindow'],
+    promptLookup: undefined as PerformanceSummary['promptLookup'],
     prefillDecodedTokens: 0,
     prefillDecodeCalls: 0,
     maximumPrefillBatchTokens: 0,
@@ -79,6 +171,7 @@ export function createGenerationPerformance({ enabled, now }: { enabled: boolean
     streaming: undefined as PerformanceSummary['streaming'],
     tokenRendering: undefined as PerformanceSummary['tokenRendering'],
     prefillOutputs: undefined as PerformanceSummary['prefillOutputs'],
+    retainedModelReads: undefined as PerformanceSummary['retainedModelReads'],
     generationYield: undefined as PerformanceSummary['generationYield'],
     memoryReset: undefined as PerformanceSummary['memoryReset'],
     deliveryDecode: undefined as PerformanceSummary['deliveryDecode'],
@@ -109,6 +202,7 @@ export function createGenerationPerformance({ enabled, now }: { enabled: boolean
   });
   return {
     counters,
+    prefillBatches,
     enter({ next }: { next: DiagnosticStage }): void {
       if (!enabled || finished) {
         return;
@@ -240,6 +334,7 @@ export function createGenerationPerformance({ enabled, now }: { enabled: boolean
             clockAnomalies: clock!.state.anomalies,
           } : undefined,
           sampling: counters.sampling ? { ...counters.sampling } : undefined,
+          qwen4DecodeWindow: counters.qwen4DecodeWindow ? { ...counters.qwen4DecodeWindow } : undefined,
           sessionPreparation: counters.sessionPreparation ? { ...counters.sessionPreparation } : undefined,
           cacheReuse: counters.cacheReuse ? { ...counters.cacheReuse } : undefined,
           streaming: counters.streaming ? { ...counters.streaming } : undefined,
@@ -247,6 +342,7 @@ export function createGenerationPerformance({ enabled, now }: { enabled: boolean
           memoryReset: counters.memoryReset ? { ...counters.memoryReset } : undefined,
           deliveryDecode: counters.deliveryDecode ? { ...counters.deliveryDecode } : undefined,
           prefillOutputs: counters.prefillOutputs ? { ...counters.prefillOutputs } : undefined,
+          prefillBatches: prefillBatches?.snapshot(),
           generationYield: counters.generationYield ? { ...counters.generationYield } : undefined,
           firstSampleMs,
           firstDeliveryMs,

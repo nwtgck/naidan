@@ -1,6 +1,7 @@
 import { acceptSharedWorkerConnection, type SharedWorkerServerConnection } from '@/utils/shared-worker-connection';
 import { advertiseSharedInferenceWorker } from '@/logic/shared-inference-worker-discovery';
 import { createWorkerApi } from './api';
+import { createIdleModelRelease } from './idle-model-release';
 import { configureModelResidency, releaseTemporarySourceScope } from './session';
 import { createSharedLlamaOwner, type LlamaCppSharedWorkerApi } from './shared-owner';
 import { isDiscoverableLlamaCppSharedWorkerName, llamaCppSharedMultiResidentRole, llamaCppSharedResourcesRole, llamaCppSharedWorkerEngine, llamaCppSharedWorkerRole } from './types';
@@ -12,8 +13,10 @@ const discovery = new AbortController();
 const discoverable = isDiscoverableLlamaCppSharedWorkerName(Reflect.get(globalThis, 'name'));
 let selectedRole: string | undefined;
 let announce: (() => void) | undefined;
+const idleModelRelease = createIdleModelRelease();
 const owner = createSharedLlamaOwner({
-  api: createWorkerApi({ coordinatedReads: true }),
+  api: createWorkerApi({ coordinatedReads: true, idleModelRelease }),
+  idleModelRelease,
   releaseTemporarySourceScope,
   onActivity({ busy, resident }) {
     if (!discoverable || selectedRole === undefined) {

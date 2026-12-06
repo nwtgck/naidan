@@ -2,6 +2,7 @@ import type { Secret } from '@/utils/secret';
 import type { ImageInferenceLocationPreference, RemoteImageModelEditorPreference } from './image-generation-preferences';
 import type { NaidanRpcRegistrationId } from '@/01-models/ids';
 import type { VolumeSettings, WeshToolSettings } from './experimental-settings';
+import type { LlamaCppBrowserMemoryPolicy } from './llama-cpp-browser-memory-policy';
 /**
  * Domain Definitions (Single Source of Truth)
  *
@@ -422,12 +423,18 @@ export type BrowserInferenceWorkerModes = Partial<Record<BrowserInferenceWorkerE
 export type LlamaCppBrowserModelPlacement = 'per_engine' | 'per_model';
 
 export type LlamaCppBrowserSettings = {
+  architectureOptimizations?: { qwen4?: 'enabled' | 'disabled' },
+  memoryPolicy?: LlamaCppBrowserMemoryPolicy,
   visionBf16Storage?: 'legacy-expand' | 'retain-checked',
   contextTokens?: number,
   modelPlacement?: LlamaCppBrowserModelPlacement,
   maxResidentModels?: number | 'unlimited',
   modelDownloadDestination?: { kind: 'opfs' } | { kind: 'host', directoryId: HostModelDirectoryId },
 };
+
+export const DEFAULT_LLAMA_CPP_BROWSER_ARCHITECTURE_OPTIMIZATIONS = {
+  qwen4: 'enabled',
+} as const satisfies Required<NonNullable<LlamaCppBrowserSettings['architectureOptimizations']>>;
 
 export type BrowserImageGenerationSettings = {
   width?: number,

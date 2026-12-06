@@ -22,7 +22,9 @@ const resourceWorker = vi.hoisted(() => ({
   inspectRuntimeMemory: vi.fn<NonNullable<LlamaCppWorkerClient['inspectRuntimeMemory']>>(),
   getLoadedModels: vi.fn<NonNullable<LlamaCppWorkerClient['getLoadedModels']>>(),
   getSharedWorkerName: vi.fn<NonNullable<LlamaCppWorkerClient['getSharedWorkerName']>>(),
+  getDedicatedLoadedModels: vi.fn<NonNullable<LlamaCppWorkerClient['getDedicatedLoadedModels']>>(),
   releaseLoadedModel: vi.fn<NonNullable<LlamaCppWorkerClient['releaseLoadedModel']>>(),
+  releaseSharedLoadedModel: vi.fn<NonNullable<LlamaCppWorkerClient['releaseSharedLoadedModel']>>(),
 }));
 const factory = vi.hoisted(() => vi.fn(() => ({ ...worker, ...resourceWorker })));
 const mutationLock = vi.hoisted(() => vi.fn());
@@ -662,6 +664,37 @@ describe('model-scoped worker routing', () => {
     expect(resourceWorker.releaseLoadedModel).toHaveBeenCalledExactlyOnceWith({ modelId: 'user/target' });
     expect(worker.dispose).not.toHaveBeenCalled();
     expect(factory).toHaveBeenCalledOnce();
+  });
+
+  it.each(['shared-only', 'mixed'] as const)('forwards an idle model release safely during local inference (%s)', async placement => {
+    const { llamaCppBrowserResources: resources } = await import('./index-hosted');
+    const native = Promise.withResolvers<GenerationResult>();
+    const result: GenerationResult = { content: '', reasoningContent: '', toolCalls: [], finishReason: 'stop' };
+    using _cleanup = { [Symbol.dispose]: () => native.resolve(result) };
+    worker.generate.mockReturnValueOnce(native.promise);
+    resourceWorker.getSharedWorkerName.mockReturnValue('shared-engine');
+    resourceWorker.getLoadedModels.mockReturnValue({ loadedModelCount: 2, modelIds: [input().modelId, 'user/target'] });
+    if (placement === 'mixed') {
+      resourceWorker.getDedicatedLoadedModels.mockReturnValueOnce({ loadedModelCount: 1, modelIds: ['user/target'] });
+      resourceWorker.releaseLoadedModel.mockResolvedValueOnce('released');
+    }
+    resourceWorker.releaseSharedLoadedModel.mockResolvedValueOnce('released');
+    const generating = service.generate({ input: input(), onEvent: () => {}, signal: undefined });
+    await vi.waitFor(() => expect(worker.generate).toHaveBeenCalledOnce());
+    const release = resources.releaseModel({ resourceId: 'user/target' });
+    if (placement === 'shared-only') {
+      await expect(release).resolves.toBe('released');
+    } else {
+      await Promise.resolve();
+      expect(resourceWorker.releaseSharedLoadedModel).not.toHaveBeenCalled();
+      expect(resourceWorker.releaseLoadedModel).not.toHaveBeenCalled();
+    }
+    expect(worker.generate.mock.calls[0]?.[0].signal?.aborted).toBe(false);
+    native.resolve(result);
+    await generating;
+    await expect(release).resolves.toBe('released');
+    expect(resourceWorker.releaseSharedLoadedModel).toHaveBeenCalledExactlyOnceWith({ modelId: 'user/target' });
+    expect(resourceWorker.releaseLoadedModel).toHaveBeenCalledTimes(placement === 'mixed' ? 1 : 0);
   });
 
   it('stops only the matching local inference before releasing its model from the shared lane', async () => {
@@ -1586,6 +1619,31 @@ describe('measured generation operation ownership', () => {
     expect(worker.releaseRuntime).toHaveBeenCalledTimes(2);
   });
 
+  it('forwards a fixed sampling seed only within the diagnostic scope', async () => {
+    const request = { ...input(), temperature: 0.7, topP: 0.95 };
+    await service.runPerformanceOperation({
+      options: { profile: 'cpu-wasm32' },
+      signal: undefined,
+      operation: async ({ scope }) => {
+        await scope.generate({
+          input: request,
+          sequence: 'fresh',
+          samplingSeed: 0,
+          onEvent: () => {},
+          onSummary: () => {},
+          signal: scope.signal,
+        });
+      },
+    });
+    expect(worker.generate.mock.calls[0]?.[0].request).toMatchObject({
+      temperature: 0.7,
+      topP: 0.95,
+      measurement: { sequence: 'fresh', samplingSeed: 0 },
+    });
+    await service.generate({ input: request, onEvent: () => {}, signal: undefined });
+    expect(worker.generate.mock.calls[1]?.[0].request.measurement).toBeUndefined();
+  });
+
   it('forwards SWA cache mode only within the two isolated measurement scopes', async () => {
     for (const swaCacheMode of ['full', 'compact'] as const) {
       await service.runPerformanceOperation({
@@ -1815,10 +1873,14 @@ describe('stored chat allocation targets', () => {
     expect(worker.generate.mock.calls.map(([call]) => call.request.options.contextTokens)).toEqual([65536, 65536, 131072]);
   });
 
-  it('passes an explicitly selected capacity through the worker boundary without loading preferences', async () => {
-    service.setOptions({ options: { profile: 'auto', contextTokens: 131072 } });
+  it('passes explicit model preferences through the worker boundary without loading settings', async () => {
+    service.setOptions({ options: { profile: 'auto', contextTokens: 131072, architectureOptimizations: { qwen4: 'disabled' }, memoryPolicy: 'speed-priority' } });
     await service.generate({ input: input(), onEvent: () => {}, signal: undefined });
-    expect(worker.generate.mock.calls[0]?.[0].request.options.contextTokens).toBe(131072);
+    expect(worker.generate.mock.calls[0]?.[0].request.options).toMatchObject({
+      contextTokens: 131072,
+      architectureOptimizations: { qwen4: 'disabled' },
+      memoryPolicy: 'speed-priority',
+    });
     expect(storage.loadSettings).not.toHaveBeenCalled();
   });
 

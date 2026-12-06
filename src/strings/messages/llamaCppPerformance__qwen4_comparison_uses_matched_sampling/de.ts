@@ -1,0 +1,1 @@
+export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "Für reguläre Textvergleiche verwenden beide Messungen die Standard-Sampling-Einstellungen des Chats und denselben Zufalls-Seed.";

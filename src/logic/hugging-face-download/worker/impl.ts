@@ -8,7 +8,7 @@ export function createFileDownloadWorker(): WorkerServerApi<FileDownloadWorker> 
   let active: AbortController | undefined;
   return {
     // eslint-disable-next-line local-rules-named-args/require-named-args -- Worker transport callbacks are separate proxied arguments.
-    async download({ files, destination, expectedRoot, validation }, onProgress, fetch) {
+    async download({ files, knownFiles, destination, expectedRoot, validation }, onProgress, fetch) {
       if (active) {
         throw new Error('File download Worker is busy');
       }
@@ -17,6 +17,7 @@ export function createFileDownloadWorker(): WorkerServerApi<FileDownloadWorker> 
       try {
         await acquireHuggingFaceFiles({
           files,
+          ...(knownFiles === undefined ? {} : { knownFiles }),
           destination,
           expectedRoot,
           validation,

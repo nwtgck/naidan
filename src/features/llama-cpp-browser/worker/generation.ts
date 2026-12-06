@@ -3,7 +3,7 @@ import { createGenerationSpeedTracker } from './generation-speed';
 import { gpuProfilingProfile } from '@/features/llama-cpp-browser/types';
 import type { GpuProfileMeasurement } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
 import { createNativeGraphCounters } from './native-graph-counters';
-import { sampleMemoryDiagnostics } from '@/features/llama-cpp-browser/runtime/memory-diagnostics';
+import { beginMemoryDiagnosticCleanup, sampleMemoryDiagnostics } from '@/features/llama-cpp-browser/runtime/memory-diagnostics';
 import { setWorkerModelActivity } from './model-activity';
 import { createCheckpointPerformance } from './checkpoint-performance';
 import { copyNativeUtf8 } from '@/features/llama-cpp-browser/runtime/native-utf8';
@@ -14,7 +14,7 @@ import { createPrefillOutputs } from './prefill-outputs';
 import { createTokenRenderer } from './token-renderer';
 import { createOutputPacing } from './output-pacing';
 import { createPrefillYieldPacing } from './prefill-yield-pacing';
-import { createGenerationPerformance } from './generation-performance';
+import { createGenerationPerformance, observeRetainedModelReads } from './generation-performance';
 import { encodeChatPrompt, tokenizeChatPrompt, type EncodedPromptPart, type TokenizedPromptPart } from './tokenize-chat-prompt';
 import { allocNativeTokenBuffer } from './tokenize-prompt';
 import { prepareMultimodal } from './multimodal';
@@ -26,6 +26,11 @@ import { prepareGenerationSession } from './session';
 import { prepareChat } from './native-chat';
 import { createChatSampler, type LlamaSampler } from './chat-sampler';
 import { capturePromptCheckpoint, disposePromptCheckpoint, promptCheckpointBoundary, restorePromptCheckpoint } from './prompt-checkpoint';
+import { createPromptLookupVerification } from './prompt-lookup-verification';
+import { replayPromptLookup } from './prompt-lookup-replay';
+import type { IdleModelReleaseBoundary } from './idle-model-release';
+import { createQwen4DecodeWindow } from './qwen4-decode-window';
+import { createQwen4WindowRoundObserver } from './qwen4-window-round-observer';
 
 /** Cancellation describes the actual error, not merely a concurrently set
  * signal. This keeps native failures visible to diagnostics and recovery. */
@@ -45,20 +50,22 @@ function failureOutcome({ error }: { error: unknown }): 'aborted' | 'failed' {
 }
 
 /** Reuse only a verified decoded prefix; sampling and parsing stay request-local. */
-export async function generate({ request, onSummary, signal, onEvent, onProgress }: {
+export async function generate({ request, onSummary, signal, onEvent, onProgress, onNativeIdle }: {
   request: WorkerGenerateInput,
   onSummary?: ({ diagnostic }: { diagnostic: Diagnostic }) => void,
   signal: AbortSignal | undefined,
   onEvent: GenerationCallback,
   onProgress: ({ progress }: { progress: Progress }) => void,
+  onNativeIdle?: IdleModelReleaseBoundary,
 }): Promise<GenerationResult> {
   if (request.options.profile === gpuProfilingProfile && !request.measurement) {
     throw new LlamaCppBrowserError({ code: 'unavailable' });
   }
   const gpuProfile = request.options.profile === gpuProfilingProfile
-    ? (await import('@/features/llama-cpp-browser/runtime/gpu-profiler')).beginGpuProfileMeasurement() : undefined;
+    ? await import('@/features/llama-cpp-browser/runtime/gpu-profiler').then(({ beginGpuProfileMeasurement, beginGpuProductionProfileMeasurement }) =>
+      request.measurement?.gpuProfileProduction ? beginGpuProductionProfileMeasurement() : beginGpuProfileMeasurement()) : undefined;
   try {
-    return await generateInternal({ input: { request, onSummary, signal, onEvent, onProgress }, gpuProfile });
+    return await generateInternal({ input: { request, onSummary, signal, onEvent, onProgress, ...(onNativeIdle && { onNativeIdle }) }, gpuProfile });
   } finally {
     // Finish is idempotent. Clear request attribution even when preparation or
     // cleanup throws before a diagnostic can be delivered.
@@ -68,7 +75,7 @@ export async function generate({ request, onSummary, signal, onEvent, onProgress
   }
 }
 
-async function generateInternal({ input: { request, onEvent, onProgress, signal, onSummary }, gpuProfile }: {
+async function generateInternal({ input: { request, onEvent, onProgress, signal, onSummary, onNativeIdle }, gpuProfile }: {
   input: Parameters<typeof generate>[0],
   gpuProfile: GpuProfileMeasurement | undefined,
 }): Promise<GenerationResult> {
@@ -76,6 +83,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
   let stage: DiagnosticStage = 'session';
   let session: Awaited<ReturnType<typeof prepareGenerationSession>> | undefined;
   let graphCounters: ReturnType<typeof createNativeGraphCounters> | undefined;
+  let retainedReads: ReturnType<typeof observeRetainedModelReads> | undefined;
   const measurementsEnabled = request.debug === 'on' || request.measurement !== undefined;
   const measurements = createGenerationPerformance({ enabled: measurementsEnabled, now: () => performance.now() });
   const checkpointObservation = measurementsEnabled ? createCheckpointPerformance({ now: () => performance.now() }) : undefined;
@@ -97,12 +105,16 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         break;
       case 'cache-checkpoint': gpuProfile?.enter({ phase: 'checkpoint' });
         break;
+      case 'cleanup':
+        gpuProfile.enter({ phase: 'other' });
+        beginMemoryDiagnosticCleanup();
+        break;
       case 'audio-info': case 'audio-reference': case 'audio-input': case 'audio-prompt': case 'audio-frame': case 'audio-output':
       case 'media-encode': case 'media-decode': case 'model-resolve': case 'model-load': case 'projector-trace': case 'projector-load':
       case 'image-decode': case 'image-tokenize': case 'image-evaluate': case 'session': case 'cache-prepare': case 'cache-probe':
       case 'prefill': case 'template': case 'tokenize': case 'sampler-create': case 'reasoning-state':
       case 'grammar-switch': case 'native-sample': case 'reasoning-accept': case 'reasoning-replay': case 'token-render':
-      case 'partial-parse': case 'stream-emit': case 'final-parse': case 'cleanup': case 'event-loop-yield':
+      case 'partial-parse': case 'stream-emit': case 'final-parse': case 'event-loop-yield':
       case 'worker-operation': case 'worker-callback': case 'worker-rpc': case 'worker-error': case 'worker-messageerror':
         gpuProfile?.enter({ phase: 'other' });
         break;
@@ -137,14 +149,17 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
   let outcome: 'completed' | 'aborted' | 'failed' = 'failed';
   let failure: Pick<Diagnostic, 'stage' | 'failureKind'> | undefined;
   let firstLogits: NonNullable<Diagnostic['performance']>['firstLogits'];
+  let productionWindowAdmission: NonNullable<Diagnostic['performance']>['qwen4ProductionWindowAdmission'];
   const recordFailure = ({ error, stage }: { error: unknown, stage: DiagnosticStage }) => {
     if (request.measurement && !failure) {
       failure = { stage, failureKind: classifyFailure({ error }) };
     }
   };
-  const reportPerformance = (): void => {
+  const productionProfiling = request.measurement?.gpuProfileProduction === true;
+  const reportPerformance = (): void | Promise<void> => {
     try {
-      measurements.counters.gpuProfile = gpuProfile?.finish();
+      const drain = gpuProfile?.drain;
+      measurements.counters.gpuProfile = drain ? undefined : gpuProfile?.finish();
       if (session && request.measurement) {
         measurements.counters.backendCensus = session.census?.snapshot();
         measurements.counters.nativeGraphCounters = graphCounters?.snapshot();
@@ -155,12 +170,47 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         }
       }
       measurements.counters.checkpoint = checkpointObservation?.snapshot();
+      measurements.counters.retainedModelReads = retainedReads?.snapshot();
       const diagnostic = measurements.finish({ outcome, profile: request.options.profile });
       if (diagnostic) {
         if (request.measurement) {
-          const performance = firstLogits && diagnostic.performance
-            ? { ...diagnostic.performance, firstLogits }
-            : diagnostic.performance;
+          let performance = diagnostic.performance;
+          const requested = request.measurement.prefillMicrobatchWidth;
+          if (performance && requested !== undefined) {
+            performance = { ...performance, prefillMicrobatch: session?.prefillMicrobatch ?? { requested } };
+          }
+          if (performance && firstLogits) {
+            performance = { ...performance, firstLogits };
+          }
+          if (gpuProfile && !productionProfiling && session && performance?.outcome === 'completed' && performance.input === 'text'
+            && performance.promptTokens !== undefined && performance.maximumTokens !== undefined) {
+            const promptLookupReplay = replayPromptLookup({
+              tokens: session.cache.tokens,
+              promptTokens: performance.promptTokens,
+              decodedTokens: performance.decodedTokens,
+              maximumTokens: performance.maximumTokens,
+            });
+            if (promptLookupReplay) {
+              performance = { ...performance, promptLookupReplay };
+            }
+          }
+          if (gpuProfile && drain && session && performance) {
+            const result = performance;
+            // Freeze wall times before waiting for the profiler's own readback.
+            return drain({ signal }).catch(() => { /* Missing readback is preserved in the coverage. */ }).then(() => {
+              onSummary?.({
+                diagnostic: {
+                  ...diagnostic,
+                  ...failure,
+                  performance: {
+                    ...result,
+                    gpuProfile: gpuProfile.finish(),
+                    qwen4ProductionWindowAdmission: productionWindowAdmission,
+                  },
+                },
+              });
+            }).catch(() => { /* Profiling cannot replace the inference result. */ });
+          }
           onSummary?.({ diagnostic: { ...diagnostic, ...failure, performance } });
         }
         switch (request.debug) {
@@ -185,11 +235,27 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
   };
   try {
     session = await prepareGenerationSession({ request, onProgress, signal });
+    if (measurementsEnabled) {
+      measurements.counters.modelExecution = {
+        kind: 'nativeArchitecture',
+        qwen4Optimization: session.qwen4Optimization,
+      };
+      // A runtime may choose placement while initializing the context.
+      try {
+        measurements.counters.modelMemoryPlacement = await session.core.readModelMemoryPlacement?.({ model: session.model });
+      } catch { /* An unavailable placement snapshot should not interrupt generation. */ }
+    }
     graphCounters = request.measurement ? createNativeGraphCounters({ core: session.core, context: session.context }) : undefined;
+    if (measurementsEnabled && session.retainedModelReads) {
+      retainedReads = observeRetainedModelReads(session.retainedModelReads);
+    }
   } catch (error) {
     outcome = failureOutcome({ error });
     recordFailure({ error, stage });
-    reportPerformance();
+    const report = reportPerformance();
+    if (report) {
+      await report;
+    }
     throw error;
   }
   const { core, model, context, sequenceRemoval, slidingWindow, cache, projector, vocab, contextTokens: capacity, memory, nativeRollbackTokens, prefillBatchTokens } = session;
@@ -216,6 +282,10 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
   let chatSampler: Awaited<ReturnType<typeof createChatSampler>> | undefined;
   let tokenRenderer: ReturnType<typeof createTokenRenderer> | undefined;
   let prefillOutputs: ReturnType<typeof createPrefillOutputs> | undefined;
+  let verification: ReturnType<typeof createPromptLookupVerification> | undefined;
+  let discardDecodePair: (({ sampled }: { sampled: number }) => Promise<void>) | undefined;
+  let pairContextFailed = false;
+  let qwen4Window: ReturnType<typeof createQwen4DecodeWindow> | undefined;
   const allocations: bigint[] = [];
   let sampler: LlamaSampler | 0n = 0n;
   let abortCallback: number | bigint | undefined;
@@ -233,7 +303,19 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     try {
       try {
         try {
-          await api.llama_set_abort_callback(context, 0n, 0n);
+          try {
+            if (discardDecodePair && !pairContextFailed) {
+              await discardDecodePair({ sampled: 0 });
+            }
+            if (qwen4Window) {
+              await qwen4Window.settle({ commit: false });
+            }
+          } catch (error) {
+            // Retire the context below, retaining the original turn failure.
+            logFailure({ stage: 'cleanup', error });
+          } finally {
+            await api.llama_set_abort_callback(context, 0n, 0n);
+          }
         } finally {
           if (chatSampler) {
             await chatSampler.dispose();
@@ -245,8 +327,14 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       } finally {
         try {
           try {
-            if (multimodal) {
-              await multimodal.dispose();
+            try {
+              if (verification) {
+                await verification.dispose();
+              }
+            } finally {
+              if (multimodal) {
+                await multimodal.dispose();
+              }
             }
           } finally {
             try {
@@ -299,7 +387,11 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     sampleMemoryDiagnostics({ core, checkpoint: 'prefill-start' });
     setStage({ value: 'prefill' });
     progress({ phase: 'prefill', completed: 0, total: 0 });
-    logDiagnostic({ diagnostic: { event: 'prefill-start' } });
+    // Move the existing execution notification before prefill in measured
+    // Qwen4 requests, where the selection is already available.
+    const prefillExecution = request.measurement !== undefined && session.qwen4Optimization !== undefined
+      ? measurements.counters.modelExecution : undefined;
+    logDiagnostic({ diagnostic: { event: 'prefill-start', ...(prefillExecution && { modelExecution: prefillExecution }) } });
     abortCallback = core.module.addFunction(() => signal?.aborted ? 1 : 0, core.pointerBytes === 8 ? 'ij' : 'ii');
     const abortCallbackPointer = BigInt(abortCallback) as Parameters<typeof api.llama_set_abort_callback>[1];
     await api.llama_set_abort_callback(context, abortCallbackPointer, 0n);
@@ -572,8 +664,10 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     if (!multimodal) {
       prefillOutputs = createPrefillOutputs({ core, mode: memory === 0n ? 'per-batch' : 'final-only' });
       measurements.counters.prefillOutputs = prefillOutputs.counters;
+      measurements.prefillBatches?.observe();
     }
     const prefillYield = createPrefillYieldPacing({ now: () => performance.now() });
+    retainedReads?.beginPrefill();
     setStage({ value: 'prefill-decode' });
     if (multimodal || reusedTokens < tokenCount) {
       setWorkerModelActivity({ model: request.resolvedModel, phase: 'running' });
@@ -591,33 +685,52 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         const count = Math.min(prefillBatchTokens, tokenCount - offset, boundaryLimit);
         const first = (tokens + BigInt(offset * 4)) as LlamaTokenBuffer;
         await api.llama_batch_get_one(batch, first, count);
-      prefillOutputs!.configure({ batch, count, final: offset + count === tokenCount });
-      const status = await api.llama_decode(context, batch);
-      sampleMemoryDiagnostics({ core, checkpoint: 'decode' });
-      measurements.counters.prefillDecodeCalls++;
-      measurements.counters.maximumPrefillBatchTokens = Math.max(measurements.counters.maximumPrefillBatchTokens, count);
-      if (status === 0) {
-        measurements.counters.prefillDecodedTokens += count;
-      }
-      if (status === 2) {
+        const final = offset + count === tokenCount;
+        const logits = prefillOutputs!.configure({ batch, count, final });
+        const startAt = measurements.prefillBatches?.startBatch() ?? 0;
+        const status = await api.llama_decode(context, batch);
+        measurements.prefillBatches?.completeBatch({
+          startAt,
+          tokenOffset: offset,
+          tokenCount: count,
+          checkpointSplit: count < Math.min(prefillBatchTokens, tokenCount - offset),
+          final,
+          logits,
+          status,
+        });
+        sampleMemoryDiagnostics({ core, checkpoint: 'decode' });
+        measurements.counters.prefillDecodeCalls++;
+        measurements.counters.maximumPrefillBatchTokens = Math.max(measurements.counters.maximumPrefillBatchTokens, count);
+        if (status === 0) {
+          measurements.counters.prefillDecodedTokens += count;
+        }
+        if (status === 2) {
+          checkCancelled();
+        }
+        if (status !== 0) {
+          logDiagnostic({ diagnostic: { event: 'failed', stage, reason: 'decode-status' } });
+          throw new LlamaCppBrowserError({ code: 'runtime-error' });
+        }
         checkCancelled();
-      }
-      if (status !== 0) {
-        logDiagnostic({ diagnostic: { event: 'failed', stage, reason: 'decode-status' } });
-        throw new LlamaCppBrowserError({ code: 'runtime-error' });
-      }
-      checkCancelled();
-      cache.tokens.push(...promptTokens.slice(offset, offset + count));
-      offset += count;
-      await captureAtBoundary({ offset });
-      progress({ phase: 'prefill', completed: offset, total: tokenCount });
-      if (prefillYield.shouldYield({ decodedTokens: count })) {
-        setStage({ value: 'event-loop-yield' });
-        await new Promise<void>(resolve => setTimeout(resolve, 0));
-        prefillYield.yielded();
-      }
+        cache.tokens.push(...promptTokens.slice(offset, offset + count));
+        offset += count;
+        await captureAtBoundary({ offset });
+        progress({ phase: 'prefill', completed: offset, total: tokenCount });
+        if (prefillYield.shouldYield({ decodedTokens: count })) {
+          setStage({ value: 'event-loop-yield' });
+          await new Promise<void>(resolve => setTimeout(resolve, 0));
+          prefillYield.yielded();
+          if (onNativeIdle) {
+            checkCancelled();
+            const release = onNativeIdle({ beforeRelease: undefined });
+            if (release) {
+              await release;
+            }
+          }
+        }
       }
     }
+    retainedReads?.finishPrefill();
     checkCancelled();
     progress({ phase: 'prefill', completed: tokenCount, total: tokenCount });
     checkCancelled();
@@ -655,7 +768,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       await addSampler({ child: await api.llama_sampler_init_top_k(40) });
       await addSampler({ child: await api.llama_sampler_init_top_p(request.topP, 1n) });
       await addSampler({ child: await api.llama_sampler_init_temp(request.temperature) });
-      const seed = crypto.getRandomValues(new Uint32Array(1))[0];
+      const seed = request.measurement?.samplingSeed ?? crypto.getRandomValues(new Uint32Array(1))[0];
       if (seed === undefined) {
         throw new LlamaCppBrowserError({ code: 'runtime-error' });
       }
@@ -664,7 +777,14 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     }
     const samplingChain = sampler;
     sampler = 0n;
-    chatSampler = await createChatSampler({ core, vocab, chain: samplingChain, params: chat.params });
+    const activeChatSampler = await createChatSampler({ core, vocab, chain: samplingChain, params: chat.params });
+    chatSampler = activeChatSampler;
+    const decodeWithSampler = !multimodal && session.qwen4Optimization?.requested === 'enabled' && session.qwen4Optimization.selected === 'enabled'
+      && request.measurement?.promptLookup === undefined ? core.decodeWithSampler : undefined;
+    const optimizedDecode = decodeWithSampler ? () => {
+      const decodeSampler = activeChatSampler.decodeSampler();
+      return decodeSampler === undefined ? api.llama_decode(context, batch) : decodeWithSampler({ context, batch, sampler: decodeSampler });
+    } : undefined;
     const output = createChatOutput({ stops: [...request.stop, ...chat.additionalStops] });
     let content = '';
     let reasoning = '';
@@ -696,6 +816,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     };
     let deliveryFailed = false;
     let deliveryDecodeActive = false;
+    let deliveredToken = false;
     const deliveryDecode = createDeliveryDecode({
       mode: usesWebGpu({ profile: request.options.profile }) && !multimodal && !request.tools?.length ? 'overlap' : 'serial',
       signal,
@@ -720,6 +841,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         streaming.deliveredEvents++;
         outputPacing.delivered();
         if (event.type === 'text' || event.type === 'reasoning') {
+          deliveredToken = true;
           measurements.delivered();
         }
       } catch (error) {
@@ -808,7 +930,180 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     const remaining = capacity - inputContextSlots;
     const maximum = request.maxTokens === undefined ? remaining : Math.min(request.maxTokens, remaining);
     measurements.counters.maximumTokens = maximum;
-    logDiagnostic({ diagnostic: { event: 'generation-start', modelExecution: { kind: 'nativeArchitecture' }, imageCount: chat.images.length, tokens: tokenCount, pointerBytes: core.pointerBytes, toolCount: request.tools?.length ?? 0 } });
+    const promptLookupCandidates = session.promptLookupCandidates;
+    if (request.measurement?.promptLookup !== undefined) {
+      if (promptLookupCandidates !== undefined && !multimodal && request.temperature === 0) {
+        verification = createPromptLookupVerification({ core, context, memory, checkCancelled });
+      }
+      measurements.counters.promptLookup = verification?.counters ?? { enabled: false, batches: 0, proposed: 0, accepted: 0, discarded: 0 };
+    }
+    const pairSampler = activeChatSampler.pairSampler;
+    const nativePair = session.retireQwen4PairContext && !multimodal && !request.tools?.length
+      && !verification && pairSampler !== undefined ? core.qwen4Pair : undefined;
+    const nativeWindow = nativePair && request.presencePenalty === 0
+      && request.frequencyPenalty === 0 && request.measurement?.promptLookup === undefined ? core.qwen4Window : undefined;
+    const rankedWindow = request.temperature === 0 ? undefined : nativeWindow?.ranked;
+    const windowDecoder = request.temperature === 0 ? nativeWindow : rankedWindow;
+    if (productionProfiling) {
+      productionWindowAdmission = multimodal ? 'vision' : request.tools?.length ? 'tools'
+        : !session.retireQwen4PairContext ? 'context' : pairSampler === undefined ? 'sampler' : !windowDecoder ? 'unavailable'
+          : maximum < 3 ? 'output-limit' : 'capacity';
+    }
+    if (nativeWindow && windowDecoder && pairSampler !== undefined && maximum >= 3) {
+      const reportedCapacity = await windowDecoder.capacity({ context, sampler: pairSampler });
+      checkCancelled();
+      const capacity = Number.isInteger(reportedCapacity) && reportedCapacity > 0 && reportedCapacity <= 3 ? reportedCapacity : 0;
+      const observation: NonNullable<Diagnostic['performance']>['qwen4DecodeWindow'] = measurementsEnabled
+        ? measurements.counters.qwen4DecodeWindow = {
+          capacity,
+          attempts: 0,
+          tickets: 0,
+          evaluated: 0,
+          accepted: 0,
+          maximumAccepted: 0,
+          discarded: 0,
+          ...(rankedWindow && { ranked: { mismatches: 0 } }),
+        }
+        : undefined;
+      const windowOut = capacity > 0 ? core.tryAlloc({ bytes: nativeWindow.resultSize }) : undefined;
+      if (productionProfiling && capacity > 0) {
+        productionWindowAdmission = windowOut === undefined ? 'allocation' : 'admitted';
+      }
+      if (windowOut !== undefined) {
+        const readScheduleWork = gpuProfile?.readScheduleWork;
+        const rounds = readScheduleWork && observation ? createQwen4WindowRoundObserver({ core, now: () => performance.now(), readScheduleWork }) : undefined;
+        if (rounds && observation) {
+          observation.rounds = rounds.trace;
+        }
+        allocations.push(windowOut);
+        qwen4Window = createQwen4DecodeWindow({
+          core,
+          native: nativeWindow,
+          ranked: rankedWindow,
+          context,
+          batch,
+          sampler: pairSampler,
+          output: windowOut,
+          capacity,
+          checkCancelled,
+          observation,
+          ...(rounds && { rounds }),
+          publish({ tokens }) {
+            cache.tokens.push(...tokens);
+            nextPosition += tokens.length;
+            measurements.counters.decodedTokens += tokens.length;
+          },
+        });
+      }
+    }
+    const ticketOut = nativePair && maximum >= 3 ? core.tryAlloc({ bytes: 8 }) : undefined;
+    let pendingTicket = 0n;
+    const nativeContinuePair = request.presencePenalty === 0 && request.frequencyPenalty === 0 ? nativePair?.finishAndContinue : undefined;
+    let continueDecodePair = nativeContinuePair && ticketOut !== undefined && pairSampler !== undefined ? async ({ sampled }: { sampled: number }) => {
+      try {
+        const ticket = pendingTicket;
+        core.bytes({ pointer: ticketOut, length: 8 }).fill(0);
+        const status = await nativeContinuePair({ context, ticket, sampled, sampler: pairSampler, nextTicket: ticketOut });
+        // Native may grow memory. Claim its successor before checking abort or
+        // delivery, so cleanup resolves the new ticket rather than the old one.
+        const bytes = core.bytes({ pointer: ticketOut, length: 8 });
+        pendingTicket = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(0, true);
+        if ((status === 1 && pendingTicket !== ticket) || ((status === 0 || status === 2) && pendingTicket === 0n)) {
+          return status;
+        }
+        throw new LlamaCppBrowserError({ code: 'runtime-error', details: 'Invalid speculative decode continuation.' });
+      } catch (error) {
+        // An ambiguous completion cannot safely resolve either native ticket.
+        pairContextFailed = true;
+        throw error;
+      }
+    } : undefined;
+    let finishDecodePair = nativePair && ticketOut !== undefined ? async ({ sampled, continuing }: { sampled: number, continuing: boolean }) => {
+      try {
+        const status = await nativePair.finish({ context, ticket: pendingTicket, sampled, continuing });
+        if (status === 2 || (continuing && (status === 0 || status === 1))) {
+          pendingTicket = 0n;
+          return status;
+        }
+        throw new LlamaCppBrowserError({ code: 'runtime-error', details: 'Invalid speculative decode completion.' });
+      } catch (error) {
+        // The native sequence may still have a held token. Retire the context
+        // after removing the callback and freeing request-owned resources.
+        pairContextFailed = true;
+        throw error;
+      }
+    } : undefined;
+    let decodePair = nativePair && pairSampler !== undefined && ticketOut !== undefined ? async () => {
+      try {
+        core.bytes({ pointer: ticketOut, length: 8 }).fill(0);
+        let status: number;
+        try {
+          status = await nativePair.decode({ context, batch, sampler: pairSampler, ticket: ticketOut });
+        } finally {
+          // The call can grow Wasm memory or fail after writing a ticket.
+          const bytes = core.bytes({ pointer: ticketOut, length: 8 });
+          pendingTicket = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(0, true);
+        }
+        // llama_decode defines statuses below -1 as fatal. A blocked device
+        // can return one without a ticket and leave this context unusable.
+        pairContextFailed = status < -1 && pendingTicket === 0n;
+        return status;
+      } catch (error) {
+        // Without a ticket, a trap leaves no way to resolve an unknown suffix.
+        pairContextFailed = pendingTicket === 0n;
+        throw error;
+      }
+    } : undefined;
+    if (request.measurement && decodePair && finishDecodePair) {
+      const counts = measurements.counters.qwen4DecodePair = { attempts: 0, tickets: 0, accepted: 0, rejected: 0, discarded: 0 };
+      const decode = decodePair;
+      const finish = finishDecodePair;
+      const recordFinish = ({ status }: { status: 0 | 1 | 2 }) => {
+        switch (status) {
+        case 1: counts.accepted++;
+          break;
+        case 0: counts.rejected++;
+          break;
+        case 2: counts.discarded++;
+          break;
+        default: {
+          const exhaustive: never = status;
+          throw new Error(`Unexpected Qwen4 decode pair status: ${exhaustive}`);
+        }
+        }
+        return status;
+      };
+      decodePair = async () => {
+        counts.attempts++;
+        try {
+          return await decode();
+        } finally {
+          counts.tickets += Number(pendingTicket !== 0n);
+        }
+      };
+      finishDecodePair = async ({ sampled, continuing }) => recordFinish({ status: await finish({ sampled, continuing }) });
+      const continuePair = continueDecodePair;
+      if (continuePair) {
+        continueDecodePair = async ({ sampled }) => {
+          const status = await continuePair({ sampled });
+          if (status === 1) {
+            counts.attempts++;
+            counts.tickets += Number(pendingTicket !== 0n);
+          }
+          return recordFinish({ status });
+        };
+      }
+    }
+    if (ticketOut !== undefined && finishDecodePair) {
+      allocations.push(ticketOut);
+      const finish = finishDecodePair;
+      discardDecodePair = async ({ sampled }) => {
+        if (pendingTicket !== 0n) {
+          await finish({ sampled, continuing: false });
+        }
+      };
+    }
+    logDiagnostic({ diagnostic: { event: 'generation-start', ...(prefillExecution === undefined && { modelExecution: measurements.counters.modelExecution ?? { kind: 'nativeArchitecture' } as const }), imageCount: chat.images.length, tokens: tokenCount, pointerBytes: core.pointerBytes, toolCount: request.tools?.length ?? 0 } });
     // Cooperation is independent of parse pacing: enabling tool-preview
     // coalescing later must not also relax the task-yield policy implicitly.
     const generationYield = createGenerationYieldPacing({
@@ -816,6 +1111,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       now: () => performance.now(),
     });
     measurements.counters.generationYield = generationYield.counters;
+    let generationBatchReady = false;
     const decodeToken = async ({ token }: { token: number }): Promise<void> => {
       // A synchronous delivery failure/cancellation can be known before the
       // pair helper observes its nested promise. Do not start work then.
@@ -826,9 +1122,60 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       if (!deliveryDecodeActive) {
         setStage({ value: 'generation-decode' });
       }
+      const window = qwen4Window;
+      const readyWindow = window?.shouldStart() ? window : undefined;
+      if (finishDecodePair && pendingTicket !== 0n) {
+        if (deliveryDecodeActive) {
+          // Keep the same delivery rejection boundary as the reused batch below.
+          await Promise.resolve();
+          await Promise.resolve();
+          checkCancelled();
+          if (deliveryFailed) {
+            return;
+          }
+        }
+        // Let an active pair finish but stop rearming it when the window's
+        // cooldown has elapsed, so the next token can try the wider route.
+        const status = continueDecodePair && !readyWindow && deliveredToken && generated + 2 < maximum
+          ? await continueDecodePair({ sampled: token }) : await finishDecodePair({ sampled: token, continuing: true });
+        if (status === 2) {
+          throw new LlamaCppBrowserError({ code: 'aborted' });
+        }
+        checkCancelled();
+        if (status === 1) {
+          sampleMemoryDiagnostics({ core, checkpoint: 'decode' });
+          measurements.counters.decodedTokens++;
+          return;
+        }
+        if (deliveryFailed) {
+          return;
+        }
+      }
+      if (verification && promptLookupCandidates !== undefined) {
+        const evaluated = await verification.decode({
+          tokens: cache.tokens,
+          token,
+          nextPosition,
+          limit: Math.min(promptLookupCandidates, maximum - generated - 2),
+        });
+        checkCancelled();
+        if (evaluated) {
+          measurements.counters.decodedTokens++;
+          return;
+        }
+      }
       const tokenBytes = core.bytes({ pointer: nextToken, length: 4 });
       new DataView(tokenBytes.buffer, tokenBytes.byteOffset, 4).setInt32(0, token, true);
-      await api.llama_batch_get_one(batch, nextToken, 1);
+      // The bridge passes the header by value. After prefill, the pointers and
+      // count stay fixed. Initialize only when there is a token to decode.
+      if (!generationBatchReady) {
+        await api.llama_batch_get_one(batch, nextToken, 1);
+      } else if (deliveryDecodeActive) {
+        // Preserve the ABI invoker's await and the caller's await so a delivery
+        // failure already queued during the pair is seen before native decode.
+        await Promise.resolve();
+        await Promise.resolve();
+      }
       checkCancelled();
       if (deliveryFailed) {
         return;
@@ -836,9 +1183,30 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       if (position !== undefined) {
         const bytes = core.bytes({ pointer: position, length: 4 });
         new DataView(bytes.buffer, bytes.byteOffset, 4).setInt32(0, nextPosition, true);
-        core.setField({ name: 'llama_batch', pointer: batch, field: 'pos', value: position });
+        if (!generationBatchReady) {
+          core.setField({ name: 'llama_batch', pointer: batch, field: 'pos', value: position });
+        }
       }
-      const status = await api.llama_decode(context, batch);
+      generationBatchReady = true;
+      let status: number | undefined;
+      if (gpuProfile) {
+        gpuProfile.beginDecodeStep();
+        try {
+          const canSpeculate = productionProfiling && deliveredToken && generated + 2 < maximum;
+          status = await (canSpeculate && readyWindow
+            ? readyWindow.decode({ maximumEvaluated: maximum - generated - 2 })
+            : canSpeculate && decodePair ? decodePair()
+              : optimizedDecode ? optimizedDecode() : api.llama_decode(context, batch));
+        } finally {
+          gpuProfile.endDecodeStep({ succeeded: status === 0 });
+        }
+      } else {
+        const canSpeculate = deliveredToken && generated + 2 < maximum;
+        status = await (canSpeculate && readyWindow
+          ? readyWindow.decode({ maximumEvaluated: maximum - generated - 2 })
+          : canSpeculate && decodePair ? decodePair()
+            : optimizedDecode ? optimizedDecode() : api.llama_decode(context, batch));
+      }
       sampleMemoryDiagnostics({ core, checkpoint: 'decode' });
       if (status === 0) {
         measurements.counters.decodedTokens++;
@@ -852,7 +1220,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       }
       checkCancelled();
     };
-    if (maximum > 0 && (gpuProfile || request.measurement?.observation === 'placement')) {
+    if (maximum > 0 && (gpuProfile && !productionProfiling || request.measurement?.observation === 'placement')) {
       checkCancelled();
       const count = await api.llama_vocab_n_tokens(vocab);
       checkCancelled();
@@ -894,7 +1262,12 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     for (; generated < maximum; generated++) {
       checkCancelled();
       setStage({ value: 'native-sample' });
-      const token = await chatSampler.sample({ context });
+      const offered = qwen4Window?.sample();
+      const token = typeof offered === 'number' ? offered : await (offered ?? chatSampler.sample({ context, index: verification?.sampleIndex() }));
+      if (offered !== undefined && (!Number.isSafeInteger(token) || token < 0)) {
+        checkCancelled();
+        throw new LlamaCppBrowserError({ code: 'runtime-error', details: 'Invalid Qwen4 window sample.' });
+      }
       const sampledAt = performance.now();
       const throughput = measurements.sampled();
       if (throughput) {
@@ -925,11 +1298,22 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         streaming.skippedPartialParses++;
       }
       const terminal = matchedStop || endOfGeneration || (!multimodal && generated + 1 === maximum);
-      const pair = partial !== undefined && !terminal && !multimodal && !request.tools?.length
+      const pair = offered === undefined && partial !== undefined && !terminal && !multimodal && !verification && !request.tools?.length
         && partial.toolCalls.length === 0 && pendingCalls === 0
         && (partial.content.length > content.length || partial.reasoningContent.length > reasoning.length);
       if (partial && !pair) {
         await emitParsed({ parsed: partial });
+        checkCancelled();
+      }
+      let staged = false;
+      if (offered !== undefined && qwen4Window) {
+        staged = qwen4Window.consume({ token, continuing: !terminal });
+        if (!staged) {
+          await qwen4Window.settle({ commit: true });
+        }
+      }
+      if (terminal && discardDecodePair && pendingTicket !== 0n) {
+        await discardDecodePair({ sampled: token });
         checkCancelled();
       }
       if (matchedStop || endOfGeneration) {
@@ -957,15 +1341,17 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         } finally {
           deliveryDecodeActive = false;
         }
-      } else {
+      } else if (!staged) {
         await decodeToken({ token });
       }
       checkCancelled();
       // Sampled stop/EOG tokens are deliberately excluded until actually decoded.
-      if (!multimodal) {
-        cache.tokens.push(token);
+      if (!staged) {
+        if (!multimodal) {
+          cache.tokens.push(token);
+        }
+        nextPosition++;
       }
-      nextPosition++;
       progress({ phase: 'generating', completed: generated + 1, total: maximum });
       checkCancelled();
       if (generationYield.shouldYield()) {
@@ -975,9 +1361,29 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         await new Promise<void>(resolve => setTimeout(resolve, 0));
         generationYield.yielded();
         checkCancelled();
+        const window = qwen4Window;
+        const release = onNativeIdle?.({
+          beforeRelease: window?.pending ? () => window.settle({ commit: true }) : undefined,
+        });
+        if (release) {
+          await release;
+          checkCancelled();
+        }
       }
     }
     checkCancelled();
+    if (discardDecodePair && pendingTicket !== 0n) {
+      await discardDecodePair({ sampled: 0 });
+      checkCancelled();
+    }
+    let discardedPendingSuffix = false;
+    if (verification) {
+      // A sampled stop token can end the turn before the staged suffix is used.
+      // Removing it leaves the previous logits rows stale. An identical
+      // future prompt must evaluate before sampling again.
+      discardedPendingSuffix = await verification.discard();
+      checkCancelled();
+    }
     output.finish({ text: renderer.finish() });
     setStage({ value: 'final-parse' });
     const parsed = parseOutput({ partial: finishReason !== 'stop' });
@@ -1000,7 +1406,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     flushPartial = undefined;
     sampleMemoryDiagnostics({ core, checkpoint: 'generation-complete' });
     logDiagnostic({ diagnostic: { event: 'generation-complete', tokens: generated, elapsedMs: performance.now() - started } });
-    cache.validity = !multimodal && memory !== 0n ? 'valid' : 'invalid';
+    cache.validity = !multimodal && memory !== 0n && !discardedPendingSuffix ? 'valid' : 'invalid';
     outcome = 'completed';
     const generationMetrics = speedTracker.finish();
     // Report the existing inference counts once at completion. The display
@@ -1039,12 +1445,23 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       await cleanup();
     } finally {
       try {
+        if ((pairContextFailed || qwen4Window?.contextFailed) && session.retireQwen4PairContext) {
+          graphCounters = undefined;
+          try {
+            await session.retireQwen4PairContext();
+          } catch (error) {
+            logFailure({ stage: 'cleanup', error });
+          }
+        }
         if (graphCounters) {
           await graphCounters.capture({ point: 'after' });
         }
         sampleMemoryDiagnostics({ core, checkpoint: 'generation-cleaned' });
       } finally {
-        reportPerformance();
+        const report = reportPerformance();
+        if (report) {
+          await report;
+        }
       }
     }
     // The owning worker or a model/profile/file change releases the resident cache.

@@ -1,18 +1,21 @@
 import { webGpuBufferCapacitySchema } from '@/01-models/browser-inference-resources';
 import { modelGraphRequestRegistrationsSchema } from '@/features/llama-cpp-browser/model-graph/request-registry';
 import { FILE_SYSTEM_HANDLE_CLONING_REQUIRES_SUCCESSFUL_RUNTIME_FEATURE_DETECTION } from '@/utils/worker-transport-capabilities';
+import { promptLookupModes } from '@/features/llama-cpp-browser/prompt-lookup-mode';
+import { diagnosticMicrobatchWidthSchema } from '@/features/llama-cpp-browser/performance/prefill-batch-schema';
 import type { LiveRequest, LiveResult, LiveEvent, LiveEventHandler } from '@/features/llama-cpp-browser/live-types';
 import type { VisionAdmission } from '@/features/llama-cpp-browser/performance/vision-admission-schema';
 import { workerResolvedModelSchema, type PortableModelRequest } from './model-transport-schema';
 import type { ResolvedModel } from '@/features/llama-cpp-browser/runtime/model-directory';
 import type { MemoryDiagnostics } from '@/features/llama-cpp-browser/performance/memory-schema';
+import type { Qwen4ModelOptimization } from '@/features/llama-cpp-browser/performance/model-execution-schema';
 import type { AudioPreviewDelivery } from '@/features/audio-generation/preview-requests';
 import { audioGenerationInputSchema, type AudioPreviewEvent, type AudioGenerationInput, type AudioGenerationResult } from '@/features/audio-generation/types';
 import type { DeletionPlan, DeletionResult } from '@/features/llama-cpp-browser/runtime/deletion-plan';
 import type { Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import { z } from 'zod';
 import { profileCapabilitiesSchema, type ProfileCapabilities } from '@/features/llama-cpp-browser/runtime/profile-capabilities';
-import { generateInputSchema, maxResidentModelsSchema, profileSchema, runtimeOptionsSchema } from '@/features/llama-cpp-browser/types';
+import { generateInputSchema, maxResidentModelsSchema, measurementSamplingSeedSchema, profileSchema, runtimeOptionsSchema } from '@/features/llama-cpp-browser/types';
 import type { WorkerProxy, WorkerCapability } from '@/utils/worker-transport';
 import type { ModelDirectoryInput, GenerateInput, GenerationResult, GenerationCallback, GenerationEvent, LocalModel, Progress, RuntimeOptions } from '@/features/llama-cpp-browser/types';
 
@@ -114,14 +117,35 @@ const workerMeasurementSchema = z.object({
   observation: z.enum(['placement', 'vision']).optional(),
   q2Placement: z.enum(['baseline', 'gpu']).optional(),
   swaCacheMode: z.enum(['full', 'compact']).optional(),
+  promptLookup: z.enum(promptLookupModes).optional(),
+  samplingSeed: measurementSamplingSeedSchema.optional(),
+  prefillMicrobatchWidth: diagnosticMicrobatchWidthSchema.optional(),
+  gpuProfileProduction: z.literal(true).optional(),
 }).strict().refine(({ swaCacheMode, observation, q2Placement }) =>
   swaCacheMode === undefined || (observation !== 'vision' && q2Placement === undefined), {
   path: ['swaCacheMode'],
   error: 'SWA cache measurements cannot run alongside vision or Q2 placement measurements.',
+}).refine(({ promptLookup, observation, q2Placement, swaCacheMode }) =>
+  promptLookup === undefined || (observation === undefined && q2Placement === undefined && swaCacheMode === undefined), {
+  path: ['promptLookup'],
+  error: 'Prompt lookup requires a regular text measurement.',
+}).refine(({ prefillMicrobatchWidth, observation, q2Placement, swaCacheMode, promptLookup, sequence }) =>
+  prefillMicrobatchWidth === undefined || (observation === undefined && q2Placement === undefined
+    && swaCacheMode === undefined && promptLookup === undefined && sequence === 'fresh'), {
+  path: ['prefillMicrobatchWidth'],
+  error: 'Prefill microbatch comparisons require a fresh text measurement.',
 });
 
 const workerGenerateBaseSchema = generateInputSchema.extend({ options: runtimeOptionsSchema.extend({ profile: profileSchema }), measurement: workerMeasurementSchema.optional(), assetBaseURL: z.url().optional(), resolvedModel: workerResolvedModelSchema, modelGraphRegistrations: modelGraphRequestRegistrationsSchema.optional(), maxResidentModels: maxResidentModelsSchema.optional() }).strict();
-export const workerGenerateInputSchema = workerGenerateBaseSchema.refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' });
+export const workerGenerateInputSchema = workerGenerateBaseSchema.refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' })
+  .refine(request => !request.measurement?.gpuProfileProduction || request.options.profile === 'webgpu-wasm64-jspi-gpu-profile', {
+    path: ['measurement', 'gpuProfileProduction'],
+    error: 'Production WebGPU profiling requires the GPU Profile runtime.',
+  })
+  .refine(({ temperature, measurement }) => measurement?.samplingSeed === undefined || temperature > 0, {
+    path: ['measurement', 'samplingSeed'],
+    error: 'A fixed seed requires nonzero temperature',
+  });
 export type WorkerGenerateInput = z.infer<typeof workerGenerateInputSchema>;
 
 const workerPrepareBaseSchema = workerGenerateBaseSchema.pick({ modelId: true, options: true, debug: true, assetBaseURL: true, resolvedModel: true, modelGraphRegistrations: true, maxResidentModels: true }).strict();
@@ -130,7 +154,7 @@ export type WorkerPrepareInput = z.infer<typeof workerPrepareInputSchema>;
 export const workerPrepareCallSchema = workerPrepareBaseSchema.extend({ generationId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' });
 export type WorkerPrepareCall = z.infer<typeof workerPrepareCallSchema>;
 
-export const workerGenerateCallSchema = workerGenerateBaseSchema.extend({ generationId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' });
+export const workerGenerateCallSchema = workerGenerateInputSchema.safeExtend({ generationId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) });
 export type WorkerGenerateCall = z.infer<typeof workerGenerateCallSchema>;
 
 const workerAudioBaseSchema = audioGenerationInputSchema.extend({ options: runtimeOptionsSchema.extend({ profile: profileSchema }), assetBaseURL: z.url().optional(), resolvedModel: workerResolvedModelSchema, modelGraphRegistrations: modelGraphRequestRegistrationsSchema.optional(), maxResidentModels: maxResidentModelsSchema.optional() }).strict();
@@ -198,11 +222,12 @@ export interface LlamaCppWorkerClient {
   inspectRuntimeMemory?(): Promise<ClientRuntimeMemory | undefined>;
   releaseLoadedModel?({ modelId }: { modelId: string }): Promise<ReleaseLoadedModelResult>;
   releaseSharedLoadedModel?({ modelId }: { modelId: string }): Promise<ReleaseLoadedModelResult>;
+  getDedicatedLoadedModels?(): WorkerLoadedModels | undefined;
   listModelEntries({ signal }: { signal: AbortSignal | undefined }): Promise<LocalModel[]>;
   importModel({ file, onProgress, signal }: { file: File, onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined }): Promise<LocalModel>;
   importDirectory({ directory, onProgress, signal }: { directory: ModelDirectoryInput, onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined }): Promise<LocalModel>;
   removeModel({ plan, signal }: { plan: DeletionPlan, signal: AbortSignal | undefined }): Promise<DeletionResult>;
-  generate({ request, onEvent, onProgress, signal, onSummary, onMemoryDiagnostics, onVisionAdmission }: { request: AcceptedGenerateInput & Pick<WorkerGenerateInput, 'measurement'>, onEvent: GenerationCallback, onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined, onSummary?: ({ diagnostic }: { diagnostic: Diagnostic }) => void, onMemoryDiagnostics?: ({ memory }: { memory: MemoryDiagnostics }) => void, onVisionAdmission?: ({ admission }: { admission: VisionAdmission }) => void }): Promise<GenerationResult>;
+  generate({ request, onEvent, onProgress, signal, onSummary, onMemoryDiagnostics, onQwen4Optimization, onVisionAdmission }: { request: AcceptedGenerateInput & Pick<WorkerGenerateInput, 'measurement'>, onEvent: GenerationCallback, onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined, onSummary?: ({ diagnostic }: { diagnostic: Diagnostic }) => void, onMemoryDiagnostics?: ({ memory }: { memory: MemoryDiagnostics }) => void, onQwen4Optimization?: ({ optimization }: { optimization: Qwen4ModelOptimization }) => void, onVisionAdmission?: ({ admission }: { admission: VisionAdmission }) => void }): Promise<GenerationResult>;
   dispose(): void | Promise<void>;
 }
 export const TEST_ONLY = {

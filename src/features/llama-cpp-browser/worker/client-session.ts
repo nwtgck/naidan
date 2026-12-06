@@ -498,7 +498,7 @@ export function createLlamaCppWorkerSessionClient({ worker, remote, disposeTrans
         acceptingEvents = false;
       }
     },
-    generate: async ({ request, onEvent, onProgress, signal, onSummary, onMemoryDiagnostics, onVisionAdmission }) => {
+    generate: async ({ request, onEvent, onProgress, signal, onSummary, onMemoryDiagnostics, onQwen4Optimization, onVisionAdmission }) => {
       const accepted = workerGenerateCallSchema.parse({
         ...request,
         modelGraphRegistrations: await readModelGraphRequestSettings(),
@@ -507,7 +507,15 @@ export function createLlamaCppWorkerSessionClient({ worker, remote, disposeTrans
       });
       let acceptingEvents = true;
       const started = accepted.measurement ? performance.now() : undefined;
-      const memory = started === undefined ? undefined : observeMeasurementMemory({ worker, now: () => performance.now() - started });
+      const memory = started === undefined ? undefined : observeMeasurementMemory({
+        worker,
+        now: () => performance.now() - started,
+        onQwen4Optimization: onQwen4Optimization && (({ optimization }) => {
+          if (acceptingEvents && !disposed && !signal?.aborted) {
+            onQwen4Optimization({ optimization });
+          }
+        }),
+      });
       let admissionFailure: ReturnType<typeof errorCode> | undefined;
       try {
         const result = await invoke({

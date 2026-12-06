@@ -45,6 +45,7 @@ export async function createChatSampler({ core, vocab, chain, params }: { core: 
     if (params.grammar && !grammar) {
       throw new Error('Native grammar initialization failed');
     }
+    const grammarLazy = params.grammar_lazy;
     const prefix = await tokenizeChatText({ core, vocab, text: params.generation_prompt });
     // Match upstream common sampling: ignore a tokenizer-added leading space.
     if (prefix.length && params.generation_prompt && !/^\s/.test(params.generation_prompt)) {
@@ -58,7 +59,7 @@ export async function createChatSampler({ core, vocab, chain, params }: { core: 
         core.free({ pointer: piece });
       }
     }
-    if (grammar && !params.grammar_lazy) {
+    if (grammar && !grammarLazy) {
       for (const token of prefix) {
         await api.llama_sampler_accept(grammar, token);
       }
@@ -70,7 +71,7 @@ export async function createChatSampler({ core, vocab, chain, params }: { core: 
     } finally {
       ends.delete();
     }
-    if (grammar && params.grammar_lazy && params.thinking_start_tag && endTags.length) {
+    if (grammar && grammarLazy && params.thinking_start_tag && endTags.length) {
       const starts = new native.llama_token_sequences();
       const stops = new native.llama_token_sequences();
       const forced = new native.llama_tokens();
@@ -132,11 +133,21 @@ export async function createChatSampler({ core, vocab, chain, params }: { core: 
       }
       }
     };
-    logDiagnostic({ diagnostic: { event: 'sampler-ready', grammar: !!grammar, grammarLazy: params.grammar_lazy, reasoning: !!budget, pointerBytes: core.pointerBytes } });
+    logDiagnostic({ diagnostic: { event: 'sampler-ready', grammar: !!grammar, grammarLazy, reasoning: !!budget, pointerBytes: core.pointerBytes } });
     return {
       dispose,
       preservedTokens,
-      async sample({ context }: { context: LlamaContext }): Promise<number> {
+      pairSampler: grammar ? undefined : chain,
+      decodeSampler(): LlamaSampler | undefined {
+        if (!grammar || !grammarShouldApply()) {
+          // Sampling during reasoning uses the plain chain through a wrapper.
+          return chain;
+        }
+        // Native checks whether the attached lazy grammar awaits a trigger.
+        // A detached grammar needs reattaching, so prepare full logits for it.
+        return grammarLazy && grammarAttached && outer ? outer : undefined;
+      },
+      async sample({ context, index }: { context: LlamaContext, index?: number | undefined }): Promise<number> {
         let stage: DiagnosticStage = 'reasoning-state';
         try {
           const apply = grammarShouldApply();
@@ -156,7 +167,7 @@ export async function createChatSampler({ core, vocab, chain, params }: { core: 
             }
           }
           stage = 'native-sample';
-          const token = await api.llama_sampler_sample(outer || chain, context, -1);
+          const token = await api.llama_sampler_sample(outer || chain, context, index ?? -1);
           if (budget) {
             stage = 'reasoning-accept';
             await api.llama_sampler_accept(budget, token);

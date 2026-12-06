@@ -8,7 +8,12 @@ import type { LocalModel } from '@/features/llama-cpp-browser/types';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import SettingsModal from './SettingsModal.vue';
 
+type LocalSettings = Pick<ReturnType<typeof useSettings>,
+  'settings' | 'initialized' | 'availableModelIds' | 'isFetchingModelIds' | 'updateGlobalModelAndEndpoint' |
+  'captureExperimentalStorage' | 'updateExperimentalForStorage'>;
+
 const mocks = vi.hoisted(() => ({
+  useSettings: vi.fn<() => LocalSettings>(),
   listModelEntries: vi.fn(),
   createChatGroup: vi.fn(),
   createChatWithoutSelecting: vi.fn(),
@@ -40,7 +45,7 @@ vi.mock('@/utils/vue', async importOriginal => {
   const { defineAsyncComponent } = await import('vue');
   return { ...actual, defineAsyncComponentAndLoadOnMounted: ({ loader }: { loader: import('vue').AsyncComponentLoader }) => defineAsyncComponent(loader) };
 });
-vi.mock('@/composables/useSettings', () => ({ useSettings: vi.fn() }));
+vi.mock('@/composables/useSettings', () => ({ useSettings: mocks.useSettings }));
 import { useSettings } from '@/composables/useSettings';
 
 const model: LocalModel = { modelId: 'hf.co/owner/repo:Q4_K_M', size: 128, importedAt: 1 };
@@ -119,12 +124,15 @@ beforeEach(async () => {
   mocks.loadChatGroup.mockResolvedValue({ id: chatGroupId, name: expectedChatGroupName, endpoint: { type: 'llama_cpp_browser' }, modelId: model.modelId });
   mocks.loadHierarchy.mockResolvedValue({ items: [{ type: 'chat_group', id: chatGroupId, chat_ids: [chat.id] }] });
   mocks.loadChat.mockResolvedValue(chat);
-  vi.mocked(useSettings).mockReturnValue({
+  mocks.useSettings.mockReturnValue({
     settings: ref(structuredClone(settings)),
+    initialized: ref(true),
     availableModelIds: ref([]),
     isFetchingModelIds: ref(false),
     updateGlobalModelAndEndpoint: mocks.updateGlobalModelAndEndpoint,
-  } as unknown as ReturnType<typeof useSettings>);
+    captureExperimentalStorage: () => () => true,
+    updateExperimentalForStorage: async () => 'saved',
+  });
   await ensureAllStringsForTest({ locale: 'en' });
 });
 

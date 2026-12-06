@@ -1,0 +1,1 @@
+export const llamaCppPerformance__long_context_result = ({ confirmed, input, capacity, kv }: { confirmed: boolean, input: string, capacity: string, kv: string }): string => `${confirmed ? "16Kデコードを確認" : "16Kデコードは未確認"} · 入力トークン ${input} · 実効コンテキスト ${capacity} · パディング込みKV行 ${kv}`;

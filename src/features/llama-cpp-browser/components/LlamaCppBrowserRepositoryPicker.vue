@@ -35,6 +35,7 @@ import ModelSelectorVariantDownload from '@/components/ModelSelectorVariantDownl
 import { bundledRepositoryDownloadKey, repositoryModelDownloadIdentity, resolveBundledRepositoryTarget, type RepositoryModelSelection } from '@/features/llama-cpp-browser/model-launch/bundled-repository-target';
 import LlamaCppBrowserSuggestedModelRows from './LlamaCppBrowserSuggestedModelRows.vue';
 import LlamaCppBrowserModelConfiguration from './LlamaCppBrowserModelConfiguration.vue';
+import LlamaCppBrowserNgramTableSelect from './LlamaCppBrowserNgramTableSelect.vue';
 import LlamaCppBrowserModelActionButton from './LlamaCppBrowserModelActionButton.vue';
 import LlamaCppBrowserHuggingFaceSearch from './LlamaCppBrowserHuggingFaceSearch.vue';
 import LlamaCppBrowserDownloadDestination from './LlamaCppBrowserDownloadDestination.vue';
@@ -113,6 +114,7 @@ const active = shallowRef<AbortController>();
 const error = ref(false);
 const failureContext = ref<'metadata'>();
 const mainPath = ref('');
+const ngramPath = ref('');
 const companionPath = ref('');
 const multimodal = ref<'on' | 'off'>('off');
 const companionRequired = computed(() => suggestionRequiresCompanion({ suggestion: candidate.value })
@@ -130,13 +132,14 @@ const choices = computed(() => {
   const options = catalog.value === undefined ? [] : modelLaunchChoices({ catalog: catalog.value });
   return options.map(option => ({ ...option, size: option.models.reduce((sum, model) => sum + model.size, 0), displayLabel: options.filter(other => other.label === option.label).length > 1 ? `${option.label} (${option.primaryRelativePath})` : option.label }));
 });
+const ngramTables = computed(() => catalog.value?.models.find(model => model.files[0]?.path === mainPath.value)?.ngramTables);
 const target = computed(() => {
   if (catalog.value === undefined || !mainPath.value) {
     return undefined;
   }
   try {
     const companionFilePath = includesMultimodal.value ? companionPath.value || undefined : undefined;
-    return confirmModelLaunchConfiguration({ catalog: catalog.value, mainFilePath: mainPath.value, companionFilePath, multimodal: effectiveMultimodal.value });
+    return confirmModelLaunchConfiguration({ catalog: catalog.value, mainFilePath: mainPath.value, companionFilePath, multimodal: effectiveMultimodal.value, ngramTablePath: ngramTables.value?.find(table => table.path === ngramPath.value)?.path });
   } catch {
     return undefined;
   }
@@ -191,7 +194,8 @@ const configurationMultimodal = computed<'included' | 'excluded' | 'required' | 
 const defaultRepositoryConfiguration = computed(() => {
   const standard = standardRepositoryConfiguration.value;
   return !candidateMode.value && standard !== undefined && mainPath.value === standard.mainPath && multimodal.value === standard.multimodal
-    && (!includesMultimodal.value || companionPath.value === standard.companionPath);
+    && (!includesMultimodal.value || companionPath.value === standard.companionPath)
+    && (ngramTables.value?.find(table => table.path === ngramPath.value) ?? ngramTables.value?.[0]) === ngramTables.value?.[0];
 });
 const configurationStatus = computed<'standard' | 'selected' | 'missing'>(() => {
   const suggestion = candidate.value;
@@ -384,7 +388,8 @@ function variantDownload({ id }: { id: string }): RepositoryModelDownloadRequest
     }
     let chosen: ModelLaunchTarget;
     try {
-      chosen = confirmModelLaunchConfiguration({ catalog: catalog.value, mainFilePath: id, companionFilePath: includesMultimodal.value ? companionPath.value || undefined : undefined, multimodal: effectiveMultimodal.value });
+      const availableTables = catalog.value.models.find(model => model.files[0]?.path === id)?.ngramTables;
+      chosen = confirmModelLaunchConfiguration({ catalog: catalog.value, mainFilePath: id, companionFilePath: includesMultimodal.value ? companionPath.value || undefined : undefined, multimodal: effectiveMultimodal.value, ngramTablePath: availableTables?.find(table => table.path === ngramPath.value)?.path });
     } catch {
       return undefined;
     }
@@ -566,6 +571,7 @@ function clearInlineRepository(): void {
   editingConfiguration.value = false;
   multimodal.value = 'off';
   companionPath.value = '';
+  ngramPath.value = '';
   reset();
 }
 
@@ -577,7 +583,7 @@ function closeInlineRepository(): void {
   }
 }
 
-function pendingDownloadConfiguration({ repository }: { repository: string }): { variant: string, mainPath?: string, projectorPath: string | undefined } | undefined {
+function pendingDownloadConfiguration({ repository }: { repository: string }): { variant: string, mainPath?: string, projectorPath: string | undefined, ngramPath?: string | undefined } | undefined {
   if (selectedRepository.value?.toLowerCase() !== repository.toLowerCase()) {
     return undefined;
   }
@@ -585,8 +591,8 @@ function pendingDownloadConfiguration({ repository }: { repository: string }): {
   switch (pending?.kind) {
   case 'resolved': {
     const { selection, mainFilePath } = pending.target;
-    const { projectorRelativePath } = resolveModelFiles({ files: selection.files.map(file => ({ relativePath: file.path })) });
-    return { variant: pending.target.modelId.slice(pending.target.modelId.indexOf(':') + 1), mainPath: mainFilePath, projectorPath: projectorRelativePath };
+    const { projectorRelativePath, ngramRelativePath } = resolveModelFiles({ files: selection.files.map(file => ({ relativePath: file.path })) });
+    return { variant: pending.target.modelId.slice(pending.target.modelId.indexOf(':') + 1), mainPath: mainFilePath, projectorPath: projectorRelativePath, ngramPath: ngramRelativePath };
   }
   case 'bundled': return { variant: pending.variant, projectorPath: pending.companionPath };
   case undefined: return undefined;
@@ -751,9 +757,9 @@ async function checkRepository({ value, requestedVariant, freshness }: { value: 
     return;
   }
   const previousMain = freshness === 'refresh' && catalog.value !== undefined ? mainPath.value : undefined;
-  const previousCompanion = (() => {
+  const previousFiles = (() => {
     switch (freshness) {
-    case 'refresh': return companionPath.value;
+    case 'refresh': return { ngram: ngramPath.value, projector: companionPath.value };
     case 'reuse': return undefined;
     default: throw new Error(String(freshness satisfies never));
     }
@@ -786,7 +792,8 @@ async function checkRepository({ value, requestedVariant, freshness }: { value: 
     standardRepositoryConfiguration.value = initialRepositorySelection({ catalog: found, requestedVariant: undefined });
     const chosenMainPath = previousMain ?? (explicitVariant === undefined ? current?.mainPath : undefined);
     mainPath.value = chosenMainPath && found.models.some(model => model.files[0]?.path === chosenMainPath) ? chosenMainPath : initial.mainPath;
-    const previousProjector = previousCompanion ?? (current === undefined ? undefined : current.projectorPath ?? '');
+    ngramPath.value = previousFiles?.ngram ?? current?.ngramPath ?? '';
+    const previousProjector = previousFiles?.projector ?? (current === undefined ? undefined : current.projectorPath ?? '');
     companionPath.value = previousProjector === undefined
       ? initial.companionPath
       : found.projectors.some(file => file.path === previousProjector) ? previousProjector : '';
@@ -835,6 +842,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
           <ModelSelectorFileOptions v-if="catalog && variants.length && editingConfiguration" :model-name="catalog.repository" :choices="variants" :selected="mainPath" :disabled="disabled || active !== undefined" test-id="chat-repository-main-file" @select="mainPath = $event; applyEditedConfiguration()">
             <template #action="{ choice }"><ModelSelectorVariantDownload :request="variantDownload({ id: choice.id })" :label="choice.label" :disabled="disabled || active !== undefined || destinationBusy || destinationUnavailable" :refresh-inventory="refreshInventory" /></template>
           </ModelSelectorFileOptions>
+          <LlamaCppBrowserNgramTableSelect v-if="ngramTables?.length && editingConfiguration" :model-value="ngramPath" :files="ngramTables" :disabled="disabled || active !== undefined" tw-class="px-2 py-1" @update:model-value="ngramPath = $event; applyEditedConfiguration()" />
           <p v-if="catalog && companionRequired && !companionVariants.length" role="alert" tw-class="px-1 py-2 text-xs text-red-600 dark:text-red-400">{{ lazyStrings.LlamaCppBrowserHuggingFaceManager__no_companion_files_available() }}</p>
           <div v-if="companionVariants.length && editingConfiguration" tw-class="border-t border-gray-100 pt-2 dark:border-gray-800">
             <div v-if="!companionRequired" tw-class="flex items-center justify-between gap-3 px-2 py-1">
@@ -873,7 +881,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
         <button type="button" data-testid="chat-model-back-to-search" :disabled="disabled" tw-class="group -ml-2 inline-flex min-h-8 items-center gap-1.5 rounded-lg px-2 text-xs font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800 focus-visible:outline-2 focus-visible:outline-blue-500 disabled:cursor-not-allowed disabled:opacity-40 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-100" @click="catalog = undefined"><ArrowLeftIcon aria-hidden="true" tw-class="h-3.5 w-3.5 shrink-0 transition-transform duration-200 group-hover:-translate-x-0.5 motion-reduce:transform-none" />{{ lazyStrings.LlamaCppBrowserRepositoryPicker__back_to_search() }}</button>
         <p data-testid="chat-model-repository-name" tw-class="break-words text-sm font-semibold tracking-tight text-gray-800 dark:text-gray-100">{{ catalog.repository }}</p>
       </div>
-      <LlamaCppBrowserModelConfiguration v-model:quantization="mainPath" v-model:multimodal="multimodal" v-model:projector="companionPath" :choices="choices" :projectors="catalog.projectors" :disabled="disabled" :multimodal-description-id="undefined" />
+      <LlamaCppBrowserModelConfiguration v-model:quantization="mainPath" v-model:ngram="ngramPath" v-model:multimodal="multimodal" v-model:projector="companionPath" :choices="choices" :projectors="catalog.projectors" :ngram-tables="ngramTables" :disabled="disabled" :multimodal-description-id="undefined" />
       <div tw-class="space-y-3 border-t border-gray-100 pt-4 dark:border-gray-800">
         <div tw-class="flex min-h-5 flex-wrap items-center gap-x-3 gap-y-1.5">
           <span v-if="bytes !== undefined" data-testid="chat-model-download-size" tw-class="inline-flex items-center gap-1.5 text-xs font-medium tabular-nums text-gray-600 dark:text-gray-300"><HardDriveIcon aria-hidden="true" tw-class="h-3.5 w-3.5 text-gray-400 dark:text-gray-500" />{{ formatDownloadBytes({ bytes }) }}</span>

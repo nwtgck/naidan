@@ -86,6 +86,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -113,8 +114,11 @@ it('verifies an existing file and reuses it without a second payload request', a
 });
 
 it('never promotes a truncated payload, even without a Content-Length header', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
   serve({ actual: gguf().subarray(0, 16), expected: gguf() });
-  await expect(downloadImageRecipe({ files: [file], signal: new AbortController().signal, onProgress() {} })).rejects.toThrow('SHA-256');
+  const failed = expect(downloadImageRecipe({ files: [file], signal: new AbortController().signal, onProgress() {} })).rejects.toThrow('Download ended early at 16 of 32 bytes');
+  await vi.runAllTimersAsync();
+  await failed;
   expect((await listImageRepositories({ signal: undefined })).flatMap(repo => repo.files)).toEqual([]);
   expect((await (await stored()).getDirectoryHandle('weights')).children.has('.model.gguf.pending')).toBe(true);
   expect((await (await stored()).getDirectoryHandle('weights')).children.has('.model.gguf.complete')).toBe(false);

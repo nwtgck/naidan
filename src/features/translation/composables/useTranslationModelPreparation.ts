@@ -16,9 +16,9 @@ export function useTranslationModelPreparation({ service, modelId, engine, gener
   const options = shallowRef(service.getOptions());
   const runtimeEpoch = ref(0);
   const identity = computed(() => {
-    const { profile, contextTokens, visionBf16Storage, ...unhandled } = options.value;
+    const { profile, contextTokens, visionBf16Storage, memoryPolicy, architectureOptimizations, ...unhandled } = options.value;
     unhandled satisfies Record<PropertyKey, never>;
-    return JSON.stringify({ modelId: modelId.value, profile, contextTokens, visionBf16Storage, storageEpoch: storageEpoch.value });
+    return JSON.stringify({ modelId: modelId.value, profile, contextTokens, visionBf16Storage, memoryPolicy, architectureOptimizations, storageEpoch: storageEpoch.value });
   });
   const key = computed(() => JSON.stringify({ identity: identity.value, runtimeEpoch: runtimeEpoch.value }));
   let active: { key: string, controller: AbortController } | undefined;

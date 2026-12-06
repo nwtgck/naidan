@@ -12,6 +12,7 @@ import { logDiagnostic } from '@/features/llama-cpp-browser/debug-log';
 import { errorCode, LlamaCppBrowserError, modelSchema, type LocalModel, type ModelDirectoryInput, type Progress } from '@/features/llama-cpp-browser/types';
 import { withModelMutationLock } from './model-mutation-lock';
 import { localRepositoryDirectories } from './local-repository-layout';
+import { ngramTableName } from '@/features/llama-cpp-browser/ngram-table';
 
 const pendingName = modelImportPendingName;
 export type { ModelFile, StoredModelFile } from '@/logic/model-file-system';
@@ -107,11 +108,15 @@ export async function readModelFiles({ folder, prefix, storageKind, signal }: { 
 
 
 export function modelDirectory({ files }: { files: ModelFile[] }): ModelDirectory {
-  const { primaryRelativePath, projectorRelativePath } = resolveModelFiles({ files });
+  const { primaryRelativePath, projectorRelativePath, ngramRelativePath } = resolveModelFiles({ files });
+  const primaryFile = files.find(file => file.relativePath === primaryRelativePath)!;
+  const projectorFile = files.find(file => file.relativePath === projectorRelativePath);
+  const weights = files.filter(file => !isProjector({ path: file.relativePath }) && ngramTableName({ path: file.relativePath }) === undefined);
+  const ngram = files.find(file => file.relativePath === ngramRelativePath);
   return {
-    files: files.filter(file => !isProjector({ path: file.relativePath }) || file.relativePath === projectorRelativePath),
-    primaryFile: files.find(file => file.relativePath === primaryRelativePath)!,
-    projectorFile: files.find(file => file.relativePath === projectorRelativePath),
+    files: [...weights, ...(ngram === undefined ? [] : [ngram]), ...(projectorFile === undefined ? [] : [projectorFile])],
+    primaryFile,
+    projectorFile,
   };
 }
 

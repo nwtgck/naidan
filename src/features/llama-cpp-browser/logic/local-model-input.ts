@@ -71,7 +71,8 @@ export async function filterModelFilesForAddition({ directories, signal }: {
         skipped.push(directory.rootName + '/' + projector.relativePath);
       }
     }
-    accepted.push({ ...directory, files });
+    // Several quantizations can reference the same repository-level table.
+    accepted.push({ ...directory, files: [...new Map(files.map(file => [file.relativePath, file])).values()] });
   }
   signal.throwIfAborted();
   return { directories: accepted, skipped };

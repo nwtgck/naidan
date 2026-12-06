@@ -321,7 +321,7 @@ export function useModelLaunchCoordinator(): void {
         }
         }
       }
-      const configuration = resolveModelLaunchConfiguration({ input: operation.request.input, requestedVariant, catalog, multimodal: operation.request.multimodal });
+      const configuration = resolveModelLaunchConfiguration({ input: operation.request.input, requestedVariant, catalog, multimodal: operation.request.multimodal, ngramTablePath: operation.request.ngramTablePath });
       switch (configuration.status) {
       case 'invalid': throw new ModelLaunchTargetError({ problem: configuration.problem });
       case 'needs-selection': {
@@ -389,7 +389,7 @@ export function useModelLaunchCoordinator(): void {
           }
           operation.target = target;
         }
-        operation.requestKey = JSON.stringify([repository, requestedVariant, request.multimodal, destinationKey({ destination: request.destination }), ...(operation.target === undefined ? [] : [selectionKey({ selection: operation.target.selection }), operation.target.mainFilePath])]);
+        operation.requestKey = JSON.stringify([repository, requestedVariant, request.multimodal, destinationKey({ destination: request.destination }), ...(operation.target === undefined ? [] : [selectionKey({ selection: operation.target.selection }), operation.target.mainFilePath]), ...(request.ngramTablePath === undefined ? [] : [{ ngramTablePath: request.ngramTablePath }])]);
         void resolveAndStart({ operation });
       } catch (error) {
         fail({ operation, error });
@@ -407,7 +407,7 @@ export function useModelLaunchCoordinator(): void {
       }
       try {
         operation.request = { ...operation.request, multimodal: command.multimodal ?? operation.request.multimodal };
-        operation.target = confirmModelLaunchConfiguration({ catalog: operation.catalog, mainFilePath: command.mainFilePath, companionFilePath: command.companionFilePath, multimodal: operation.request.multimodal });
+        operation.target = confirmModelLaunchConfiguration({ catalog: operation.catalog, mainFilePath: command.mainFilePath, companionFilePath: command.companionFilePath, multimodal: operation.request.multimodal, ngramTablePath: operation.request.ngramTablePath });
         setModelLaunchEntryState({ state: { status: 'checking', operation: operation.id, input: operation.request.input, phase: 'opening-chat' } });
         void authorize({ operation, authorization: command.authorization }).then(() => saveAndOpen({ operation })).catch(error => fail({ operation, error }));
       } catch (error) {

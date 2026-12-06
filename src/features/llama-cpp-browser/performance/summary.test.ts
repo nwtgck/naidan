@@ -44,6 +44,30 @@ describe('warm before/after preparation evidence', () => {
     expect(performanceFindings({ snapshot })[0]).toMatchObject({ reasons: [], uncertainties: [], afterToBeforeRatio: 1 });
   });
 
+  it('requires matching planned and measured seeds in a seeded before/after comparison', () => {
+    const snapshot = warmSnapshot({ models: 1, repeats: 1 });
+    const sampling = { temperature: 0.7, topP: 0.95, seed: 8 };
+    for (const step of snapshot.plan.steps) {
+      if (step.position === 'before' || step.position === 'after') {
+        step.sampling = { ...sampling };
+      }
+    }
+    for (const trial of snapshot.trials) {
+      trial.summary!.performance!.sampling = { ...sampling, presencePenalty: 0, frequencyPenalty: 0 };
+    }
+    expect(performanceFindings({ snapshot })[0]?.afterToBeforeRatio).toBe(1);
+    snapshot.trials[1]!.summary!.performance!.sampling!.seed = 9;
+    expect(performanceFindings({ snapshot })[0]).toMatchObject({
+      reasons: ['different-or-unconfirmed-sampling'],
+      afterToBeforeRatio: undefined,
+    });
+    snapshot.plan.steps.find(step => step.position === 'after')!.sampling!.seed = 9;
+    expect(performanceFindings({ snapshot })[0]).toMatchObject({
+      reasons: ['different-or-unconfirmed-sampling'],
+      afterToBeforeRatio: undefined,
+    });
+  });
+
   it('does not qualify an intentional initial load as a warm-sample reload', () => {
     const snapshot = warmSnapshot({ models: 1, repeats: 1 });
     const initial = snapshot.plan.steps.find(step => step.position === 'initial')!;
