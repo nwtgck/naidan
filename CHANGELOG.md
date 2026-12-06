@@ -27,6 +27,44 @@ See changelog-unreleased/AGENTS.md for instructions.
 Do not add entries directly here during ordinary development.
 -->
 
+## [0.80.0] - 2026-12-06
+
+### Added
+
+- WebGPU diagnostics ZIPs include sampled Q4_K expert occupancy and QSA attention-mask coverage when the runtime reports them.
+- Inference diagnostics offer an optional 16K context trial with a fixed text input. The results show whether the trial reached 16K input tokens and completed single-token decoding, alongside the model's effective context capacity and any ranked-attention observations.
+- The 16K inference diagnostic compares native prefill microbatch widths on a shorter input first and runs the full input with a promising width when the comparison finds one.
+- Inference diagnostics that run both Standard and GPU Profile capture a tool call and its result continuation in both modes.
+- GPU Profile diagnostics ZIPs include native sampling and logits retrieval timings when the runtime reports them.
+- Standard and GPU Profile diagnostics ZIPs include individual text prefill batch timings and prompt offsets, making it easier to see where long prompts and tool-result continuations spend time.
+- GPU Profile diagnostics ZIPs show how far the captured compute passes span each inference phase and, when available, how much of that span they cover.
+- GPU Profile diagnostics ZIPs show compute spans for individual single-token decode calls and the intervals between consecutive calls when their GPU timings are complete.
+- GPU Profile diagnostics ZIPs record prefill kernels by prompt position, WebGPU allocation stages and repeated HC projection timings when the runtime reports them.
+- Compatible GPU Profile runtimes can measure Qwen4 with its production GPU scheduling and record how many tokens each lookahead round confirmed.
+- Turn Qwen4 inference optimization on or off in the llama.cpp browser settings. The setting is on by default and changes apply the next time you use a compatible Qwen4 model.
+  On supported WebGPU runtimes, compatible text chats can evaluate candidate tokens ahead while preserving the configured sampling behavior.
+- Save a ZIP of llama.cpp Browser Diagnostics results while the measurement continues.
+- Turn on Qwen4 optimization A/B comparisons from the llama.cpp Browser Diagnostics page.
+  Text comparisons use default chat sampling and match the random seed across both runs.
+- See the planned Qwen4 optimization setting next to Start and the selected path during measurement.
+- Choose a memory preference for llama.cpp browser model loading, from memory saving to speed priority. The default is balanced, and available placements depend on the model and device.
+- Compare multiple memory preferences in a single llama.cpp browser inference diagnostic, including the global preference.
+- Compare ordinary chat sampling with greedy sampling for text and tool calls in llama.cpp browser inference diagnostics.
+- GPU Profile diagnostics ZIPs report how far sampling searches the vocabulary to find 40 candidates allowed by the tool-call grammar when the runtime provides this measurement.
+- Download and load llama.cpp GGUF models that store their n-gram table in a separate file. Choose Q8_0 or BF16 when downloading from Hugging Face. When both are installed, inference uses Q8_0.
+- The 16K Qwen4 diagnostics run the same sampled chat workload in the standard runtime and the production-schedule GPU profiling runtime when both modes are selected.
+
+### Changed
+
+- Reduce the memory reserved for text-only chats in llama.cpp Browser with WebGPU when an image projector has yet to load.
+- Starting a llama.cpp browser inference diagnostic now stops active inference in llama.cpp, stable-diffusion.cpp, and speech.cpp and releases their models before measuring.
+
+### Fixed
+
+- Hugging Face model downloads now retry temporary interruptions from the saved position. Retrying a pinned revision can reuse its download metadata, and model download errors now show more detail, including the original linked-folder write failure.
+- Release an idle llama.cpp browser model from Engine Resources while another model is generating in the same SharedWorker.
+- Prevent the WebGPU Q8 diagnostic from stopping when automatic kernel selection uses one subgroup per workgroup or processes eight rows per subgroup.
+
 ## [0.79.0] - 2026-12-04
 
 ### Added
@@ -1440,7 +1478,8 @@ Do not add entries directly here during ordinary development.
 - Concurrent responses in different chats and synchronization between browser tabs.
 - Browser-local conversation storage, data import/export, standalone browser downloads, and a local HTTP-server executable.
 
-[Unreleased]: https://github.com/nwtgck/naidan/compare/v0.79.0...develop
+[Unreleased]: https://github.com/nwtgck/naidan/compare/v0.80.0...develop
+[0.80.0]: https://github.com/nwtgck/naidan/compare/v0.79.0...v0.80.0
 [0.79.0]: https://github.com/nwtgck/naidan/compare/v0.78.0...v0.79.0
 [0.78.0]: https://github.com/nwtgck/naidan/compare/v0.77.0...v0.78.0
 [0.77.0]: https://github.com/nwtgck/naidan/compare/v0.76.0...v0.77.0
