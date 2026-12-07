@@ -119,6 +119,9 @@ through ticket retrieval. Standard and GPU Profile diagnostics can both record
 it when native lookahead is attempted.
 It includes host work and native waits. Compare it with earlyGenerationTiming
 and deliveryDecode to locate a stall near the first lookahead.
+qwen4DecodeWindow.firstAttempt links that duration to the preceding sample
+ordinal and reports requested and evaluated lookahead, the native status and
+whether the call published a ticket. A call that traps can omit its status.
 
 GPU Profile text trials may include promptLookupReplay in
 summary.performance. It replays two candidate widths using up to the first 512

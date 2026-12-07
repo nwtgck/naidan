@@ -987,6 +987,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
           capacity,
           checkCancelled,
           observation,
+          readSampleOrdinal: observation ? () => measurements.counters.sampledTokens : undefined,
           ...(rounds && { rounds }),
           publish({ tokens }) {
             cache.tokens.push(...tokens);

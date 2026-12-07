@@ -315,6 +315,29 @@ ordinary chat tok/s`);
     expect(readme).toContain('generation-overlap includes delivery and decode');
   });
 
+  it('keeps the first native lookahead and its sample ordinal in the standard trial summary', async () => {
+    const source = snapshot();
+    const trial = source.trials[0]!;
+    trial.lane = 'standard';
+    const metrics = trial.summary!.performance!;
+    metrics.qwen4DecodeWindow = {
+      capacity: 3,
+      attempts: 17,
+      tickets: 17,
+      accepted: 45,
+      evaluated: 45,
+      maximumAccepted: 3,
+      discarded: 0,
+      firstNativeDecodeMs: 4500,
+      firstAttempt: { sampleOrdinal: 2, requested: 1, evaluated: 1, nativeStatus: 0, ticket: 'published' },
+      ranked: { mismatches: 0 },
+    };
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    const record = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
+    expect(record.lane).toBe('standard');
+    expect(diagnosticSchema.parse(record.summary).performance!.qwen4DecodeWindow).toEqual(metrics.qwen4DecodeWindow);
+  });
+
   it.each(['clean', 'dirty', 'unknown'] as const)('preserves the run app identity with a %s working tree at export', async workingTree => {
     const source = snapshot();
     source.environment.appSource = { sourceCommit: 'a'.repeat(40), workingTree };

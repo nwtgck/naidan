@@ -194,6 +194,13 @@ export const diagnosticSchema = z.object({
       maximumAccepted: z.number().int().min(0).max(3),
       discarded: z.number().int().nonnegative(),
       firstNativeDecodeMs: z.number().finite().nonnegative().optional(),
+      firstAttempt: z.strictObject({
+        sampleOrdinal: z.number().int().positive(),
+        requested: z.number().int().min(1).max(3),
+        evaluated: z.number().int().min(0).max(3).optional(),
+        nativeStatus: z.number().int().optional(),
+        ticket: z.enum(['published', 'none']).optional(),
+      }).optional(),
       rounds: qwen4WindowRoundsSchema.optional(),
       ranked: z.strictObject({
         mismatches: z.number().int().nonnegative(),

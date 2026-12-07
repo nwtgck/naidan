@@ -8,7 +8,7 @@ import type { Qwen4WindowRound } from '@/features/llama-cpp-browser/performance/
 
 type NativeWindow = NonNullable<Core['qwen4Window']>;
 
-export function createQwen4DecodeWindow({ core, native, ranked, context, batch, sampler, output, capacity, checkCancelled, publish, observation, rounds }: {
+export function createQwen4DecodeWindow({ core, native, ranked, context, batch, sampler, output, capacity, checkCancelled, publish, observation, readSampleOrdinal, rounds }: {
   core: Core,
   native: NativeWindow,
   ranked: NativeWindow['ranked'],
@@ -20,6 +20,7 @@ export function createQwen4DecodeWindow({ core, native, ranked, context, batch, 
   checkCancelled: () => void,
   publish: ({ tokens }: { tokens: number[] }) => void,
   observation: NonNullable<Diagnostic['performance']>['qwen4DecodeWindow'],
+  readSampleOrdinal: (() => number) | undefined,
   rounds?: ReturnType<typeof createQwen4WindowRoundObserver>,
 }) {
   let ticket = 0n;
@@ -117,22 +118,32 @@ export function createQwen4DecodeWindow({ core, native, ranked, context, batch, 
       core.bytes({ pointer: output, length: native.resultSize }).fill(0);
       let status: number;
       let firstDecodeStartedAt: number | undefined;
+      let firstAttempt: NonNullable<typeof observation>['firstAttempt'];
       if (observation) {
         observation.attempts++;
         rounds?.begin();
         if (observation.attempts === 1) {
+          if (readSampleOrdinal) {
+            firstAttempt = observation.firstAttempt = { sampleOrdinal: readSampleOrdinal(), requested: limit };
+          }
           firstDecodeStartedAt = performance.now();
         }
       }
       try {
         try {
           status = await (ranked ?? native).decode({ context, batch, sampler, limit, output });
+          if (firstAttempt) {
+            firstAttempt.nativeStatus = status;
+          }
         } finally {
           // Native can publish an owned ticket before trapping, and suspension
           // can replace the heap. Reacquire the view before checking status.
           ticket = native.ticket({ output });
           if (ticket !== 0n && observation) {
             observation.tickets++;
+          }
+          if (firstAttempt) {
+            firstAttempt.ticket = ticket === 0n ? 'none' : 'published';
           }
           if (observation && firstDecodeStartedAt !== undefined) {
             const duration = performance.now() - firstDecodeStartedAt;
@@ -182,6 +193,9 @@ export function createQwen4DecodeWindow({ core, native, ranked, context, batch, 
       evaluated = result.evaluated;
       if (observation) {
         observation.evaluated += evaluated;
+        if (firstAttempt) {
+          firstAttempt.evaluated = evaluated;
+        }
       }
       return status;
     },

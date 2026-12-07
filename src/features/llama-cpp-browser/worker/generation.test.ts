@@ -4899,6 +4899,7 @@ describe('measurement contracts with supplied native Wasm', () => {
           maximumAccepted: 3,
           discarded: 0,
           firstNativeDecodeMs: 4500,
+          firstAttempt: { sampleOrdinal: 1, requested: 1, evaluated: 1, nativeStatus: 0, ticket: 'published' },
           ...(ranked && { ranked: { mismatches: 0 } }),
         });
         break;
@@ -4923,11 +4924,13 @@ describe('measurement contracts with supplied native Wasm', () => {
         expect(ordinaryPair).toHaveBeenCalled();
         expect(continuePair).toHaveBeenCalled();
         expect(finish).not.toHaveBeenCalled();
+        expect(performance.qwen4DecodeWindow?.firstAttempt).toEqual({ sampleOrdinal: 1, requested: 1, nativeStatus: 0, ticket: 'none' });
         break;
       case 'unavailable':
         expect(start).not.toHaveBeenCalled();
         expect(ordinaryPair).toHaveBeenCalled();
         expect(performance.qwen4DecodeWindow?.firstNativeDecodeMs).toBeUndefined();
+        expect(performance.qwen4DecodeWindow?.firstAttempt).toBeUndefined();
         expect(performance.qwen4DecodeWindow).toMatchObject({ capacity: 0, attempts: 0 });
         break;
       default: {
