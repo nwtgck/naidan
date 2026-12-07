@@ -1,11 +1,11 @@
 // @vitest-environment node
 import { expect, it, vi } from 'vitest';
-import { createPromptLookupVerification, TEST_ONLY } from './prompt-lookup-verification';
+import { createPromptLookupVerification, createTokenVerification, TEST_ONLY } from './prompt-lookup-verification';
 
 const history = [8, 9, 10, 20, 30, 40, 7, 8, 9];
 const correctionHistory = [10, 20, 31, 80, 81, 99, 10, 20, 31, 80, 82, 98, ...history];
 
-function fixture() {
+function fixture({ propose }: { propose: Parameters<typeof createTokenVerification>[0]['propose'] | undefined }) {
   const positionBuffer = new Uint8Array(4);
   let rows = 0;
   const api = {
@@ -27,7 +27,8 @@ function fixture() {
   const free = vi.fn();
   const core = { api, alloc: () => 4n, bytes: () => positionBuffer, free, constant: () => 2 } as unknown as Parameters<typeof createPromptLookupVerification>[0]['core'];
   const checkCancelled = vi.fn();
-  const verification = createPromptLookupVerification({ core, context: 1n as Parameters<typeof createPromptLookupVerification>[0]['context'], memory: 2n as Parameters<typeof createPromptLookupVerification>[0]['memory'], checkCancelled });
+  const args = { core, context: 1n as Parameters<typeof createPromptLookupVerification>[0]['context'], memory: 2n as Parameters<typeof createPromptLookupVerification>[0]['memory'], checkCancelled };
+  const verification = propose === undefined ? createPromptLookupVerification(args) : createTokenVerification({ ...args, vocabularySize: 100, propose });
   return { verification, api, positions, free, checkCancelled };
 }
 
@@ -39,7 +40,7 @@ it('uses the most recent non-overlapping n-gram in the bounded history', () => {
 });
 
 it('uses the corresponding logits rows and discards only the unconfirmed suffix', async () => {
-  const { verification, api, positions, free } = fixture();
+  const { verification, api, positions, free } = fixture({ propose: undefined });
   let observedMs = 0;
   using clock = vi.spyOn(performance, 'now').mockImplementation(() => observedMs++);
   try {
@@ -76,7 +77,7 @@ it('uses the corresponding logits rows and discards only the unconfirmed suffix'
 });
 
 it('batches the corrected token and corroborated continuation after removing the rejected suffix', async () => {
-  const { verification, api, positions } = fixture();
+  const { verification, api, positions } = fixture({ propose: undefined });
   const start = correctionHistory.length;
   try {
     expect(await verification.decode({ tokens: correctionHistory, token: 10, nextPosition: start, limit: 3 })).toBe(true);
@@ -105,7 +106,7 @@ it('batches the corrected token and corroborated continuation after removing the
 });
 
 it('uses single-token correction when the history has only one matching continuation', async () => {
-  const { verification, api } = fixture();
+  const { verification, api } = fixture({ propose: undefined });
   const tokens = correctionHistory.slice(6);
   try {
     expect(await verification.decode({ tokens, token: 10, nextPosition: tokens.length, limit: 3 })).toBe(true);
@@ -120,7 +121,7 @@ it('uses single-token correction when the history has only one matching continua
 });
 
 it('checks cancellation after removing a rejected suffix before preparing a correction', async () => {
-  const { verification, api, checkCancelled } = fixture();
+  const { verification, api, checkCancelled } = fixture({ propose: undefined });
   const tokens = correctionHistory;
   try {
     await verification.decode({ tokens, token: 10, nextPosition: tokens.length, limit: 3 });
@@ -141,7 +142,7 @@ it('checks cancellation after removing a rejected suffix before preparing a corr
 });
 
 it('leaves the final row available when all candidates are accepted', async () => {
-  const { verification, api } = fixture();
+  const { verification, api } = fixture({ propose: undefined });
   try {
     await verification.decode({ tokens: history, token: 10, nextPosition: 9, limit: 3 });
     for (const [i, token] of [20, 30, 40].entries()) {
@@ -158,7 +159,7 @@ it('leaves the final row available when all candidates are accepted', async () =
 });
 
 it('rolls back the unconsumed rows at a stop and propagates an unsafe rollback', async () => {
-  const { verification, api } = fixture();
+  const { verification, api } = fixture({ propose: undefined });
   try {
     await verification.decode({ tokens: history, token: 10, nextPosition: 9, limit: 3 });
     api.llama_memory_seq_rm.mockResolvedValueOnce(0);
@@ -173,10 +174,12 @@ it('rolls back the unconsumed rows at a stop and propagates an unsafe rollback',
 });
 
 it('does not run a staged batch after cancellation during setup', async () => {
-  const { verification, api, free, checkCancelled } = fixture();
+  const { verification, api, free, checkCancelled } = fixture({ propose: undefined });
   try {
-    checkCancelled.mockImplementationOnce(() => {
-      throw new Error('cancelled');
+    api.llama_batch_ext_clear.mockImplementationOnce(async () => {
+      checkCancelled.mockImplementation(() => {
+        throw new Error('cancelled');
+      });
     });
     await expect(verification.decode({ tokens: history, token: 10, nextPosition: 9, limit: 3 })).rejects.toThrow('cancelled');
     expect(api.llama_process).not.toHaveBeenCalled();
@@ -187,4 +190,55 @@ it('does not run a staged batch after cancellation during setup', async () => {
   }
   expect(api.llama_batch_ext_free).toHaveBeenCalledTimes(1);
   expect(free).toHaveBeenCalledTimes(1);
+});
+
+it('uses owned IDs from an asynchronous draft and corrects the first rejected position', async () => {
+  const ids = [50, 60];
+  const propose = vi.fn<Parameters<typeof createTokenVerification>[0]['propose']>()
+    .mockResolvedValueOnce(ids)
+    .mockResolvedValueOnce([]);
+  const { verification, api, positions } = fixture({ propose });
+  api.llama_batch_ext_init.mockImplementationOnce(async () => {
+    ids[0] = 90;
+    return 3n;
+  });
+  try {
+    expect(await verification.decode({ tokens: [], token: 10, nextPosition: 27, limit: 2 })).toBe(true);
+    expect(positions).toEqual([27, 28, 29]);
+    expect(api.llama_batch_ext_add_token.mock.calls).toEqual([[3n, 0, 10], [3n, 0, 50], [3n, 0, 60]]);
+    expect(verification.sampleIndex()).toBe(0);
+    expect(await verification.decode({ tokens: [10], token: 50, nextPosition: 28, limit: 2 })).toBe(true);
+    expect(verification.sampleIndex()).toBe(1);
+    expect(await verification.decode({ tokens: [10, 50], token: 71, nextPosition: 29, limit: 2 })).toBe(false);
+    expect(api.llama_memory_seq_rm).toHaveBeenCalledExactlyOnceWith(2n, 0, 29, -1);
+    expect(propose.mock.calls).toEqual([
+      [{ tokens: [], seed: 10, nextPosition: 27, limit: 2, afterRollback: false }],
+      [{ tokens: [10, 50], seed: 71, nextPosition: 29, limit: 2, afterRollback: true }],
+    ]);
+    expect(verification.counters).toMatchObject({ batches: 1, proposed: 2, accepted: 1, discarded: 1 });
+  } finally {
+    await verification.dispose();
+  }
+});
+
+it.each([[4, 5], [100], [-1], [0.5]])('keeps an invalid draft out of the target batch (%s)', async (...ids) => {
+  const { verification, api } = fixture({ propose: async () => ids });
+  expect(await verification.decode({ tokens: [], token: 10, nextPosition: 27, limit: 1 })).toBe(false);
+  expect(api.llama_batch_ext_init).not.toHaveBeenCalled();
+  expect(api.llama_process).not.toHaveBeenCalled();
+  expect(verification.sampleIndex()).toBe(-1);
+});
+
+it('checks cancellation when the asynchronous draft finishes before staging target rows', async () => {
+  const result = Promise.withResolvers<readonly number[]>();
+  const { verification, api, checkCancelled } = fixture({ propose: () => result.promise });
+  const decode = verification.decode({ tokens: [], token: 10, nextPosition: 27, limit: 1 });
+  checkCancelled.mockImplementation(() => {
+    throw new Error('cancelled');
+  });
+  result.resolve([50]);
+  await expect(decode).rejects.toThrow('cancelled');
+  expect(api.llama_batch_ext_init).not.toHaveBeenCalled();
+  expect(api.llama_process).not.toHaveBeenCalled();
+  expect(verification.sampleIndex()).toBe(-1);
 });
