@@ -6,10 +6,12 @@
 const pairsPerSlice = 16;
 const slicesPerPage = 64;
 const maximumLivePages = 16;
+const maximumEarlyDecodeLivePages = 4;
 const pairBytes = 2 * BigUint64Array.BYTES_PER_ELEMENT;
 const sliceBytes = pairsPerSlice * pairBytes;
 const readbackTimeoutMs = 2000;
 export const productionPassLabel = 'profile_production_pass';
+export const maximumPendingEarlyDecodePasses = maximumEarlyDecodeLivePages * slicesPerPage * pairsPerSlice;
 
 export type ProductionGpuWork = {
   commandBuffers: number,
@@ -21,16 +23,23 @@ export type ProductionGpuWork = {
 };
 
 type Capture = {
-  pages: Set<Page>,
-  currentPage: Page | undefined,
+  shared: PagePool,
+  earlyDecode: PagePool,
+  recordingEarlyDecode: boolean,
   recording: boolean,
-  dropped: number,
+  onDroppedPass: () => void,
   errors: number,
   work: ProductionGpuWork,
   device?: GPUDevice,
 };
+type PagePool = {
+  pages: Set<Page>,
+  maximumLivePages: number,
+  currentPage?: Page,
+};
 type Page = {
   owner: Capture,
+  pool: PagePool,
   queries: GPUQuerySet,
   resolve: GPUBuffer,
   readback: GPUBuffer,
@@ -54,9 +63,9 @@ function captureFor({ device }: { device: GPUDevice }): Capture | undefined {
 function retire({ page }: { page: Page }): void {
   if (!page.released) {
     page.released = true;
-    page.owner.pages.delete(page);
-    if (page.owner.currentPage === page) {
-      page.owner.currentPage = undefined;
+    page.pool.pages.delete(page);
+    if (page.pool.currentPage === page) {
+      page.pool.currentPage = undefined;
     }
     try {
       page.readback.destroy();
@@ -70,12 +79,15 @@ function retire({ page }: { page: Page }): void {
   }
 }
 
-export function beginProductionPassCapture() {
+export function beginProductionPassCapture({ onDroppedPass }: { onDroppedPass: () => void }) {
   const owner: Capture = {
-    pages: new Set(),
-    currentPage: undefined,
+    shared: { pages: new Set(), maximumLivePages },
+    // Prefill can consume every shared page while its GPU readbacks are
+    // pending. Allocate the separate early decode pages only when used.
+    earlyDecode: { pages: new Set(), maximumLivePages: maximumEarlyDecodeLivePages },
+    recordingEarlyDecode: false,
     recording: true,
-    dropped: 0,
+    onDroppedPass,
     errors: 0,
     work: { commandBuffers: 0, computePasses: 0, copyBytes: 0, unknownCopySizes: 0, mapRequests: 0, unobservedMapBuffers: 0 },
   };
@@ -84,18 +96,29 @@ export function beginProductionPassCapture() {
     if (active === owner) {
       active = undefined;
     }
-    for (const page of owner.pages) {
+    for (const page of [...owner.shared.pages, ...owner.earlyDecode.pages]) {
       try {
         retire({ page });
       } catch {
         owner.errors++;
       }
     }
-    return { dropped: owner.dropped, errors: owner.errors };
+    return { errors: owner.errors };
   };
   return {
     finish,
     snapshot: (): ProductionGpuWork => ({ ...owner.work }),
+    beginEarlyDecode(): void {
+      owner.recordingEarlyDecode = true;
+    },
+    endEarlyDecode({ seal }: { seal: boolean }): void {
+      owner.recordingEarlyDecode = false;
+      const page = owner.earlyDecode.currentPage;
+      if (seal && page) {
+        owner.earlyDecode.currentPage = undefined;
+        readSealedPage({ page });
+      }
+    },
     async drain({ signal }: { signal: AbortSignal | undefined }): Promise<void> {
       // Called after inference returns. No command from this measurement may
       // be submitted after we map a page, including a partially filled one.
@@ -103,7 +126,7 @@ export function beginProductionPassCapture() {
       if (signal?.aborted) {
         return;
       }
-      const pending = [...owner.pages].flatMap(page => {
+      const pending = [...owner.earlyDecode.pages, ...owner.shared.pages].flatMap(page => {
         if (page.submitted.length && !page.pending) {
           page.pending = readPage({ page });
         }
@@ -130,7 +153,7 @@ export function beginProductionPassCapture() {
   };
 }
 
-function makePage({ device, owner }: { device: GPUDevice, owner: Capture }): Page {
+function makePage({ device, owner, pool }: { device: GPUDevice, owner: Capture, pool: PagePool }): Page {
   const queries = device.createQuerySet({ type: 'timestamp', count: slicesPerPage * pairsPerSlice * 2 });
   let resolve: GPUBuffer | undefined;
   try {
@@ -138,8 +161,8 @@ function makePage({ device, owner }: { device: GPUDevice, owner: Capture }): Pag
     // values so the observer also runs with the Node native adapter fixtures.
     resolve = device.createBuffer({ size: sliceBytes, usage: 0x0204 });
     const readback = device.createBuffer({ size: slicesPerPage * sliceBytes, usage: 0x0009 });
-    const page: Page = { owner, queries, resolve, readback, reserved: 0, unsubmitted: 0, submitted: [], released: false };
-    owner.pages.add(page);
+    const page: Page = { owner, pool, queries, resolve, readback, reserved: 0, unsubmitted: 0, submitted: [], released: false };
+    pool.pages.add(page);
     return page;
   } catch (error) {
     resolve?.destroy();
@@ -148,20 +171,26 @@ function makePage({ device, owner }: { device: GPUDevice, owner: Capture }): Pag
   }
 }
 
-function reserveSlice({ device, owner }: { device: GPUDevice, owner: Capture }): Slice | undefined {
-  if (owner.currentPage === undefined) {
-    if (owner.pages.size >= maximumLivePages) {
+function reserveSlice({ device, owner, pool }: { device: GPUDevice, owner: Capture, pool: PagePool }): Slice | undefined {
+  if (pool.currentPage === undefined) {
+    if (pool.pages.size >= pool.maximumLivePages) {
       return undefined;
     }
-    owner.currentPage = makePage({ device, owner });
+    pool.currentPage = makePage({ device, owner, pool });
   }
-  const page = owner.currentPage;
+  const page = pool.currentPage;
   const index = page.reserved++;
   page.unsubmitted++;
   if (page.reserved === slicesPerPage) {
-    owner.currentPage = undefined;
+    pool.currentPage = undefined;
   }
   return { page, index, used: 0 };
+}
+
+function readSealedPage({ page }: { page: Page }): void {
+  if (page.pool.currentPage !== page && page.unsubmitted === 0 && page.submitted.length && !page.pending) {
+    page.pending = readPage({ page });
+  }
 }
 
 async function readPage({ page }: { page: Page }): Promise<void> {
@@ -249,14 +278,15 @@ export function wrapProductionPassDevice({ device, facade }: {
                   return encoder.beginComputePass(passDescriptor);
                 }
                 if ((prototype !== Object.prototype && prototype !== null) || (label && !('value' in label)) || (timestamps && !('value' in timestamps))) {
-                  owner.dropped++;
+                  owner.onDroppedPass();
                   return encoder.beginComputePass(passDescriptor);
                 }
               }
+              const pool = owner.recordingEarlyDecode ? owner.earlyDecode : owner.shared;
               let slice = slices.at(-1);
-              if (!slice || slice.used === pairsPerSlice) {
+              if (!slice || slice.page.pool !== pool || slice.used === pairsPerSlice) {
                 try {
-                  slice = reserveSlice({ device, owner });
+                  slice = reserveSlice({ device, owner, pool });
                   if (slice) {
                     slices.push(slice);
                   }
@@ -266,7 +296,7 @@ export function wrapProductionPassDevice({ device, facade }: {
                 }
               }
               if (!slice) {
-                owner.dropped++;
+                owner.onDroppedPass();
                 return encoder.beginComputePass(passDescriptor);
               }
               const begin = (slice.index * pairsPerSlice + slice.used) * 2;
@@ -334,9 +364,7 @@ export function wrapProductionPassDevice({ device, facade }: {
                     }
                     page.submitted.push({ offset: index * sliceBytes, size: used * pairBytes });
                     page.unsubmitted--;
-                    if (page.reserved === slicesPerPage && page.unsubmitted === 0) {
-                      page.pending = readPage({ page });
-                    }
+                    readSealedPage({ page });
                   }
                 }
               }

@@ -111,6 +111,153 @@ describe('diagnostic-only public WebGPU timestamp observation', () => {
     expect(gpu.calls).toMatchObject({ buffers: 2, resolves: 5, copies: 5, maps: 1, reads: 4, submits: 1 });
   });
 
+  it.each([
+    {
+      name: 'prefill fills every shared page',
+      prefill: Array.from({ length: 7_028 }, (_, index) => index < 6_770 ? 3 : 2),
+      measuredPrefill: 3_072,
+      total: 21_240,
+    },
+    {
+      name: 'prefill fills the shared sample budget',
+      prefill: Array.from({ length: 256 }, () => 16),
+      measuredPrefill: 4_096,
+      total: 4_510,
+    },
+  ])('preserves the first speculative window when $name and counts dropped passes during later calls', async ({ prefill, measuredPrefill, total }) => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    using gpu = createGpuProfileFixture({ production: true });
+    const deferredMaps: (() => void)[] = [];
+    gpu.setMapResult({ run: () => new Promise<void>(resolve => deferredMaps.push(resolve)) });
+
+    const encode = ({ passes }: { passes: number }) => {
+      const encoder = gpu.device.createCommandEncoder();
+      for (let index = 0; index < passes; index++) {
+        const pass = encoder.beginComputePass();
+        pass.dispatchWorkgroups(1);
+        pass.end();
+      }
+      return encoder.finish();
+    };
+    scope.enter({ phase: 'prefill' });
+    for (let start = 0; start < prefill.length; start += 64) {
+      gpu.device.queue.submit(prefill.slice(start, start + 64).map(passes => encode({ passes })));
+    }
+
+    scope.enter({ phase: 'decode' });
+    const prefillMaps = deferredMaps.length;
+    // The first ordinary decode precedes the first speculative window.
+    scope.beginDecodeStep();
+    for (let index = 0; index < 16; index++) {
+      gpu.device.queue.submit([encode({ passes: 3 })]);
+    }
+    scope.endDecodeStep({ succeeded: true });
+    expect(deferredMaps).toHaveLength(prefillMaps);
+
+    scope.beginDecodeStep();
+    for (let index = 0; index < 56; index++) {
+      gpu.device.queue.submit([encode({ passes: index < 27 ? 7 : 6 })]);
+    }
+    scope.endDecodeStep({ succeeded: true });
+    expect(deferredMaps).toHaveLength(prefillMaps + 1);
+    for (let index = 0; index < 2; index++) {
+      scope.beginDecodeStep();
+      scope.endDecodeStep({ succeeded: true });
+    }
+    expect(deferredMaps).toHaveLength(prefillMaps + 2);
+
+    scope.beginDecodeStep();
+    gpu.device.queue.submit([encode({ passes: 3 })]);
+    scope.endDecodeStep({ succeeded: true });
+    scope.beginDecodeStep();
+    scope.endDecodeStep({ succeeded: true });
+
+    const drain = scope.drain?.({ signal: undefined });
+    for (const complete of deferredMaps) {
+      complete();
+    }
+    await drain;
+    expect(scope.finish()).toMatchObject({
+      status: 'partial',
+      observedPasses: total,
+      measuredPasses: measuredPrefill + 411,
+      droppedPasses: total - measuredPrefill - 411,
+      pendingPasses: 0,
+      instrumentationErrors: 0,
+      scheduleWork: { computePasses: total },
+      decodeTimeline: {
+        calls: 6,
+        firstCalls: [
+          { succeeded: true, observedPasses: 48, measuredPasses: 48, coveredMs: 48 },
+          { succeeded: true, observedPasses: 363, measuredPasses: 363 },
+          { succeeded: true, observedPasses: 0, measuredPasses: 0 },
+          { succeeded: true, observedPasses: 0, measuredPasses: 0 },
+          { succeeded: true, observedPasses: 3, measuredPasses: 0 },
+          { succeeded: true, observedPasses: 0, measuredPasses: 0 },
+        ],
+      },
+    });
+  });
+
+  it('bounds early decode pages and waits for submitted slices before reading', async () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    using gpu = createGpuProfileFixture({ production: true });
+    scope.enter({ phase: 'decode' });
+    scope.beginDecodeStep();
+    const commands = Array.from({ length: 257 }, () => {
+      const encoder = gpu.device.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      pass.dispatchWorkgroups(1);
+      pass.end();
+      return encoder.finish();
+    });
+    scope.endDecodeStep({ succeeded: true });
+    expect(gpu.calls).toMatchObject({ buffers: 8, maps: 0 });
+    gpu.device.queue.submit(commands);
+    await scope.drain?.({ signal: undefined });
+    expect(scope.finish()).toMatchObject({
+      observedPasses: 257,
+      measuredPasses: 256,
+      droppedPasses: 1,
+      pendingPasses: 0,
+      decodeTimeline: { firstCalls: [{ observedPasses: 257, measuredPasses: 256 }] },
+    });
+    expect(gpu.calls).toMatchObject({ submits: 1, maps: 4 });
+  });
+
+  it('reads a partially filled early page only after reserved commands are submitted', async () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    using gpu = createGpuProfileFixture({ production: true });
+    scope.enter({ phase: 'decode' });
+    scope.beginDecodeStep();
+    const commands = Array.from({ length: 2 }, () => {
+      const encoder = gpu.device.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      pass.dispatchWorkgroups(1);
+      pass.end();
+      return encoder.finish();
+    });
+    scope.endDecodeStep({ succeeded: true });
+    for (let index = 0; index < 3; index++) {
+      scope.beginDecodeStep();
+      scope.endDecodeStep({ succeeded: true });
+    }
+    expect(gpu.calls).toMatchObject({ buffers: 2, maps: 0 });
+    gpu.device.queue.submit(commands.slice(0, 1));
+    expect(gpu.calls.maps).toBe(0);
+    gpu.device.queue.submit(commands.slice(1));
+    expect(gpu.calls.maps).toBe(1);
+    await scope.drain?.({ signal: undefined });
+    expect(scope.finish()).toMatchObject({
+      observedPasses: 2,
+      measuredPasses: 2,
+      pendingPasses: 0,
+    });
+  });
+
   it('continues the original GPU pass if the next timestamp page cannot be allocated', async () => {
     const scope = beginGpuProductionProfileMeasurement();
     using _cleanup = { [Symbol.dispose]: () => scope.finish() };

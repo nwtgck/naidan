@@ -2,7 +2,7 @@ import { gpuDistributionRecordSchema, gpuProfileSchema, maximumGpuDecodeTimeline
 import { nativeWindowPhaseSource, type Qwen4WindowPhases } from '@/features/llama-cpp-browser/performance/qwen4-window-phase-schema';
 import { HcOccupancyCapture, parseHcPassLabel, type HcPass } from './gpu-hc-occupancy';
 import { accumulateGpuNativePhase, nativePhasePrefix } from './gpu-native-phases';
-import { beginProductionPassCapture, productionPassLabel, wrapProductionPassDevice } from './gpu-production-passes';
+import { beginProductionPassCapture, maximumPendingEarlyDecodePasses, productionPassLabel, wrapProductionPassDevice } from './gpu-production-passes';
 import { createPrefillAttribution, nativePrefillPrefix, type ObservedPrefillPass, type PrefillAttribution } from './gpu-prefill-attribution';
 import { captureWindowPhase, nativeWindowPhasePrefix } from './gpu-window-phases';
 
@@ -25,6 +25,7 @@ type DecodeStep = {
   after?: number,
   succeeded: boolean,
   diagnosticWork?: true,
+  earlyDecode: boolean,
   hcPassEpoch: number,
   timestamps?: PhaseTimestamps,
 };
@@ -42,6 +43,7 @@ type Measurement = {
   hc: HcOccupancyCapture,
   hcPhases: Set<GpuProfilePhase>,
   pendingHcPasses: number,
+  pendingEarlyDecodePasses: number,
   hcPassEpoch: number,
   currentDecode?: DecodeStep,
   distributions?: DistributionCapture,
@@ -97,6 +99,9 @@ const hcProfilePassLabels = new Set([
   'profile_hc_k8192_m260_baab3_r4',
 ]);
 let measurement: Measurement | undefined;
+// A production call can emit an ordinary decode before it opens the first
+// speculative window. Share the reserved pages across the early calls.
+const reservedProductionDecodeCalls = 4;
 
 function durationMs({ nanoseconds }: { nanoseconds: bigint }): number | undefined {
   return nanoseconds >= 0n && nanoseconds <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(nanoseconds) / 1000000 : undefined;
@@ -160,6 +165,7 @@ function beginMeasurement({ production }: { production: boolean }) {
     hc: new HcOccupancyCapture(),
     hcPhases: new Set(),
     pendingHcPasses: 0,
+    pendingEarlyDecodePasses: 0,
     hcPassEpoch: 0,
     result: {
       version: 1,
@@ -180,7 +186,27 @@ function beginMeasurement({ production }: { production: boolean }) {
     },
   };
   measurement = current;
-  const productionCapture = production ? beginProductionPassCapture() : undefined;
+  const productionCapture = production ? beginProductionPassCapture({
+    onDroppedPass() {
+      // Count an uncaptured pass at encode time so the enclosing decode call
+      // reports its work even after its timestamp pages reach capacity.
+      if (current.open) {
+        current.result.observedPasses++;
+        current.result.droppedPasses++;
+      }
+    },
+  }) : undefined;
+  function closeDecodeStep({ succeeded }: { succeeded: boolean }): void {
+    const step = current.currentDecode;
+    if (step) {
+      step.after = current.result.observedPasses;
+      step.succeeded = succeeded;
+      current.currentDecode = undefined;
+      if (step.earlyDecode) {
+        productionCapture?.endEarlyDecode({ seal: current.decodeCalls === reservedProductionDecodeCalls });
+      }
+    }
+  }
   let result: GpuProfile | undefined;
   return {
     drain: productionCapture?.drain,
@@ -195,25 +221,21 @@ function beginMeasurement({ production }: { production: boolean }) {
         return;
       }
       if (current.currentDecode) {
-        current.currentDecode.after = current.result.observedPasses;
-        current.currentDecode = undefined;
+        closeDecodeStep({ succeeded: false });
         current.result.instrumentationErrors++;
       }
       current.decodeCalls++;
       if (current.decodeSteps.length < maximumGpuDecodeTimelineCalls) {
-        const step = { before: current.result.observedPasses, succeeded: false, hcPassEpoch: current.hcPassEpoch };
+        const earlyDecode = production && current.decodeCalls <= reservedProductionDecodeCalls;
+        if (earlyDecode) {
+          productionCapture?.beginEarlyDecode();
+        }
+        const step = { before: current.result.observedPasses, succeeded: false, hcPassEpoch: current.hcPassEpoch, earlyDecode };
         current.currentDecode = step;
         current.decodeSteps.push(step);
       }
     },
-    endDecodeStep({ succeeded }: { succeeded: boolean }): void {
-      const step = current.currentDecode;
-      if (step) {
-        step.after = current.result.observedPasses;
-        step.succeeded = succeeded;
-        current.currentDecode = undefined;
-      }
-    },
+    endDecodeStep: closeDecodeStep,
     finish(): GpuProfile {
       if (result) {
         return result;
@@ -226,8 +248,6 @@ function beginMeasurement({ production }: { production: boolean }) {
       if (productionCapture) {
         const capture = productionCapture.finish();
         state.schedule = 'production';
-        state.droppedPasses += capture.dropped;
-        state.observedPasses += capture.dropped;
         state.instrumentationErrors += capture.errors;
         state.scheduleWork = productionCapture.snapshot();
       }
@@ -527,6 +547,9 @@ function completeSample({ sample }: { sample: Sample }): void {
     }
   }
   result.pendingPasses--;
+  if (sample.decodeStep?.earlyDecode) {
+    sample.owner.pendingEarlyDecodePasses--;
+  }
   if (ns < 0n || ns > BigInt(Number.MAX_SAFE_INTEGER) || sample.dispatches === 0) {
     result.invalidPasses++;
     return;
@@ -768,8 +791,14 @@ export function createGpuProfileObserver({ now = () => performance.now() }: { no
                 }
                 return;
               }
-              if (owner.result.pendingPasses + owner.pendingHcPasses >= maximumPendingGpuProfilePasses
-                || slots.size + 2 > maximumTimestamps) {
+              const decodeStep = isProbe ? undefined : owner.currentDecode;
+              const earlyDecode = decodeStep?.earlyDecode === true;
+              // Keep the observation budget aligned with the reserved GPU
+              // pages so prefilling can use all of its own pending samples.
+              const pendingLimitReached = earlyDecode
+                ? owner.pendingEarlyDecodePasses >= maximumPendingEarlyDecodePasses
+                : owner.result.pendingPasses - owner.pendingEarlyDecodePasses + owner.pendingHcPasses >= maximumPendingGpuProfilePasses;
+              if (pendingLimitReached || slots.size + 2 > maximumTimestamps) {
                 if (!isProbe) {
                   owner.result.droppedPasses++;
                 }
@@ -783,7 +812,7 @@ export function createGpuProfileObserver({ now = () => performance.now() }: { no
                 dispatches: 0,
                 ambiguous: false,
                 settled: false,
-                decodeStep: isProbe ? undefined : owner.currentDecode,
+                decodeStep,
                 hcPass: timedHcPass({ pass: hcPass }),
                 prefill,
               };
@@ -791,6 +820,9 @@ export function createGpuProfileObserver({ now = () => performance.now() }: { no
                 owner.pendingHcPasses++;
               } else {
                 owner.result.pendingPasses++;
+                if (earlyDecode) {
+                  owner.pendingEarlyDecodePasses++;
+                }
               }
               slots.set(start, { sample, point: 'start' });
               slots.set(end, { sample, point: 'end' });
