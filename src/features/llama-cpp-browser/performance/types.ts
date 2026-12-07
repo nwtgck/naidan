@@ -14,6 +14,7 @@ import { promptLookupCandidateLimits, promptLookupModes } from '@/features/llama
 import { LLAMA_CPP_BROWSER_MEMORY_POLICIES } from '@/01-models/llama-cpp-browser-memory-policy';
 import { prefillMicrobatchProbeSchema, prefillMicrobatchSteps } from './prefill-microbatch-probe';
 import { isQwen4DiagnosticModel, longChatSamplingWorkload, productionProfileProbeSteps } from './production-profile-probe';
+import { qwen4DecodeModeSchema } from './qwen4-decode-mode';
 
 export const maximumExecutionIntervals = 8192;
 
@@ -42,7 +43,7 @@ export function qwen4OptimizationArms({ order }: { order: Qwen4Comparison | unde
   }
 }
 
-export function measurementLanes({ mode, q2Placement, swaCache }: { mode: MeasurementMode | undefined, q2Placement?: 'ab' | undefined, swaCache?: 'ab' | undefined }): MeasurementLane[] {
+export function measurementLanes({ mode, q2Placement, swaCache, gpuProfileFirst }: { mode: MeasurementMode | undefined, q2Placement?: 'ab' | undefined, swaCache?: 'ab' | undefined, gpuProfileFirst?: true }): MeasurementLane[] {
   if (swaCache !== undefined) {
     return [...swaCacheLanes];
   }
@@ -50,7 +51,7 @@ export function measurementLanes({ mode, q2Placement, swaCache }: { mode: Measur
     return ['q2-baseline', 'q2-gpu'];
   }
   switch (mode) {
-  case 'both': return ['standard', 'gpu-profile'];
+  case 'both': return gpuProfileFirst ? ['gpu-profile', 'standard'] : ['standard', 'gpu-profile'];
   case 'standard': case undefined: return ['standard'];
   case 'gpu-profile': return ['gpu-profile'];
   default: {
@@ -79,6 +80,8 @@ export const protocolSchema = z.object({
   longContext: longContextModeSchema.optional(),
   prefillMicrobatchProbe: z.literal(true).optional(),
   gpuProductionProbe: z.literal(true).optional(),
+  qwen4DecodeProbe: z.literal(true).optional(),
+  gpuProfileFirst: z.literal(true).optional(),
 }).strict();
 const textMessageSchema = z.discriminatedUnion('role', [
   z.object({ role: z.literal('user'), content: z.string() }).strict(),
@@ -119,6 +122,7 @@ export const stepSchema = z.object({
   chatSamplingProbe: z.literal(true).optional(),
   prefillMicrobatch: prefillMicrobatchProbeSchema.optional(),
   gpuProfileProduction: z.literal(true).optional(),
+  qwen4DecodeMode: qwen4DecodeModeSchema.optional(),
   sampling: pairedSamplingSchema.optional(),
 }).strict();
 const basePlanSchema = z.object({
@@ -226,7 +230,10 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
   if ((visionOnly || combined) !== (plan.visionFixture !== undefined)) {
     context.addIssue({ code: 'custom', message: 'Image protocol requires its fixed fixture metadata' });
   }
-  const allowed = measurementLanes({ mode: plan.settings.mode, q2Placement: plan.settings.q2Placement, swaCache: plan.settings.swaCache });
+  const allowed = measurementLanes({ mode: plan.settings.mode, q2Placement: plan.settings.q2Placement, swaCache: plan.settings.swaCache, gpuProfileFirst: plan.settings.gpuProfileFirst });
+  if (plan.settings.gpuProfileFirst && plan.settings.mode !== 'both') {
+    context.addIssue({ code: 'custom', message: 'GPU Profile first requires both measurement lanes' });
+  }
   if (standardLongChatProbe && (!chatSamplingProbe || plan.settings.longContext !== '16k' || !allowed.includes('standard')
     || !plan.models.some(model => isQwen4DiagnosticModel({ model })))) {
     context.addIssue({ code: 'custom', message: 'Long chat sampling requires standard 16K Qwen4 workloads' });
@@ -487,6 +494,12 @@ function validateProductionProfileProbe({ plan, allowed, hasToolRoundTrip, conte
   plan: z.infer<typeof basePlanSchema>, allowed: MeasurementLane[], hasToolRoundTrip: boolean, context: z.RefinementCtx,
 }): number {
   const marked = plan.steps.filter(step => step.gpuProfileProduction === true);
+  const compareDecode = plan.settings.qwen4DecodeProbe === true;
+  if (plan.steps.some(step => step.qwen4DecodeMode !== undefined && !step.gpuProfileProduction)
+    || compareDecode && (!plan.settings.gpuProductionProbe || plan.settings.maxTokens < 4
+      || plan.options.architectureOptimizations?.qwen4 === 'disabled')) {
+    context.addIssue({ code: 'custom', message: 'The Qwen4 decode comparison requires optimized production GPU Profile text' });
+  }
   if (!plan.settings.gpuProductionProbe) {
     if (marked.length) {
       context.addIssue({ code: 'custom', message: 'Unexpected production GPU Profile workloads' });
@@ -498,13 +511,15 @@ function validateProductionProfileProbe({ plan, allowed, hasToolRoundTrip, conte
     return 0;
   }
   const expected = plan.models.flatMap((model, modelIndex) => isQwen4DiagnosticModel({ model })
-    ? productionProfileProbeSteps({ modelIndex, maxTokens: plan.settings.maxTokens, longContext: plan.settings.longContext !== undefined }) : []);
+    ? productionProfileProbeSteps({ modelIndex, maxTokens: plan.settings.maxTokens, longContext: plan.settings.longContext !== undefined, compareDecode }) : []);
   if (marked.length !== expected.length || expected.some((value, index) => {
     const step = marked[index];
     const prefix = step?.memoryPolicyVariant === undefined ? '' : `memory-${step.memoryPolicyVariant}-`;
     return !step || step.id !== `${prefix}${value.id}` || step.modelIndex !== value.modelIndex || step.lane !== value.lane
       || step.scenario !== value.scenario || step.position !== value.position || step.role !== value.role || step.repetition !== value.repetition
       || step.sequence !== value.sequence || step.prompt !== value.prompt || step.maxTokens !== value.maxTokens
+      || step.chatSamplingProbe !== value.chatSamplingProbe
+      || step.qwen4DecodeMode !== ('qwen4DecodeMode' in value ? value.qwen4DecodeMode : undefined)
       || step.dependsOn !== ('dependsOn' in value ? `${prefix}${value.dependsOn}` : undefined)
       || step.vision !== undefined || step.promptLookup !== undefined || step.prefillMicrobatch !== undefined || step.qwen4Optimization !== undefined;
   })) {

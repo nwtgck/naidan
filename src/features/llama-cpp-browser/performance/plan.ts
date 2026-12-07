@@ -12,6 +12,14 @@ import { isQwen4DiagnosticModel, longChatSamplingWorkload, productionProfileProb
 const longPrompt = libraryPrompt({ weeks: 12 });
 const followUp = 'Choose the most important limitation from your previous explanation and describe a concrete way to reduce its impact. Answer in English.';
 
+function orderedLaneSteps({ steps, settings }: { steps: PerformanceStep[], settings: PerformancePlan['settings'] }): PerformanceStep[] {
+  // Allocate the established step IDs before reordering. Stable sorting keeps
+  // every dependency and the production workload within its original lane.
+  return settings.gpuProfileFirst
+    ? steps.toSorted((left, right) => left.modelIndex - right.modelIndex || Number(right.lane === 'gpu-profile') - Number(left.lane === 'gpu-profile'))
+    : steps;
+}
+
 export function createPerformancePlan({ id, createdAt, models, settings, options, notes }: { id: PerformancePlan['id'], createdAt: PerformancePlan['createdAt'], models: PerformancePlan['models'], settings: PerformancePlan['settings'], options: PerformancePlan['options'], notes: PerformancePlan['notes'] }): PerformancePlan {
   return withMemoryPolicyVariants({ input: { id, createdAt, models, settings, options, notes }, create: ({ input }) => createTextPlan({ input, protocol: performanceProtocol }) });
 }
@@ -20,8 +28,9 @@ export const createCombinedPerformancePlan: typeof createPerformancePlan = ({ id
   withMemoryPolicyVariants({ input: { id, createdAt, models, settings, options, notes }, create: ({ input }) => createTextPlan({ input, protocol: combinedProtocol }) });
 
 function withMemoryPolicyVariants({ input, create }: { input: Parameters<typeof createPerformancePlan>[0], create: ({ input }: { input: Parameters<typeof createPerformancePlan>[0] }) => PerformancePlan }): PerformancePlan {
-  const { memoryPolicyVariants, ...settings } = input.settings;
-  const base = create({ input: { ...input, settings } });
+  const { memoryPolicyVariants, gpuProfileFirst: _gpuProfileFirst, ...settings } = input.settings;
+  const orderedSettings = settings.mode === 'both' && !settings.q2Placement && !settings.swaCache ? { ...settings, gpuProfileFirst: true as const } : settings;
+  const base = create({ input: { ...input, settings: orderedSettings } });
   if (memoryPolicyVariants === undefined) {
     return base;
   }
@@ -44,12 +53,15 @@ function createTextPlan({ input, protocol }: {
   input: Parameters<typeof createPerformancePlan>[0], protocol: typeof performanceProtocol | typeof combinedProtocol,
 }): PerformancePlan {
   const { id, createdAt, models, settings: requestedSettings, options, notes } = input;
-  const { longContext: requestedLongContext, prefillMicrobatchProbe: requestedPrefillMicrobatchProbe, gpuProductionProbe: requestedProductionProbe, standardLongChatProbe: _standardLongChatProbe, ...baseSettings } = requestedSettings;
+  const { longContext: requestedLongContext, prefillMicrobatchProbe: requestedPrefillMicrobatchProbe, gpuProductionProbe: requestedProductionProbe,
+    qwen4DecodeProbe: requestedDecodeProbe, standardLongChatProbe: _standardLongChatProbe, ...baseSettings } = requestedSettings;
   const longContext = baseSettings.q2Placement === undefined && baseSettings.swaCache === undefined ? requestedLongContext : undefined;
   const prefillMicrobatchProbe = longContext === '16k' && baseSettings.qwen4Comparison === undefined && requestedPrefillMicrobatchProbe === true;
   const gpuProductionProbe = requestedProductionProbe === true && baseSettings.chatSamplingProbe === true
     && baseSettings.swaCache === undefined && baseSettings.q2Placement === undefined && baseSettings.qwen4Comparison === undefined
     && (baseSettings.mode === 'both' || baseSettings.mode === 'gpu-profile');
+  const qwen4DecodeProbe = requestedDecodeProbe === true && gpuProductionProbe && baseSettings.maxTokens >= 4
+    && options.architectureOptimizations?.qwen4 !== 'disabled';
   const standardLongChatProbe = longContext === '16k' && baseSettings.chatSamplingProbe === true
     && baseSettings.qwen4Comparison === undefined && performanceLanes({ mode: baseSettings.mode }).includes('standard')
     && models.some(model => isQwen4DiagnosticModel({ model }));
@@ -58,6 +70,7 @@ function createTextPlan({ input, protocol }: {
     ...(longContext === undefined ? {} : { longContext }),
     ...(prefillMicrobatchProbe ? { prefillMicrobatchProbe: true as const } : {}),
     ...(gpuProductionProbe ? { gpuProductionProbe: true as const } : {}),
+    ...(qwen4DecodeProbe ? { qwen4DecodeProbe: true as const } : {}),
     ...(standardLongChatProbe ? { standardLongChatProbe: true as const } : {}),
   };
   const measuredLongPrompt = longContext === undefined ? longPrompt : longContextPrompt();
@@ -235,7 +248,7 @@ function createTextPlan({ input, protocol }: {
       }
     }
     if (gpuProductionProbe && qwen4 && lane === 'gpu-profile') {
-      steps.push(...productionProfileProbeSteps({ modelIndex, maxTokens: settings.maxTokens, longContext: longContext !== undefined }));
+      steps.push(...productionProfileProbeSteps({ modelIndex, maxTokens: settings.maxTokens, longContext: longContext !== undefined, compareDecode: qwen4DecodeProbe }));
     }
   }
   const plan = planSchema.parse({
@@ -249,7 +262,7 @@ function createTextPlan({ input, protocol }: {
     options: q2Placement || settings.qwen4Comparison !== undefined || settings.mode === 'both' || settings.mode === 'gpu-profile'
       ? { ...options, profile: 'webgpu-wasm64-jspi' } : options,
     notes,
-    steps,
+    steps: orderedLaneSteps({ steps, settings }),
   });
   return plan;
 }
@@ -281,7 +294,8 @@ export function createVisionPerformancePlan({ id, createdAt, models, settings, o
 }
 
 const createVisionPlan: typeof createPerformancePlan = ({ id, createdAt, models, settings, options, notes }) => {
-  const { longContext: _longContext, prefillMicrobatchProbe: _prefillMicrobatchProbe, gpuProductionProbe: _gpuProductionProbe, standardLongChatProbe: _standardLongChatProbe, ...imageSettings } = settings;
+  const { longContext: _longContext, prefillMicrobatchProbe: _prefillMicrobatchProbe, gpuProductionProbe: _gpuProductionProbe,
+    qwen4DecodeProbe: _qwen4DecodeProbe, standardLongChatProbe: _standardLongChatProbe, ...imageSettings } = settings;
   const steps: PerformanceStep[] = [];
   const lanes = performanceLanes({ mode: settings.mode });
   const arms = qwen4OptimizationArms({ order: settings.qwen4Comparison });
@@ -303,7 +317,7 @@ const createVisionPlan: typeof createPerformancePlan = ({ id, createdAt, models,
     options: settings.qwen4Comparison !== undefined || settings.mode === 'both' || settings.mode === 'gpu-profile'
       ? { ...options, profile: 'webgpu-wasm64-jspi' } : options,
     notes,
-    steps,
+    steps: orderedLaneSteps({ steps, settings: imageSettings }),
   });
 };
 

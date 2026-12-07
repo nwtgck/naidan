@@ -4951,6 +4951,81 @@ describe('measurement contracts with supplied native Wasm', () => {
     expect(retireQwen4PairContext).toHaveBeenCalledTimes(Number(fails));
   }, 30000);
 
+  it.each([
+    ['window-and-pair', 'window'],
+    ['pair-only', 'pair'],
+    ['t1-only', 't1'],
+  ] as const)('times early native decode after the first T1 for the %s probe', async (qwen4DecodeMode, entry) => {
+    host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
+    const input: WorkerGenerateInput = {
+      ...request({ messages: [{ role: 'user', content: 'English fixture' }] }),
+      options: { profile: gpuProfilingProfile },
+      temperature: 0.7,
+      maxTokens: 8,
+      measurement: { sequence: 'fresh', samplingSeed: 0, gpuProfileProduction: true, qwen4DecodeMode },
+    };
+    const { core } = await prepareSession({ request: input, signal: undefined, onProgress: () => {} });
+    const prepare = sessionModule.prepareGenerationSession;
+    using _session = vi.spyOn(sessionModule, 'prepareGenerationSession').mockImplementation(async args => ({
+      ...await prepare(args),
+      qwen4Optimization: { requested: 'enabled', selected: 'enabled' },
+      retireQwen4PairContext: async () => {},
+    }));
+    const createPacing = pacingModule.createOutputPacing;
+    using _pacing = vi.spyOn(pacingModule, 'createOutputPacing').mockImplementation(args => createPacing({ ...args, mode: 'per-token' }));
+    const firstDecode = Promise.withResolvers<void>();
+    let waitingForFirstDecode = false;
+    const decode = core.api.llama_decode;
+    core.decodeWithSampler = undefined;
+    using _decode = vi.spyOn(core.api, 'llama_decode').mockImplementation(async (context, batch) => {
+      const status = await decode(context, batch);
+      if (waitingForFirstDecode) {
+        firstDecode.resolve();
+      }
+      return status;
+    });
+    const decodePair = vi.fn<NonNullable<Core['qwen4Pair']>['decode']>(async ({ context, batch }) => core.api.llama_decode(context, batch));
+    const startWindow = vi.fn<NonNullable<Core['qwen4Window']>['decode']>(async ({ context, batch }) => core.api.llama_decode(context, batch));
+    core.qwen4Pair = { decode: decodePair, finish: vi.fn() };
+    core.qwen4Window = {
+      resultSize: 32,
+      capacity: vi.fn(async () => 1),
+      decode: vi.fn(),
+      ranked: { capacity: vi.fn(async () => 1), decode: startWindow, sample: vi.fn() },
+      finish: vi.fn(),
+      ticket: vi.fn(() => 0n),
+      read: vi.fn(),
+    };
+    const reports: Diagnostic[] = [];
+    const output = await generate({
+      request: input,
+      signal: undefined,
+      onEvent: async ({ event }) => {
+        if (!waitingForFirstDecode && (event.type === 'text' || event.type === 'reasoning')) {
+          waitingForFirstDecode = true;
+          await firstDecode.promise;
+        }
+      },
+      onProgress: () => {},
+      onSummary: ({ diagnostic }) => reports.push(diagnostic),
+    });
+    expect(output.content).toBe('A'.repeat(input.maxTokens!));
+    const { performance } = diagnosticSchema.parse(reports[0]);
+    expect(performance?.qwen4DecodeProbe).toMatchObject({ pairContext: true });
+    const calls = performance?.qwen4DecodeProbe?.firstDecodeCalls;
+    expect(calls).toHaveLength(4);
+    expect(calls?.slice(0, 2)).toEqual([
+      { entry: 't1', sampleOrdinal: 1, elapsedMs: expect.any(Number), nativeStatus: 0 },
+      { entry, sampleOrdinal: 2, elapsedMs: expect.any(Number), nativeStatus: 0 },
+    ]);
+    expect(startWindow.mock.calls.length > 0).toBe(entry === 'window');
+    if (entry !== 'window') {
+      expect(decodePair.mock.calls.length > 0).toBe(entry === 'pair');
+      expect(performance?.qwen4ProductionWindowAdmission).toBe('disabled-by-probe');
+    }
+    expect(performance?.reusedTokens).toBe(0);
+  }, 30000);
+
   it.each(['accept', 'ordinary', 'retry', 'stop', 'cancel', 'native-cancel', 'invalid', 'decode-throw', 'device-blocked', 'delivery-failure'] as const)('settles a Qwen4 decode pair before reusing the cache: %s', async mode => {
     host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
     const input = { ...request({ messages: [{ role: 'user', content: 'English fixture' }] }), debug: 'off' as const, maxTokens: 7 };

@@ -1,4 +1,5 @@
 import { observedModelExecution } from './model-execution';
+import { qwen4DecodeModeSchema } from './qwen4-decode-mode';
 import { createAbortableByteStream } from '@/utils/abortable-byte-stream';
 import { isGpuProfileTrial, summarizeGpuProfiles } from './gpu-profile-summary';
 import { createMemoryZipCentralDirectoryStore, createReadableZipOutput } from '@/utils/zip-stream/memory';
@@ -422,6 +423,24 @@ freezes inference time before its final drain. Trial elapsed time includes
 that drain. Check requestedSchedule and
 observedSchedule to distinguish a requested test from a verified runtime mode.
 These runs use the GPU Profile lane and do not enter ordinary throughput summaries.
+When both measurement lanes are selected, plans with gpuProfileFirst run each
+model's GPU Profile workloads before its standard workloads. The plan records
+the intended order and the trial records show the order actually reached.
+
+In the Qwen4 short-text decode comparison, qwen4DecodeComparison in
+gpu-profile.jsonl records the arm and its one-based planned order. The arms
+use the same prompt, output limit, sampler, and seed. They run window-and-pair,
+pair-only, and t1-only in that order with Qwen4 optimization requested. Check
+modelExecution to confirm what the runtime selected. Each
+request uses a new context and preserves the loaded weights when possible.
+modelWeights reports whether this was observed. The arms share the Worker and
+its pipeline cache while they remain in the same runtimeSegment. Later arms
+can benefit from earlier pipeline work. firstDecodeCalls records up to four
+early Worker-to-native decode calls, including any pair continuations. The
+entry identifies the call selected by the Worker. Its nativeStatus is the
+returned status when known. An attempted path may fall back, so use the
+decode-window and decode-pair observations in trials.jsonl to confirm which
+candidates were produced and accepted.
 In the GPU Profile production schedule, qwen4DecodeWindow.rounds records
 requested and evaluated lookahead, accepted tokens, status, elapsed time and
 queue submissions or waits observed during each retained round. A committed
@@ -951,6 +970,9 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
         format: ({ value: trial }) => {
           const step = stepsById.get(trial.stepId);
           const memoryCheckpoints = gpuProfileMemoryCheckpoints({ trial });
+          const performance = trial.summary?.performance;
+          const reuse = performance?.preparationEvents?.some(event => event.event === 'model-reused');
+          const loaded = performance?.preparationEvents?.some(event => event.event === 'load-complete');
           return JSON.stringify({
             attemptId: trial.id,
             stepId: trial.stepId,
@@ -967,6 +989,12 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
             observationStatus: trial.summary?.performance?.gpuProfile?.status ?? 'missing',
             requestedSchedule: step?.gpuProfileProduction ? 'production' : undefined,
             observedSchedule: trial.summary?.performance?.gpuProfile?.schedule,
+            qwen4DecodeComparison: step?.qwen4DecodeMode === undefined ? undefined : {
+              mode: step.qwen4DecodeMode,
+              order: qwen4DecodeModeSchema.options.indexOf(step.qwen4DecodeMode) + 1,
+              modelWeights: loaded ? 'loaded' : reuse ? 'reused' : undefined,
+              ...performance?.qwen4DecodeProbe,
+            },
             observation: trial.summary?.performance?.gpuProfile,
             memoryCheckpoints: memoryCheckpoints.length === 0 ? undefined : memoryCheckpoints,
             warnings: trial.warnings,

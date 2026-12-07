@@ -1183,9 +1183,11 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     || current.chatMetadata?.prefillMicrobatch?.requested !== requestedMicrobatch
     || current.contextSwaCacheMode !== swaCacheMode || current.contextPromptLookup !== promptLookupMode
     || (textContext && Boolean(current.contextQwen4Pair) !== reuseQwen4Pair));
-  if (current.context !== 0n && (Boolean(current.census) !== wantsCensus || changedContext)) {
+  const freshDecodeProbeContext = request.measurement?.qwen4DecodeMode !== undefined;
+  if (current.context !== 0n && (Boolean(current.census) !== wantsCensus || changedContext || freshDecodeProbeContext)) {
     // A diagnostic callback belongs to a context, not to all future requests.
     // Keep the loaded model when the context size, SWA mode, or callback changes.
+    // Decode-mode comparisons also start without earlier candidates or graph state.
     try {
       await releaseResidentContext({ core, current });
     } catch (error) {

@@ -49,6 +49,8 @@ export function useLlamaCppDiagnostics() {
   const swaCacheConflicts = shallowRef<string[]>([]);
   const comparing = computed(() => q2Placement.value !== undefined || swaCache.value !== undefined);
   const chatSamplingProbe = computed(() => includeText.value && !comparing.value && qwen4Comparison.value === undefined);
+  const qwen4DecodeProbe = computed(() => chatSamplingProbe.value && mode.value !== 'standard'
+    && maxTokens.value >= 4 && requestedQwen4.value !== 'disabled');
   const hosted = buildAllowsGpuProfiling();
   const mode = ref<MeasurementMode>(hosted ? 'gpu-profile' : 'standard');
   const canSelectSharedWorker = hosted && typeof SharedWorker === 'function';
@@ -199,7 +201,8 @@ export function useLlamaCppDiagnostics() {
     const chatSamples = chatSamplingProbe.value ? 3 : 0;
     const longChatSamples = chatSamplingProbe.value && longContext.value === '16k' && measurementModes.includes('standard')
       ? selectedModels.value.filter(model => isQwen4DiagnosticModel({ model })).length : 0;
-    return (selectedModels.value.length * lanes * (text + images + toolCalls + chatSamples) + longChatSamples) * (qwen4Comparison.value === undefined ? 1 : 2) * memoryPolicyVariants.value.length;
+    const decodeSamples = qwen4DecodeProbe.value ? selectedModels.value.filter(model => isQwen4DiagnosticModel({ model })).length * 2 : 0;
+    return (selectedModels.value.length * lanes * (text + images + toolCalls + chatSamples) + longChatSamples + decodeSamples) * (qwen4Comparison.value === undefined ? 1 : 2) * memoryPolicyVariants.value.length;
   });
   const runner = createPerformanceRunner({
     service,
@@ -543,6 +546,7 @@ export function useLlamaCppDiagnostics() {
         ...(explicitMemoryPolicyVariants.value === undefined ? {} : { memoryPolicyVariants: explicitMemoryPolicyVariants.value }),
         ...(chatSamplingProbe.value ? { chatSamplingProbe: true } : {}),
         ...(includeText.value && chatSamplingProbe.value ? { gpuProductionProbe: true } : {}),
+        ...(qwen4DecodeProbe.value ? { qwen4DecodeProbe: true } : {}),
       },
       options: { profile: profile.value, memoryPolicy, ...(contextTokens.value !== undefined ? { contextTokens: contextTokens.value } : {}), ...(visionBf16Storage.value !== undefined ? { visionBf16Storage: visionBf16Storage.value } : {}), ...(qwen4 === undefined ? {} : { architectureOptimizations: { qwen4 } }) },
       notes: notes.value,

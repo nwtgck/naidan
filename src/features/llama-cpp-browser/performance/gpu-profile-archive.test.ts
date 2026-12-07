@@ -281,6 +281,50 @@ describe('GPU profiling archive attribution and quality', () => {
     expect(await zip.file('gpu-profile-summary.json')!.async('string')).not.toContain('qwen4WindowPhases');
   });
 
+  it('exports the planned Qwen4 arm and observed model reuse when a partial run has finished profiling', async () => {
+    const source = snapshot();
+    const { plan } = source;
+    source.plan = createPerformancePlan({
+      ...plan,
+      models: [{ ...plan.models[0]!, modelId: 'host/ggml-org/Qwen4-35B-A3B-GGUF/Q4_K_M' }],
+      settings: { ...plan.settings, mode: 'both', chatSamplingProbe: true, gpuProductionProbe: true, qwen4DecodeProbe: true },
+    });
+    const step = source.plan.steps.find(step => step.qwen4DecodeMode === 'pair-only')!;
+    const trial = source.trials[0]!;
+    trial.stepId = step.id;
+    trial.lane = step.lane;
+    trial.runtimeSegment = 0;
+    source.status = 'running';
+    Object.assign(trial.summary!.performance!, {
+      preparationEvents: [{ event: 'model-reused', observedMs: 1 }, { event: 'context-ready', observedMs: 8 }],
+      qwen4DecodeProbe: {
+        pairContext: true,
+        firstDecodeCalls: [
+          { entry: 't1', sampleOrdinal: 1, elapsedMs: 4, nativeStatus: 0 },
+          { entry: 'pair', sampleOrdinal: 2, elapsedMs: 24, nativeStatus: 0 },
+        ],
+      },
+    });
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    const record = JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string'));
+    expect(record).toMatchObject({
+      stepId: step.id,
+      runtimeSegment: 0,
+      requestedSchedule: 'production',
+      qwen4DecodeComparison: {
+        mode: 'pair-only',
+        order: 2,
+        modelWeights: 'reused',
+        pairContext: true,
+        firstDecodeCalls: [
+          { entry: 't1', sampleOrdinal: 1, elapsedMs: 4, nativeStatus: 0 },
+          { entry: 'pair', sampleOrdinal: 2, elapsedMs: 24, nativeStatus: 0 },
+        ],
+      },
+    });
+    expect(JSON.parse(await zip.file('plan.json')!.async('string')).settings.gpuProfileFirst).toBe(true);
+  });
+
   it('preserves aggregate distributions already observed when a diagnostic is interrupted', async () => {
     using measurement = createMeasurementFixture();
     measurement.enter({ phase: 'prefill' });

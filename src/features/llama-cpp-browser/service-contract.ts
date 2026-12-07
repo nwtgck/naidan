@@ -12,6 +12,7 @@ import type { ModelDirectoryInput, EngineState, GenerateInput, GenerationResult,
 import type { ModelImportReceipt } from './model-files';
 import type { PromptLookupMode } from './prompt-lookup-mode';
 import type { DiagnosticMicrobatchWidth } from './performance/prefill-batch-schema';
+import type { Qwen4DecodeMode } from './performance/qwen4-decode-mode';
 
 /** A subsequent measurement cannot safely start without runtime release. */
 export class MeasurementWorkerReleaseError extends Error {
@@ -76,7 +77,7 @@ export interface LlamaCppPerformanceScope {
   readonly workerMode: BrowserInferenceWorkerMode;
   /** Optional observation after the timed call. A control timeout requires a new Worker. */
   readTrialResidentMemory?({ output }: { output: GenerationResult }): Promise<TrialResidentMemory | undefined>;
-  generate({ input, sequence, observation, q2Placement, swaCacheMode, promptLookup, samplingSeed, prefillMicrobatchWidth, gpuProfileProduction, onVisionAdmission, onEvent, onSummary, onMemoryDiagnostics, onQwen4Optimization, onProgress, signal }: {
+  generate({ input, sequence, observation, q2Placement, swaCacheMode, promptLookup, samplingSeed, prefillMicrobatchWidth, gpuProfileProduction, qwen4DecodeMode, onVisionAdmission, onEvent, onSummary, onMemoryDiagnostics, onQwen4Optimization, onProgress, signal }: {
     input: Omit<GenerateInput, 'options'>,
     sequence: 'fresh' | 'continue',
     observation?: 'placement' | 'vision',
@@ -86,6 +87,7 @@ export interface LlamaCppPerformanceScope {
     samplingSeed?: number,
     prefillMicrobatchWidth?: DiagnosticMicrobatchWidth,
     gpuProfileProduction?: true,
+    qwen4DecodeMode?: Qwen4DecodeMode,
     onVisionAdmission?: ({ admission }: { admission: VisionAdmission }) => void,
     onEvent: GenerationCallback,
     onSummary: ({ diagnostic }: { diagnostic: Diagnostic }) => void,

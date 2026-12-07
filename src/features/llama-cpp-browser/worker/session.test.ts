@@ -416,6 +416,31 @@ describe('multiple native resident models', () => {
 });
 
 describe('Qwen4 model optimization preference', () => {
+  it('recreates only the context for every Qwen4 decode comparison arm', async () => {
+    using _profile = vi.spyOn(profileModule, 'resolveRuntimeProfile').mockResolvedValue('webgpu-wasm64-jspi-gpu-profile');
+    using _descriptor = vi.spyOn(loadedModelDescriptorModule, 'readLoadedModelDescriptor')
+      .mockResolvedValue({ source: 'loaded-model-native-api', architecture: 'qwen4exp' });
+    const core = host.core!;
+    vi.mocked(core.api.llama_init_from_model).mockResolvedValueOnce(firstContext).mockResolvedValueOnce(secondContext);
+    const input = { ...request({ debug: 'off' }), options: { profile: 'webgpu-wasm64-jspi-gpu-profile' as const } };
+    const run = ({ qwen4DecodeMode }: { qwen4DecodeMode: 'window-and-pair' | 'pair-only' | 't1-only' }) => prepareGenerationSession({
+      request: { ...input, measurement: { sequence: 'fresh', gpuProfileProduction: true, qwen4DecodeMode } },
+      signal: undefined,
+      onProgress: () => {},
+    });
+    const window = await run({ qwen4DecodeMode: 'window-and-pair' });
+    const pair = await run({ qwen4DecodeMode: 'pair-only' });
+    const t1 = await run({ qwen4DecodeMode: 't1-only' });
+    expect(window.context).toBe(firstContext);
+    expect(pair.context).toBe(secondContext);
+    expect(t1.modelAllocation).toEqual(window.modelAllocation);
+    expect(core.api.llama_free).toHaveBeenNthCalledWith(1, firstContext);
+    expect(core.api.llama_free).toHaveBeenNthCalledWith(2, secondContext);
+    expect(core.api.llama_init_from_model).toHaveBeenCalledTimes(3);
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledOnce();
+    expect(core.api.llama_model_free).not.toHaveBeenCalled();
+  });
+
   it.each(['qwen4exp', 'gemma4'] as const)('applies the next preference only to a resident %s model when eligible', async architecture => {
     using _profile = vi.spyOn(profileModule, 'resolveRuntimeProfile').mockResolvedValue('webgpu-wasm64-jspi');
     using _architecture = vi.spyOn(loadedModelDescriptorModule, 'readLoadedModelArchitecture').mockResolvedValue(architecture);

@@ -1,9 +1,9 @@
 import { combinedProtocol, visionProtocol } from './vision-plan';
-import { optionsForLane, performanceLanes, q2PlacementForLane } from './plan';
+import { optionsForLane, q2PlacementForLane } from './plan';
 import { nanoid } from 'nanoid';
 import { MeasurementWorkerReleaseError, type LlamaCppBrowserService } from '@/features/llama-cpp-browser/service-contract';
 import { type GenerateInput, type RuntimeOptions, errorCode, RuntimeControlTimeoutError } from '@/features/llama-cpp-browser/types';
-import { matchesPlannedSampling, maximumExecutionIntervals, planSchema, qwen4OptimizationArms, type PerformanceSnapshot, type PerformanceStep, type PerformanceTrial } from './types';
+import { matchesPlannedSampling, maximumExecutionIntervals, planSchema, type PerformanceSnapshot, type PerformanceStep, type PerformanceTrial } from './types';
 import type { Q8DiagnosticClient } from './q8-diagnostic-worker-types';
 import { q8DiagnosticWorkerResultSchema } from './q8-diagnostic-worker-types';
 import { q8KernelBenchmarkProgressSchema } from './q8-kernel-schema';
@@ -171,20 +171,14 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
       try {
         let pendingImage: Promise<Blob> | undefined;
         control.signal.throwIfAborted();
-        const lanes = performanceLanes({ mode: plan.settings.mode, q2Placement: plan.settings.q2Placement, swaCache: plan.settings.swaCache });
-        const arms = qwen4OptimizationArms({ order: plan.settings.qwen4Comparison });
-        const scopes = (plan.settings.memoryPolicyVariants ?? [undefined]).flatMap(memoryPolicyVariant =>
-          plan.models.flatMap((model, modelIndex) => lanes.flatMap(lane =>
-            arms.flatMap(qwen4Optimization => {
-              const normal = { modelIndex, model, lane, qwen4Optimization, memoryPolicyVariant, gpuProfileProduction: undefined };
-              const production = { ...normal, gpuProfileProduction: true as const };
-              return stepsByLane.has(scopeKey(production)) ? [normal, production] : [normal];
-            }))));
-        for (const { modelIndex, model, lane, qwen4Optimization, memoryPolicyVariant, gpuProfileProduction } of scopes) {
+        // The first planned step determines each scope's execution position.
+        // Continuations still execute within their original loaded runtime.
+        for (const steps of stepsByLane.values()) {
           if (control.signal.aborted) {
             break;
           }
-          const steps = stepsByLane.get(scopeKey({ modelIndex, lane, qwen4Optimization, memoryPolicyVariant, gpuProfileProduction })) ?? [];
+          const { modelIndex, lane = 'standard', qwen4Optimization, memoryPolicyVariant, gpuProfileProduction } = steps[0]!;
+          const model = plan.models[modelIndex]!;
           const options = optionsForLane({ plan, lane, qwen4Optimization, memoryPolicyVariant });
           const q2Placement = q2PlacementForLane({ lane });
           const swaCacheMode = swaCacheModeForLane({ lane });
@@ -418,6 +412,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                             ...(step.sampling === undefined ? {} : { samplingSeed: step.sampling.seed }),
                             ...(probe === undefined ? {} : { prefillMicrobatchWidth: probe.width }),
                             ...(gpuProfileProduction ? { gpuProfileProduction } : {}),
+                            ...(step.qwen4DecodeMode === undefined ? {} : { qwen4DecodeMode: step.qwen4DecodeMode }),
                             sequence: step.sequence,
                             observation,
                             onVisionAdmission: ({ admission }) => {
@@ -802,7 +797,8 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
             scopeFinished({ scope: { modelIndex, lane, finishedSteps, hasEvidence } });
           }
         }
-        if (plan.settings.qwen4Comparison === undefined && plan.protocol !== visionProtocol && runKernelDiagnostic && !control.signal.aborted && lanes.includes('gpu-profile')) {
+        if (plan.settings.qwen4Comparison === undefined && plan.protocol !== visionProtocol && runKernelDiagnostic && !control.signal.aborted
+          && plan.steps.some(step => step.lane === 'gpu-profile')) {
           const diagnostic: NonNullable<PerformanceSnapshot['q8KernelDiagnostic']> = {
             status: 'running',
             startedMs: elapsed(),

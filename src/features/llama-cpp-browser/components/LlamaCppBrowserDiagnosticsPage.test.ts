@@ -796,12 +796,12 @@ describe('profiling modes and safe result actions', () => {
     expect(wrapper!.text()).toContain(`1 models · ${expected} generations including preparation`);
     await wrapper!.get('[data-testid="llama-performance-start"]').trigger('click');
     await saveManually();
-    expect(mocks.runPerformanceOperation.mock.calls.map(([args]) => args.options.profile)).toEqual(mode === 'both' ? ['webgpu-wasm64-jspi', 'webgpu-wasm64-jspi-gpu-profile', 'webgpu-wasm64-jspi-gpu-profile'] : ['webgpu-wasm64-jspi']);
+    expect(mocks.runPerformanceOperation.mock.calls.map(([args]) => args.options.profile)).toEqual(mode === 'both' ? ['webgpu-wasm64-jspi-gpu-profile', 'webgpu-wasm64-jspi', 'webgpu-wasm64-jspi-gpu-profile'] : ['webgpu-wasm64-jspi']);
     const snapshot: PerformanceSnapshot = mocks.archive.mock.calls[0]![0].snapshot;
     expect(snapshot.trials).toHaveLength(expected);
     expect(snapshot.plan.settings.mode).toBe(mode);
     expect(snapshot.plan.steps.filter(step => step.scenario === 'tool-continuation').map(step => [step.lane, step.chatSamplingProbe]))
-      .toEqual(mode === 'both' ? [['standard', undefined], ['standard', true], ['gpu-profile', undefined], ['gpu-profile', true]]
+      .toEqual(mode === 'both' ? [['gpu-profile', undefined], ['gpu-profile', true], ['standard', undefined], ['standard', true]]
         : [['standard', undefined], ['standard', true]]);
   });
 
@@ -1487,9 +1487,9 @@ it('keeps a live, completed mode available and captures it before the save desti
     ],
   });
   const ordinary = mocks.runPerformanceOperation.getMockImplementation()!;
-  const profiling = Promise.withResolvers<void>();
+  const standard = Promise.withResolvers<void>();
   mocks.runPerformanceOperation.mockImplementation(async args => {
-    if (args.options.profile !== 'webgpu-wasm64-jspi-gpu-profile') {
+    if (args.options.profile === 'webgpu-wasm64-jspi-gpu-profile') {
       return ordinary(args);
     }
     await args.operation({
@@ -1498,7 +1498,7 @@ it('keeps a live, completed mode available and captures it before the save desti
         workerMode: 'dedicated',
         signal: args.signal!,
         generate: async ({ signal }) => {
-          profiling.resolve();
+          standard.resolve();
           await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
           throw new DOMException('Measurement stopped', 'AbortError');
         },
@@ -1514,7 +1514,7 @@ it('keeps a live, completed mode available and captures it before the save desti
   wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
   await flushPromises();
   await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
-  await profiling.promise;
+  await standard.promise;
 
   const section = wrapper.get<HTMLDetailsElement>('[data-testid="llama-diagnostics-scoped-results"]');
   expect(section.element.open).toBe(false);
@@ -1523,14 +1523,14 @@ it('keeps a live, completed mode available and captures it before the save desti
   section.element.open = true;
   await section.trigger('toggle');
   expect(section.findAll('[data-testid="llama-diagnostics-scoped-model"]')).toHaveLength(1);
-  await section.get('[data-testid="llama-diagnostics-scope-0-standard"]').trigger('click');
+  await section.get('[data-testid="llama-diagnostics-scope-0-gpu-profile"]').trigger('click');
   expect(mocks.archive).not.toHaveBeenCalled();
-  expect(mocks.downloadScope.mock.calls[0]![0].filename).toMatch(/-model-1-standard\.zip$/);
+  expect(mocks.downloadScope.mock.calls[0]![0].filename).toMatch(/-model-1-gpu-profile\.zip$/);
   expect(wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-download"]').element.disabled).toBe(true);
 
   await wrapper.get('[data-testid="llama-performance-stop"]').trigger('click');
   await vi.waitFor(() => {
-    expect(section.get('[data-testid="llama-diagnostics-scope-0-gpu-profile"]').text()).toContain('Partial results');
+    expect(section.get('[data-testid="llama-diagnostics-scope-0-standard"]').text()).toContain('Partial results');
     expect(section.get('[data-testid="llama-diagnostics-scope-0-model"]').text()).toContain('Partial results');
   });
   expect(section.element.open).toBe(true);
@@ -1538,10 +1538,10 @@ it('keeps a live, completed mode available and captures it before the save desti
   chooseDestination.resolve();
   await vi.waitFor(() => expect(mocks.archive).toHaveBeenCalledOnce());
   const captured = mocks.archive.mock.calls[0]![0];
-  expect(captured.scope).toMatchObject({ kind: 'standard', status: 'complete', runStatus: 'running' });
+  expect(captured.scope).toMatchObject({ kind: 'gpu-profile', status: 'complete', runStatus: 'running' });
   expect(captured.snapshot.plan.models).toMatchObject([{ modelId: 'user/m0' }]);
   expect(captured.snapshot.trials.map((trial: PerformanceSnapshot['trials'][number]) => trial.lane))
-    .toEqual(captured.snapshot.trials.map(() => 'standard'));
+    .toEqual(captured.snapshot.trials.map(() => 'gpu-profile'));
 });
 
 it('offers one action for a single mode and leaves full ZIP saving enabled when streaming is unavailable', async () => {

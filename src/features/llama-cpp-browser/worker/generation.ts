@@ -31,6 +31,7 @@ import { replayPromptLookup } from './prompt-lookup-replay';
 import type { IdleModelReleaseBoundary } from './idle-model-release';
 import { createQwen4DecodeWindow } from './qwen4-decode-window';
 import { createQwen4WindowRoundObserver } from './qwen4-window-round-observer';
+import { maximumEarlyQwen4DecodeCalls, type Qwen4DecodeEntry } from '@/features/llama-cpp-browser/performance/qwen4-decode-mode';
 
 /** Cancellation describes the actual error, not merely a concurrently set
  * signal. This keeps native failures visible to diagnostics and recovery. */
@@ -150,12 +151,14 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
   let failure: Pick<Diagnostic, 'stage' | 'failureKind'> | undefined;
   let firstLogits: NonNullable<Diagnostic['performance']>['firstLogits'];
   let productionWindowAdmission: NonNullable<Diagnostic['performance']>['qwen4ProductionWindowAdmission'];
+  let decodeProbe: NonNullable<Diagnostic['performance']>['qwen4DecodeProbe'];
   const recordFailure = ({ error, stage }: { error: unknown, stage: DiagnosticStage }) => {
     if (request.measurement && !failure) {
       failure = { stage, failureKind: classifyFailure({ error }) };
     }
   };
   const productionProfiling = request.measurement?.gpuProfileProduction === true;
+  const qwen4DecodeMode = productionProfiling ? request.measurement?.qwen4DecodeMode : undefined;
   const reportPerformance = (): void | Promise<void> => {
     try {
       const drain = gpuProfile?.drain;
@@ -206,6 +209,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
                     ...result,
                     gpuProfile: gpuProfile.finish(),
                     qwen4ProductionWindowAdmission: productionWindowAdmission,
+                    ...(decodeProbe === undefined ? {} : { qwen4DecodeProbe: decodeProbe }),
                   },
                 },
               });
@@ -938,16 +942,20 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       measurements.counters.promptLookup = verification?.counters ?? { enabled: false, batches: 0, proposed: 0, accepted: 0, discarded: 0 };
     }
     const pairSampler = activeChatSampler.pairSampler;
-    const nativePair = session.retireQwen4PairContext && !multimodal && !request.tools?.length
+    const nativePair = qwen4DecodeMode !== 't1-only' && session.retireQwen4PairContext && !multimodal && !request.tools?.length
       && !verification && pairSampler !== undefined ? core.qwen4Pair : undefined;
-    const nativeWindow = nativePair && request.presencePenalty === 0
+    const nativeWindow = qwen4DecodeMode !== 'pair-only' && nativePair && request.presencePenalty === 0
       && request.frequencyPenalty === 0 && request.measurement?.promptLookup === undefined ? core.qwen4Window : undefined;
     const rankedWindow = request.temperature === 0 ? undefined : nativeWindow?.ranked;
     const windowDecoder = request.temperature === 0 ? nativeWindow : rankedWindow;
     if (productionProfiling) {
-      productionWindowAdmission = multimodal ? 'vision' : request.tools?.length ? 'tools'
-        : !session.retireQwen4PairContext ? 'context' : pairSampler === undefined ? 'sampler' : !windowDecoder ? 'unavailable'
-          : maximum < 3 ? 'output-limit' : 'capacity';
+      if (qwen4DecodeMode !== undefined) {
+        decodeProbe = { pairContext: session.retireQwen4PairContext !== undefined, firstDecodeCalls: [] };
+      }
+      productionWindowAdmission = qwen4DecodeMode === 'pair-only' || qwen4DecodeMode === 't1-only' ? 'disabled-by-probe'
+        : multimodal ? 'vision' : request.tools?.length ? 'tools'
+          : !session.retireQwen4PairContext ? 'context' : pairSampler === undefined ? 'sampler' : !windowDecoder ? 'unavailable'
+            : maximum < 3 ? 'output-limit' : 'capacity';
     }
     if (nativeWindow && windowDecoder && pairSampler !== undefined && maximum >= 3) {
       const reportedCapacity = await windowDecoder.capacity({ context, sampler: pairSampler });
@@ -997,6 +1005,28 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         });
       }
     }
+    const earlyDecodeCalls = decodeProbe?.firstDecodeCalls;
+    const captureEarlyDecode = earlyDecodeCalls && (async <Status extends number>({ entry, decode }: {
+      entry: Qwen4DecodeEntry, decode: () => Promise<Status>,
+    }): Promise<Status> => {
+      if (earlyDecodeCalls.length >= maximumEarlyQwen4DecodeCalls) {
+        return decode();
+      }
+      const sampleOrdinal = measurements.counters.sampledTokens;
+      const started = performance.now();
+      let status: Status | undefined;
+      try {
+        status = await decode();
+        return status;
+      } finally {
+        earlyDecodeCalls.push({
+          entry,
+          sampleOrdinal,
+          elapsedMs: Math.max(0, performance.now() - started),
+          nativeStatus: Number.isSafeInteger(status) ? status : undefined,
+        });
+      }
+    });
     const ticketOut = nativePair && maximum >= 3 ? core.tryAlloc({ bytes: 8 }) : undefined;
     let pendingTicket = 0n;
     const nativeContinuePair = request.presencePenalty === 0 && request.frequencyPenalty === 0 ? nativePair?.finishAndContinue : undefined;
@@ -1112,6 +1142,10 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       now: () => performance.now(),
     });
     measurements.counters.generationYield = generationYield.counters;
+    if (captureEarlyDecode && continueDecodePair) {
+      const continuePair = continueDecodePair;
+      continueDecodePair = ({ sampled }) => captureEarlyDecode({ entry: 'pair-continue', decode: () => continuePair({ sampled }) });
+    }
     let generationBatchReady = false;
     const decodeToken = async ({ token }: { token: number }): Promise<void> => {
       // A synchronous delivery failure/cancellation can be known before the
@@ -1192,12 +1226,15 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       let status: number | undefined;
       if (gpuProfile) {
         gpuProfile.beginDecodeStep();
+        const canSpeculate = productionProfiling && deliveredToken && generated + 2 < maximum;
+        const window = canSpeculate ? readyWindow : undefined;
+        const pair = canSpeculate ? decodePair : undefined;
         try {
-          const canSpeculate = productionProfiling && deliveredToken && generated + 2 < maximum;
-          status = await (canSpeculate && readyWindow
-            ? readyWindow.decode({ maximumEvaluated: maximum - generated - 2 })
-            : canSpeculate && decodePair ? decodePair()
-              : optimizedDecode ? optimizedDecode() : api.llama_decode(context, batch));
+          const decode = window ? () => window.decode({ maximumEvaluated: maximum - generated - 2 })
+            : pair ?? optimizedDecode ?? (() => api.llama_decode(context, batch));
+          status = await (captureEarlyDecode
+            ? captureEarlyDecode({ entry: window ? 'window' : pair ? 'pair' : 't1', decode })
+            : decode());
         } finally {
           gpuProfile.endDecodeStep({ succeeded: status === 0 });
         }
