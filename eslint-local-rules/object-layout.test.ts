@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { ESLint, Linter, type Rule } from 'eslint';
 import * as parser from '@typescript-eslint/parser';
 import * as ts from 'typescript';
