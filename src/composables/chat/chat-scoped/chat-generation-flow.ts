@@ -100,6 +100,7 @@ type ResolvedGenerationSettings = {
   lmParameters: LmParameters | undefined,
   systemPromptMessages: string[],
   autoTitleEnabled: boolean,
+  llamaCppBrowser: ReturnType<typeof resolveChatSettings>['llamaCppBrowser'],
 };
 
 function isBrowserProvidedLmEndpoint({ endpoint }: { endpoint: Endpoint }): boolean {
@@ -740,6 +741,7 @@ async function generateResponseWithContentWrite({ bindingOperation, chat, assist
     controller.signal.throwIfAborted();
     const provider = await loadGenerationProvider({
       endpoint: resolved.endpoint,
+      imageInput: resolved.llamaCppBrowser?.multimodalInput.image,
     });
     controller.signal.throwIfAborted();
     const enabledTools = await getEnabledToolsForChat({ chat: mutableChat });
@@ -1164,6 +1166,7 @@ function resolveGenerationSettings({
     lmParameters: resolved.lmParameters,
     systemPromptMessages: resolved.systemPromptMessages,
     autoTitleEnabled: resolved.autoTitleEnabled,
+    llamaCppBrowser: resolved.llamaCppBrowser,
   };
 }
 
@@ -1192,8 +1195,10 @@ async function showChatModelBindingChanged(): Promise<void> {
 
 async function loadGenerationProvider({
   endpoint,
+  imageInput,
 }: {
   endpoint: Endpoint,
+  imageInput: NonNullable<ResolvedGenerationSettings['llamaCppBrowser']>['multimodalInput']['image'] | undefined,
 }): Promise<LmProvider> {
   if (!isConfiguredEndpoint({ endpoint })) {
     throw new Error('Generation requires a supported configured endpoint.');
@@ -1202,6 +1207,7 @@ async function loadGenerationProvider({
   const { settings } = useSettings();
   return await loadLmProvider({
     endpoint,
+    llamaCppBrowserImageInput: imageInput,
     fakeLmDebugModeStatus: settings.value.experimental?.fakeLm ?? 'disabled',
     llamaCppServerTimings: (() => {
       const preferences = settings.value.experimental?.generationSpeed;

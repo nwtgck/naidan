@@ -20,6 +20,7 @@ const chatMetaToSummary = ({ domain }: { domain: ChatMeta }): ChatSummary => {
     lmParameters: _lmParameters,
     mounts: _mounts,
     toolConfigs: _toolConfigs,
+    llamaCppBrowser: _llamaCppBrowser,
     ...unhandled
   } = domain;
 

@@ -251,6 +251,9 @@ export function createChatDataStore({
     switch (field) {
     case 'endpoint': return areOptionalEndpointsEqual({ left: left?.endpoint, right: right.endpoint });
     case 'titleGeneration': return areScopedTitleGenerationsEqual({ left: left?.titleGeneration, right: right.titleGeneration });
+    case 'llamaCppBrowser':
+      return left?.llamaCppBrowser?.multimodalInput?.image === right.llamaCppBrowser?.multimodalInput?.image
+        && left?.llamaCppBrowser?.mtp?.mode === right.llamaCppBrowser?.mtp?.mode;
     case 'id': case 'title': case 'groupId': case 'createdAt': case 'updatedAt': case 'debugEnabled':
     case 'modelId': case 'originChatId': case 'originMessageId': case 'systemPrompt': case 'lmParameters':
     case 'mounts': case 'toolConfigs':

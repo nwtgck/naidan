@@ -1,6 +1,6 @@
 import { liveCommandSchema, liveInfoSchema, liveToolsSchema, type LiveResult, type LiveScope } from './live-types';
 import { llamaCppBrowserModelFiles } from './model-files';
-import { captureProjectorOptions, captureChatInputOptions, createOperationOptionsCapture } from './runtime/chat-options';
+import { captureProjectorOptions, captureChatOptions, captureChatInputOptions, createOperationOptionsCapture } from './runtime/chat-options';
 import { promiseAllKeyed } from '@/utils/promise';
 import { resolveModel } from './runtime/model-resolution';
 import type { ResolvedModel } from './runtime/model-directory';
@@ -637,13 +637,14 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
         },
       });
     },
-    async prepareModel({ modelId, signal, onProgress }) {
+    async prepareModel({ modelId, signal, onProgress, imageInput }) {
       if (signal?.aborted) {
         throw new LlamaCppBrowserError({ code: 'aborted' });
       }
-      const acceptedOptions = captureProjectorOptions({ options: { ...options } });
+      const captureOptions = imageInput === undefined ? captureProjectorOptions : captureChatOptions;
+      const acceptedOptions = captureOptions({ options: { ...options } });
       // Resolve at acceptance so a shared advisory probe cannot retarget warmup.
-      const accepted = acceptModelRequest({ request: { modelId: generateInputSchema.shape.modelId.parse(modelId) }, signal });
+      const accepted = acceptModelRequest({ request: { modelId: generateInputSchema.shape.modelId.parse(modelId), ...(imageInput === undefined ? {} : { imageInput }) }, signal });
       // A capability-only probe owns no model. Share it instead of suppressing
       // the Welcome Screen's one-shot warmup when its advisory probes first.
       // Do not reserve a warmup lane while waiting: a foreground send still wins.
@@ -1847,7 +1848,7 @@ export const llamaCppBrowserService: LlamaCppBrowserService = {
   ...baseline.lane.service,
   runLiveSession: ({ modelId, instructions, tools, signal, onProgress, operation }) =>
     selectService({ modelId }).runLiveSession({ modelId, instructions, tools, signal, onProgress, operation }),
-  prepareModel: ({ modelId, signal, onProgress }) => selectService({ modelId }).prepareModel({ modelId, signal, onProgress }),
+  prepareModel: ({ modelId, signal, onProgress, imageInput }) => selectService({ modelId }).prepareModel({ modelId, signal, onProgress, imageInput }),
   generate: ({ input, onEvent, signal }) => selectService({ modelId: input.modelId }).generate({ input, onEvent, signal }),
   generateAudio: ({ input, cancellationSignal, completionSignal, preview }) =>
     selectService({ modelId: input.modelId }).generateAudio({ input, cancellationSignal, completionSignal, preview }),

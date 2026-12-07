@@ -427,7 +427,7 @@ defineExpose({
                 <TransformersJsManager @open-model-support-investigation="emit('openModelSupportInvestigation', $event)" />
               </div>
               <div v-if="activeTab === 'llama_cpp_browser'" tw-class="max-w-4xl mx-auto">
-                <LlamaCppBrowserManager presentation="settings" :suspended="props.suspended" :default-model="{ endpoint: settings.endpoint, modelId: settings.defaultModelId }" :apply-default-model="applyLocalDefaultModel" :create-chat-group="createLocalModelChatGroup" />
+                <LlamaCppBrowserManager presentation="settings" chat-preferences :suspended="props.suspended" :default-model="{ endpoint: settings.endpoint, modelId: settings.defaultModelId }" :apply-default-model="applyLocalDefaultModel" :create-chat-group="createLocalModelChatGroup" />
                 <LlamaCppBrowserDiagnosticsEntry :loading="diagnosticsLoading" :error="diagnosticsError" tw-class="mt-5" @open="openDiagnostics" />
                 <LlamaCppBrowserArchitectureSettings :suspended="props.suspended" tw-class="mt-5" />
                 <LlamaCppBrowserMemorySettings :suspended="props.suspended" tw-class="mt-5" />

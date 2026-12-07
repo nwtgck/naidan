@@ -13,9 +13,10 @@ import LlamaCppBrowserModelLibrary from './LlamaCppBrowserModelLibrary.vue';
 import LlamaCppBrowserModelSuggestions from './LlamaCppBrowserModelSuggestions.vue';
 import LlamaCppBrowserHuggingFaceManager from './LlamaCppBrowserHuggingFaceManager.vue';
 import LlamaCppBrowserRuntimeSettings from './LlamaCppBrowserRuntimeSettings.vue';
+import LlamaCppBrowserGlobalGenerationPreferences from './LlamaCppBrowserGlobalGenerationPreferences.vue';
 
 // Settings keeps its catalog and runtime controls around the shared file library.
-const props = defineProps<{ presentation: 'settings' | 'embedded', modelView?: 'catalog' | 'repository' | 'local', scrollOwner?: 'self' | 'parent', runtimeSettings?: 'show' | 'hide', suspended?: boolean, disabled?: boolean, suggestions?: 'chat' | 'none', modelSuggestions?: readonly ModelSuggestion[], catalogFirst?: boolean, selectionAction?: 'default' | 'select', modelPreset?: ModelPreset, defaultModel?: DefaultModelContext, applyDefaultModel?: ApplyDefaultModel, createChatGroup?: ({ model, signal }: { model: LocalModel, signal: AbortSignal }) => Promise<void> }>();
+const props = defineProps<{ presentation: 'settings' | 'embedded', modelView?: 'catalog' | 'repository' | 'local', scrollOwner?: 'self' | 'parent', runtimeSettings?: 'show' | 'hide', chatPreferences?: boolean, suspended?: boolean, disabled?: boolean, suggestions?: 'chat' | 'none', modelSuggestions?: readonly ModelSuggestion[], catalogFirst?: boolean, selectionAction?: 'default' | 'select', modelPreset?: ModelPreset, defaultModel?: DefaultModelContext, applyDefaultModel?: ApplyDefaultModel, createChatGroup?: ({ model, signal }: { model: LocalModel, signal: AbortSignal }) => Promise<void> }>();
 provideLlamaCppBrowserSettingsTypography({ presentation: () => props.presentation });
 const emit = defineEmits<{ modelsChanged: [models: LocalModel[]], modelSelected: [modelId: string], runtimeReady: [ready: boolean] }>();
 const slots = useSlots();
@@ -87,7 +88,11 @@ defineExpose({ refresh, ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {})
         <LlamaCppBrowserModelSuggestions :scroll-owner="props.scrollOwner" v-if="props.suggestions !== 'none'" :suggestions="props.modelSuggestions" :selection-action="props.selectionAction" :models="models" :disabled="disabled || props.disabled === true" :default-model="defaultModel" :default-action-disabled="props.selectionAction === 'select' ? props.disabled === true : defaultActionDisabled" :create-chat-group="createChatGroup" :creating-chat-group-model-id="creatingChatGroupModelId" @select="(props.modelView === undefined || props.modelView === 'catalog') && library?.selectReadyModel({ model: $event })" @select-default="selectDefault({ model: $event })" @changed="refreshModels" />
       </template>
       <template #footer="{ disabled, releaseDisabled }">
-        <LlamaCppBrowserRuntimeSettings v-if="props.runtimeSettings !== 'hide'" :disabled="disabled" :release-disabled="releaseDisabled || props.disabled === true" @runtime-ready="emit('runtimeReady', $event)" />
+        <LlamaCppBrowserRuntimeSettings v-if="props.runtimeSettings !== 'hide'" :disabled="disabled" :release-disabled="releaseDisabled || props.disabled === true" @runtime-ready="emit('runtimeReady', $event)">
+          <template v-if="props.chatPreferences" #chat-preferences>
+            <LlamaCppBrowserGlobalGenerationPreferences :suspended="props.suspended" />
+          </template>
+        </LlamaCppBrowserRuntimeSettings>
       </template>
     </LlamaCppBrowserModelLibrary>
   </section>

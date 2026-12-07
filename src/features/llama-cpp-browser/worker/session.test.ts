@@ -1362,6 +1362,36 @@ describe('one-use synchronized initial memory proof', () => {
 });
 
 describe('on-demand generation companions', () => {
+  it('defers the projector in chat preparation and rejects image history when images are disabled', async () => {
+    const core = host.core!;
+    const req = request({ debug: 'off' });
+    const args = { signal: undefined, onProgress: () => {} };
+    const warmup = await prepareSession({ ...args, request: { ...req, imageInput: 'when_available' } });
+    expect(warmup.projector).toBe(0n);
+    expect(host.load).not.toHaveBeenCalled();
+    const image = {
+      ...req,
+      messages: [
+        { role: 'user', content: [{ type: 'image', blob: new Blob(['image']) }] },
+        { role: 'assistant', content: 'previous answer' },
+        { role: 'user', content: 'follow-up' },
+      ],
+    } satisfies WorkerGenerateInput;
+    await expect(prepareGenerationSession({ ...args, request: { ...image, imageInput: 'disabled' } })).rejects.toThrow('Image input is disabled');
+    expect(host.load).not.toHaveBeenCalled();
+
+    vi.mocked(core.api.llama_init_from_model).mockResolvedValueOnce(secondContext).mockResolvedValueOnce(firstContext);
+    const vision = await prepareGenerationSession({ ...args, request: image });
+    expect(vision.projector).not.toBe(0n);
+    expect(host.load).toHaveBeenCalledOnce();
+    const text = await prepareGenerationSession({ ...args, request: { ...req, imageInput: 'disabled' } });
+    expect(text.projector).toBe(0n);
+    expect(releases[0]).toHaveBeenCalledOnce();
+    expect(core.api.llama_free).toHaveBeenCalledWith(vision.context);
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledOnce();
+    expect(core.api.llama_model_free).not.toHaveBeenCalled();
+  });
+
   it.each(['plain', 'text-parts', 'marker', 'tool-history', 'reasoning'] as const)('defers the companion for %s text input', async kind => {
     const req = request({ debug: 'off' });
     switch (kind) {

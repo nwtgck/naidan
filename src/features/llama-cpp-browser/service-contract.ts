@@ -30,7 +30,7 @@ export interface LlamaCppBrowserService {
     signal: LiveOperation['signal'], onProgress: LiveOperation['onProgress'], operation: LiveOperation['operation'],
   }): Promise<void>;
   /** Best-effort preparation: never queues behind an existing operation. */
-  prepareModel({ modelId, signal, onProgress }: { modelId: string, signal: AbortSignal | undefined, onProgress?: ({ progress }: { progress: Progress }) => void }): Promise<'ready' | 'skipped-busy'>;
+  prepareModel({ modelId, signal, onProgress, imageInput }: { modelId: string, imageInput?: GenerateInput['imageInput'], signal: AbortSignal | undefined, onProgress?: ({ progress }: { progress: Progress }) => void }): Promise<'ready' | 'skipped-busy'>;
   generateAudio({ input, cancellationSignal, completionSignal, preview }: { input: Omit<AudioGenerationInput, 'options'>, cancellationSignal: AbortSignal | undefined, completionSignal?: AbortSignal, preview?: AudioPreviewDelivery }): Promise<AudioGenerationResult>;
   getProfileState(): ProfileState;
   subscribeProfiles({ listener }: { listener: ({ state }: { state: ProfileState }) => void }): () => void;

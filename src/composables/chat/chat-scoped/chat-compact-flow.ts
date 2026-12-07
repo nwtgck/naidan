@@ -228,6 +228,7 @@ async function runCompactBranchWithBinding({ chatId, keepRecentMessages, instruc
     });
     const provider = await createProviderForCompact({
       endpoint: resolved.endpoint,
+      llamaCppBrowserImageInput: resolved.llamaCppBrowser?.multimodalInput.image,
     });
 
     let compactContent = '';

@@ -262,6 +262,10 @@ export interface Chat {
   lmParameters?: LmParameters,
   mounts?: Mount[],
   toolConfigs?: ToolConfig[],
+  llamaCppBrowser?: {
+    multimodalInput: { image: 'when_available' | 'disabled' | undefined } | undefined,
+    mtp: { mode: 'when_available' | 'disabled' | undefined } | undefined,
+  },
 }
 
 /**
@@ -287,6 +291,10 @@ export interface ChatMeta {
   lmParameters?: LmParameters,
   mounts?: Mount[],
   toolConfigs?: ToolConfig[],
+  llamaCppBrowser?: {
+    multimodalInput: { image: 'when_available' | 'disabled' | undefined } | undefined,
+    mtp: { mode: 'when_available' | 'disabled' | undefined } | undefined,
+  },
 }
 
 /**
@@ -318,6 +326,10 @@ export interface ChatGroup {
   lmParameters?: LmParameters,
   mounts?: Mount[],
   toolConfigs?: ToolConfig[],
+  llamaCppBrowser?: {
+    multimodalInput: { image: 'when_available' | 'disabled' | undefined } | undefined,
+    mtp: { mode: 'when_available' | 'disabled' | undefined } | undefined,
+  },
 }
 
 // Sidebar hierarchy - order is implicit by position in array
@@ -423,6 +435,8 @@ export type BrowserInferenceWorkerModes = Partial<Record<BrowserInferenceWorkerE
 export type LlamaCppBrowserModelPlacement = 'per_engine' | 'per_model';
 
 export type LlamaCppBrowserSettings = {
+  multimodalInput?: { image: 'when_available' | 'disabled' | undefined } | undefined,
+  mtp?: { mode: 'when_available' | 'disabled' | undefined } | undefined,
   architectureOptimizations?: { qwen4?: 'enabled' | 'disabled' },
   memoryPolicy?: LlamaCppBrowserMemoryPolicy,
   visionBf16Storage?: 'legacy-expand' | 'retain-checked',

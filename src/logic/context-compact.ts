@@ -1,6 +1,6 @@
 import { generateId } from '@/01-models/id';
 import { LlamaCppBrowserProvider } from '@/features/llama-cpp-browser/provider';
-import type { AssistantMessageNode, ChatMessage, Endpoint, MessageNode, MultimodalContent } from '@/01-models/types';
+import type { AssistantMessageNode, ChatMessage, Endpoint, LlamaCppBrowserSettings, MessageNode, MultimodalContent } from '@/01-models/types';
 import { storageService } from '@/storage/service';
 import type { LmProvider } from '@/01-models/lm';
 import { copyChatMessage, createChatMessageSnapshot } from '@/01-models/chat-message';
@@ -210,8 +210,10 @@ export function buildCompactRequestMessages({
 
 export async function createProviderForCompact({
   endpoint,
+  llamaCppBrowserImageInput,
 }: {
   endpoint: Endpoint,
+  llamaCppBrowserImageInput: NonNullable<LlamaCppBrowserSettings['multimodalInput']>['image'],
 }): Promise<LmProvider> {
   switch (endpoint.type) {
   case 'openai':
@@ -235,7 +237,7 @@ export async function createProviderForCompact({
   case 'transformers_js':
     return new (await import('@/features/transformers-js/provider')).TransformersJsProvider();
   case 'llama_cpp_browser':
-    return new LlamaCppBrowserProvider();
+    return new LlamaCppBrowserProvider({ imageInput: llamaCppBrowserImageInput });
   case 'browser_provided_lm':
     return new (await import('@/features/prompt-api/provider')).PromptApiProvider();
   case 'unsupported_experimental_endpoint':
