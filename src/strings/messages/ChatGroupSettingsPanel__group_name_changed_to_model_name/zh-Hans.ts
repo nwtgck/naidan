@@ -1,1 +1,0 @@
-export const ChatGroupSettingsPanel__group_name_changed_to_model_name = (): string => '已将聊天组名称改为模型名称。';

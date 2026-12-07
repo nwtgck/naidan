@@ -1,6 +1,6 @@
 import type { Rollup } from 'vite';
 import { BOUNDARY_STRING_LOCALES, type BoundaryStringLocale, type BoundaryStringMessageCatalog, type BoundaryStringProjectPaths } from './message-catalog.ts';
-import { normalizeModuleId } from './module-id.ts';
+import { normalizeModuleId, parseIndependentMessageModuleId } from './module-id.ts';
 import { parseResolvedBoundaryModuleId, parseResolvedPackModuleId } from './virtual-modules.ts';
 
 export type BoundaryLocaleAssets = ReadonlyMap<string, BoundaryStringLocale>;
@@ -38,7 +38,9 @@ export function collectBoundaryLocaleAssets({ bundle, catalog, paths, getModuleI
   }
 
   function moduleLocale({ id }: { id: string }): BoundaryStringLocale | undefined {
-    return parseResolvedPackModuleId({ id })?.locale ?? byModule.get(normalizeModuleId({ moduleId: id }));
+    return parseResolvedPackModuleId({ id })?.locale
+      ?? parseIndependentMessageModuleId({ moduleId: id })?.locale
+      ?? byModule.get(normalizeModuleId({ moduleId: id }));
   }
 
   const chunks = Object.values(bundle).filter(chunk => chunk.type === 'chunk');

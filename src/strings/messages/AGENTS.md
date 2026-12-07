@@ -1,23 +1,68 @@
 # Boundary Strings message rules
 
-Message directories and catalog properties must use this format:
+Message exports and call-site keys use this format:
 
 ```text
 <scope>__<natural_english_like_message>
 ```
 
-The directory name, English catalog property, every locale catalog property,
-and properties accessed after `lazyStrings.` or `ensureStrings.` must match exactly.
-Every message directory must be registered in every locale catalog. Application
-code must not import locale catalogs or message implementation modules directly.
+Each key has an identically named export in every supported locale. Application
+code accesses keys through `lazyStrings` or `ensureStrings` from `@/strings`.
+
+## Source placement
+
+### Add messages
+
+- Agents add new keys under `9999-<nanoid>`. Use a lowercase alphanumeric ID
+  and create `<locale>.independent-functions.ts` for each supported locale.
+  Each locale file in the group exports the same keys.
+  - When editing the repository directly with Codex, create a group for the
+    branch's changes and reuse it for subsequent additions while it is pending.
+  - When preparing a patch in ChatGPT, keep additions delivered together from
+    the same session in the same group. Assign a fresh ID to each patch that
+    must apply independently against the same snapshot.
+  - Start another group when a group reaches 200 keys.
+- Ask for an explicit decision if a new message needs the individual
+  `<key>/<locale>.ts` layout for imports or file-scope declarations.
+
+### Edit existing messages
+
+- Edit the definition in its current file, including numbered, pending, and
+  individual message files. Keep the same key for wording-only edits.
+
+### Delete messages
+
+- Remove the key from every locale in its current location.
+  - Leave the remaining keys in place. A numbered group can contain fewer than
+    200 keys after a deletion.
+  - Remove the locale files and directory when deleting the last key in a group
+    or deleting an individual message.
+
+### Repack pending groups
+
+The manual Repack string messages workflow moves pending messages to numbered
+groups with up to 200 keys per file. Keep repacking separate from feature work.
+Repacking sorts new keys with `SHARED__` first and by name within each
+set. Existing functions keep their order.
+
+### Independent function files
+
+An independent file's top level consists of named `export const` arrow
+functions or `export function` declarations. Local variables and functions
+belong inside the message function. Independent messages cannot import modules
+or refer to other message exports. Existing individual `<key>/<locale>.ts`
+messages can use imports or file-scope declarations. A message with named
+arguments can put recursive logic in a local helper. Put comments above or
+on the same line as the corresponding declaration so they move with it.
+Validation reports the source location for invalid declarations and references.
 
 ## Catalog maintenance
 
-`npm run strings:catalogs` can regenerate all locale catalogs after adding,
-renaming, or removing message directories. `npm run strings:catalogs:check`
-compares without writing. Wording-only edits do not change catalogs. Supported
-locales come from `src/01-models/ui-locale.ts`; provide each locale's file before
-generation. See `scripts/README.md` for the workflow and validation boundary.
+Catalogs are local generated types. Vite dev, ESLint, and the typecheck entry
+prepare them as needed. Use `npm run strings:catalogs` to prepare editor types
+on their own, and `npm run strings:catalogs:check` to validate message sources
+without writing files. Supported locales come from `src/01-models/ui-locale.ts`.
+See `scripts/README.md` for the maintenance commands.
 
 ## Scope ownership
 
@@ -185,9 +230,9 @@ file. A cross-locale re-export retains a foreign payload in single-locale standa
 packages and is rejected by release packaging. Locale-neutral shared constants and
 helpers remain allowed; do not put such shared code inside a locale message module.
 
-Each locale module must use a named export whose identifier exactly matches the
-message directory and catalog key. Individual message modules must not use a
-default export. Message functions must return `string` synchronously. Do not add
+Each locale function must use a named export whose identifier exactly matches
+its catalog key. Individual message directories also use that key as their
+name. Message functions must return `string` synchronously. Do not add
 `async` message functions or `Promise<string>` results; asynchronous localization
 requires a separate API because `lazyStrings` returns `undefined` until a pack is
 available.

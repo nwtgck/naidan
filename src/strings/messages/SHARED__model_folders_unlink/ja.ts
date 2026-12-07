@@ -1,1 +1,0 @@
-export const SHARED__model_folders_unlink = (): string => 'リンクを解除';

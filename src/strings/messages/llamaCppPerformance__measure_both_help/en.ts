@@ -1,1 +1,0 @@
-export const llamaCppPerformance__measure_both_help = (): string => "Run the shared workloads first with ordinary 64-bit WebGPU, then with GPU profiling. Each run loads the model separately. GPU profiling may take longer.";

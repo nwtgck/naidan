@@ -6,6 +6,8 @@ on:
       - '**'
     tags:
       - 'v*'
+  # A repacking branch is checked when its pull request is opened.
+  workflow_dispatch:
 
 jobs:
   # Keep the existing required check name; skipped/cancelled shards cannot pass.
@@ -405,7 +407,7 @@ jobs:
 
   publish_to_cloudflare:
     needs: [build, build_docs]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.build_docs.result == 'success' }}
+    if: ${{ github.event_name == 'push' && !cancelled() && needs.build.result == 'success' && needs.build_docs.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -498,7 +500,7 @@ jobs:
 
   publish_to_cloudflare_local_only:
     needs: [build, build_docs]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.build_docs.result == 'success' }}
+    if: ${{ github.event_name == 'push' && !cancelled() && needs.build.result == 'success' && needs.build_docs.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -604,7 +606,7 @@ jobs:
 
   publish_to_cloudflare_curated:
     needs: [build, build_docs]
-    if: ${{ !cancelled() && needs.build.result == 'success' && needs.build_docs.result == 'success' }}
+    if: ${{ github.event_name == 'push' && !cancelled() && needs.build.result == 'success' && needs.build_docs.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -932,6 +934,7 @@ jobs:
 
   prepare_release:
     needs: [build, build_naidan_server, test_naidan_server, test_release_tooling]
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -1041,7 +1044,7 @@ jobs:
 
   release_to_github:
     needs: prepare_release
-    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
     permissions:
       contents: write
     # A single reusable job serializes note synchronization AND asset publishing.
@@ -1053,7 +1056,7 @@ jobs:
 
   prerelease_to_github:
     needs: prepare_release
-    if: startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && contains(github.ref_name, '-')
     runs-on: ubuntu-latest
     permissions:
       contents: write

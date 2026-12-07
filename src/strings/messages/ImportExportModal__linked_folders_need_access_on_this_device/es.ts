@@ -1,1 +1,0 @@
-export const ImportExportModal__linked_folders_need_access_on_this_device = (): string => "Los archivos de las carpetas vinculadas permanecen en esas carpetas. Para usar los enlaces restaurados, se necesita acceso a las carpetas desde este dispositivo.";

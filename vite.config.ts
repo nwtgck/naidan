@@ -251,6 +251,7 @@ export default defineConfig(({ mode, command }) => {
       createInitialThemeHtmlPlugin(),
       createBoundaryStringsPlugin({
         onLocaleAssets: isStandalone ? undefined : localeAssets.publish,
+        generateTypeCatalogs: mode === 'test' ? undefined : true,
       }),
       VueRouter({
         /* options */

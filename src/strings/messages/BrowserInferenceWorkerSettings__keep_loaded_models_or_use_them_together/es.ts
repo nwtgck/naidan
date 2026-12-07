@@ -1,1 +1,0 @@
-export const BrowserInferenceWorkerSettings__keep_loaded_models_or_use_them_together = (): string => 'Al alternar, puedes reutilizar los modelos cargados mientras haya memoria disponible, con una solicitud a la vez. Usar distintos modelos al mismo tiempo puede consumir más memoria.';

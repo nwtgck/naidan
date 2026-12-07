@@ -239,7 +239,9 @@ describe('hosted-only bicore image boundary', () => {
       const definition = catalog.messagesByKey.get(key);
       expect(definition, key).toBeDefined();
       for (const locale of BOUNDARY_STRING_LOCALES) {
-        expect(modules, `${key}/${locale}`).toContain(definition!.modulesByLocale[locale].filePath);
+        const module = definition!.modulesByLocale[locale];
+        const id = module.independent === undefined ? module.filePath : `\0${module.sourceModuleId}`;
+        expect(modules, `${key}/${locale}`).toContain(id);
       }
     }
     const code = chunks.map(chunk => chunk.code).join('\n');

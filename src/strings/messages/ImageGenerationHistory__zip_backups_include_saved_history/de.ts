@@ -1,1 +1,0 @@
-export const ImageGenerationHistory__zip_backups_include_saved_history = (): string => "Neue ZIP-Sicherungen enthalten den gespeicherten Generierungsverlauf und verfügbare Bilddateien. Wähle „Ersetzen“, um den Verlauf wiederherzustellen.";

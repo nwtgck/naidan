@@ -10,6 +10,7 @@ import { READ_ASSET_SELECTION, READ_CACHED_LOCALES, type DeferredAssetMetadata }
 import { createLocaleAssetReport } from './boundary-strings/locale-assets';
 import { createBoundaryStringsPlugin } from './boundary-strings/index';
 import { createBoundaryStringProjectPaths, readBoundaryStringMessageCatalog } from './boundary-strings/message-catalog';
+import { readTestMessageSource } from './boundary-strings/message-source.test-support';
 import { parseResolvedPackModuleId } from './boundary-strings/virtual-modules';
 import { createPWABuild } from './pwa';
 import { createWorkerHarness, MemoryCacheStorage, TestClients } from './test-support/pwa-worker-platform.test-support';
@@ -51,6 +52,12 @@ beforeAll(async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), 'naidan-pwa-locale-provenance-'));
   root = directory;
   output = path.join(directory, 'dist');
+  const projectRoot = path.resolve(import.meta.dirname, '..');
+  const project = readBoundaryStringMessageCatalog({ root: projectRoot, paths: createBoundaryStringProjectPaths({ root: projectRoot }) });
+  const message = project.messagesByKey.get(messageKey);
+  if (message === undefined) {
+    throw new Error(`Missing message source for ${messageKey}`);
+  }
   async function write({ file, code }: { file: string; code: string }) {
     const destination = path.join(directory, file);
     await mkdir(path.dirname(destination), { recursive: true });
@@ -58,12 +65,8 @@ beforeAll(async () => {
   }
   for (const locale of UI_LOCALES) {
     await write({
-      file: `src/strings/catalogs/${locale}.ts`,
-      code: `import { ${messageKey} } from '@/strings/messages/${messageKey}/${locale}';\nexport const catalog = { ${messageKey} };\n`,
-    });
-    await write({
-      file: `src/strings/messages/${messageKey}/${locale}.ts`,
-      code: await readFile(path.resolve(import.meta.dirname, `../src/strings/messages/${messageKey}/${locale}.ts`), 'utf8'),
+      file: `src/strings/messages/0001/${locale}.independent-functions.ts`,
+      code: readTestMessageSource({ module: message.modulesByLocale[locale] }),
     });
   }
   await write({
@@ -95,7 +98,7 @@ beforeAll(async () => {
   const localeByModule = new Map<string, UiLocale>();
   for (const message of catalog.messages) {
     for (const locale of UI_LOCALES) {
-      localeByModule.set(message.modulesByLocale[locale].filePath.replaceAll('\\', '/'), locale);
+      localeByModule.set(`\0${message.modulesByLocale[locale].sourceModuleId}`, locale);
     }
   }
   compile = async ({ fault }) => {
@@ -118,7 +121,7 @@ beforeAll(async () => {
             handler(code, id) {
               if (fault === 'direct-import' && id === path.join(directory, 'src/main.ts')) {
                 return `${code}
-                import { ${messageKey} } from '@/strings/messages/${messageKey}/zh-Hans';
+                import { ${messageKey} } from '@/strings/messages/0001/zh-Hans.independent-functions';
                 globalThis.bypassLocale = ${messageKey}();`;
               }
               return undefined;

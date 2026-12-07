@@ -1,1 +1,0 @@
-export const llamaCppPerformance__fixed_image_measurement_help = (): string => "Usa una imagen fija de 512 × 512 y hasta 32 tokens de salida. Registra por separado la primera solicitud de imagen y las siguientes con el proyector cargado. Omite las pruebas de imagen en modelos sin esa compatibilidad. El ZIP no contiene los datos de la imagen.";

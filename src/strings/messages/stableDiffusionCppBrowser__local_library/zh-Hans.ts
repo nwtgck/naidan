@@ -1,1 +1,0 @@
-export const stableDiffusionCppBrowser__local_library = (): string => "本地模型仓库";

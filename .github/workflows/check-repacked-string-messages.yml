@@ -1,0 +1,23 @@
+name: Check repacked string messages
+
+on:
+  pull_request:
+    types: [opened, reopened]
+
+permissions:
+  actions: write
+
+jobs:
+  start_ci:
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && startsWith(github.head_ref, 'feature/strings-repack-') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Start CI on the repacking branch
+        uses: actions/github-script@v9.0.0
+        with:
+          script: |
+            await github.rest.actions.createWorkflowDispatch({
+              ...context.repo,
+              workflow_id: 'main.yml',
+              ref: context.payload.pull_request.head.ref,
+            });

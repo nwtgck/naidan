@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ViteDevServer } from 'vite';
 
 import { createBoundaryStringCatalogState } from './catalog-state';
-import { createBoundaryStringProjectPaths, type BoundaryStringMessageCatalog } from './message-catalog';
+import { BOUNDARY_STRING_LOCALES, createBoundaryStringProjectPaths, readBoundaryStringMessageCatalog, type BoundaryStringMessageCatalog } from './message-catalog';
 import { createBoundaryStringDiagnosticError } from './diagnostics';
 import { createBoundaryStringServeCoordinator } from './serve-coordinator';
 import { createBoundaryStringSourceRegistry } from './source-registry';
@@ -187,5 +187,41 @@ describe('Boundary Strings serve coordinator', () => {
 
     expect(fs.existsSync(revisionDirectoryPath)).toBe(false);
     expect(watcher.listenerCount('unlink')).toBe(0);
+  });
+
+  it.each(['ENOENT', 'ENOTDIR', 'EISDIR'])('keeps watching after %s when a message changes between stat and read', async (code) => {
+    vi.useFakeTimers();
+    const fixture = createFixture({
+      readCatalog: () => readBoundaryStringMessageCatalog({
+        root: fixture.root,
+        paths: createBoundaryStringProjectPaths({ root: fixture.root }),
+      }),
+    });
+    const { root, catalogState, coordinator, watcher, restart } = fixture;
+    const directory = path.join(root, 'src/strings/messages/9999-example');
+    fs.mkdirSync(directory, { recursive: true });
+    for (const locale of BOUNDARY_STRING_LOCALES) {
+      fs.writeFileSync(path.join(directory, locale + '.independent-functions.ts'), 'export const Example__message = (): string => "ready";\n');
+    }
+    const filePath = path.join(directory, 'ja.independent-functions.ts');
+    expect(catalogState.resolve().status).toBe('valid');
+    const readFile = fs.readFileSync;
+    let missing = true;
+    using spy = vi.spyOn(fs, 'readFileSync').mockImplementation((file, options) => {
+      if (file === filePath && missing) {
+        throw Object.assign(new Error('Temporarily unavailable ' + filePath), { code });
+      }
+      return Reflect.apply(readFile, fs, [file, options]);
+    });
+
+    expect(() => watcher.emit('change', filePath)).not.toThrow();
+    expect(catalogState.resolve()).toMatchObject({ status: 'invalid', diagnostic: { code: 'message-locale-file-missing' } });
+    missing = false;
+    watcher.emit('change', filePath);
+    await vi.advanceTimersByTimeAsync(400);
+    expect(spy).toHaveBeenCalled();
+    expect(catalogState.resolve().status).toBe('valid');
+    expect(restart).not.toHaveBeenCalled();
+    coordinator.dispose();
   });
 });

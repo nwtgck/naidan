@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { build, type Plugin } from 'vite';
 import { createBoundaryStringsPlugin } from '../boundary-strings';
 import { BOUNDARY_STRING_LOCALES, createBoundaryStringProjectPaths, readBoundaryStringMessageCatalog } from '../boundary-strings/message-catalog';
+import { readTestMessageSource } from '../boundary-strings/message-source.test-support';
 import { createNaidanStandalonePlugin } from './plugin';
 import { assertLocalePackageModuleEdgeSafety, collectPackageModuleGraph, createLocalePackagePlan, toPackageChunks } from './plugin/locale-package-plan';
 
@@ -27,10 +28,15 @@ function writeFile({ root, file, source }: { root: string; file: string; source:
 function createFixture(): string {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'naidan-locale-message-isolation-'));
   roots.push(root);
+  const catalog = readBoundaryStringMessageCatalog({ root: projectRoot, paths: createBoundaryStringProjectPaths({ root: projectRoot }) });
   for (const locale of BOUNDARY_STRING_LOCALES) {
     for (const key of keys) {
       const file = `src/strings/messages/${key}/${locale}.ts`;
-      writeFile({ root, file, source: fs.readFileSync(path.join(projectRoot, file), 'utf8') });
+      const module = catalog.messagesByKey.get(key)?.modulesByLocale[locale];
+      if (module === undefined) {
+        throw new Error(`Missing source for ${locale}/${key}`);
+      }
+      writeFile({ root, file, source: readTestMessageSource({ module }) });
     }
     writeFile({
       root,

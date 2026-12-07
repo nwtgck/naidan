@@ -1,1 +1,0 @@
-export const TemporaryModelFolders__help = (): string => "La generación de texto e imágenes comparte estas carpetas en esta página. Al quitar el registro, la carpeta desaparece de ambas listas; se conservan los archivos originales y las copias guardadas en el navegador.";

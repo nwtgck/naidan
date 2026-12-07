@@ -1,6 +1,32 @@
 import path from 'node:path';
 
-import { UI_LOCALES, type UiLocale } from '../../src/01-models/ui-locale.ts';
+import { parseUiLocale, UI_LOCALES, type UiLocale } from '../../src/01-models/ui-locale.ts';
+
+export const BOUNDARY_STRINGS_MESSAGE_MODULE_PREFIX = 'virtual:naidan-boundary-strings/message/';
+const messageKeyPattern = /^[A-Za-z][A-Za-z0-9]*__[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/;
+
+export function isBoundaryStringMessageKey({ key }: { key: string }): boolean {
+  return messageKeyPattern.test(key);
+}
+
+export function independentMessageModuleId({ key, locale }: { key: string; locale: UiLocale }): string {
+  return `${BOUNDARY_STRINGS_MESSAGE_MODULE_PREFIX}${locale}/${key}.js`;
+}
+
+export function parseIndependentMessageModuleId({ moduleId }: { moduleId: string }): { key: string; locale: UiLocale } | undefined {
+  const id = normalizeModuleId({ moduleId });
+  const normalized = id.startsWith('\0') ? id.slice(1) : id;
+  if (!normalized.startsWith(BOUNDARY_STRINGS_MESSAGE_MODULE_PREFIX)) {
+    return undefined;
+  }
+  const [localeName, fileName, extra] = normalized.slice(BOUNDARY_STRINGS_MESSAGE_MODULE_PREFIX.length).split('/');
+  const locale = localeName === undefined ? undefined : parseUiLocale({ value: localeName });
+  const key = fileName?.endsWith('.js') === true ? fileName.slice(0, -3) : '';
+  if (extra !== undefined || locale === undefined || !isBoundaryStringMessageKey({ key })) {
+    throw new Error(`[naidan-boundary-strings] Invalid independent message module ID: ${moduleId}`);
+  }
+  return { key, locale };
+}
 
 const localesByModuleFileName = new Map<string, UiLocale>(UI_LOCALES.map((locale) => [`${locale}.ts`, locale]));
 

@@ -1,0 +1,68 @@
+name: Repack string messages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: repack-string-messages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  repack:
+    if: ${{ github.ref_type == 'branch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout the selected branch
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v7.1.0
+        with:
+          node-version: 22.x
+          cache: 'npm'
+
+      - name: Install dependencies
+        uses: $/.github/actions/retry-npm-ci
+        with:
+          node-image: node:22-bookworm
+
+      - name: Repack and verify messages
+        id: repack
+        shell: bash
+        run: |
+          docker run --rm --pull=never \
+            --network none --cap-drop=ALL --security-opt=no-new-privileges:true \
+            -u "$(id -u):$(id -g)" \
+            -v "$GITHUB_WORKSPACE:/work" -w /work -e HOME=/tmp -e CI=true \
+            node:22-bookworm bash -euc '
+              npm run strings:repack
+              node --import tsx scripts/generate-string-catalogs.ts --check
+            '
+          git add -- src/strings/messages
+          if git diff --cached --quiet; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Push the repacking branch
+        if: ${{ steps.repack.outputs.changed == 'true' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          branch="feature/strings-repack-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+          git switch -c "$branch"
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m 'chore: repack independent string messages'
+          gh auth setup-git
+          git push origin "HEAD:refs/heads/$branch"
+          printf 'Repacked branch `%s`\n' "$branch" >> "$GITHUB_STEP_SUMMARY"

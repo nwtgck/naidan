@@ -1,1 +1,0 @@
-export const audioGeneration__history_memory_usage = ({ count, mebibytes }: { count: number, mebibytes: string }): string => `${count} resultado(s) · ${mebibytes} MiB de audio (más la memoria del reproductor)`;

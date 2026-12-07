@@ -1,1 +1,0 @@
-export const ConnectionTab__connected = (): string => 'Conectado';

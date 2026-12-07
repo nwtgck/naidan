@@ -8,6 +8,7 @@ import {
   RESOLVED_BOUNDARY_STRINGS_BOUNDARY_MODULE_PREFIX,
   RESOLVED_BOUNDARY_STRINGS_PACK_MODULE_PREFIX,
 } from './virtual-modules.ts';
+import { BOUNDARY_STRINGS_MESSAGE_MODULE_PREFIX } from './module-id.ts';
 
 import type { BoundaryStringCatalogState } from './catalog-state.ts';
 import {
@@ -63,12 +64,14 @@ export function createBoundaryStringServeCoordinator({
   paths,
   registry,
   server,
+  onStructureChange,
 }: {
   catalogState: BoundaryStringCatalogState;
   missingSourcePaths: Set<string>;
   paths: BoundaryStringProjectPaths;
   registry: BoundaryStringSourceRegistry;
   server: ViteDevServer;
+  onStructureChange?: () => void;
 }): BoundaryStringServeCoordinator {
   const revisionDirectoryPath = fs.mkdtempSync(
     path.join(os.tmpdir(), 'naidan-boundary-strings-'),
@@ -85,10 +88,7 @@ export function createBoundaryStringServeCoordinator({
   let flushPromise: Promise<void> | undefined;
   let disposed = false;
 
-  server.watcher.add([
-    ...Object.values(paths.catalogFilePathsByLocale),
-    paths.messagesDirectoryPath,
-  ]);
+  server.watcher.add(paths.messagesDirectoryPath);
 
   function clearTimers(): void {
     if (settleTimer !== undefined) {
@@ -120,6 +120,7 @@ export function createBoundaryStringServeCoordinator({
       if (
         moduleId.startsWith(RESOLVED_BOUNDARY_STRINGS_BOUNDARY_MODULE_PREFIX)
         || moduleId.startsWith(RESOLVED_BOUNDARY_STRINGS_PACK_MODULE_PREFIX)
+        || moduleId.startsWith(`\0${BOUNDARY_STRINGS_MESSAGE_MODULE_PREFIX}`)
       ) {
         server.moduleGraph.invalidateModule(moduleNode);
       }
@@ -149,6 +150,7 @@ export function createBoundaryStringServeCoordinator({
           break;
         }
         invalidateBoundaryVirtualModules();
+        onStructureChange?.();
         revision += 1;
         fs.writeFileSync(revisionFilePath, `${revision}\n`);
         if (server.config.server.hmr !== false) {
@@ -231,14 +233,44 @@ export function createBoundaryStringServeCoordinator({
     requestSignal({ signal: 'revision' });
   }
 
-  function handleStringsEvent({ event, kind }: {
+  function handleStringsEvent({ event, filePath, kind }: {
     event: BoundaryStringWatchEvent;
+    filePath: string;
     kind: BoundaryStringFileKind;
   }): boolean {
     switch (kind) {
     case 'catalog':
-      markStructureDirty();
       return true;
+    case 'independent-module': {
+      const eventKind = fileEventKind({ event });
+      switch (eventKind) {
+      case 'topology':
+        markStructureDirty();
+        return true;
+      case 'content':
+        break;
+      default: {
+        const exhaustive: never = eventKind;
+        throw new Error(`Unsupported Boundary Strings file event kind: ${exhaustive}`);
+      }
+      }
+      const previous = catalogState.resolve();
+      catalogState.markDirty();
+      const next = catalogState.resolve();
+      if (previous.status !== 'valid' || next.status !== 'valid') {
+        requestSignal({ signal: 'revision' });
+        return true;
+      }
+      // The physical watch edge already updates the loaded packs for wording edits.
+      const keysInFile = ({ catalog }: typeof previous) => catalog.messages.filter(({ modulesByLocale }) =>
+        Object.values(modulesByLocale).some(module => module.filePath === filePath)).map(({ key }) => key);
+      const previousKeys = keysInFile(previous);
+      const nextKeys = keysInFile(next);
+      if (previousKeys.length !== nextKeys.length || previousKeys.some((key, index) => key !== nextKeys[index])) {
+        requestSignal({ signal: 'revision' });
+      }
+      return true;
+    }
     case 'message-module': {
       const kindOfEvent = fileEventKind({ event });
       switch (kindOfEvent) {
@@ -344,6 +376,7 @@ export function createBoundaryStringServeCoordinator({
     const normalizedFilePath = path.resolve(filePath);
     const handledAsStringsFile = handleStringsEvent({
       event,
+      filePath: normalizedFilePath,
       kind: classifyBoundaryStringFile({
         filePath: normalizedFilePath,
         paths,

@@ -1,1 +1,0 @@
-export const liveConversation__wav_contains_generated_audio = (): string => "Die WAV-Datei enthält die Modellausgabe vor der Wiedergabe. Du kannst sie in einem anderen Player vergleichen oder für die Analyse teilen.";

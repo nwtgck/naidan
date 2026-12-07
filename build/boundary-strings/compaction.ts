@@ -18,7 +18,7 @@ export type BoundaryStringsCompactionState = {
   messageKeyByCompactedId: ReadonlyMap<string, string>;
 };
 
-type MessageLike = { key: string };
+type MessageLike = { key: string; parameterNames?: readonly string[] };
 type FunctionLike = ts.ArrowFunction | ts.FunctionDeclaration | ts.FunctionExpression;
 
 type SourceFileWithParseDiagnostics = ts.SourceFile & {
@@ -88,7 +88,7 @@ function staticPropertyName({ name }: { name: ts.PropertyName }): string | undef
   return undefined;
 }
 
-function parameterNamesFromFunction({ key, messageFunction }: {
+export function parameterNamesFromFunction({ key, messageFunction }: {
   key: string;
   messageFunction: FunctionLike;
 }): readonly string[] {
@@ -150,16 +150,7 @@ export function createBoundaryStringsCompactionState({ root, messages }: {
   // sites, locale packs, and runtime metadata disagree about an identifier.
   for (const [messageIndex, message] of messages.entries()) {
     const messageId = createCompactedIdentifier({ index: messageIndex });
-    const englishModulePath = path.resolve(root, 'src/strings/messages', message.key, 'en.ts');
-    const sourceCode = fs.readFileSync(englishModulePath, 'utf8');
-    const sourceFile = parseTypeScript({
-      code: sourceCode,
-      moduleId: englishModulePath,
-    });
-    const parameterNames = parameterNamesFromFunction({
-      key: message.key,
-      messageFunction: findMessageFunction({ key: message.key, sourceFile }),
-    });
+    const parameterNames = message.parameterNames ?? readDedicatedParameterNames({ root, key: message.key });
     const parameterIdsByName = new Map(parameterNames.map((parameterName, parameterIndex) => {
       return [parameterName, createCompactedIdentifier({ index: parameterIndex })];
     }));
@@ -170,6 +161,12 @@ export function createBoundaryStringsCompactionState({ root, messages }: {
     messageKeyByCompactedId.set(messageId, message.key);
   }
   return { compactionByMessageKey, messageKeyByCompactedId };
+}
+
+function readDedicatedParameterNames({ root, key }: { root: string; key: string }): readonly string[] {
+  const moduleId = path.resolve(root, 'src/strings/messages', key, 'en.ts');
+  const sourceFile = parseTypeScript({ code: fs.readFileSync(moduleId, 'utf8'), moduleId });
+  return parameterNamesFromFunction({ key, messageFunction: findMessageFunction({ key, sourceFile }) });
 }
 
 export function compactedMessageKey({ key, state }: {
@@ -218,7 +215,7 @@ function parseTypeScript({ code, moduleId }: {
 }
 
 
-function createTypeChecker({ moduleId, sourceCode, sourceFile }: {
+export function createTypeChecker({ moduleId, sourceCode, sourceFile }: {
   moduleId: string;
   sourceCode: string;
   sourceFile: ts.SourceFile;
@@ -228,6 +225,7 @@ function createTypeChecker({ moduleId, sourceCode, sourceFile }: {
     module: ts.ModuleKind.ESNext,
     noLib: true,
     noResolve: true,
+    types: [],
     target: ts.ScriptTarget.Latest,
   };
   const host: ts.CompilerHost = {
@@ -460,7 +458,8 @@ function compactMessageCalls({ allowedBindingNames, code, magicString, moduleId,
   return changed;
 }
 
-function compactMessageImplementation({ key, magicString, sourceFile, state }: {
+export function compactMessageImplementation({ key, magicString, messageFunction, sourceFile, state }: {
+  messageFunction: FunctionLike | undefined;
   key: string;
   magicString: MagicString;
   sourceFile: ts.SourceFile;
@@ -470,14 +469,14 @@ function compactMessageImplementation({ key, magicString, sourceFile, state }: {
   if (compaction === undefined) {
     return false;
   }
-  const messageFunction = findMessageFunction({ key, sourceFile });
-  if (messageFunction.parameters.length === 0) {
+  const parameters = (messageFunction ?? findMessageFunction({ key, sourceFile })).parameters;
+  if (parameters.length === 0) {
     if (compaction.parameterIdsByName.size !== 0) {
       throw new Error(`[naidan-boundary-strings] Message "${key}" lost its object parameter.`);
     }
     return false;
   }
-  const parameter = messageFunction.parameters[0];
+  const parameter = parameters[0];
   if (parameter === undefined || !ts.isObjectBindingPattern(parameter.name)) {
     throw new Error(`[naidan-boundary-strings] Message "${key}" must destructure its object argument.`);
   }
@@ -535,7 +534,7 @@ export function compactBoundaryStringsModule({ allowedBindingNames, code, module
   const magicString = new MagicString(code);
   const implementationChanged = messageKey === undefined
     ? false
-    : compactMessageImplementation({ key: messageKey, magicString, sourceFile, state });
+    : compactMessageImplementation({ key: messageKey, magicString, messageFunction: undefined, sourceFile, state });
   const callsChanged = compactMessageCalls({
     allowedBindingNames: new Set(allowedBindingNames),
     code,

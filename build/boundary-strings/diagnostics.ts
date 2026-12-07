@@ -8,6 +8,8 @@ export type BoundaryStringDiagnosticCode =
   | 'message-directory-not-found'
   | 'message-directory-orphaned'
   | 'message-locale-file-missing'
+  | 'message-locale-mismatch'
+  | 'message-source-invalid'
   | 'unknown-message-key';
 
 export type BoundaryStringDiagnostic = {

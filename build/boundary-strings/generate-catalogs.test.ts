@@ -262,9 +262,11 @@ export function ${messageKey}(): string { return 'Hello'; }
     const rename = fs.renameSync;
     let replacements = 0;
     vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
-      replacements++;
-      if (replacements === 2) {
-        throw new Error('Simulated replacement failure');
+      if (newPath.toString().endsWith('.ts')) {
+        replacements += 1;
+        if (replacements === 2) {
+          throw new Error('Simulated replacement failure');
+        }
       }
       rename(oldPath, newPath);
     });
@@ -377,15 +379,7 @@ describe('String catalog command', () => {
     expect(snapshotCatalogs({ root })).toEqual(before);
     fs.writeFileSync(createBoundaryStringProjectPaths({ root }).catalogFilePathsByLocale.en, '// stale\n');
     const stale = snapshotCatalogs({ root });
-    expect(runStringCatalogCli({ args: ['--check'], scriptUrl })).toEqual({
-      exitCode: 1,
-      stdout: '',
-      stderr: `\
-String catalogs differ:
-  src/strings/catalogs/en.ts
-Run \`npm run strings:catalogs\` to regenerate them.
-`,
-    });
+    expect(runStringCatalogCli({ args: ['--check'], scriptUrl })).toEqual(current);
     expect(snapshotCatalogs({ root })).toEqual(stale);
     expect(runStringCatalogCli({ args: [], scriptUrl })).toEqual({
       exitCode: 0,

@@ -1,5 +1,7 @@
 # Assets
 src/assets/licenses.json
+/src/strings/catalogs/
+/src/strings/.strings-repack-*/
 
 # Logs
 logs
