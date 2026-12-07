@@ -116,9 +116,13 @@ export function createQwen4DecodeWindow({ core, native, ranked, context, batch, 
       evaluated = sampled = accepted = 0;
       core.bytes({ pointer: output, length: native.resultSize }).fill(0);
       let status: number;
+      let firstDecodeStartedAt: number | undefined;
       if (observation) {
         observation.attempts++;
         rounds?.begin();
+        if (observation.attempts === 1) {
+          firstDecodeStartedAt = performance.now();
+        }
       }
       try {
         try {
@@ -129,6 +133,12 @@ export function createQwen4DecodeWindow({ core, native, ranked, context, batch, 
           ticket = native.ticket({ output });
           if (ticket !== 0n && observation) {
             observation.tickets++;
+          }
+          if (observation && firstDecodeStartedAt !== undefined) {
+            const duration = performance.now() - firstDecodeStartedAt;
+            if (Number.isFinite(duration) && duration >= 0) {
+              observation.firstNativeDecodeMs = duration;
+            }
           }
         }
       } catch (error) {

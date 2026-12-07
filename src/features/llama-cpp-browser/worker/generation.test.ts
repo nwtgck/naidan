@@ -4709,6 +4709,8 @@ describe('measurement contracts with supplied native Wasm', () => {
       createYieldPacing(releaseWhileStaged ? { ...args, mode: 'per-token' } : args));
     using sample = vi.spyOn(core.api, 'llama_sampler_sample');
     using seedSampler = vi.spyOn(core.api, 'llama_sampler_init_dist');
+    let nativeClock = Math.ceil(performance.now());
+    using _clock = vi.spyOn(performance, 'now').mockImplementation(() => nativeClock);
     const controller = new AbortController();
     const decode = core.api.llama_decode;
     type Batch = Parameters<typeof decode>[1];
@@ -4754,6 +4756,7 @@ describe('measurement contracts with supplied native Wasm', () => {
     const start = vi.fn<NativeWindow['decode']>(async ({ context, batch, limit, output }) => {
       expect(pending).toBeUndefined();
       expect(await decode(context, batch)).toBe(0);
+      nativeClock += start.mock.calls.length === 1 ? 4500 : 1;
       if (mode === 'no-ticket') {
         return 0;
       }
@@ -4895,6 +4898,7 @@ describe('measurement contracts with supplied native Wasm', () => {
           accepted: 7,
           maximumAccepted: 3,
           discarded: 0,
+          firstNativeDecodeMs: 4500,
           ...(ranked && { ranked: { mismatches: 0 } }),
         });
         break;
@@ -4923,6 +4927,7 @@ describe('measurement contracts with supplied native Wasm', () => {
       case 'unavailable':
         expect(start).not.toHaveBeenCalled();
         expect(ordinaryPair).toHaveBeenCalled();
+        expect(performance.qwen4DecodeWindow?.firstNativeDecodeMs).toBeUndefined();
         expect(performance.qwen4DecodeWindow).toMatchObject({ capacity: 0, attempts: 0 });
         break;
       default: {

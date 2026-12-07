@@ -114,6 +114,12 @@ completed native call: failed/aborted cleanup can also cause stage-transition. T
 flags mark the capture limits. Nonzero clockAnomalies invalidates timing precision;
 exceptional, non-finite or backward clock reads retain the last valid timestamp.
 
+qwen4DecodeWindow.firstNativeDecodeMs measures the first native lookahead call
+through ticket retrieval. Standard and GPU Profile diagnostics can both record
+it when native lookahead is attempted.
+It includes host work and native waits. Compare it with earlyGenerationTiming
+and deliveryDecode to locate a stall near the first lookahead.
+
 GPU Profile text trials may include promptLookupReplay in
 summary.performance. It replays two candidate widths using up to the first 512
 already decoded tokens. The recent policy requires corroboration after a
@@ -403,7 +409,7 @@ freezes inference time before its final drain. Trial elapsed time includes
 that drain. Check requestedSchedule and
 observedSchedule to distinguish a requested test from a verified runtime mode.
 These runs use the GPU Profile lane and do not enter ordinary throughput summaries.
-When the native decode window is admitted, qwen4DecodeWindow.rounds records
+In the GPU Profile production schedule, qwen4DecodeWindow.rounds records
 requested and evaluated lookahead, accepted tokens, status, elapsed time and
 queue submissions or waits observed during each retained round. A committed
 round counts the base decode plus accepted lookahead. An unfinished round has
