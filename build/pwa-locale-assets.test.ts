@@ -7,11 +7,11 @@ import { build, parseSync, type Rollup } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 import { type UiLocale, UI_LOCALES } from '../src/01-models/ui-locale';
 import { READ_ASSET_SELECTION, READ_CACHED_LOCALES, type DeferredAssetMetadata } from '../src/logic/pwa/asset-cache-protocol';
-import { createLocaleAssetReport } from './boundary-strings/locale-assets';
+import { boundaryStringChunkFileName, createLocaleAssetReport } from './boundary-strings/locale-assets';
 import { createBoundaryStringsPlugin } from './boundary-strings/index';
 import { createBoundaryStringProjectPaths, readBoundaryStringMessageCatalog } from './boundary-strings/message-catalog';
 import { readTestMessageSource } from './boundary-strings/message-source.test-support';
-import { parseResolvedPackModuleId } from './boundary-strings/virtual-modules';
+import { packModuleId, parseResolvedPackModuleId } from './boundary-strings/virtual-modules';
 import { createPWABuild } from './pwa';
 import { createWorkerHarness, MemoryCacheStorage, TestClients } from './test-support/pwa-worker-platform.test-support';
 
@@ -94,7 +94,8 @@ beforeAll(async () => {
     code: `import { lazyStrings } from '@/strings'; export const later = () => lazyStrings.${messageKey}();`,
   });
 
-  const catalog = readBoundaryStringMessageCatalog({ paths: createBoundaryStringProjectPaths({ root: directory }), root: directory });
+  const paths = createBoundaryStringProjectPaths({ root: directory });
+  const catalog = readBoundaryStringMessageCatalog({ paths, root: directory });
   const localeByModule = new Map<string, UiLocale>();
   for (const message of catalog.messages) {
     for (const locale of UI_LOCALES) {
@@ -214,6 +215,15 @@ beforeAll(async () => {
       ],
       build: {
         outDir: destination,
+        rolldownOptions: {
+          output: {
+            chunkFileNames: chunkInfo => boundaryStringChunkFileName({
+              chunkInfo,
+              messagesDirectoryPath: paths.messagesDirectoryPath,
+              standalone: false,
+            }) ?? 'assets/[name]-[hash].js',
+          },
+        },
         modulePreload: {
           resolveDependencies(filename, deps, { hostType }) {
             if (fault === 'foreign-preload' && hostType === 'js' && owners.get(filename) === 'en') {
@@ -254,12 +264,30 @@ function checkOwnership({ entries }: { entries: readonly Entry[] }): void {
   }
 }
 
-it('classifies split messages from the real compiler and keeps them out of eager HTML', () => {
+it('classifies short-named locale packs and split messages and keeps them out of eager HTML', () => {
   expect(splitMessages.size).toBe(UI_LOCALES.length);
   expect(() => checkOwnership({ entries: getManifest() })).not.toThrow();
   for (const url of owners.keys()) {
+    expect(url).toMatch(/^assets\/s-[\w-]+\.js$/u);
     expect(page).not.toContain(url);
   }
+  expect(page).toMatch(/assets\/index-[\w-]+\.js/u);
+});
+
+it('keeps the SystemJS marker in short names and preserves names for mixed chunks', () => {
+  const messagesDirectoryPath = '/repo/src/strings/messages';
+  const facadeModuleId = '\0' + packModuleId({ boundaryId: 'a'.repeat(16), version: 'b'.repeat(16), locale: 'en' });
+  const dedicatedMessage = messagesDirectoryPath + '/Example__message/en.ts';
+  expect(boundaryStringChunkFileName({
+    chunkInfo: { facadeModuleId, moduleIds: [dedicatedMessage] },
+    messagesDirectoryPath,
+    standalone: true,
+  })).toBe('assets/s-systemjs-[hash].js');
+  expect(boundaryStringChunkFileName({
+    chunkInfo: { facadeModuleId, moduleIds: [dedicatedMessage, '/repo/src/strings/runtime.ts'] },
+    messagesDirectoryPath,
+    standalone: true,
+  })).toBeUndefined();
 });
 
 it.each([

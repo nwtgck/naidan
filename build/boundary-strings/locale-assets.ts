@@ -1,11 +1,28 @@
 import type { Rollup } from 'vite';
 import { BOUNDARY_STRING_LOCALES, type BoundaryStringLocale, type BoundaryStringMessageCatalog, type BoundaryStringProjectPaths } from './message-catalog.ts';
-import { normalizeModuleId, parseIndependentMessageModuleId } from './module-id.ts';
+import { normalizeModuleId, parseIndependentMessageModuleId, parseLocaleMessageModuleId } from './module-id.ts';
 import { parseResolvedBoundaryModuleId, parseResolvedPackModuleId } from './virtual-modules.ts';
 
 export type BoundaryLocaleAssets = ReadonlyMap<string, BoundaryStringLocale>;
 type LocaleAssetResult = { assets: BoundaryLocaleAssets } | { error: unknown };
 export type PublishLocaleAssets = ({ result }: { result: LocaleAssetResult | undefined }) => void;
+
+export function boundaryStringChunkFileName({ chunkInfo, messagesDirectoryPath, standalone }: {
+  chunkInfo: { moduleIds: readonly string[]; facadeModuleId: string | null };
+  messagesDirectoryPath: string;
+  standalone: boolean;
+}): string | undefined {
+  const { moduleIds, facadeModuleId } = chunkInfo;
+  const ids = facadeModuleId === null ? moduleIds : [...moduleIds, facadeModuleId];
+  if (ids.length === 0 || !ids.every(moduleId =>
+    parseResolvedPackModuleId({ id: normalizeModuleId({ moduleId }) }) !== undefined
+    || parseIndependentMessageModuleId({ moduleId }) !== undefined
+    || parseLocaleMessageModuleId({ moduleId, messagesDirectoryPath }) !== undefined,
+  )) {
+    return undefined;
+  }
+  return standalone ? 'assets/s-systemjs-[hash].js' : 'assets/s-[hash].js';
+}
 
 export function createLocaleAssetReport() {
   let current: LocaleAssetResult | undefined;
