@@ -37,6 +37,7 @@ import { createModelPageDevPlugin } from './build/model-page-dev.ts';
 import { isPrivacyFetchBrokerChunk } from './build/privacy-fetch-broker-assets.ts';
 import { createPrivacyFetchBrokerDevPlugin } from './build/privacy-fetch-broker-dev.ts';
 import { createDevServerIsolationPlugin, DEV_SERVER_ISOLATION_HEADERS } from './build/dev-server-isolation.ts';
+import { createDevLiveUpdatesPlugin } from './build/dev-live-updates.ts';
 import { createZipPackages } from './build/zip-packages.ts';
 import { standaloneZipDefinitions } from './build/standalone-zip-packages.ts';
 import { copyStandalonePackagesToHosted } from './build/hosted-standalone-packages.ts';
@@ -273,6 +274,7 @@ export default defineConfig(({ mode, command }) => {
         maxSplitCssGroups: 256,
       }),
       VueDevTools(),
+      createDevLiveUpdatesPlugin(),
       vue({
         template: {
           compilerOptions: {
