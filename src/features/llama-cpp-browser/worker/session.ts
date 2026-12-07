@@ -825,10 +825,13 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   const sameIdentity = resident !== undefined && (retainsMultipleModels() || (sourceId !== undefined || resident.sourceId !== undefined
     ? sourceId !== undefined && resident.sourceId === sourceId
     : resident.modelId === request.modelId));
+  const sameOutputColumns = resident?.outputColumnLimit === outputColumnLimit;
+  const readOutputPlacement = resident?.outputColumnLimit !== undefined && outputColumnLimit !== undefined
+    ? core.readModelOutputColumnPlacement : undefined;
   let unchanged = sameIdentity && resident !== undefined && resident.q2Placement === q2Placement &&
     (resident.qwen4Optimization === undefined || resident.qwen4Optimization.requested === requestedQwen4) &&
     (resident.memoryPolicy ?? DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY) === (memoryPolicy ?? DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY) &&
-    resident.outputColumnLimit === outputColumnLimit && resident.files.length === directory.files.length;
+    (sameOutputColumns || readOutputPlacement !== undefined) && resident.files.length === directory.files.length;
   if (unchanged && resident) {
     for (let index = 0; index < directory.files.length; index++) {
       const next = directory.files[index]!;
@@ -838,6 +841,13 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         break;
       }
     }
+  }
+  if (unchanged && resident && !sameOutputColumns) {
+    checkCancelled();
+    // A previous allocation fallback can have no active limit even though the
+    // width was considered. In that case a different width can change placement.
+    const placement = readOutputPlacement?.({ model: resident.model });
+    unchanged = placement?.status === 'not-evaluated' && placement.effectiveLimit === 0;
   }
   if (resident && !unchanged) {
     await releaseSlot({ slot });
