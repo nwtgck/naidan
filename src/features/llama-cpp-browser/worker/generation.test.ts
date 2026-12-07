@@ -5193,13 +5193,20 @@ describe('measurement contracts with supplied native Wasm', () => {
     }
   }, 30000);
 
-  it.each(['chain', 'no-successor', 'reject', 'bounded', 'stochastic', 'penalty', 'cancel', 'native-cancel', 'delivery-failure', 'invalid'] as const)('continues accepted Qwen4 pairs without publishing the successor early: %s', async mode => {
+  it.each([
+    ...(['chain', 'no-successor', 'reject', 'bounded', 'stochastic', 'penalty', 'cancel', 'native-cancel', 'delivery-failure', 'invalid'] as const)
+      .map(mode => ({ mode, production: false })),
+    { mode: 'chain', production: true } as const,
+    { mode: 'reject', production: true } as const,
+    { mode: 'native-cancel', production: true } as const,
+  ])('continues accepted Qwen4 pairs without publishing the successor early: $mode (production profile: $production)', async ({ mode, production }) => {
     host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
     const input: WorkerGenerateInput = {
       ...request({ messages: [{ role: 'user', content: 'English fixture' }] }),
       debug: 'off',
       maxTokens: mode === 'bounded' ? 3 : 8,
-      measurement: { sequence: 'fresh' },
+      ...(production && { options: { profile: gpuProfilingProfile } }),
+      measurement: { sequence: 'fresh', ...(production && { gpuProfileProduction: true, qwen4DecodeMode: 'pair-only' }) },
       // The fixture's dominant token survives top-p alone, so native ranked
       // sampling stays deterministic while exercising the same chain shape.
       temperature: mode === 'stochastic' ? 0.8 : 0,
@@ -5330,20 +5337,38 @@ describe('measurement contracts with supplied native Wasm', () => {
       } else if (mode === 'chain' || mode === 'bounded' || mode === 'stochastic') {
         expect(finish).toHaveBeenCalledOnce();
         expect(startPair).toHaveBeenCalledOnce();
-        expect(continuePair).toHaveBeenCalledTimes(input.maxTokens! - 3);
+        const initialT1 = performance.qwen4DecodeProbe?.firstDecodeCalls[0]?.entry === 't1';
+        expect(continuePair).toHaveBeenCalledTimes(input.maxTokens! - 3 - Number(initialT1));
       } else {
         expect(finish).toHaveBeenCalledOnce();
         expect(startPair).toHaveBeenCalledTimes(2);
       }
     }
-    const counters = diagnosticSchema.parse(reports[0]).performance?.qwen4DecodePair;
-    expect(counters).toEqual({
+    const performance = diagnosticSchema.parse(reports[0]).performance;
+    expect(performance?.qwen4DecodePair).toEqual({
       attempts: startPair.mock.calls.length + combinedAccepted - Number(mode === 'invalid'),
       tickets: Number(nextId - ticketBase),
       accepted: combinedAccepted - Number(mode === 'invalid') + finish.mock.calls.filter(([args]) => args.continuing).length,
       rejected: Number(mode === 'reject'),
       discarded: Number(mode === 'cancel' || mode === 'delivery-failure' || mode === 'native-cancel'),
     });
+    if (production) {
+      const calls = performance?.qwen4DecodeProbe?.firstDecodeCalls ?? [];
+      const firstContinuation = calls.findIndex(call => call.entry === 'pair-continue');
+      expect(firstContinuation).toBeGreaterThan(0);
+      const nativeStatus = mode === 'native-cancel' ? 2 : mode === 'reject' ? 0 : 1;
+      expect(calls[firstContinuation]?.nativeStatus).toBe(nativeStatus);
+      const timeline = performance?.gpuProfile?.decodeTimeline;
+      expect(timeline?.firstCalls.slice(0, calls.length).map(call => call.succeeded)).toEqual(
+        calls.map(call => call.nativeStatus === (call.entry === 'pair-continue' ? 1 : 0)));
+      if (mode === 'reject') {
+        expect(calls[firstContinuation + 1]).toMatchObject({ entry: 'pair', sampleOrdinal: calls[firstContinuation]?.sampleOrdinal, nativeStatus: 0 });
+      }
+      if (mode === 'native-cancel') {
+        expect(timeline?.calls).toBe(calls.length);
+        expect(performance?.outcome).toBe('aborted');
+      }
+    }
     expect(held).toBeUndefined();
     expect(retireQwen4PairContext).toHaveBeenCalledTimes(Number(mode === 'invalid'));
   }, 30000);

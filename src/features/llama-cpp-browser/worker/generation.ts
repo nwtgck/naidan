@@ -1006,25 +1006,26 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       }
     }
     const earlyDecodeCalls = decodeProbe?.firstDecodeCalls;
-    const captureEarlyDecode = earlyDecodeCalls && (async <Status extends number>({ entry, decode }: {
-      entry: Qwen4DecodeEntry, decode: () => Promise<Status>,
+    const observeDecode = gpuProfile && (async <Status extends number>({ entry, decode, successStatus }: {
+      entry: Qwen4DecodeEntry, decode: () => Promise<Status>, successStatus: Status,
     }): Promise<Status> => {
-      if (earlyDecodeCalls.length >= maximumEarlyQwen4DecodeCalls) {
-        return decode();
-      }
+      gpuProfile.beginDecodeStep();
       const sampleOrdinal = measurements.counters.sampledTokens;
-      const started = performance.now();
+      const started = earlyDecodeCalls && earlyDecodeCalls.length < maximumEarlyQwen4DecodeCalls ? performance.now() : undefined;
       let status: Status | undefined;
       try {
         status = await decode();
         return status;
       } finally {
-        earlyDecodeCalls.push({
-          entry,
-          sampleOrdinal,
-          elapsedMs: Math.max(0, performance.now() - started),
-          nativeStatus: Number.isSafeInteger(status) ? status : undefined,
-        });
+        if (earlyDecodeCalls && started !== undefined) {
+          earlyDecodeCalls.push({
+            entry,
+            sampleOrdinal,
+            elapsedMs: Math.max(0, performance.now() - started),
+            nativeStatus: Number.isSafeInteger(status) ? status : undefined,
+          });
+        }
+        gpuProfile.endDecodeStep({ succeeded: status === successStatus });
       }
     });
     const ticketOut = nativePair && maximum >= 3 ? core.tryAlloc({ bytes: 8 }) : undefined;
@@ -1142,9 +1143,11 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       now: () => performance.now(),
     });
     measurements.counters.generationYield = generationYield.counters;
-    if (captureEarlyDecode && continueDecodePair) {
+    if (observeDecode && continueDecodePair) {
       const continuePair = continueDecodePair;
-      continueDecodePair = ({ sampled }) => captureEarlyDecode({ entry: 'pair-continue', decode: () => continuePair({ sampled }) });
+      // Status 1 commits the held token even if no successor ticket is issued.
+      // A rejection can fall through to another decode of the same sampled token.
+      continueDecodePair = ({ sampled }) => observeDecode({ entry: 'pair-continue', decode: () => continuePair({ sampled }), successStatus: 1 });
     }
     let generationBatchReady = false;
     const decodeToken = async ({ token }: { token: number }): Promise<void> => {
@@ -1224,20 +1227,13 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       }
       generationBatchReady = true;
       let status: number | undefined;
-      if (gpuProfile) {
-        gpuProfile.beginDecodeStep();
+      if (observeDecode) {
         const canSpeculate = productionProfiling && deliveredToken && generated + 2 < maximum;
         const window = canSpeculate ? readyWindow : undefined;
         const pair = canSpeculate ? decodePair : undefined;
-        try {
-          const decode = window ? () => window.decode({ maximumEvaluated: maximum - generated - 2 })
-            : pair ?? optimizedDecode ?? (() => api.llama_decode(context, batch));
-          status = await (captureEarlyDecode
-            ? captureEarlyDecode({ entry: window ? 'window' : pair ? 'pair' : 't1', decode })
-            : decode());
-        } finally {
-          gpuProfile.endDecodeStep({ succeeded: status === 0 });
-        }
+        const decode = window ? () => window.decode({ maximumEvaluated: maximum - generated - 2 })
+          : pair ?? optimizedDecode ?? (() => api.llama_decode(context, batch));
+        status = await observeDecode({ entry: window ? 'window' : pair ? 'pair' : 't1', decode, successStatus: 0 });
       } else {
         const canSpeculate = deliveredToken && generated + 2 < maximum;
         status = await (canSpeculate && readyWindow
