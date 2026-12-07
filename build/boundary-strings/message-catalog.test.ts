@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { afterEach, describe, expect, it } from 'vitest';
+import { INDEPENDENT_MESSAGE_SUFFIX } from './independent-messages';
 
 import {
   BOUNDARY_STRING_LOCALES,
@@ -26,14 +27,6 @@ function createFixtureRoot(): string {
       `export const ${messageKey} = (): string => "message";\n`,
     );
   }
-  const catalogDirectory = path.join(root, 'src/strings/catalogs');
-  fs.mkdirSync(catalogDirectory, { recursive: true });
-  for (const locale of BOUNDARY_STRING_LOCALES) {
-    fs.writeFileSync(
-      path.join(catalogDirectory, `${locale}.ts`),
-      `import { ${messageKey} } from '@/strings/messages/${messageKey}/${locale}';\n\nexport const catalog = {\n  ${messageKey},\n};\n`,
-    );
-  }
   return root;
 }
 
@@ -53,16 +46,16 @@ afterEach(() => {
 });
 
 describe('Boundary Strings message catalog', () => {
-  it('rejects a project without the English catalog', () => {
+  it('rejects a project without message sources', () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'naidan-boundary-strings-'));
     temporaryDirectories.push(root);
 
     expect(() => readFixtureCatalog({ root })).toThrow(
-      'English locale catalog was not found.',
+      'Expected a messages directory:',
     );
   });
 
-  it('reads locale modules and creates an indexed catalog', () => {
+  it('indexes locale sources in a checkout without generated catalogs', () => {
     const root = createFixtureRoot();
     const catalog = readFixtureCatalog({ root });
     const message = catalog.messages[0];
@@ -99,100 +92,82 @@ describe('Boundary Strings message catalog', () => {
     })).toBe('other');
   });
 
-  it('surfaces TypeScript parser failures in the English catalog', () => {
+  function createGroupedFixture(): string {
     const root = createFixtureRoot();
-    const catalogPath = path.join(root, 'src/strings/catalogs/en.ts');
-    fs.appendFileSync(catalogPath, '\nexport const broken = {;\n');
-    expect(() => readFixtureCatalog({ root })).toThrow(
-      `Failed to parse ${catalogPath}`,
-    );
+    const group = path.join(root, 'src/strings/messages/0001');
+    fs.mkdirSync(group);
+    for (const locale of BOUNDARY_STRING_LOCALES) {
+      fs.writeFileSync(path.join(group, locale + INDEPENDENT_MESSAGE_SUFFIX),
+        'export const Example__open = ({ count }: { count: number }): string => String(count);\n');
+    }
+    return root;
+  }
+
+  it('reports TypeScript parser failures in an independent source', () => {
+    const root = createGroupedFixture();
+    const file = path.join(root, 'src/strings/messages/0001/en' + INDEPENDENT_MESSAGE_SUFFIX);
+    fs.appendFileSync(file, 'export const broken = {;\n');
+    expect(() => readFixtureCatalog({ root })).toThrow(file);
   });
 
-  it('rejects an English catalog object that is not exported', () => {
-    const root = createFixtureRoot();
-    const catalogPath = path.join(root, 'src/strings/catalogs/en.ts');
-    fs.writeFileSync(
-      catalogPath,
-      fs.readFileSync(catalogPath, 'utf8').replace('export const catalog', 'const catalog'),
-    );
-    expect(() => readFixtureCatalog({ root })).toThrow(
-      'English catalog must export exactly one "catalog" object.',
-    );
+  it('uses the same logical ID when a definition moves between independent groups', () => {
+    const root = createGroupedFixture();
+    const from = readFixtureCatalog({ root }).messagesByKey.get('Example__open')?.modulesByLocale.ja;
+    fs.renameSync(path.join(root, 'src/strings/messages/0001'), path.join(root, 'src/strings/messages/0002'));
+    const to = readFixtureCatalog({ root }).messagesByKey.get('Example__open')?.modulesByLocale.ja;
+    expect(to?.sourceModuleId).toBe('virtual:naidan-boundary-strings/message/ja/Example__open.js');
+    expect(to?.sourceModuleId).toBe(from?.sourceModuleId);
+    expect(to?.filePath).not.toBe(from?.filePath);
   });
 
-  it('requires a locale-independent catalog export name', () => {
-    const root = createFixtureRoot();
-    const catalogPath = path.join(root, 'src/strings/catalogs/ja.ts');
-    fs.writeFileSync(
-      catalogPath,
-      fs.readFileSync(catalogPath, 'utf8').replace('export const catalog', 'export const ja'),
-    );
-
-    expect(() => readFixtureCatalog({ root })).toThrow(
-      'Japanese catalog "catalog" was not found.',
-    );
+  it('rejects a default or anonymous export in an independent locale file', () => {
+    const root = createGroupedFixture();
+    fs.writeFileSync(path.join(root, 'src/strings/messages/0001/ja' + INDEPENDENT_MESSAGE_SUFFIX),
+      'export default () => "a";\n');
+    expect(() => readFixtureCatalog({ root })).toThrow('Expected an exported synchronous function');
   });
 
-  it('ignores empty message directories that are not registered in the English catalog', () => {
+  it('rejects empty groups with missing locale files', () => {
     const root = createFixtureRoot();
-    fs.mkdirSync(
-      path.join(root, 'src/strings/messages/LanguageSelector__english'),
-      { recursive: true },
-    );
-
-    expect(() => readFixtureCatalog({ root })).not.toThrow();
+    fs.mkdirSync(path.join(root, 'src/strings/messages/0001'));
+    expect(() => readFixtureCatalog({ root })).toThrow('Missing or non-regular locale file: src/strings/messages/0001/en' + INDEPENDENT_MESSAGE_SUFFIX);
   });
 
-  it('rejects an empty message directory that is registered in the English catalog', () => {
+  it('rejects an empty individual message directory', () => {
     const root = createFixtureRoot();
     const messageDirectory = path.join(root, 'src/strings/messages', messageKey);
     fs.rmSync(messageDirectory, { recursive: true });
-    fs.mkdirSync(messageDirectory, { recursive: true });
-
-    expect(() => readFixtureCatalog({ root })).toThrow(
-      `Missing en.ts for catalog message "${messageKey}". Expected file: src/strings/messages/${messageKey}/en.ts.`,
-    );
+    fs.mkdirSync(messageDirectory);
+    expect(() => readFixtureCatalog({ root })).toThrow('Missing or non-regular locale file: src/strings/messages/' + messageKey + '/en.ts');
   });
 
-  it('rejects message directories that are not registered in the English catalog', () => {
-    const root = createFixtureRoot();
-    const orphanDirectory = path.join(root, 'src/strings/messages/LanguageSelector__english');
-    fs.mkdirSync(orphanDirectory, { recursive: true });
-    fs.writeFileSync(
-      path.join(orphanDirectory, 'ja.ts'),
-      'export const LanguageSelector__english = (): string => "English";\n',
-    );
-    expect(() => readFixtureCatalog({ root })).toThrow(
-      'Message directories are not registered in the English catalog: LanguageSelector__english.',
-    );
+  it('rejects a duplicate definition across independent and individual sources', () => {
+    const root = createGroupedFixture();
+    const folder = path.join(root, 'src/strings/messages/Example__open');
+    fs.mkdirSync(folder);
+    for (const locale of BOUNDARY_STRING_LOCALES) {
+      fs.writeFileSync(path.join(folder, locale + '.ts'), 'export const Example__open = (): string => "";\n');
+    }
+    expect(() => readFixtureCatalog({ root })).toThrow('Duplicate message key "Example__open"');
   });
 
-  it('rejects locale catalogs with a different key set', () => {
-    const root = createFixtureRoot();
-    const catalogPath = path.join(root, 'src/strings/catalogs/ja.ts');
-    fs.writeFileSync(catalogPath, 'export const catalog = {};\n');
-    expect(() => readFixtureCatalog({ root })).toThrow(
-      `Japanese catalog does not match the English catalog (missing: ${messageKey}).`,
-    );
+  it('rejects grouped locales with a different key set', () => {
+    const root = createGroupedFixture();
+    fs.writeFileSync(path.join(root, 'src/strings/messages/0001/ja' + INDEPENDENT_MESSAGE_SUFFIX),
+      'export const Example__close = (): string => "a";\n');
+    expect(() => readFixtureCatalog({ root })).toThrow('keys differ from English (missing: Example__open; extra: Example__close)');
   });
 
-  it('rejects locale catalog imports that point to another locale', () => {
-    const root = createFixtureRoot();
-    const catalogPath = path.join(root, 'src/strings/catalogs/ja.ts');
-    fs.writeFileSync(
-      catalogPath,
-      fs.readFileSync(catalogPath, 'utf8').replace("/ja'", "/en'"),
-    );
-    expect(() => readFixtureCatalog({ root })).toThrow(
-      `Japanese catalog entry "${messageKey}" has no matching named import.`,
-    );
+  it('rejects a locale with shorter arguments even if the function type is assignable', () => {
+    const root = createGroupedFixture();
+    fs.writeFileSync(path.join(root, 'src/strings/messages/0001/ja' + INDEPENDENT_MESSAGE_SUFFIX),
+      'export const Example__open = (): string => "a";\n');
+    expect(() => readFixtureCatalog({ root })).toThrow('must use the English argument names (count)');
   });
 
-  it('rejects a catalog message when a locale implementation is missing', () => {
+  it('rejects a message when a locale implementation is missing', () => {
     const root = createFixtureRoot();
-    fs.rmSync(path.join(root, `src/strings/messages/${messageKey}/ja.ts`));
-    expect(() => readFixtureCatalog({ root })).toThrow(
-      `Missing ja.ts for catalog message "${messageKey}".`,
-    );
+    fs.rmSync(path.join(root, 'src/strings/messages', messageKey, 'ja.ts'));
+    expect(() => readFixtureCatalog({ root })).toThrow('Missing or non-regular locale file: src/strings/messages/' + messageKey + '/ja.ts');
   });
 });

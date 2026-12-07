@@ -1,1 +1,0 @@
-export const llamaCppPerformance__long_context_result = ({ confirmed, input, capacity, kv }: { confirmed: boolean, input: string, capacity: string, kv: string }): string => `${confirmed ? "Decodificación de 16K confirmada" : "Decodificación de 16K sin confirmar"} · tokens de entrada ${input} · contexto efectivo ${capacity} · filas KV con relleno ${kv}`;

@@ -1,1 +1,0 @@
-export const ImageGenerationHistory__zip_backups_include_saved_history = (): string => "Novos backups ZIP incluem o histórico de geração salvo e os arquivos de imagem disponíveis. Escolha “Substituir” para restaurar o histórico.";

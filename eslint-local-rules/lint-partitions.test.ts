@@ -108,7 +108,7 @@ describe('two-way CI lint partition contract', () => {
     const checkedFiles = {
       'src/strings/messages/example/en.ts': 'export default () => "Ready";\n',
       'src/strings/messages/example/future-locale.ts': 'export default () => "Ready";\n',
-      'src/strings/catalogs/en.ts': 'export const catalog = { title: () => "Ready" };\n',
+      'src/strings/messages/0001/en.independent-functions.ts': 'export const Example__ready = (): string => "Ready";\n',
       'src/strings/unsafe.ts': 'declare const worker: Worker;\nworker.postMessage({});\n',
       'src/strings/suppressed.ts': '// eslint-disable-next-line @typescript-eslint/no-explicit-any -- fixture\nexport const value: any = 1;\n',
       'src/strings/unused-directive.ts': '// eslint-disable-next-line no-alert\nexport const unusedDirective = 1;\n',
@@ -140,6 +140,7 @@ describe('two-way CI lint partition contract', () => {
       'docs/dist/ignored.js': 'const = ;',
       'node_modules/ignored.js': 'const = ;',
       'src/test-tmp/ignored.ts': 'const = ;',
+      'src/strings/catalogs/en.ts': 'export const catalog = { title: () => "Ready" };\n',
       'eslint-local-rules/fixtures/ignored.ts': 'const = ;',
       'build/transformers-js-fixes/upstream/ignored.js': 'const = ;',
     });

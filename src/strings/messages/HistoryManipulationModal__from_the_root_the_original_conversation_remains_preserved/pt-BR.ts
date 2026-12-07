@@ -1,1 +1,0 @@
-export const HistoryManipulationModal__from_the_root_the_original_conversation_remains_preserved = (): string => 'a partir da raiz. A conversa original é preservada.';

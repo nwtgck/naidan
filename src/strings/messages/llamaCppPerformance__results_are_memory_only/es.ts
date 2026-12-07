@@ -1,1 +1,0 @@
-export const llamaCppPerformance__results_are_memory_only = (): string => "Los resultados permanecen en memoria solo mientras esta página está abierta. Guarda el ZIP antes de salir o recargar. Incluye entradas de prueba, texto generado, razonamiento y mediciones de tiempo.";

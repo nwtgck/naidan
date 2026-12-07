@@ -1,4 +1,5 @@
-import { ESLint, Linter, type Rule } from 'eslint';
+// @vitest-environment node
+import { Linter, type Rule } from 'eslint';
 import * as parser from '@typescript-eslint/parser';
 import * as ts from 'typescript';
 import * as vueParser from 'vue-eslint-parser';
@@ -9,6 +10,7 @@ import { rule as composableRule } from './require-test-only-for-composable-retur
 import { rule as exposeRule } from './require-test-only-for-define-expose.js';
 import { rule as guardRule } from './require-test-only-guard.js';
 import { rule as templateLiteralRule } from './prefer-multiline-template-literals.js';
+import { prepareRepositoryEslint } from '../build/repository-eslint.test-support';
 
 const ruleId = 'local-rules-object-layout/object-layout';
 const linter = new Linter();
@@ -969,9 +971,12 @@ const values = [1,2,3];`;
     expect(ruleConfig.rules[ruleId]).toBe('error');
     expect(ruleConfig.plugins['local-rules-object-layout'].rules['object-layout']).toBe(rule);
   });
+});
+
+describe('object-layout repository configuration', () => {
+  const eslint = prepareRepositoryEslint();
 
   it('is enabled in the actual Naidan configuration alongside safe indentation', async () => {
-    const eslint = new ESLint();
     for (const filePath of ['src/utils/promise.ts', 'src/App.vue']) {
       const effective = await eslint.calculateConfigForFile(filePath);
       expect(effective.rules[ruleId]).toEqual([2]);

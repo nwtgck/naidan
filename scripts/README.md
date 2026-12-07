@@ -2,66 +2,41 @@
 
 This directory contains utility scripts for codebase maintenance and refactoring.
 
-## String Catalogs (`generate-string-catalogs.ts`)
+## String catalogs and message repacking
 
-Regenerate the locale catalogs after adding, renaming, or removing message
-**directories**. Wording-only edits do not change catalogs.
+The message sources under `src/strings/messages/` and supported locales in
+`src/01-models/ui-locale.ts` drive Boundary Strings. Locale packs read the
+message sources through the Vite plugin. The plugin compiles independent
+functions to per-message ES modules so pack boundaries follow the call sites.
 
 ```bash
 npm run strings:catalogs
 npm run strings:catalogs:check
 npm run strings:catalogs:test
+npm run strings:repack
 ```
 
-The first command updates catalogs. `:check` compares without writing and exits
-nonzero when a catalog is missing or differs. `:test` runs only the generator and
-catalog-reader tests, without application plugins or browser inference artifacts.
-`npm run strings:catalogs -- --help` describes the command-line options.
+- `strings:catalogs` prepares editor and compiler types in the ignored
+  `src/strings/catalogs/` directory. Typecheck, ESLint, and Vite dev prepare
+  these files at their own entry points.
+- `strings:catalogs:check` checks the source layout and independence rules
+  without writing files. The compiler checks the generated type contracts.
+- `strings:catalogs:test` runs the focused maintenance tests.
+- `strings:repack` moves pending `9999-<nanoid>` groups to numbered groups
+  of up to 200 keys and preserves the message definitions. The manual
+  **Repack string messages** workflow runs this command with networking disabled
+  and pushes a branch when files change. The run summary identifies the branch
+  to use when opening a pull request. Opening that pull request starts the
+  existing CI checks on the repacking branch.
+  If an interrupted repack reports a recovery directory, compare its `input-*`
+  backups with the current message groups and recover any edits before removing
+  the recovery directory and rerunning the command.
 
-### Inputs and outputs
-
-- Message keys come from directories under `src/strings/messages/`.
-- Supported locales come from `UI_LOCALES` in `src/01-models/ui-locale.ts`; there is
-  no separate generator locale list.
-- Only `src/strings/catalogs/<locale>.ts` files are written. Existing catalogs
-  supply neither message keys nor ordering, so they can be missing or malformed.
-
-Keys use the build reader's existing validation rule. Every message directory
-must contain a regular file for every supported locale. Root-level documentation
-is ignored. Invalid keys, missing locale files, empty input, and linked message
-or output paths stop generation before any catalog is changed. Unexpected locale
-catalogs are reported, not automatically deleted; review the locale definition or
-remove obsolete catalogs explicitly.
-
-Output uses a fixed, case-sensitive identifier order, with `SHARED__` first and
-its ownership warnings retained. The English catalog retains its synchronous
-string-return contract and exact `Strings` / `StringKey` types. Other catalogs
-retain `satisfies Strings`. Generation uses LF line endings; comparison also
-accepts CRLF checkouts. Identical files are not rewritten.
-
-### Validation boundary
-
-This command validates the file layout and reproducibility of catalogs. It does
-**not** read or execute message implementations, inspect their TypeScript syntax,
-check translation quality, or replace TypeScript checking. Generated named imports
-and `satisfies` clauses let TypeScript detect incorrect exports, incompatible
-parameters, and non-string or asynchronous return types without a second parser
-or a restricted function-authoring syntax in the generator.
-
-Translation, key ownership, locale registration, and call-site changes remain
-separate edits. For a new language, update Naidan's supported-locale definition
-and the other language-selection/runtime code as required, then provide that
-locale's file in every message directory. The generator creates the new catalog;
-it does not enable a language throughout the application by itself.
-
-All input validation and destination reads finish before writing starts. Each
-changed catalog is staged beside its destination and replaced by rename; a write
-failure does not truncate that destination. The locale set is not a multi-file
-transaction: after an interrupted run, rerun generation and `:check`.
-
-These commands are explicit maintenance tools, not automatic dev/build hooks.
-The implementation is in `build/boundary-strings/generate-catalogs.ts`; the script
-only selects the mode, resolves the repository root, and reports results.
+Provide every supported locale for each key. For a new language, add it to
+`UI_LOCALES` and update the app's language-selection/runtime code as needed.
+Generated catalogs use a fixed identifier order and preserve the English
+`Strings` and `StringKey` types and each other locale's `satisfies Strings`
+check.
 
 ## Release Start (`release_start.py`)
 

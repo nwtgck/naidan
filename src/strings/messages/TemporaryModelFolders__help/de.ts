@@ -1,1 +1,0 @@
-export const TemporaryModelFolders__help = (): string => "Diese Ordner werden auf dieser Seite gemeinsam für die Text- und Bildgenerierung verwendet. Das Aufheben der Registrierung entfernt den Ordner aus beiden Listen. Originaldateien und im Browser gespeicherte Kopien bleiben erhalten.";

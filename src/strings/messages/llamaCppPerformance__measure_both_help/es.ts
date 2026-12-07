@@ -1,1 +1,0 @@
-export const llamaCppPerformance__measure_both_help = (): string => "Ejecuta las pruebas comunes primero con WebGPU normal de 64 bits y después con perfilado de GPU. El modelo se carga por separado en cada ejecución. El perfilado de GPU puede tardar más.";

@@ -1,25 +1,21 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { ESLint } from 'eslint';
-import path from 'node:path';
+import { prepareRepositoryEslint } from '../build/repository-eslint.test-support';
 
-const repoRoot = path.resolve(import.meta.dirname, '..');
 const prefix = 'local-rules-external-command/';
 
-function createEslint() {
-  return new ESLint({ cwd: repoRoot, overrideConfigFile: path.join(repoRoot, 'eslint.config.js') });
-}
-
 describe('command policy main config integration', () => {
+  const eslint = prepareRepositoryEslint();
+
   it.each(['scripts/example.ts', 'scripts/cli/example.mts', 'scripts/example.js', 'build/example.ts', 'eslint-local-rules/example.test.ts', 'src/runtime.ts', 'pwa/runtime.ts', 'src/View.vue', 'scripts/View.vue', 'src/runtime.mts', 'src/runtime.cts', 'src/runtime.tsx', 'src/runtime.mjs', 'src/runtime.cjs', 'docs/example.test.ts', 'build/example.test-support.ts'])('checks owned file %s', async filePath => {
-    const config = await createEslint().calculateConfigForFile(filePath);
+    const config = await eslint.calculateConfigForFile(filePath);
     for (const rule of ['no-unapproved-command-entry', 'require-command-permission']) {
       expect(config?.rules?.[`${prefix}${rule}`]?.[0]).toBe(2);
     }
   });
 
   it('keeps unrelated type-aware rules inactive and their directives valid', async () => {
-    const results = await createEslint().lintText(`\
+    const results = await eslint.lintText(`\
 // eslint-disable-next-line local-rules-named-args/require-named-args
 function commandFree(value) {
   return value;
@@ -29,9 +25,9 @@ function commandFree(value) {
   });
 
   it('enforces raw execution and permission checks through the actual main config', async () => {
-    const raw = await createEslint().lintText("import { spawn } from 'node:child_process';", { filePath: 'scripts/example.ts' });
+    const raw = await eslint.lintText("import { spawn } from 'node:child_process';", { filePath: 'scripts/example.ts' });
     expect(raw[0]?.messages.map(message => message.messageId)).toContain('rawCommandEntry');
-    const unapproved = await createEslint().lintText(`\
+    const unapproved = await eslint.lintText(`\
 import { runCommand } from '../build/command';
 runCommand({
   argv: ['git', 'diff'],
@@ -54,7 +50,6 @@ runCommand({
 });
 `;
     const declaration = '// !!! ALLOW-EXTERNAL-COMMAND git diff:* !!! -- Inspect generated CLI output.';
-    const eslint = createEslint();
     const approved = await eslint.lintText(`${declaration}\n${code}`, { filePath });
     expect(approved[0]?.messages).toEqual([]);
     for (const header of ['', declaration.replace('ALLOW-EXTERNAL-COMMAND', 'ALLOW-TEST-COMMAND')]) {
@@ -64,6 +59,6 @@ runCommand({
   });
 
   it.each(['dist/entry.ts', 'docs/dist/entry.ts', 'public/entry.ts', 'eslint-local-rules/fixtures/negative.test.ts', 'src/test-tmp/example.ts', 'build/transformers-js-fixes/upstream/entry.ts'])('retains global ignore for %s', async filename => {
-    expect(await createEslint().isPathIgnored(filename)).toBe(true);
+    expect(await eslint.isPathIgnored(filename)).toBe(true);
   });
 });

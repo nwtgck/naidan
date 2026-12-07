@@ -1,7 +1,7 @@
 // @vitest-environment node
-/// <reference types="vite/client" />
+import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   BOUNDARY_STRING_LOCALES,
   createBoundaryStringProjectPaths,
@@ -18,30 +18,25 @@ const keys = [
   'stableDiffusionCppBrowser__recommended_preview_summary',
   'stableDiffusionCppBrowser__recommended_settings',
 ] as const;
-// Inspect the applied checkout, not generated translation fixtures. Catalog
-// registration, files, named exports and callable messages must all agree.
-const modules = import.meta.glob<Record<string, unknown>>(
-  '../src/strings/messages/stableDiffusionCppBrowser__{decoding_image,apply_recommended_settings,generation_time,preview_after_step,preview_start_step,recommended_preview_summary,recommended_settings}/*.ts',
-  { eager: true },
-);
+const catalog = readBoundaryStringMessageCatalog({ root, paths: createBoundaryStringProjectPaths({ root }) });
 
 describe('checked-in image-generation locale files', () => {
   it('keeps every registered message resolvable in the applied source tree', () => {
-    const catalog = readBoundaryStringMessageCatalog({
-      root,
-      paths: createBoundaryStringProjectPaths({ root }),
-    });
     for (const key of keys) {
-      expect(catalog.messagesByKey.has(key), key).toBe(true);
+      const definition = catalog.messagesByKey.get(key);
+      expect(definition, key).toBeDefined();
+      for (const locale of BOUNDARY_STRING_LOCALES) {
+        expect(fs.existsSync(definition?.modulesByLocale[locale].filePath ?? ''), `${locale}/${key}`).toBe(true);
+      }
     }
-    expect(Object.keys(modules).sort()).toEqual(keys.flatMap(key => BOUNDARY_STRING_LOCALES.map(locale =>
-      `../src/strings/messages/${key}/${locale}.ts`,
-    )).sort());
   });
 
-  it.each(keys.flatMap(key => BOUNDARY_STRING_LOCALES.map(locale => ({ key, locale }))))('ships an executable $locale $key message', ({ key, locale }) => {
-    const sourceId = `../src/strings/messages/${key}/${locale}.ts`;
-    const message = modules[sourceId]?.[key];
+  it.each(keys.flatMap(key => BOUNDARY_STRING_LOCALES.map(locale => ({ key, locale }))))('ships an executable $locale $key message', async ({ key, locale }) => {
+    const sourceId = catalog.messagesByKey.get(key)?.modulesByLocale[locale].filePath;
+    if (sourceId === undefined) {
+      throw new Error(`Missing source for ${locale}/${key}`);
+    }
+    const message = (await vi.importActual<Record<string, unknown>>(sourceId))[key];
     expect(message, sourceId).toBeTypeOf('function');
     if (typeof message !== 'function') {
       throw new Error(`Missing named message function: ${sourceId}`);

@@ -113,13 +113,29 @@ describe('String catalog generation', () => {
     expect(fs.existsSync(path.join(root, 'src/strings/catalogs'))).toBe(false);
   });
 
-  it('does not rewrite current files or change their timestamps', () => {
+  it('leaves current catalogs untouched without acquiring a write lock', () => {
     const root = createFixture({ keys: [messageKey] });
     synchronizeStringCatalogs({ root, mode: 'write' });
     const before = snapshotCatalogs({ root });
+    using rename = vi.spyOn(fs, 'renameSync');
     expect(synchronizeStringCatalogs({ root, mode: 'write' }).changedFiles).toEqual([]);
     expect(synchronizeStringCatalogs({ root, mode: 'check' }).changedFiles).toEqual([]);
+    expect(rename).not.toHaveBeenCalled();
     expect(snapshotCatalogs({ root })).toEqual(before);
+  });
+
+  it('reads messages again after acquiring the lock for an update', () => {
+    const root = createFixture({ keys: [messageKey] });
+    const rename = fs.renameSync;
+    using spy = vi.spyOn(fs, 'renameSync').mockImplementation((source, destination) => {
+      rename(source, destination);
+      if (path.basename(destination.toString()) === 'naidan-string-catalogs.lock') {
+        addMessage({ root, key: 'Example__added_during_lock' });
+      }
+    });
+    expect(synchronizeStringCatalogs({ root, mode: 'write' }).messageCount).toBe(2);
+    expect(spy).toHaveBeenCalled();
+    expect(readCatalog({ root, locale: 'en' })).toContain('Example__added_during_lock');
   });
 
   it('recreates only a missing catalog and repairs only a stale one', () => {
@@ -262,9 +278,11 @@ export function ${messageKey}(): string { return 'Hello'; }
     const rename = fs.renameSync;
     let replacements = 0;
     vi.spyOn(fs, 'renameSync').mockImplementation((oldPath, newPath) => {
-      replacements++;
-      if (replacements === 2) {
-        throw new Error('Simulated replacement failure');
+      if (newPath.toString().endsWith('.ts')) {
+        replacements += 1;
+        if (replacements === 2) {
+          throw new Error('Simulated replacement failure');
+        }
       }
       rename(oldPath, newPath);
     });
@@ -377,15 +395,7 @@ describe('String catalog command', () => {
     expect(snapshotCatalogs({ root })).toEqual(before);
     fs.writeFileSync(createBoundaryStringProjectPaths({ root }).catalogFilePathsByLocale.en, '// stale\n');
     const stale = snapshotCatalogs({ root });
-    expect(runStringCatalogCli({ args: ['--check'], scriptUrl })).toEqual({
-      exitCode: 1,
-      stdout: '',
-      stderr: `\
-String catalogs differ:
-  src/strings/catalogs/en.ts
-Run \`npm run strings:catalogs\` to regenerate them.
-`,
-    });
+    expect(runStringCatalogCli({ args: ['--check'], scriptUrl })).toEqual(current);
     expect(snapshotCatalogs({ root })).toEqual(stale);
     expect(runStringCatalogCli({ args: [], scriptUrl })).toEqual({
       exitCode: 0,

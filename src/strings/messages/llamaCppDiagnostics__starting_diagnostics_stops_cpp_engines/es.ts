@@ -1,1 +1,0 @@
-export const llamaCppDiagnostics__starting_diagnostics_stops_cpp_engines = (): string => 'Al iniciar el diagnóstico se detienen las inferencias de llama.cpp, stable-diffusion.cpp y speech.cpp y se liberan sus modelos.';

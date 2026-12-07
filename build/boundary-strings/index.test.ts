@@ -9,6 +9,7 @@ import { build, createServer, type PluginOption, type ViteDevServer } from 'vite
 
 import { createBoundaryStringsPlugin } from './index';
 import { BOUNDARY_STRING_LOCALES, type BoundaryStringLocale } from './message-catalog';
+import { independentMessageModuleId } from './module-id';
 
 const temporaryDirectories: string[] = [];
 const fixtureServers: ViteDevServer[] = [];
@@ -124,14 +125,15 @@ async function buildFixture({ plugins, root }: {
   return outputChunks({ output });
 }
 
-async function createFixtureServer({ root, manualWatchEvents = false }: {
+async function createFixtureServer({ root, manualWatchEvents = false, generateTypeCatalogs }: {
   root: string;
   manualWatchEvents?: boolean;
+  generateTypeCatalogs?: true;
 }): Promise<ViteDevServer> {
   const server = await createServer({
     configFile: false,
     logLevel: 'silent',
-    plugins: createBoundaryStringsPlugin(),
+    plugins: createBoundaryStringsPlugin({ generateTypeCatalogs }),
     resolve: {
       alias: {
         '@': path.join(root, 'src'),
@@ -485,7 +487,7 @@ export const message = lazyStrings.${nextMessageKey}();
     })).not.toBe(initialBoundaryModuleId);
   });
 
-  it('recovers after a source references a key before its catalog and message files exist', async () => {
+  it('recovers after a source references a key before its message files exist', async () => {
     const root = createFixtureRoot();
     const nextMessageKey = 'Example__source_first_message';
     writeFile({
@@ -535,9 +537,9 @@ export const message = lazyStrings.${messageKey}();
     const transformed = await server.transformRequest('/src/main.ts');
     const boundaryId = boundaryVirtualModuleId({ code: transformed?.code ?? '' });
     const broken = await server.transformRequest(boundaryId);
-    expect(broken?.code).toContain(`Missing ${locale}.ts for catalog message`);
+    expect(broken?.code).toContain(`Missing or non-regular locale file: src/strings/messages/${messageKey}/${locale}.ts`);
     await expect(server.ssrLoadModule(boundaryId)).rejects.toThrow(
-      `Missing ${locale}.ts for catalog message`,
+      `Missing or non-regular locale file: src/strings/messages/${messageKey}/${locale}.ts`,
     );
 
     writeFile({ filePath: messagePath, source: originalSource });
@@ -555,8 +557,14 @@ export const message = lazyStrings.${messageKey}();
     expect(pack[messageKey]?.()).toBe(`${locale} message`);
   }, 10_000);
 
-  it('invalidates a source module when a watched catalog removes its key', async () => {
+  it('invalidates a source module when its message sources are removed', async () => {
     const root = createFixtureRoot();
+    for (const locale of BOUNDARY_STRING_LOCALES) {
+      writeFile({
+        filePath: path.join(root, 'src/strings/messages/Example__remaining', locale + '.ts'),
+        source: 'export const Example__remaining = (): string => "remaining";\n',
+      });
+    }
     const mainPath = path.join(root, 'src/main.ts');
     writeFile({
       filePath: mainPath,
@@ -590,7 +598,7 @@ export const message = lazyStrings.${messageKey}();
 
   it('keeps unrelated modules runnable while the catalog is invalid', async () => {
     const root = createFixtureRoot();
-    writeCatalog({ keys: [], locale: 'ja', root });
+    fs.unlinkSync(path.join(root, 'src/strings/messages', messageKey, 'ja.ts'));
     writeFile({
       filePath: path.join(root, 'src/main.ts'),
       source: `\
@@ -612,7 +620,7 @@ export const message = lazyStrings.${messageKey}();
       value: 1,
     });
     await expect(server.ssrLoadModule('/src/with-boundary.ts')).rejects.toThrow(
-      'Japanese catalog does not match the English catalog',
+      'Missing or non-regular locale file:',
     );
   });
 
@@ -752,7 +760,7 @@ export const message = lazyStrings.${messageKey}();
     await expect(server.ssrLoadModule('/src/main.ts')).resolves.toBeDefined();
   });
 
-  it('does not refresh a stale catalog for a source without Boundary Strings', async () => {
+  it('keeps unrelated transforms working when a generated catalog is stale', async () => {
     const root = createFixtureRoot();
     const mainPath = path.join(root, 'src/main.ts');
     const englishCatalogPath = path.join(root, 'src/strings/catalogs/en.ts');
@@ -764,7 +772,7 @@ import { lazyStrings } from '@/strings';
 export const value = 1;
 `,
     });
-    const server = await createFixtureServer({ root });
+    const server = await createFixtureServer({ root, manualWatchEvents: true });
 
     await expect(server.transformRequest('/src/main.ts')).resolves.toBeDefined();
 
@@ -775,6 +783,7 @@ export const value = 1;
           locale: 'en',
           root,
         });
+        server.watcher.emit('change', englishCatalogPath);
       },
       event: 'change',
       filePath: englishCatalogPath,
@@ -790,6 +799,7 @@ import { lazyStrings } from '@/strings';
 export const value = 2;
 `,
         });
+        server.watcher.emit('change', mainPath);
       },
       event: 'change',
       filePath: mainPath,
@@ -829,5 +839,114 @@ export const message = lazyStrings.${messageKey}();
     expect([...pack.importedModules].map((module) => module.id)).not.toContain(mainPath);
     expect([...pack.importedModules].map((module) => module.id))
       .toContain(path.join(root, `src/strings/messages/${messageKey}/en.ts`));
+  });
+
+  it('starts dev when files change during type generation and refreshes types on the next event', async () => {
+    const root = createFixtureRoot();
+    const key = 'Example__independent';
+    const group = path.join(root, 'src/strings/messages/0001');
+    const enPath = path.join(group, 'en.independent-functions.ts');
+    for (const locale of BOUNDARY_STRING_LOCALES) {
+      writeFile({
+        filePath: path.join(group, locale + '.independent-functions.ts'),
+        source: 'export const Example__independent = (): string => "ready";\n',
+      });
+    }
+    const readFile = fs.readFileSync;
+    let reads = 0;
+    let server: ViteDevServer;
+    {
+      using spy = vi.spyOn(fs, 'readFileSync').mockImplementation((file, options) => {
+        if (file === enPath) {
+          reads += 1;
+          if (reads > 1) {
+            throw Object.assign(new Error('File moved during type generation'), { code: 'ENOENT' });
+          }
+        }
+        return readFile(file, options);
+      });
+      server = await createFixtureServer({ root, manualWatchEvents: true, generateTypeCatalogs: true });
+      expect(spy).toHaveBeenCalledWith(enPath, 'utf8');
+      expect(reads).toBeGreaterThan(1);
+    }
+    const catalogPath = path.join(root, 'src/strings/catalogs/en.ts');
+    expect(fs.readFileSync(catalogPath, 'utf8')).not.toContain(key);
+    server.watcher.emit('add', enPath);
+    await waitForCondition({
+      condition: () => fs.readFileSync(catalogPath, 'utf8').includes(key),
+      message: 'The English type catalog did not include the recovered message.',
+    });
+  });
+
+  it('compiles independent messages for dev and refreshes loaded packs on edits and moves', async () => {
+    const root = createFixtureRoot();
+    const key = 'Example__independent';
+    const source = 'export const Example__independent = ({ count }: { count: number }): string => String(count);\n';
+    const group = path.join(root, 'src/strings/messages/0001');
+    for (const locale of BOUNDARY_STRING_LOCALES) {
+      writeFile({ filePath: path.join(group, locale + '.independent-functions.ts'), source });
+    }
+    writeFile({
+      filePath: path.join(root, 'src/main.ts'),
+      source: `\
+import { lazyStrings } from "@/strings";
+export const message = () => lazyStrings.Example__independent({ count: 42 });
+`,
+    });
+    const server = await createFixtureServer({ root, manualWatchEvents: true });
+    const messageId = independentMessageModuleId({ key, locale: 'en' });
+    const entry = await server.transformRequest('/src/main.ts');
+    const boundary = boundaryVirtualModuleId({ code: entry?.code ?? '' });
+    const identity = boundary.slice('virtual:naidan-boundary-strings/boundary/'.length);
+    await server.transformRequest(boundary);
+    await server.transformRequest(`virtual:naidan-boundary-strings/pack/en/${identity}`);
+    const original = await server.transformRequest(messageId);
+    expect(original?.code).toContain('String(count)');
+    expect(original?.code).not.toContain('count: number');
+    const originalMap = original?.map;
+    expect(originalMap && 'sources' in originalMap ? originalMap.sources.join(' ') : '').toContain('0001/en.independent-functions.ts');
+
+    const enPath = path.join(group, 'en.independent-functions.ts');
+    writeFile({ filePath: enPath, source: source.replace('String(count)', 'String(count + 1)') });
+    server.watcher.emit('change', enPath);
+    await waitForAsyncCondition({
+      condition: async () => (await server.transformRequest(messageId))?.code.includes('count + 1') === true,
+      message: 'The independent implementation still contains the original wording.',
+    });
+
+    const movedGroup = path.join(path.dirname(group), '0002');
+    fs.renameSync(group, movedGroup);
+    server.watcher.emit('unlinkDir', group);
+    server.watcher.emit('addDir', movedGroup);
+    await waitForAsyncCondition({
+      condition: async () => {
+        const map = (await server.transformRequest(messageId))?.map;
+        return map != null && 'sources' in map && map.sources.some(file => file?.includes('0002/en.independent-functions.ts') === true);
+      },
+      message: 'The virtual message still resolves to its original source path.',
+    });
+  }, 15_000);
+
+  it('keeps the unused sibling of a compacted independent message out of the build', async () => {
+    const root = createFixtureRoot();
+    for (const locale of BOUNDARY_STRING_LOCALES) {
+      writeFile({
+        filePath: path.join(root, 'src/strings/messages/0001', locale + '.independent-functions.ts'),
+        source: 'export const Example__included = ({ count }: { count: number }): string => "included-payload" + count;\n'
+          + 'export const Example__sibling = (): string => "unused-sibling-payload";\n',
+      });
+    }
+    writeFile({
+      filePath: path.join(root, 'src/main.ts'),
+      source: `\
+import { lazyStrings } from "@/strings";
+export const message = () => lazyStrings.Example__included({ count: 42 });
+`,
+    });
+    const chunks = await buildFixture({ root, plugins: createBoundaryStringsPlugin() });
+    expect(chunks.some(chunk => chunk.code.includes('included-payload'))).toBe(true);
+    expect(chunks.every(chunk => !chunk.code.includes('unused-sibling-payload'))).toBe(true);
+    const id = independentMessageModuleId({ key: 'Example__included', locale: 'en' });
+    expect(chunks.flatMap(chunk => Object.keys(chunk.modules))).toContain('\0' + id);
   });
 });

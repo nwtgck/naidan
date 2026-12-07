@@ -1,1 +1,0 @@
-export const BrowserInferenceWorkerSettings__reuse_loaded_models_across_tabs = (): string => 'Al compartir, las pestañas de la misma versión de Naidan reutilizan los modelos cargados para reducir el uso de memoria. Los cambios se aplican al terminar las tareas en curso.';
