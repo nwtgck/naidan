@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { isBoundaryStringDiagnosticError } from './diagnostics.ts';
 import {
   BOUNDARY_STRING_LOCALES,
   createBoundaryStringProjectPaths,
@@ -94,11 +95,25 @@ export function synchronizeStringCatalogs({ root, mode, cache }: {
 }): StringCatalogUpdate {
   const paths = createBoundaryStringProjectPaths({ root });
   switch (mode) {
-  case 'write':
+  case 'write': {
+    const options = { root, paths, cache: cache ?? new Map() };
+    try {
+      const current = synchronizeGeneratedCatalogs({ ...options, write: false });
+      if (current.changedFiles.length === 0) {
+        return current;
+      }
+    } catch (error) {
+      if (!isBoundaryStringDiagnosticError(error)) {
+        throw error;
+      }
+      // A concurrent repack can temporarily move input files out of the catalog.
+    }
+    // A writer can change the inputs or publish catalogs after the first read.
     return withStringSourceWriteLock({
       root,
-      run: () => synchronizeGeneratedCatalogs({ root, paths, cache, write: true }),
+      run: () => synchronizeGeneratedCatalogs({ ...options, write: true }),
     });
+  }
   case 'check':
     return synchronizeGeneratedCatalogs({ root, paths, cache, write: false });
   case 'validate': {

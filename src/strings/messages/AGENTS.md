@@ -227,8 +227,8 @@ Locale message implementations must not import or re-export an implementation
 from another locale, even when the displayed text is identical. Until a translation
 is available, keep the English text as an independent function in the target locale
 file. A cross-locale re-export retains a foreign payload in single-locale standalone
-packages and is rejected by release packaging. Locale-neutral shared constants and
-helpers remain allowed; do not put such shared code inside a locale message module.
+packages and is rejected by release packaging. Individual message files may import
+locale-neutral shared constants and helpers defined outside locale message modules.
 
 Each locale function must use a named export whose identifier exactly matches
 its catalog key. Individual message directories also use that key as their
@@ -267,6 +267,6 @@ a parameter list that is too large to remain readable as a compact arrow
 function. Even then, keep the destructured parameter and inline object type on
 one line unless doing so would be exceptionally difficult to read.
 
-Generated catalogs and virtual packs must preserve message identifiers. Use
-single-line named imports or named re-exports. Do not generate information-free
-aliases such as `message0`, `message1`, or similar numbered names.
+Generated type catalogs and development packs retain message identifiers in
+their named imports and re-exports. Production packs export a table keyed by
+compacted message identifiers.

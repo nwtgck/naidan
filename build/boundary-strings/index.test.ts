@@ -859,7 +859,7 @@ export const message = lazyStrings.${messageKey}();
       using spy = vi.spyOn(fs, 'readFileSync').mockImplementation((file, options) => {
         if (file === enPath) {
           reads += 1;
-          if (reads === 2) {
+          if (reads > 1) {
             throw Object.assign(new Error('File moved during type generation'), { code: 'ENOENT' });
           }
         }
@@ -867,7 +867,7 @@ export const message = lazyStrings.${messageKey}();
       });
       server = await createFixtureServer({ root, manualWatchEvents: true, generateTypeCatalogs: true });
       expect(spy).toHaveBeenCalledWith(enPath, 'utf8');
-      expect(reads).toBe(2);
+      expect(reads).toBeGreaterThan(1);
     }
     const catalogPath = path.join(root, 'src/strings/catalogs/en.ts');
     expect(fs.readFileSync(catalogPath, 'utf8')).not.toContain(key);
