@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { maximumGpuDecodeTimelineCalls, maximumGpuDistributionRowsPerKind, maximumGpuNativePhaseRecords, maximumGpuProfileGroups, maximumPendingGpuProfilePasses } from '@/features/llama-cpp-browser/performance/gpu-profile-schema';
+import { maximumQwen4WindowPhaseRecords } from '@/features/llama-cpp-browser/performance/qwen4-window-phase-schema';
 import { beginGpuProductionProfileMeasurement, captureGpuDistributionLine, captureGpuNativePhaseLine } from './gpu-profiler';
-import { createGpuProfileFixture, createMeasurementFixture, nativeDistributionLines, nativePhaseLines } from './gpu-profiler.test-support';
+import { createGpuProfileFixture, createMeasurementFixture, nativeDistributionLines, nativePhaseLines, nativeWindowPhaseLines } from './gpu-profiler.test-support';
 
 describe('diagnostic-only public WebGPU timestamp observation', () => {
   it('times an existing mixed-pipeline production pass without splitting it or adding a submit', async () => {
@@ -734,6 +735,68 @@ describe('native WebGPU workload distributions', () => {
     expect(interrupted.finish()).toBe(result);
     using next = createMeasurementFixture();
     expect(next.finish()).not.toHaveProperty('distributions');
+  });
+});
+
+describe('native Qwen4 window phases', () => {
+  it('retains nested production-decode intervals with an exact ticket and skipped intervals', () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    scope.enter({ phase: 'prefill' });
+    expect(captureGpuNativePhaseLine({ message: nativeWindowPhaseLines.context })).toBe(true);
+    scope.enter({ phase: 'decode' });
+    for (const message of Object.values(nativeWindowPhaseLines)) {
+      expect(captureGpuNativePhaseLine({ message: message + '\r\n' })).toBe(true);
+    }
+    const result = scope.finish();
+    expect(result.qwen4WindowPhases).toEqual({
+      source: 'webgpu_window_phase_v1',
+      invalidRecords: 0,
+      droppedRecords: 0,
+      records: [
+        { scope: 'provider', ticket: '18446744073709551615', requested: 1, reused: false, totalUs: 200, undoUs: 20, rankedSetupUs: 30, retentionSetupUs: 0, bindUs: 10, encodeSubmitUs: 40, collectUs: 80, mapWaitUs: 60 },
+        { scope: 'registry', ticket: '18446744073709551615', requested: 1, totalUs: 350, sealUs: 20, createUs: 10, submitWaitUs: 300 },
+        { scope: 'context', ticket: '18446744073709551615', requested: 3, ranked: true, evaluated: 1, published: true, totalUs: 900, factoryUs: 5, baseUs: 450, reserveUs: 20, deviceUs: 400, finalizeUs: 5 },
+        { scope: 'context', ticket: '0', requested: 1, ranked: false, evaluated: 0, published: false, totalUs: 10, factoryUs: 0, baseUs: -1, reserveUs: -1, deviceUs: -1, finalizeUs: -1 },
+      ],
+    });
+    expect(result.nativePhases).toBeUndefined();
+    expect(captureGpuNativePhaseLine({ message: nativeWindowPhaseLines.provider })).toBe(true);
+    expect(scope.finish()).toBe(result);
+    using ordinary = createMeasurementFixture();
+    ordinary.enter({ phase: 'decode' });
+    expect(captureGpuNativePhaseLine({ message: nativeWindowPhaseLines.provider })).toBe(true);
+    expect(ordinary.finish().qwen4WindowPhases).toBeUndefined();
+  });
+
+  it('counts invalid records and bounds retained records', () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    scope.enter({ phase: 'decode' });
+    const line = nativeWindowPhaseLines.context;
+    const invalid = [
+      line.replace('context', 'unknown'),
+      line.replace('ranked=1', 'ranked=2'),
+      line.replace('evaluated=1', 'evaluated=4'),
+      line.replace('base_us=450', 'base_us=-2'),
+      line.replace('base_us=450', 'base_us=9007199254740992'),
+      line.replace('18446744073709551615', '18446744073709551616'),
+      nativeWindowPhaseLines.registry.replace('18446744073709551615', '0'),
+      line.replace(' reserve_us=20', ''),
+      line + ' device_us=5',
+      line + ' ignored=42',
+      line + '\ndevice_us=5',
+      line + ' '.repeat(512),
+    ];
+    for (const message of invalid) {
+      expect(captureGpuNativePhaseLine({ message })).toBe(true);
+    }
+    for (let index = 0; index <= maximumQwen4WindowPhaseRecords; index++) {
+      captureGpuNativePhaseLine({ message: line });
+    }
+    const capture = scope.finish().qwen4WindowPhases!;
+    expect(capture).toMatchObject({ invalidRecords: invalid.length, droppedRecords: 1 });
+    expect(capture.records).toHaveLength(maximumQwen4WindowPhaseRecords);
   });
 });
 

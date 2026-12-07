@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
 import { performanceEnvironment, performancePlan, performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
 import { gpuProfilingProfile } from '@/features/llama-cpp-browser/types';
-import { captureGpuDistributionLine, captureGpuNativePhaseLine } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
-import { createGpuProfileFixture, createMeasurementFixture, nativeDistributionLines } from '@/features/llama-cpp-browser/runtime/gpu-profiler.test-support';
+import { beginGpuProductionProfileMeasurement, captureGpuDistributionLine, captureGpuNativePhaseLine } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
+import { createGpuProfileFixture, createMeasurementFixture, nativeDistributionLines, nativeWindowPhaseLines } from '@/features/llama-cpp-browser/runtime/gpu-profiler.test-support';
 import { performanceArchive } from './archive';
 import { summarizePerformance } from './summary';
 import { summarizeGpuProfiles } from './gpu-profile-summary';
@@ -248,6 +248,37 @@ describe('GPU profiling archive attribution and quality', () => {
     expect(raw.observationStatus).toBe('missing');
     expect(raw.observation).toBeUndefined();
     expect(JSON.parse(await zip.file('gpu-profile-summary.json')!.async('string'))[0].observationStatus).toBe('missing');
+  });
+
+  it('preserves Qwen4 window phase records in one ZIP entry, even without pass timestamps', async () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    scope.enter({ phase: 'decode' });
+    for (const message of Object.values(nativeWindowPhaseLines)) {
+      captureGpuNativePhaseLine({ message });
+    }
+    const observation = scope.finish();
+    const source = snapshot();
+    source.trials[0]!.summary!.performance!.gpuProfile = observation;
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    const archived = JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string'));
+    expect(archived.observation).toMatchObject({
+      status: 'unavailable',
+      schedule: 'production',
+      qwen4WindowPhases: {
+        source: 'webgpu_window_phase_v1',
+        records: [
+          { scope: 'provider', ticket: '18446744073709551615', mapWaitUs: 60 },
+          { scope: 'registry', ticket: '18446744073709551615', submitWaitUs: 300 },
+          { scope: 'context', ticket: '18446744073709551615', baseUs: 450 },
+          { scope: 'context', ticket: '0', baseUs: -1 },
+        ],
+      },
+    });
+    expect(gpuProfileSchema.parse(archived.observation).qwen4WindowPhases).toEqual(observation.qwen4WindowPhases);
+    const trialRecord = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
+    expect(trialRecord.gpuProfileCoverage).not.toHaveProperty('qwen4WindowPhases');
+    expect(await zip.file('gpu-profile-summary.json')!.async('string')).not.toContain('qwen4WindowPhases');
   });
 
   it('preserves aggregate distributions already observed when a diagnostic is interrupted', async () => {

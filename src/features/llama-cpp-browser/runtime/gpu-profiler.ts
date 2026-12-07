@@ -1,8 +1,10 @@
 import { gpuDistributionRecordSchema, gpuProfileSchema, maximumGpuDecodeTimelineCalls, maximumGpuDistributionRowsPerKind, maximumGpuProfileGroups, maximumPendingGpuProfilePasses, type GpuDistributionRecord, type GpuNativePhases, type GpuProfile, type GpuProfileDistributions, type GpuProfilePhase, type GpuProfileRow, type GpuProfileReadbackRow } from '@/features/llama-cpp-browser/performance/gpu-profile-schema';
+import { nativeWindowPhaseSource, type Qwen4WindowPhases } from '@/features/llama-cpp-browser/performance/qwen4-window-phase-schema';
 import { HcOccupancyCapture, parseHcPassLabel, type HcPass } from './gpu-hc-occupancy';
 import { accumulateGpuNativePhase, nativePhasePrefix } from './gpu-native-phases';
 import { beginProductionPassCapture, productionPassLabel, wrapProductionPassDevice } from './gpu-production-passes';
 import { createPrefillAttribution, nativePrefillPrefix, type ObservedPrefillPass, type PrefillAttribution } from './gpu-prefill-attribution';
+import { captureWindowPhase, nativeWindowPhasePrefix } from './gpu-window-phases';
 
 type DistributionCapture = {
   result: GpuProfileDistributions,
@@ -29,6 +31,7 @@ type DecodeStep = {
 
 type Measurement = {
   open: boolean,
+  production: boolean,
   phase: GpuProfilePhase,
   result: GpuProfile,
   groups: Map<string, GpuProfileRow>,
@@ -44,6 +47,7 @@ type Measurement = {
   distributions?: DistributionCapture,
   nativePhases?: GpuNativePhases,
   prefillAttribution?: PrefillAttribution,
+  qwen4WindowPhases?: Qwen4WindowPhases,
 };
 type Sample = {
   owner: Measurement,
@@ -146,6 +150,7 @@ function beginMeasurement({ production }: { production: boolean }) {
   }
   const current: Measurement = {
     open: true,
+    production,
     phase: 'other',
     groups: new Map(),
     readbacks: new Map(),
@@ -253,6 +258,7 @@ function beginMeasurement({ production }: { production: boolean }) {
         ...(current.distributions && { distributions: current.distributions.result }),
         ...(current.prefillAttribution && { prefillAttribution: current.prefillAttribution.finish() }),
         ...(current.nativePhases && { nativePhases: current.nativePhases }),
+        ...(current.qwen4WindowPhases && { qwen4WindowPhases: current.qwen4WindowPhases }),
       });
       current.hc.clear();
       current.groups.clear();
@@ -263,6 +269,7 @@ function beginMeasurement({ production }: { production: boolean }) {
       current.distributions = undefined;
       current.nativePhases = undefined;
       current.prefillAttribution = undefined;
+      current.qwen4WindowPhases = undefined;
       return result;
     },
   };
@@ -272,17 +279,31 @@ export type GpuProfileMeasurement = ReturnType<typeof beginGpuProfileMeasurement
 
 /** Native phase lines are emitted before the serial native call returns. */
 export function captureGpuNativePhaseLine({ message }: { message: unknown }): boolean {
-  if (typeof message === 'string' && message.startsWith(nativePrefillPrefix)) {
-    const current = measurement;
+  if (typeof message !== 'string') {
+    return false;
+  }
+  const current = measurement;
+  if (message.startsWith(nativePrefillPrefix)) {
     if (current?.open && current.phase === 'prefill') {
       (current.prefillAttribution ??= createPrefillAttribution()).captureNative({ message });
     }
     return true;
   }
-  if (typeof message !== 'string' || !message.startsWith(nativePhasePrefix)) {
+  if (message.startsWith(nativeWindowPhasePrefix)) {
+    if (current?.open && current.production && current.phase === 'decode') {
+      const capture = current.qwen4WindowPhases ??= {
+        source: nativeWindowPhaseSource,
+        invalidRecords: 0,
+        droppedRecords: 0,
+        records: [],
+      };
+      captureWindowPhase({ capture, message });
+    }
+    return true;
+  }
+  if (!message.startsWith(nativePhasePrefix)) {
     return false;
   }
-  const current = measurement;
   if (current?.open) {
     const capture = current.nativePhases ??= {
       source: 'webgpu_phase_v1',

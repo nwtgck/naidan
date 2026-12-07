@@ -393,6 +393,16 @@ profiling core. Up to 4096 native phase records contribute to the aggregates.
 Invalid and dropped records are counted separately. Older profiles may omit
 nativePhases or grammarRanks.
 
+Qwen4 production-schedule trials can include observation.qwen4WindowPhases in
+gpu-profile.jsonl. The context, registry and provider rows report nested host
+wall times in microseconds. Join rows using the decimal ticket string within
+one trial. A context row with ticket "0" ended without reserving a ticket.
+The context's requested count is the initial limit. The registry and provider
+report the count that was actually reserved. A duration of -1 means that
+interval was skipped. A zero duration is a measured interval. The first 384
+valid records are retained in source order. Invalid records and lines received
+after reaching that limit are counted separately.
+
 Optional prefillAttribution groups existing prefill timestamps by prompt
 position, actual native ubatch and operation. It preserves a bounded sample of
 kernel shapes and QSA selector outcomes and reports coverage across the request.
@@ -980,7 +990,8 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
             return { samples: samples.length, droppedSamples, nativeAllocations: nativeAllocations.length, droppedNativeAllocations, nativeSettings: nativeSettings.length, droppedNativeSettings };
           })();
           const gpuProfile = record.summary?.performance?.gpuProfile;
-          const { rows: _gpuRows, distributions: _gpuDistributions, nativePhases: _gpuNativePhases, prefillAttribution: _gpuPrefillAttribution, hcOccupancy: _gpuHcOccupancy,
+          const { rows: _gpuRows, distributions: _gpuDistributions, nativePhases: _gpuNativePhases,
+            qwen4WindowPhases: _gpuQwen4WindowPhases, prefillAttribution: _gpuPrefillAttribution, hcOccupancy: _gpuHcOccupancy,
             computePassTimeline: _gpuTimeline, decodeTimeline: _gpuDecodeTimeline, ...gpuCoverage } = gpuProfile ?? {};
           const summary = record.summary?.performance && gpuProfile ? { ...record.summary, performance: { ...record.summary.performance, gpuProfile: undefined } } : record.summary;
           return JSON.stringify({

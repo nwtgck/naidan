@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { gpuPrefillAttributionSchema } from './gpu-prefill-attribution-schema';
 import { hcOccupancySchema } from './hc-occupancy-schema';
+import { qwen4WindowPhasesSchema } from './qwen4-window-phase-schema';
 
 export const gpuProfilePhaseSchema = z.enum(['prefill', 'decode', 'checkpoint', 'other']);
 export type GpuProfilePhase = z.infer<typeof gpuProfilePhaseSchema>;
@@ -237,8 +238,10 @@ export const gpuProfileSchema = z.object({
   prefillAttribution: gpuPrefillAttributionSchema.optional(),
   hcOccupancy: hcOccupancySchema.optional(),
   nativePhases: gpuNativePhasesSchema.optional(),
+  qwen4WindowPhases: qwen4WindowPhasesSchema.optional(),
 }).strict().refine(profile => (profile.computePassTimeline?.reduce((total, row) => total + row.measuredPasses, 0) ?? 0)
   <= profile.measuredPasses
+  && (profile.qwen4WindowPhases === undefined || profile.schedule === 'production')
   && (profile.decodeTimeline?.firstCalls.reduce((total, row) => total + row.observedPasses, 0) ?? 0) <= profile.observedPasses
   && (profile.decodeTimeline?.firstCalls.reduce((total, row) => total + row.measuredPasses, 0) ?? 0) <= profile.measuredPasses
   && (profile.prefillAttribution?.passes.reduce((total, row) => total + row.observedPasses, 0) ?? 0) <= profile.observedPasses
