@@ -43,7 +43,7 @@ describe('Qwen4 inference optimization preference', () => {
     const input = wrapper.get<HTMLInputElement>(checkbox);
     expect(input.element.checked).toBe(true);
     expect(host.update).not.toHaveBeenCalled();
-    expect(wrapper.text()).toContain('Applies the next time you use a compatible Qwen4 model.');
+    expect(wrapper.get(`[id="${input.attributes('aria-describedby')}"]`).text()).toBe('Applies the next time you use a compatible Qwen4 model. If generation becomes much slower, try turning this setting off.');
 
     await input.setValue(false);
     await flushPromises();

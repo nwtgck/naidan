@@ -356,7 +356,7 @@ export const LauncherSettings__only_changes_visibility_on_home_and_in_the_launch
 
 export const LauncherSettings__show_unimplemented_launcher_entries = (): string => '未実装の項目を表示';
 
-export const LlamaCppBrowserArchitectureSettings__applies_on_next_qwen4_use = (): string => '対応する Qwen4 モデルを次に利用するときに適用されます。';
+export const LlamaCppBrowserArchitectureSettings__applies_on_next_qwen4_use = (): string => '対応する Qwen4 モデルを次に利用するときに適用されます。生成が大幅に遅くなる場合は、この設定をオフにしてお試しください。';
 
 export const LlamaCppBrowserArchitectureSettings__could_not_save_optimization_settings = (): string => '推論の最適化設定を保存できませんでした。';
 
