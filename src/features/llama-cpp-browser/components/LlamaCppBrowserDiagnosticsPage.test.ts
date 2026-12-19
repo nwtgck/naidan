@@ -1247,7 +1247,8 @@ describe('Diagnostics page URL contract', () => {
     expect(wrapper.find('[data-testid="llama-diagnostics-profile-conflict"]').exists()).toBe(false);
   });
 
-  it('runs more than sixteen models, limits rendered rows only, and keeps every trial in the export', async () => {
+  // Allow for progress updates and all 260 result rows to render in jsdom during parallel CI runs.
+  it('runs more than sixteen models, limits rendered rows only, and keeps every trial in the export', { timeout: 15_000 }, async () => {
     mocks.listModelEntries.mockResolvedValue(performancePlan({ models: 20 }).models);
     await router.replace(path + '?all-models&mode=standard');
     wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: undefined } });

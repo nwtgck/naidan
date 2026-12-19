@@ -97,6 +97,7 @@ async function bundleFeature({ standalone }: { standalone: boolean }): Promise<{
 }
 
 describe('llama.cpp runtime distribution boundary', () => {
+  // Standalone compresses both JSPI binaries at Brotli quality 11 on the test worker.
   it('embeds both JSPI cores for standalone capability selection and keeps external runtime assets absent', async () => {
     const { output } = await bundleFeature({ standalone: true });
     const modules = Object.values(output).flatMap(file => file.type === 'chunk' ? Object.keys(file.modules) : []);
@@ -110,7 +111,7 @@ describe('llama.cpp runtime distribution boundary', () => {
     expect(modules.some(name => name.endsWith('detect-profile-standalone.ts'))).toBe(true);
     expect(modules.some(name => name.endsWith('worker/entry.ts'))).toBe(true);
     expect(Object.keys(output).some(name => name.includes('llama-cpp-browser-runtime') || name.endsWith('.wasm') || name.endsWith('.wasm.gz') || name.endsWith('.wasm.br'))).toBe(false);
-  }, 90_000);
+  }, 180_000);
 
   it('bundles only available non-retired Hosted cores with lossless compressed Wasm assets', async () => {
     const { output, workerCores } = await bundleFeature({ standalone: false });
