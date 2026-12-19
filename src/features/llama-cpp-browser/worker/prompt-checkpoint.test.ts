@@ -79,6 +79,43 @@ describe('owned host prompt checkpoints', () => {
     expect(api.llama_state_seq_get_data_ext).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { count: 7, residentMin: 0, restoredMin: 0 },
+    { count: 8, residentMin: 0, restoredMin: 0 },
+    { count: 9, residentMin: 0, restoredMin: 1 },
+    { count: 4096, residentMin: 1792, restoredMin: 2048 },
+    { count: 4096, residentMin: 2048, restoredMin: 2048 },
+  ])('checks the serialized standard SWA range for $count tokens from $residentMin', async ({ count, residentMin, restoredMin }) => {
+    const { core, api } = fixture();
+    const tokens = Array.from({ length: count }, (_, i) => i);
+    api.llama_memory_seq_pos_min.mockResolvedValueOnce(residentMin).mockResolvedValue(restoredMin);
+    api.llama_memory_seq_pos_max.mockResolvedValue(count - 1);
+    const checkpoint = await capturePromptCheckpoint({ core, context, tokens, standardSwaWindow: count < 10 ? 8 : 2048 });
+    if (!checkpoint) {
+      throw new Error('Expected SWA checkpoint');
+    }
+    expect(checkpoint.positionMin).toBe(restoredMin);
+    await expect(restorePromptCheckpoint({ core, context, checkpoint })).resolves.toBe(true);
+    api.llama_memory_seq_pos_min.mockResolvedValue(restoredMin + 1);
+    await expect(restorePromptCheckpoint({ core, context, checkpoint })).resolves.toBe(false);
+    api.llama_memory_seq_pos_min.mockResolvedValue(restoredMin - 1);
+    await expect(restorePromptCheckpoint({ core, context, checkpoint })).resolves.toBe(false);
+    disposePromptCheckpoint({ core, checkpoint });
+  });
+
+  it.each([
+    { min: 1, max: 3, window: 4 }, { min: 3, max: 3, window: 2 },
+    { min: 0, max: 2, window: 2 }, { min: 0, max: 4, window: 2 },
+    { min: 0, max: 3, window: 0 }, { min: 0, max: 3, window: NaN },
+  ])('declines incomplete or invalid SWA ranges ($min to $max, width $window)', async ({ min, max, window }) => {
+    const { core, api } = fixture();
+    api.llama_memory_seq_pos_min.mockResolvedValue(min);
+    api.llama_memory_seq_pos_max.mockResolvedValue(max);
+    await expect(capturePromptCheckpoint({ core, context, tokens: [1, 2, 3, 4], standardSwaWindow: window })).resolves.toBeUndefined();
+    expect(api.llama_state_seq_get_size_ext).not.toHaveBeenCalled();
+    expect(core.tryAlloc).not.toHaveBeenCalled();
+  });
+
   it('declines a null allocation without calling the native writer', async () => {
     const { core, api } = fixture();
     core.tryAlloc.mockReturnValue(undefined);

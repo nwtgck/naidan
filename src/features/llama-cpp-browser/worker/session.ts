@@ -43,7 +43,7 @@ export type PromptCache = { tokens: number[], validity: 'valid' | 'invalid', che
 };
 
 type SwaCacheMode = NonNullable<WorkerGenerateInput['measurement']>['swaCacheMode'];
-type ResidentChatMetadata = { requestedContextTokens: number, vocab: LlamaVocabulary, contextTokens: number, memory: LlamaMemory, nativeRollbackTokens: number, prefillBatchTokens: number, prefillMicrobatch?: { requested: DiagnosticMicrobatchWidth, effective: number }, promptLookupCandidates?: PromptLookupCandidateLimit, retireQwen4PairContext?: () => Promise<void> };
+type ResidentChatMetadata = { standardSwaCheckpointWindow?: number, requestedContextTokens: number, vocab: LlamaVocabulary, contextTokens: number, memory: LlamaMemory, nativeRollbackTokens: number, prefillBatchTokens: number, prefillMicrobatch?: { requested: DiagnosticMicrobatchWidth, effective: number }, promptLookupCandidates?: PromptLookupCandidateLimit, retireQwen4PairContext?: () => Promise<void> };
 type RetainedModelReads = {
   shardOrdinal: number,
   counters: Readonly<ReturnType<typeof createModelReadCache>['counters']>,
@@ -1805,6 +1805,14 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
           }
         } : undefined;
         current.chatMetadata = { requestedContextTokens: requestedChatContext!, vocab, contextTokens, memory, nativeRollbackTokens, prefillBatchTokens: Math.min(configuredPrefillBatchTokens, nativeBatchTokens), ...(canVerify && { promptLookupCandidates }), ...(retireQwen4PairContext && { retireQwen4PairContext }) };
+        // The native window length alone does not distinguish standard SWA
+        // from chunked or symmetric attention. Muse Glimmer declares the
+        // standard mask. Use the loaded architecture, never the filename.
+        if (swaCacheMode === 'compact' && current.descriptor?.architecture === 'muse-glimmer'
+          && current.sequenceRemoval === 'partial' && nativeRollbackTokens === 0
+          && current.slidingWindow > 0 && await api.llama_n_seq_max(current.context) === 1) {
+          current.chatMetadata.standardSwaCheckpointWindow = current.slidingWindow;
+        }
         if (requestedMicrobatch !== undefined && effectiveMicrobatch !== undefined) {
           current.chatMetadata.prefillMicrobatch = { requested: requestedMicrobatch, effective: effectiveMicrobatch };
         }

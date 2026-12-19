@@ -23,7 +23,7 @@ import * as renderingModule from './token-renderer';
 import * as prefillOutputsModule from './prefill-outputs';
 import { prefillBatchTraceEdge } from '@/features/llama-cpp-browser/performance/prefill-batch-schema';
 import { allocNativeTokenBuffer, tokenizePrompt } from './tokenize-prompt';
-import { createInputSensitiveByteBpeGguf, createInputSensitiveGguf, createPositionSensitiveGguf, createSyntheticGguf } from './test-utils/synthetic-gguf.test-support';
+import { createInputSensitiveByteBpeGguf, createInputSensitiveGguf, createPositionSensitiveGguf, createSyntheticGguf, createTinyMuseGguf } from './test-utils/synthetic-gguf.test-support';
 import { createTinyByteBpeLfm2Gguf, createTinyLfm2Gguf } from './test-utils/tiny-lfm2-gguf.test-support';
 import type { WorkerGenerateInput } from './types';
 import type { ResolvedModel } from '@/features/llama-cpp-browser/runtime/model-directory';
@@ -2647,6 +2647,99 @@ ${prefix ? `{%- if add_generation_prompt -%}${header}{%- endif -%}` : ''}`;
     expect(events.filter(e => e.type === 'reasoning').map(e => e.text).join('')).toBe('Reason');
     expect(events.filter(e => e.type === 'text').map(e => e.text).join('')).toBe('Answer  ');
     expect(events.every(e => e.type === 'reasoning' || e.type === 'text' || e.type === 'generation_metrics')).toBe(true);
+  }, 30000);
+});
+
+describe('compact SWA checkpoint reuse through the native generation runtime', () => {
+  async function prepareWrappedPrefix() {
+    await releaseSession({ releaseRuntime: false });
+    host.bytes = Uint8Array.from(createTinyMuseGguf({ chatTemplate: '{% for message in messages %}{{ message.content }}{% endfor %}' }));
+    const prefix = 'aabba'.repeat(60);
+    const first = request({ messages: [{ role: 'user', content: prefix + 'X' }] });
+    first.measurement = { sequence: 'fresh', swaCacheMode: 'compact' };
+    const session = await sessionModule.prepareGenerationSession({ request: first, signal: undefined, onProgress: () => {} });
+    expect(session.standardSwaCheckpointWindow).toBe(8);
+    await generate({ request: first, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+    const { core, memory, cache } = session;
+    const checkpoint = cache.checkpoint;
+    if (!checkpoint) {
+      throw new Error('Expected a compact SWA checkpoint');
+    }
+    expect(checkpoint.tokens).toHaveLength(prefix.length + 1);
+    expect(checkpoint.positionMin).toBe(prefix.length + 1 - 8);
+    const minimum = await core.api.llama_memory_seq_pos_min(memory, 0);
+    expect(minimum).toBeGreaterThan(0);
+    expect(minimum).toBeLessThan(checkpoint.positionMin);
+    const next = request({ messages: [{ role: 'user', content: prefix + 'Y' }] });
+    next.measurement = { sequence: 'continue', swaCacheMode: 'compact' };
+    next.stop = ['A', 'B'];
+    return { session, core, checkpoint, prefix, next };
+  }
+
+  it('resumes at a changed final token after the local cache wraps and matches cold logits', async () => {
+    const { session, core, checkpoint, prefix, next } = await prepareWrappedPrefix();
+    using restore = vi.spyOn(core.api, 'llama_state_seq_set_data_ext');
+    using clear = vi.spyOn(core.api, 'llama_memory_clear');
+    const batches: number[][] = [];
+    using _capture = captureNativeDecodeTokens({ core, batches });
+    const warm = await generate({ request: next, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+    expect(restore).toHaveBeenCalledExactlyOnceWith(session.context, checkpoint.pointer, BigInt(checkpoint.bytes), 0, 1);
+    expect(clear).not.toHaveBeenCalled();
+    expect(batches).toEqual([[3 + 'Y'.charCodeAt(0)]]);
+    expect(await sequencePosition()).toBe(prefix.length + 1);
+    const logits = await readNativeLogits();
+    await releaseSession({ releaseRuntime: false });
+    next.measurement = { sequence: 'fresh', swaCacheMode: 'compact' };
+    const cold = await generate({ request: next, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+    expectSameGenerationResult({ actual: warm, expected: cold });
+    const expected = await readNativeLogits();
+    expect(logits).toHaveLength(259);
+    logits.forEach((logit, index) => expect(logit).toBeCloseTo(expected[index]!, 5));
+  }, 30000);
+
+  it.each([-1, 1])('rejects a restored window starting %i tokens from the exact boundary', async delta => {
+    const { core, checkpoint, next } = await prepareWrappedPrefix();
+    const restore = core.api.llama_state_seq_set_data_ext;
+    using minimum = vi.spyOn(core.api, 'llama_memory_seq_pos_min');
+    using reader = vi.spyOn(core.api, 'llama_state_seq_set_data_ext').mockImplementationOnce(async (...args) => {
+      const size = await restore(...args);
+      minimum.mockResolvedValueOnce(checkpoint.positionMin + delta);
+      return size;
+    });
+    using clear = vi.spyOn(core.api, 'llama_memory_clear');
+    const result = await generate({ request: next, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+    expect(reader).toHaveBeenCalledOnce();
+    expect(clear).toHaveBeenCalledOnce();
+    expect(result.contextUsage?.reusedInputTokens).toBe(0);
+  }, 30000);
+
+  it('keeps the SWA snapshot alive until an interrupted restore settles', async () => {
+    const { session, core, checkpoint, next } = await prepareWrappedPrefix();
+    const controller = new AbortController();
+    const restore = core.api.llama_state_seq_set_data_ext;
+    const gate = Promise.withResolvers<void>();
+    using reader = vi.spyOn(core.api, 'llama_state_seq_set_data_ext').mockImplementationOnce(async (...args) => {
+      await gate.promise;
+      return restore(...args);
+    });
+    using free = vi.spyOn(core, 'free');
+    using _cleanup = {
+      [Symbol.dispose]() {
+        gate.resolve();
+      },
+    };
+    const pending = generate({ request: next, signal: controller.signal, onEvent: () => {}, onProgress: () => {} });
+    const rejected = expect(pending).rejects.toThrow('aborted');
+    await vi.waitFor(() => expect(reader).toHaveBeenCalledOnce());
+    controller.abort();
+    expect(free.mock.calls.some(([args]) => args.pointer === checkpoint.pointer)).toBe(false);
+    gate.resolve();
+    await rejected;
+    expect(free.mock.calls.filter(([args]) => args.pointer === checkpoint.pointer)).toHaveLength(1);
+    expect(session.cache.checkpoint).toBeUndefined();
+    expect(session.cache.validity).toBe('invalid');
+    const result = await generate({ request: next, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+    expect(result.contextUsage?.reusedInputTokens).toBe(0);
   }, 30000);
 });
 

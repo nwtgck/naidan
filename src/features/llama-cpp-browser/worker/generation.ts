@@ -658,9 +658,25 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         return;
       }
       setStage({ value: 'cache-checkpoint' });
+      const standardSwaWindow = (() => {
+        switch (nativeMemoryKind) {
+        case 'attention': return session.standardSwaCheckpointWindow;
+        case 'none': case 'hybrid': case 'recurrent': return undefined;
+        default: {
+          const exhaustive: never = nativeMemoryKind;
+          throw new Error(String(exhaustive));
+        }
+        }
+      })();
       // The pointer is published only after the native writer has finished.
       // Cancellation cannot free a buffer while that writer still owns it.
-      cache.checkpoint = await capturePromptCheckpoint({ core, context, tokens: cache.tokens, observer: checkpointObservation });
+      cache.checkpoint = await capturePromptCheckpoint({
+        core,
+        context,
+        tokens: cache.tokens,
+        observer: checkpointObservation,
+        standardSwaWindow,
+      });
       checkCancelled();
     };
     await captureAtBoundary({ offset: reusedTokens });
