@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { resolveDocsRoute } from '../build/routes';
 import { validateStaticComponent } from '../build/source-policy';
-import { findIslands, renderDocument, renderLocaleRoot } from '../build/html';
+import { inspectBody, renderDocument, renderLocaleRoot, renderProductionDocument } from '../build/html';
+import { searchEntry } from '../build/search';
 import { manifestEntry, parseManifest, publicAssetHref } from '../build/assets';
 import { selectDocsLocale } from '../navigation/locale';
 import { messages as homeEn } from '../pages/index/messages/en';
@@ -133,11 +134,34 @@ describe('HTML composition and locale contracts', () => {
     expect(parsed.document.querySelectorAll('template[data-docs-locale]')).toHaveLength(2);
   });
 
+  it('shares a parsed body without indexing link decorations from the published document', () => {
+    const body = `\
+<main id="docs-main"><article class="prose">
+  <h1 data-docs-hero-brand>Guide</h1>
+  <p><a href="https://example.test/">Outside</a></p>
+  <a data-docs-app-entry-path="/#/" href="https://naidan.nwtgck.org/#/">Open</a>
+</article></main>`;
+    const page = { body, title: 'Guide', description: 'Guide', locale: 'en', page: 'chat-branching' } as const;
+    const inspection = inspectBody({ body });
+    expect(inspection.hasHomeBrand).toBe(true);
+    expect(inspection.hasAppEntryLinks).toBe(true);
+    const parsed = { ...page, body: inspection.fragment };
+    const html = renderProductionDocument({ page: parsed, assets: emptyAssets, bootstrap: undefined });
+    expect(html).toEqual(renderProductionDocument({ page, assets: emptyAssets, bootstrap: undefined }));
+    expect(html).toContain('data-docs-external-icon');
+    expect(inspection.fragment.querySelector('[data-docs-external-icon]')).toBeNull();
+    expect(searchEntry({ page: parsed })).toEqual(searchEntry({ page }));
+    expect(searchEntry({ page: parsed }).paragraphs).toEqual(['Outside']);
+  });
+
   it('does not recognize fake island markers inside escaped prose', () => {
-    expect(findIslands({ body: '<p>&lt;div data-docs-island="branching"&gt;</p>' })).toEqual([]);
-    expect(() => findIslands({ body: '<div data-docs-island="unknown"></div>' })).toThrow();
-    expect(() => findIslands({ body: '<div data-docs-island="branching" data-docs-props="{}"></div>' })).toThrow();
-    expect(() => findIslands({ body: '<div id="repeated"></div><div id="repeated"></div>' })).toThrow('Duplicate Docs HTML ID: repeated');
+    const inspection = inspectBody({ body: '<p>&lt;div data-docs-island="branching" data-docs-hero-brand&gt;&lt;a data-docs-app-entry-path&gt;</p>' });
+    expect(inspection.islands).toEqual([]);
+    expect(inspection.hasHomeBrand).toBe(false);
+    expect(inspection.hasAppEntryLinks).toBe(false);
+    expect(() => inspectBody({ body: '<div data-docs-island="unknown"></div>' })).toThrow();
+    expect(() => inspectBody({ body: '<div data-docs-island="branching" data-docs-props="{}"></div>' })).toThrow();
+    expect(() => inspectBody({ body: '<div id="repeated"></div><div id="repeated"></div>' })).toThrow('Duplicate Docs HTML ID: repeated');
   });
 
   it.each([

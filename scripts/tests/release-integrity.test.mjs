@@ -48,7 +48,8 @@ async function fixture({t}) {
   await mkdir(path.join(root, 'dist/hosted/sub'), {recursive: true});
   for (const [name, bytes] of [
     ['hosted/index.html', '<html>build</html>'], ['hosted/sub/module.js', 'export const x = 1;'],
-    ['naidan-hosted.zip', 'hosted ZIP'], ...standaloneZips.map(name => [name, `built ${name}`]),
+    ['naidan-hosted.zip', 'hosted ZIP'],
+    ...standaloneZips.flatMap(name => [[name, `built ${name}`], [`hosted/${name}`, `built ${name}`]]),
   ]) {
     await writeFile(path.join(root, 'dist', name), bytes);
   }
@@ -89,7 +90,10 @@ it('captures the actual committed source and refuses a different commit or dirty
   const options = {root, repository: 'nwtgck/naidan', commit, runId: '1234', buildAttempt: '1'};
   const captured = await captureSource(options);
   assert.equal(captured.commit, commit);
-  assert.match(captured.tree_fingerprint.value, /^[0-9a-f]{64}$/);
+  assert.deepEqual(captured.tree_fingerprint, {
+    algorithm: 'sha256', scheme: 'git-committed-tree-sha256-v1',
+    value: 'd0308f52ea26000b8acaa489d43b1968a046f8ae5f11ac5df082e3a3e689c7dc',
+  });
   await assert.rejects(captureSource({...options, commit: '0'.repeat(40)}), /Checkout/);
   await writeFile(path.join(root, 'source.txt'), 'changed');
   await assert.rejects(captureSource(options), /Tracked source/);
@@ -100,11 +104,26 @@ it('binds hosted files and all ZIPs, allowing a later attempt within the same ru
   await verifyBuild({root, receipt, source: {...source(), build_attempt: '2'}});
   assert.deepEqual(receipt.files.map(entry => entry.path), [
     'hosted/index.html', 'hosted/sub/module.js', 'naidan-hosted.zip', ...standaloneZips,
+    ...standaloneZips.map(name => `hosted/${name}`),
   ].sort());
   for (const change of [{run_id: '999'}, {commit: 'c'.repeat(40)}, {repository: 'https://github.com/other/repo'},
     {tree_fingerprint: {...source().tree_fingerprint, value: 'c'.repeat(64)}}]) {
     await assert.rejects(verifyBuild({root, receipt, source: {...source(), ...change}}), /another run/);
   }
+});
+
+it('refuses to seal missing, stale or extra hosted downloads even before a receipt exists', async t => {
+  const {root} = await fixture({t});
+  const hosted = path.join(root, 'dist/hosted');
+  const extra = path.join(hosted, 'naidan-standalone-extra.zip');
+  await writeFile(extra, 'unexpected');
+  await assert.rejects(sealBuild({root, source: source()}), /Unexpected standalone ZIP/);
+  await rm(extra);
+  await writeFile(path.join(hosted, standaloneZips[1]), 'old');
+  await assert.rejects(sealBuild({root, source: source()}), /Missing or different hosted copy/);
+  await writeFile(path.join(hosted, standaloneZips[1]), `built ${standaloneZips[1]}`);
+  await rm(path.join(hosted, 'naidan-standalone.zip'));
+  await assert.rejects(sealBuild({root, source: source()}), /Missing or different hosted copy/);
 });
 
 it('rejects altered, missing, extra and symlinked distribution inputs', async t => {

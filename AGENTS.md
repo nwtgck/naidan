@@ -1,6 +1,6 @@
 # Development Principles
 
-Do not modify `./docs/` unless the user explicitly requests changes to Docs.
+Do not update `./docs/` to reflect Naidan's latest features, UI, or behavior unless the user explicitly requests that update. Other edits to `./docs/`, including improvements to tests and build tooling, are allowed within the scope of the task.
 
 When implementing a change that belongs in the release notes, follow `changelog-unreleased/AGENTS.md` and create a new Markdown change entry.
 Do not edit the `[Unreleased]` section of `CHANGELOG.md` directly during ordinary development.

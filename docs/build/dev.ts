@@ -3,13 +3,14 @@ import { createServer, isCSSRequest, mergeConfig } from 'vite';
 import type { ViteDevServer, ModuleNode, InlineConfig, Plugin } from 'vite';
 import { docsCompilerConfig } from './compiler';
 import { resolveDocsRoute } from './routes';
-import { findIslands, hasAppEntryLinks, hasHomeBrand, renderDocument, renderLocaleRoot, renderNotFound } from './html';
+import { inspectBody, renderDocument, renderLocaleRoot, renderNotFound } from './html';
 import { APP_ENTRY_CLIENT, HOME_BRAND_CLIENT, islandDevHref, styleEntryId } from './ids';
 import type { DocsRenderer, RenderedPage } from './contracts';
 import type { DocsLocale } from '../navigation/routes';
 import { compileLocaleBootstrap } from './locale-bootstrap';
 import { createDocsSitemap } from './seo';
-import { createSearchIndex } from './search';
+import { createSearchIndex, searchEntry } from './search';
+import type { SearchEntry } from '../search/search';
 import { DOCS_PAGES, docsHref } from '../navigation/routes';
 import { publicAssetHref } from './assets';
 
@@ -106,12 +107,13 @@ function createDocsRequestPlugin(): Plugin {
             return;
           case 'search-index': {
             const renderer = await server.ssrLoadModule('/server.ts') as DocsRenderer;
-            const pages = new Map<string, RenderedPage>();
+            const byHref = new Map<string, SearchEntry>();
             for (const page of DOCS_PAGES) {
-              pages.set(docsHref({ locale: route.locale, page: page.id }), await renderer.renderPage({ locale: route.locale, page: page.id }));
+              const rendered = await renderer.renderPage({ locale: route.locale, page: page.id });
+              byHref.set(docsHref({ locale: route.locale, page: page.id }), searchEntry({ page: rendered }));
             }
             response.setHeader('Content-Type', 'application/json; charset=utf-8');
-            sendBody({ body: JSON.stringify(createSearchIndex({ locale: route.locale, pages })) });
+            sendBody({ body: JSON.stringify(createSearchIndex({ locale: route.locale, byHref })) });
             return;
           }
           case 'outside':
@@ -146,16 +148,17 @@ function createDocsRequestPlugin(): Plugin {
           case 'page': {
             const renderer = await server.ssrLoadModule('/server.ts') as DocsRenderer;
             const rendered = await renderer.renderPage({ locale: route.locale, page: route.page });
+            const inspection = inspectBody({ body: rendered.body });
             const entry = styleEntryId({ page: route.page });
             const styles = await devStyles({ server, entry });
-            const scripts = findIslands({ body: rendered.body }).map(id => devHref({ moduleUrl: islandDevHref({ id }) }));
-            if (hasHomeBrand({ body: rendered.body })) {
+            const scripts = inspection.islands.map(id => devHref({ moduleUrl: islandDevHref({ id }) }));
+            if (inspection.hasHomeBrand) {
               scripts.push(devHref({ moduleUrl: `/${HOME_BRAND_CLIENT}` }));
             }
-            if (hasAppEntryLinks({ body: rendered.body })) {
+            if (inspection.hasAppEntryLinks) {
               scripts.push(devHref({ moduleUrl: `/${APP_ENTRY_CLIENT}` }));
             }
-            html = renderDocument({ page: rendered, assets: { styles, scripts: ['/docs/@vite/client', ...scripts], favicon }, bootstrap: '/docs/__locale.js' });
+            html = renderDocument({ page: { ...rendered, body: inspection.fragment }, assets: { styles, scripts: ['/docs/@vite/client', ...scripts], favicon }, bootstrap: '/docs/__locale.js' });
             break;
           }
           default: {

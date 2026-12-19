@@ -28,7 +28,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        # Move the component subtree off the slower non-translation check.
+        # Keep check names stable. The package scripts balance the two scopes by measured lint time.
         scope: [strings-components, other]
     steps:
       - name: Checkout
@@ -51,7 +51,7 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=6144
         run: |
-          docker run --rm \
+          docker run --rm --pull=never \
             --network none \
             --cap-drop=ALL \
             --security-opt=no-new-privileges:true \
@@ -97,7 +97,7 @@ jobs:
 
           # Docker allocates the pseudo-TTY formerly provided by script;
           # keep the colored reporter output and the failing exit status.
-          docker run --rm -t \
+          docker run --rm --pull=never -t \
             --network none \
             --cap-drop=ALL \
             --security-opt=no-new-privileges:true \
@@ -105,7 +105,7 @@ jobs:
             -v "$PWD:/work" -w /work \
             -e HOME=/tmp -e CI=true -e FORCE_COLOR -e npm_config_color \
             node:22-bookworm \
-            npm run test -- --shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }} \
+            npm run test:only-failed -- --reporter=default --config build/vitest.ci.config.ts --shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }} \
             2>&1 | tee "$RUNNER_TEMP/test-logs/npm-test-shard-${{ matrix.shardIndex }}-of-${{ matrix.shardTotal }}.log"
 
       - name: Upload test shard log
@@ -174,7 +174,7 @@ jobs:
             --report-exclude-env --report-exclude-network --report-directory=/typecheck-reports
         run: |
           mkdir -p "$RUNNER_TEMP/typecheck-reports"
-          docker run --rm \
+          docker run --rm --pull=never \
             --network none \
             --cap-drop=ALL \
             --security-opt=no-new-privileges:true \
@@ -254,7 +254,7 @@ jobs:
         run: |
           # The build may generate TypeScript/router files in the checkout.
           # Keep committed release inputs and tools read-only.
-          docker run --rm \
+          docker run --rm --pull=never \
             --network none \
             --cap-drop=ALL \
             --security-opt=no-new-privileges:true \
@@ -267,7 +267,7 @@ jobs:
             -v "$PWD/.git:/work/.git:ro" \
             -w /work \
             -e HOME=/tmp -e CI=true -e NODE_OPTIONS \
-            node:22-bookworm npm run build:all
+            node:22-bookworm node scripts/ci-web-build.mjs
 
       - name: Verify individual artifact inputs
         run: |
@@ -275,7 +275,7 @@ jobs:
           # Capture the command status as well as its output; process
           # substitution alone would hide a failed Docker invocation.
           STANDALONE_LOCALES_OUTPUT="$(
-            docker run --rm \
+            docker run --rm --pull=never \
               --network none \
               --cap-drop=ALL \
               --security-opt=no-new-privileges:true \
@@ -310,6 +310,8 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: full-dist-build
+          # Many large assets are already compressed. Keep fast compression for the text files.
+          compression-level: 1
           path: dist/
           if-no-files-found: error
 
@@ -318,6 +320,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: standalone-universal-package
+          compression-level: 1
           path: |
             dist/naidan-standalone.zip
             dist/debug-file-protocol-standalone-build-report.json
@@ -329,6 +332,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: standalone-all-locale-packages
+          compression-level: 1
           path: |
             dist/naidan-standalone.zip
             dist/naidan-standalone-*.zip
@@ -341,6 +345,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: naidan-hosted
+          compression-level: 1
           path: |
             dist/naidan-hosted.zip
             dist/debug-tailwind-hosted/
@@ -365,31 +370,20 @@ jobs:
         with:
           node-image: node:22-bookworm
 
-      - name: Check Docs types
-        run: |
-          docker run --rm \
-            --network none \
-            --cap-drop=ALL \
-            --security-opt=no-new-privileges:true \
-            -u "$(id -u):$(id -g)" \
-            -v "$PWD:/work" -w /work \
-            -e HOME=/tmp -e CI=true \
-            node:22-bookworm npm run typecheck:docs
-
       - name: Test Docs independently
         run: |
-          docker run --rm \
+          docker run --rm --pull=never \
             --network none \
             --cap-drop=ALL \
             --security-opt=no-new-privileges:true \
             -u "$(id -u):$(id -g)" \
             -v "$PWD:/work" -w /work \
             -e HOME=/tmp -e CI=true \
-            node:22-bookworm npm run test:docs
+            node:22-bookworm npm run test:docs -- --maxWorkers=2
 
-      - name: Build Docs independently
+      - name: Typecheck and build Docs independently
         run: |
-          docker run --rm \
+          docker run --rm --pull=never \
             --network none \
             --cap-drop=ALL \
             --security-opt=no-new-privileges:true \
@@ -421,7 +415,8 @@ jobs:
         uses: actions/setup-node@v7.2.0
         with:
           node-version: 22.x
-          cache: 'npm'
+          # Wrangler is installed separately. This job consumes only built files.
+          package-manager-cache: false
 
       - name: Download full dist build artifact
         uses: actions/download-artifact@v8.0.2
@@ -514,7 +509,8 @@ jobs:
         uses: actions/setup-node@v7.2.0
         with:
           node-version: 22.x
-          cache: 'npm'
+          # Wrangler is installed separately. This job consumes only built files.
+          package-manager-cache: false
 
       - name: Download full dist build artifact
         uses: actions/download-artifact@v8.0.2
@@ -620,7 +616,8 @@ jobs:
         uses: actions/setup-node@v7.2.0
         with:
           node-version: 22.x
-          cache: 'npm'
+          # Wrangler is installed separately. This job consumes only built files.
+          package-manager-cache: false
 
       - name: Download full dist build artifact
         uses: actions/download-artifact@v8.0.2
@@ -910,6 +907,7 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+          submodules: recursive
 
       - name: Pull test runtimes (explicit network access)
         run: |

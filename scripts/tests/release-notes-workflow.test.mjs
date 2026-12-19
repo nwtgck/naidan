@@ -434,17 +434,57 @@ it('shared changelog formatting changes trigger release-note synchronization', (
 it('protects host publication tooling and Git state across dependency installation and build', async () => {
   const main = await readFile(new URL('.github/workflows/main.yml', root), 'utf8');
   const build = main.split('  build:\n')[1].split(/^  [a-z_]+:/m)[0];
-  const install = await readFile(new URL('.github/actions/retry-npm-ci/action.yml', root), 'utf8');
-  for (const [block, prefix] of [[install, '$GITHUB_WORKSPACE'], [build, '$PWD']]) {
-    assert.ok(block.includes(`-v "${prefix}/scripts:/work/scripts:ro"`));
-    assert.ok(block.includes(`-v "${prefix}/build:/work/build:ro"`));
-    assert.ok(block.includes(`-v "${prefix}/.git:/work/.git:ro"`));
+  for (const name of ['scripts', 'build', '.git']) {
+    assert.ok(build.includes(`-v "$PWD/${name}:/work/${name}:ro"`));
   }
   assert.ok(build.indexOf('capture-source') < build.indexOf('name: Install dependencies'));
   assert.ok(build.indexOf('rev-parse HEAD)" = "$GITHUB_SHA"') < build.indexOf('name: Run build'));
   assert.ok(build.includes('diff --quiet --no-ext-diff "$GITHUB_SHA" --'));
   assert.ok(build.indexOf('seal-build') < build.indexOf('name: Upload full dist build artifact'));
   assert.doesNotMatch(build, /setup-go@|go mod download|go run build\.go|naidan-server-binary/);
+});
+
+it('keeps CI builds, tests and release checks in offline containers with preloaded images', async () => {
+  const workflow = await readFile(new URL('.github/workflows/main.yml', root), 'utf8');
+  const commands = workflow.replaceAll(/\\\n\s*/g, ' ').split('\n').filter(line => line.includes('docker run '));
+  for (const command of commands) {
+    assert.match(command, /--pull=never\b/);
+    assert.match(command, /--network none\b/);
+    assert.match(command, /--cap-drop=ALL\b/);
+    assert.match(command, /--security-opt=no-new-privileges:true/);
+  }
+  for (const entry of ['node scripts/ci-web-build.mjs', 'node scripts/release-integrity.mjs',
+    'node --test scripts/tests/*.test.mjs', 'npm run test:only-failed', 'npm run test:docs', 'npm run build:docs']) {
+    assert.ok(commands.some(command => command.includes(entry)), `Expected offline command: ${entry}`);
+  }
+  const {scripts} = JSON.parse(await readFile(new URL('package.json', root), 'utf8'));
+  assert.match(scripts['build:docs'], /^npm run typecheck:docs && /);
+});
+
+it('keeps checkout code and lifecycle hooks out of the network-enabled install', async () => {
+  const install = await readFile(new URL('.github/actions/retry-npm-ci/action.yml', root), 'utf8');
+  const containers = install.split('docker run ').slice(1);
+  assert.equal(containers.length, 3);
+  const [offline, download, rebuild] = containers;
+  for (const block of [offline, rebuild]) {
+    assert.match(block, /--pull=never --network none --read-only/);
+    assert.ok(block.includes('-v "$GITHUB_WORKSPACE:/work:ro"'));
+  }
+  assert.ok(rebuild.includes('-e ONNXRUNTIME_NODE_INSTALL=skip'));
+  assert.ok(offline.includes('-v "$HOME/.npm:/npm-cache:ro"'));
+  assert.match(offline, /ci-npm-cache\.mjs prepare\s+npm ci --offline --ignore-scripts\s+node \/work\/scripts\/ci-npm-cache\.mjs verify/);
+  assert.match(download, /"\$NODE_IMAGE" npm ci --ignore-scripts; then/);
+  assert.doesNotMatch(download, /ci-npm-cache|\$stage|\/scripts|bash -/);
+  assert.deepEqual([...download.matchAll(/-v "([^"]+)"/g)].map(match => match[1]), [
+    '$GITHUB_WORKSPACE/package.json:/work/package.json:ro',
+    '$GITHUB_WORKSPACE/package-lock.json:/work/package-lock.json:ro',
+    '$GITHUB_WORKSPACE/node_modules:/work/node_modules',
+    '$HOME/.npm:/npm-cache',
+  ]);
+  assert.match(rebuild, /"\$NODE_IMAGE" npm rebuild --offline/);
+  assert.equal(install.match(/if: steps\.cache\.outputs\.installed != 'true'/g)?.length, 1);
+  assert.ok(install.indexOf('if: steps.cache.outputs.installed') < install.indexOf('npm ci --ignore-scripts'));
+  assert.doesNotMatch(install.slice(install.indexOf('- name: Run dependency install scripts')), /if:/);
 });
 
 it('starts Go tests independently and builds the server from the verified Web build alongside Cloudflare', async () => {

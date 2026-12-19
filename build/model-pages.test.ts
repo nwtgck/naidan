@@ -293,7 +293,7 @@ describe('model pages in the Hosted Vite output', () => {
     expect(existsSync(path.join(repository, 'scripts/build-model-pages.ts'))).toBe(false);
     const workflow = readFileSync(new URL('../.github/workflows/main.yml', import.meta.url), 'utf8');
     const parsed = parse(workflow) as { jobs: Record<string, { steps: Array<{ run?: string }> }> };
-    expect(parsed.jobs.build?.steps.some(step => step.run?.includes('node:22-bookworm npm run build:all'))).toBe(true);
+    expect(parsed.jobs.build?.steps.some(step => step.run?.includes('node:22-bookworm node scripts/ci-web-build.mjs'))).toBe(true);
     expect(workflow).not.toContain('build:model-pages');
     expect(workflow).not.toContain('model-page-publication');
     for (const name of ['publish_to_cloudflare', 'publish_to_cloudflare_local_only', 'publish_to_cloudflare_curated']) {

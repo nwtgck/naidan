@@ -1,6 +1,10 @@
 // Local-only publication evidence. All GitHub requests stay in the workflow.
-// !!! ALLOW-EXTERNAL-COMMAND git:* !!! -- Read the selected commit and require clean tracked source before building.
-// !!! ALLOW-EXTERNAL-COMMAND bash:* !!! -- Execute the exact auditable committed-tree fingerprint recipe.
+// !!! ALLOW-EXTERNAL-COMMAND git rev-parse --verify HEAD:* !!! -- Read the selected commit.
+// !!! ALLOW-EXTERNAL-COMMAND git status --porcelain=v1 --untracked-files=no --ignore-submodules=none:* !!! -- Require clean tracked source.
+// !!! ALLOW-EXTERNAL-COMMAND git rev-parse --show-prefix:* !!! -- Require the repository root.
+// !!! ALLOW-EXTERNAL-COMMAND git ls-tree -rlz --full-tree HEAD^{commit}:* !!! -- List committed paths and blob sizes.
+// !!! ALLOW-EXTERNAL-COMMAND git cat-file --batch --buffer:* !!! -- Read the listed blobs without checkout conversions.
+// !!! ALLOW-EXTERNAL-COMMAND bash --noprofile --norc:* !!! -- Run the published fingerprint recipe for submodules and oversized inputs.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {constants, createReadStream, writeSync} from 'node:fs';
@@ -11,6 +15,7 @@ import {runCommandSync} from '../build/command.ts';
 import {READ_ENV_GITHUB_REPOSITORY, READ_ENV_GITHUB_REF, READ_ENV_GITHUB_SHA, READ_ENV_GITHUB_RUN_ID, READ_ENV_GITHUB_RUN_ATTEMPT,
   READ_ENV_NAIDAN_WORKFLOW_ARTIFACTS,
   READ_ENV_PATH, READ_ENV_HOME} from '../build/node-env.ts';
+import {hashGitTree} from './treefingerprint.mjs';
 
 export const integrityName = 'naidan-release-integrity.yaml';
 export const fingerprintScheme = 'git-committed-tree-sha256-v1';
@@ -68,27 +73,54 @@ export async function hashFile({file}) {
   return {size, sha256: digest.digest('hex')};
 }
 
+function checkedOutput({result}) {
+  if (result.error) {
+    throw result.error;
+  }
+  assert.equal(result.status, 0, result.stderr.toString() || 'Source read failed');
+  return result.stdout;
+}
+
+export function treeFingerprint({root, env}) {
+  const maxBuffer = 8 * 1024 * 1024;
+  const options = {cwd: root, maxBuffer, env: {...env, LC_ALL: 'C', GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1'}};
+  const prefix = runCommandSync({argv: ['git', 'rev-parse', '--show-prefix'], options});
+  assert.equal(checkedOutput({result: prefix}).toString(), '\n', 'Run at a repository root');
+  const listing = runCommandSync({argv: ['git', 'ls-tree', '-rlz', '--full-tree', 'HEAD^{commit}'], options});
+  if (listing.error?.code !== 'ENOBUFS') {
+    const digest = hashGitTree({
+      records: checkedOutput({result: listing}),
+      maxBuffer,
+      readBlobs(input) {
+        const result = runCommandSync({argv: ['git', 'cat-file', '--batch', '--buffer'], options: {...options, input}});
+        return checkedOutput({result});
+      },
+    });
+    if (digest !== undefined) {
+      return digest;
+    }
+  }
+  const script = fileURLToPath(new URL('./treefingerprint.sh', import.meta.url));
+  const result = runCommandSync({argv: ['bash', '--noprofile', '--norc', script], options});
+  return checkedOutput({result}).toString().trim();
+}
+
 export async function captureSource({root, repository, commit, runId, buildAttempt}) {
   // Do not pass the publication token or shell startup hooks to these readers.
   const env = {PATH: READ_ENV_PATH(), HOME: READ_ENV_HOME(), LC_ALL: 'C',
     GIT_NO_REPLACE_OBJECTS: '1', GIT_NO_LAZY_FETCH: '1'};
   const options = {cwd: root, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']};
-  const git = ({args}) => {
-    const result = runCommandSync({argv: ['git', ...args], options});
-    assert.equal(result.status, 0, result.stderr || result.error?.message || 'Git source read failed');
-    return result.stdout.trim();
-  };
-  const head = await git({args: ['rev-parse', '--verify', 'HEAD']});
+  const revision = runCommandSync({argv: ['git', 'rev-parse', '--verify', 'HEAD'], options});
+  const head = checkedOutput({result: revision}).trim();
   assert.equal(head, commit, 'Checkout does not match the workflow source commit');
-  assert.equal(await git({args: ['status', '--porcelain=v1', '--untracked-files=no', '--ignore-submodules=none']}), '',
-    'Tracked source must be clean before the build');
-  const script = fileURLToPath(new URL('./treefingerprint.sh', import.meta.url));
-  const result = runCommandSync({argv: ['bash', '--noprofile', '--norc', script],
-    options: {...options, maxBuffer: 1024 * 1024}});
-  assert.equal(result.status, 0, result.stderr || result.error?.message || 'Source fingerprint failed');
+  const status = runCommandSync({
+    argv: ['git', 'status', '--porcelain=v1', '--untracked-files=no', '--ignore-submodules=none'], options,
+  });
+  assert.equal(checkedOutput({result: status}).trim(), '', 'Tracked source must be clean before the build');
+  const fingerprint = treeFingerprint({root, env});
   const context = {
     repository: `https://github.com/${repository}`, commit: head, run_id: runId, build_attempt: buildAttempt,
-    tree_fingerprint: {algorithm: 'sha256', scheme: fingerprintScheme, value: result.stdout.trim()},
+    tree_fingerprint: {algorithm: 'sha256', scheme: fingerprintScheme, value: fingerprint},
   };
   checkContext({context});
   return context;
@@ -119,10 +151,20 @@ export async function collectBuildInputs({root}) {
   const names = (await readdir(dist)).filter(name => name.endsWith('.zip')).sort();
   assert.ok(names.includes('naidan-standalone.zip') && names.includes('naidan-hosted.zip'), 'Missing universal/hosted ZIP');
   assert.ok(names.some(name => name.startsWith('naidan-standalone-')), 'Missing locale ZIPs');
+  const hostedPackages = new Map(files.filter(file => file.path.startsWith('hosted/naidan-standalone')
+    && file.path.endsWith('.zip')).map(file => [file.path.slice('hosted/'.length), file]));
   for (const name of names) {
     assert.match(name, zipPattern, 'Unexpected build ZIP');
-    files.push({path: name, ...await hashFile({file: path.join(dist, name)})});
+    const identity = await hashFile({file: path.join(dist, name)});
+    if (name !== 'naidan-hosted.zip') {
+      const hosted = hostedPackages.get(name);
+      assert.ok(hosted && hosted.size === identity.size && hosted.sha256 === identity.sha256,
+        `Missing or different hosted copy of ${name}`);
+      hostedPackages.delete(name);
+    }
+    files.push({path: name, ...identity});
   }
+  assert.equal(hostedPackages.size, 0, 'Unexpected standalone ZIP in hosted build');
   return files.sort((a, b) => a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 }
 

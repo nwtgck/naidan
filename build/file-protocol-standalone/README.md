@@ -15,7 +15,7 @@ Implementation details live under `plugin/` and are grouped by behavior rather t
 - `source-policy/` contains source/module-graph policies such as Vite Worker queries, `importScripts()`, Raw Worker construction, Worker-realm globals, and CommonJS compatibility.
 - `worker-entry.ts` owns Worker virtual entries and generated clients; `worker-definition.ts` owns validation/normalization of caller definitions.
 - `worker-css.ts`, `external-wasm.ts`, `preload-helper.ts`, and `empty-css.ts` own focused output compatibility policies.
-- `systemjs-output.ts` owns the single post-bundle SystemJS lifecycle hook. It transforms one JavaScript chunk at a time and delegates HTML semantics to `html-rewrite.ts` without creating a second Vite-plugin boundary.
+- `systemjs-output.ts` owns the single post-bundle SystemJS lifecycle hook. For large bundles, `systemjs-transform.ts` distributes independent Babel transforms between the build thread and up to two Node workers. The hook applies results in bundle order before delegating HTML semantics to `html-rewrite.ts`.
 - `html-rewrite.ts` separates HTML decision-making from application with a small rewrite plan that is created and immediately applied to the same original HTML source.
 - `diagnostics.ts` and `output-graph.ts` contain narrowly shared data/graph definitions; there is intentionally no generic `utils.ts` bucket or internal `index.ts` barrel.
 - `locale-package-plan.ts`, `package-html.ts`, and `release-packaging.ts` own fail-closed locale package projection, structural package metadata insertion, and the post-validation archive handoff. They stay inside `plugin/` because they are phases of the standalone build integration rather than generic release utilities.

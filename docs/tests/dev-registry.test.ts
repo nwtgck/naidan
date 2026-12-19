@@ -85,6 +85,16 @@ describe('Docs development registry', () => {
     const reorderedPurpose = purposeSource.replace("['standalone', 'endpoint-type-ollama'", "['endpoint-type-ollama', 'standalone'");
     expect(reorderedPurpose).not.toBe(purposeSource);
     await using dev = await startSiteDev({ root: fixture.root });
+    const updatePurpose = async ({ source }: { source: string }): Promise<void> => {
+      // Poll the parent's inexpensive factory import. Rendering while Vite is
+      // retiring the old child can race the restart on a busy test worker.
+      const readFactory = async () => (await dev.server.ssrLoadModule('/docs/build/dev.ts')).createDocsDevServer;
+      const previous = await readFactory();
+      await writeFile(purposeFile, source);
+      await vi.waitFor(async () => {
+        expect(await readFactory()).not.toBe(previous);
+      }, { timeout: 10000, interval: 100 });
+    };
     const assertGuidePurpose = async ({ locale, first, second }: { locale: 'en' | 'ja'; first: string; second: string }): Promise<void> => {
       const response = await dev.request({ url: `/docs/${locale}/file-access/` });
       expect(response.status).toBe(200);
@@ -106,17 +116,13 @@ describe('Docs development registry', () => {
     await assertGuidePurpose({ locale: 'ja', first: 'standalone', second: 'endpoint-type-ollama' });
     await assertHomePurpose({ first: 'standalone', second: 'endpoint-type-ollama' });
 
-    await writeFile(purposeFile, reorderedPurpose);
-    await vi.waitFor(async () => {
-      await assertGuidePurpose({ locale: 'en', first: 'endpoint-type-ollama', second: 'standalone' });
-    }, { timeout: 10000, interval: 100 });
+    await updatePurpose({ source: reorderedPurpose });
+    await assertGuidePurpose({ locale: 'en', first: 'endpoint-type-ollama', second: 'standalone' });
     await assertGuidePurpose({ locale: 'ja', first: 'endpoint-type-ollama', second: 'standalone' });
     await assertHomePurpose({ first: 'endpoint-type-ollama', second: 'standalone' });
 
-    await writeFile(purposeFile, purposeSource);
-    await vi.waitFor(async () => {
-      await assertGuidePurpose({ locale: 'en', first: 'standalone', second: 'endpoint-type-ollama' });
-    }, { timeout: 10000, interval: 100 });
+    await updatePurpose({ source: purposeSource });
+    await assertGuidePurpose({ locale: 'en', first: 'standalone', second: 'endpoint-type-ollama' });
     await assertGuidePurpose({ locale: 'ja', first: 'standalone', second: 'endpoint-type-ollama' });
     await assertHomePurpose({ first: 'standalone', second: 'endpoint-type-ollama' });
   });
@@ -216,7 +222,7 @@ const broken = ;`);
     expect(brokenPage).not.toBe(pageSource);
     await writeFile(pageFile, brokenPage);
 
-    const parent = await createServer({ configFile: path.join(fixture.docs, 'vite.config.ts'), server: { middlewareMode: true, hmr: false, ws: false }, logLevel: 'silent' });
+    const parent = await createServer({ configFile: path.join(fixture.docs, 'vite.config.ts'), cacheDir: path.join(fixture.root, '.cache/parent-vite'), server: { middlewareMode: true, hmr: false, ws: false }, logLevel: 'silent' });
     await using _parent = {
       async [Symbol.asyncDispose]() {
         await parent.close();

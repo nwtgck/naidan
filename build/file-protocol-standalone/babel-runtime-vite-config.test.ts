@@ -1,6 +1,7 @@
 import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
 import { loadConfigFromFile, type Plugin, type PluginOption } from 'vite';
+import { transformSystemJsChunks } from './plugin/systemjs-transform.js';
 
 function collectPlugins(options: readonly PluginOption[]): Plugin[] {
   const plugins: Plugin[] = [];
@@ -88,7 +89,9 @@ async function createSystemJsOutputHarness(): Promise<Readonly<{
   };
 }
 
-describe('file protocol standalone Vite config Babel interop', () => {
+// Each harness reloads the Vite config for fresh plugin state. Any load can
+// exceed the default five seconds while the CI runner is busy.
+describe('file protocol standalone Vite config Babel interop', { timeout: 20_000 }, () => {
   it('runs the Raw Worker AST policy through Vite config loading', async () => {
     const plugin = requirePlugin(
       await loadStandalonePlugins(),
@@ -148,6 +151,38 @@ describe('file protocol standalone Vite config Babel interop', () => {
     await expect(generateBundle(bundle)).rejects.toThrow('requires exactly one HTML entry; found 0');
     expect(bundle['assets/probe.js'].code).toContain('System.register(');
     expect(bundle['assets/probe.js'].code).toContain('_context.import("./dependency.js")');
+  });
+
+  it('keeps the original chunk order and inline Babel output when a large bundle is split across workers', async () => {
+    const { generateBundle } = await createSystemJsOutputHarness();
+    const chunks = Array.from({ length: 1025 }, (_, index) => ({
+      type: 'chunk',
+      fileName: `assets/probe-${index}.js`,
+      name: `probe-${index}`,
+      isEntry: index === 0,
+      facadeModuleId: `/tmp/probe-${index}.ts`,
+      imports: [],
+      dynamicImports: [],
+      modules: {},
+      code: index % 3 === 0
+        ? `export const load = () => import("./dependency-${index}.js");`
+        : `export const value = ${index};`,
+      map: {},
+    }));
+    const expected = await transformSystemJsChunks({ chunks, parallelism: 1 });
+    const bundle = Object.fromEntries(chunks.map(chunk => [chunk.fileName, chunk]));
+
+    await expect(generateBundle(bundle)).rejects.toThrow('requires exactly one HTML entry; found 0');
+    expect(chunks.map(chunk => chunk.code)).toEqual(expected);
+    expect(chunks.every(chunk => chunk.map === null)).toBe(true);
+  });
+
+  it('propagates a Babel failure in a worker with the original file name', async () => {
+    const chunks = Array.from({ length: 513 }, (_, index) => ({
+      fileName: `assets/chunk-${index}.js`,
+      code: index === 42 ? 'export const broken = ;' : 'export {};',
+    }));
+    await expect(transformSystemJsChunks({ chunks, parallelism: 2 })).rejects.toThrow('chunk-42.js');
   });
 
   it('uses parsed HTML semantics for an unquoted, reordered Vite application entry', async () => {

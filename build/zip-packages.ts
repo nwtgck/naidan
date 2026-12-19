@@ -1,7 +1,9 @@
 import fs from 'node:fs';
+import { availableParallelism } from 'node:os';
 import path from 'node:path';
 
-import JSZip from 'jszip';
+import type JSZip from 'jszip';
+import { addDeflatedEntry, deflateZipEntry, type DeflatedEntry, ZipArchive } from './zip-deflate.ts';
 
 export type ZipPackageDefinition = Readonly<{
   zipFileName: string;
@@ -45,33 +47,59 @@ function assertPackageDefinitions({ packages }: {
   }
 }
 
-function addDirectoryToZip(zip: JSZip, basePath: string, relativePath = '', options: Readonly<{
-  excludedFileNames?: ReadonlySet<string>;
-  fileOverrides?: ReadonlyMap<string, string | Buffer>;
-}> = {}): void {
+type ZipSource = {
+  fileName: string;
+  filePath: string;
+  entry?: DeflatedEntry;
+};
+
+function* walkZipSources({ basePath, relativePath }: {
+  basePath: string;
+  relativePath: string;
+}): Generator<ZipSource> {
   const fullPath = path.join(basePath, relativePath);
   const items = fs.readdirSync(fullPath).sort();
 
   for (const item of items) {
     const itemPath = path.join(fullPath, item);
     const itemRelativePath = path.join(relativePath, item);
-    const zipFileName = normalizeArchiveRelativePath({ value: itemRelativePath });
     const stat = fs.lstatSync(itemPath);
     if (stat.isSymbolicLink() || (!stat.isFile() && !stat.isDirectory())) {
       throw new Error(`ZIP input must be a regular file or directory: ${itemPath}`);
     }
 
     if (stat.isDirectory()) {
-      addDirectoryToZip(zip, basePath, itemRelativePath, options);
+      yield* walkZipSources({ basePath, relativePath: itemRelativePath });
       continue;
     }
-    if (options.excludedFileNames?.has(zipFileName) === true) {
-      continue;
-    }
-
-    const content = options.fileOverrides?.get(zipFileName) ?? fs.readFileSync(itemPath);
-    zip.file(zipFileName, content);
+    yield { fileName: normalizeArchiveRelativePath({ value: itemRelativePath }), filePath: itemPath };
   }
+}
+
+async function prepareZipSources({ sourceDirectory, packages }: {
+  sourceDirectory: string;
+  packages: readonly ZipPackageDefinition[];
+}): Promise<ZipSource[]> {
+  // One source tree per release. An override belongs to its own variant and
+  // must never populate the shared entry for the underlying file.
+  const sources: ZipSource[] = [];
+  const queue = walkZipSources({ basePath: sourceDirectory, relativePath: '' });
+
+  // Bound the live uncompressed buffers and zlib workspaces, even for large
+  // hosted releases. Workers fill slots in the original sorted traversal.
+  const concurrency = Math.min(availableParallelism(), 4);
+  async function compressNext(): Promise<void> {
+    for (const source of queue) {
+      sources.push(source);
+      const needsOriginal = packages.some(definition =>
+        !definition.excludedFileNames?.has(source.fileName) && !definition.fileOverrides?.has(source.fileName));
+      if (needsOriginal) {
+        source.entry = await deflateZipEntry({ bytes: fs.readFileSync(source.filePath) });
+      }
+    }
+  }
+  await Promise.all(Array.from({ length: concurrency }, () => compressNext()));
+  return sources;
 }
 
 /** Check the final archive entries, after locale filtering and VERSION.txt insertion.
@@ -111,13 +139,13 @@ function assertStandaloneZipLayout({ zip, folderName }: {
 }
 
 async function stageZipPackage({
-  sourceDirectory,
+  sources,
   archiveDirectory,
   version,
   definition,
   ordinal,
 }: Readonly<{
-  sourceDirectory: string;
+  sources: readonly ZipSource[];
   archiveDirectory: string;
   version: string;
   definition: ZipPackageDefinition;
@@ -135,18 +163,24 @@ async function stageZipPackage({
     }
     }
   })();
-  if (standaloneLayout && fs.existsSync(path.join(sourceDirectory, 'VERSION.txt'))) {
-    throw new Error('Standalone VERSION.txt must be supplied by the ZIP packager');
-  }
-  const zip = new JSZip();
+  const zip = new ZipArchive();
   const folder = zip.folder(definition.folderName);
   if (folder === null) {
     throw new Error(`Could not create ZIP folder: ${definition.folderName}`);
   }
-  addDirectoryToZip(folder, sourceDirectory, '', {
-    excludedFileNames: definition.excludedFileNames,
-    fileOverrides: definition.fileOverrides,
-  });
+  for (const { fileName, entry } of sources) {
+    if (definition.excludedFileNames?.has(fileName)) {
+      continue;
+    }
+    const override = definition.fileOverrides?.get(fileName);
+    if (override !== undefined) {
+      folder.file(fileName, override);
+    } else if (entry !== undefined) {
+      addDeflatedEntry({ folder, fileName, entry });
+    } else {
+      throw new Error(`Missing ZIP source entry: ${fileName}`);
+    }
+  }
   folder.file('VERSION.txt', version);
   if (standaloneLayout) {
     assertStandaloneZipLayout({ zip, folderName: definition.folderName });
@@ -160,8 +194,8 @@ async function stageZipPackage({
     entry.date = archiveDate;
   }
 
-  // Standalone bundling is already memory-heavy. Compress package variants one
-  // at a time so adding locales does not multiply live DEFLATE buffers.
+  // Only overrides and VERSION.txt need compression here. Assemble and write
+  // one variant at a time so archive-sized buffers do not multiply by locale.
   const content = await zip.generateAsync({
     type: 'nodebuffer',
     compression: 'DEFLATE',
@@ -249,12 +283,16 @@ export async function createZipPackages({
   if (!fs.lstatSync(sourceDirectory).isDirectory()) {
     throw new Error(`ZIP input must be a real directory: ${sourceDirectory}`);
   }
+  if (packages.some(definition => definition.layout === 'standalone') && fs.existsSync(path.join(sourceDirectory, 'VERSION.txt'))) {
+    throw new Error('Standalone VERSION.txt must be supplied by the ZIP packager');
+  }
 
+  const sources = await prepareZipSources({ sourceDirectory, packages });
   const staged: StagedZipPackage[] = [];
   try {
     for (const [ordinal, definition] of packages.entries()) {
       staged.push(await stageZipPackage({
-        sourceDirectory,
+        sources,
         archiveDirectory,
         version,
         definition,

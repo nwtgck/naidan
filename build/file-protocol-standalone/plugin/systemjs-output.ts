@@ -1,5 +1,5 @@
-import { transformAsync } from '@babel/core';
 import { Buffer } from 'node:buffer';
+import { availableParallelism } from 'node:os';
 import type { OutputAsset, OutputChunk } from 'rolldown';
 import type { Plugin } from 'vite';
 import type { ChunkDiagnostic, StandaloneBuildDiagnostics } from './diagnostics.ts';
@@ -8,15 +8,17 @@ import {
   createSystemJsFileScriptLoaderPatchSource,
   createSystemJsPhysicalLoadRecoverySource,
 } from '../file-protocol-startup-support.ts';
-import { babelTransformDynamicImportPlugin, babelTransformModulesSystemjsPlugin } from '../babel-runtime.ts';
+import { transformSystemJsChunks } from './systemjs-transform.ts';
 
-async function transformOutputChunkToSystemJsInPlace({
+function applySystemJsChunk({
   output,
+  code,
   diagnostics,
 }: Readonly<{
   output: OutputChunk;
+  code: string;
   diagnostics: StandaloneBuildDiagnostics;
-}>): Promise<void> {
+}>): void {
   const chunkRecord: ChunkDiagnostic = {
     fileName: output.fileName,
     name: output.name,
@@ -27,26 +29,7 @@ async function transformOutputChunkToSystemJsInPlace({
     moduleIds: Object.keys(output.modules),
     beforeBytes: Buffer.byteLength(output.code),
   };
-  const transformed = await transformAsync(output.code, {
-    filename: output.fileName,
-    babelrc: false,
-    configFile: false,
-    ast: false,
-    code: true,
-    compact: true,
-    minified: true,
-    comments: false,
-    sourceType: 'module',
-    sourceMaps: false,
-    plugins: [babelTransformDynamicImportPlugin, babelTransformModulesSystemjsPlugin],
-  });
-  if (!transformed?.code) {
-    throw new Error(`No SystemJS transform output for ${output.fileName}`);
-  }
-  if (!transformed.code.includes('System.register(')) {
-    throw new Error(`SystemJS transform did not emit System.register for ${output.fileName}`);
-  }
-  output.code = `${transformed.code}\n`;
+  output.code = code;
   output.map = null;
   chunkRecord.afterBytes = Buffer.byteLength(output.code);
   diagnostics.chunks.push(chunkRecord);
@@ -113,8 +96,14 @@ export function createSystemJsOutputPlugin({
         );
         const outputByFileName = new Map(outputs.map(output => [output.fileName, output]));
         const chunkByFileName = new Map(chunkOutputs.map(output => [output.fileName, output]));
-        for (const output of chunkOutputs) {
-          await transformOutputChunkToSystemJsInPlace({ output, diagnostics });
+        // Send only the source and its name. Rolldown owns the rest of each
+        // chunk, and the HTML rewrite must see a fully transformed bundle.
+        const transformed = await transformSystemJsChunks({
+          chunks: chunkOutputs.map(({ fileName, code }) => ({ fileName, code })),
+          parallelism: availableParallelism(),
+        });
+        for (const [index, output] of chunkOutputs.entries()) {
+          applySystemJsChunk({ output, code: transformed[index], diagnostics });
         }
 
         const htmlOutputs = Object.values(bundle).filter(
