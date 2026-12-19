@@ -497,11 +497,12 @@ it('keeps CI builds, tests and release checks in offline containers with preload
     assert.match(command, /--security-opt=no-new-privileges:true/);
   }
   for (const entry of ['node scripts/ci-web-build.mjs', 'node scripts/release-integrity.mjs',
-    'node --test scripts/tests/*.test.mjs', 'npm run test:only-failed -- --reporter=default --config build/vitest.ci.config.ts',
-    'npm run test:only-failed -- --reporter=default --config docs/vitest.config.ts --maxWorkers=2 docs', 'npm run build:docs']) {
+    'node --test scripts/tests/*.test.mjs', 'npm run test -- --run --config build/vitest.ci.config.ts',
+    'npm run test:docs -- --maxWorkers=2', 'npm run build:docs']) {
     assert.ok(commands.some(command => command.includes(entry)), `Expected offline command: ${entry}`);
   }
   const {scripts} = JSON.parse(await readFile(new URL('package.json', root), 'utf8'));
+  assert.equal(scripts['test:docs'], 'vitest run --config docs/vitest.config.ts docs');
   assert.match(scripts['build:docs'], /^npm run typecheck:docs && /);
 });
 

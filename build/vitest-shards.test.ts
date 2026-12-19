@@ -12,15 +12,15 @@ const ordinary = Array.from({ length: 120 }, (_, i) => ({
   moduleId: resolve(root, `src/new-suite/test-${i}.test.ts`),
 }));
 
-it('runs all shard indexes exactly once in CI, without filtering to previously failed tests', () => {
+it('runs all shard indexes exactly once in CI with the regular Vitest reporter', () => {
   const { jobs } = parse(readFileSync(resolve(root, '.github/workflows/main.yml'), 'utf8'));
   const { shardIndex, shardTotal } = jobs.test.strategy.matrix;
   expect(shardTotal).toEqual([8]);
   expect(shardIndex).toEqual(Array.from({ length: shardTotal[0] }, (_, index) => index + 1));
   const step = jobs.test.steps.find((entry: { name: string }) => entry.name === 'Run tests');
-  expect(step.run).toContain('npm run test:only-failed -- --reporter=default --config build/vitest.ci.config.ts --shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }}');
+  expect(step.run).toContain('npm run test -- --run --config build/vitest.ci.config.ts --shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }}');
   const { scripts } = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'));
-  expect(scripts['test:only-failed']).toBe('vitest --reporter=./src/FailedOnlyReporter.ts --run');
+  expect(scripts.test).toBe('vitest');
 });
 
 it('assigns each original specification to exactly one of eight independent CI runners', () => {

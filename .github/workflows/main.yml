@@ -105,7 +105,7 @@ jobs:
             -v "$PWD:/work" -w /work \
             -e HOME=/tmp -e CI=true -e FORCE_COLOR -e npm_config_color \
             node:22-bookworm \
-            npm run test:only-failed -- --reporter=default --config build/vitest.ci.config.ts --shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }} \
+            npm run test -- --run --config build/vitest.ci.config.ts --shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }} \
             2>&1 | tee "$RUNNER_TEMP/test-logs/npm-test-shard-${{ matrix.shardIndex }}-of-${{ matrix.shardTotal }}.log"
 
       - name: Upload test shard log
@@ -513,7 +513,7 @@ jobs:
             -u "$(id -u):$(id -g)" \
             -v "$PWD:/work" -w /work \
             -e HOME=/tmp -e CI=true \
-            node:22-bookworm npm run test:only-failed -- --reporter=default --config docs/vitest.config.ts --maxWorkers=2 docs
+            node:22-bookworm npm run test:docs -- --maxWorkers=2
 
       - name: Typecheck and build Docs independently
         run: |
