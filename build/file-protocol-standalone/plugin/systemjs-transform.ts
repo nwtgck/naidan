@@ -30,8 +30,34 @@ export function transformSystemJsChunk({ fileName, code }: { fileName: string; c
   return `${transformed.code}\n`;
 }
 
-export async function transformSystemJsChunks({ chunks, parallelism }: {
+export function planSystemJsBatches({ chunks, chunkNodeCounts, count }: {
   chunks: readonly ChunkSource[];
+  chunkNodeCounts: ReadonlyMap<string, number>;
+  count: number;
+}): number[][] {
+  // The Raw Worker pass already counted the syntax nodes. A large embedded
+  // binary can be a single literal and cost much less than a small code module.
+  // These counts are scheduling hints only. Later plugins can change or add
+  // chunks, so always transform the current code and fall back to its length.
+  const weights = chunks.map(({ fileName, code }) => {
+    // Minified code averages about four characters per node. Use the same
+    // scale for the 1 KiB per-module cost of starting a Babel pass.
+    const nodes = chunkNodeCounts.get(fileName) ?? code.length / 4;
+    return nodes + 256;
+  });
+  const batches = Array.from({ length: count }, () => ({ weight: 0, indices: new Array<number>() }));
+  const indices = chunks.map((_, index) => index).sort((a, b) => weights[b] - weights[a]);
+  for (const index of indices) {
+    const batch = batches.reduce((a, b) => a.weight <= b.weight ? a : b);
+    batch.indices.push(index);
+    batch.weight += weights[index];
+  }
+  return batches.map(batch => batch.indices);
+}
+
+export async function transformSystemJsChunks({ chunks, chunkNodeCounts, parallelism }: {
+  chunks: readonly ChunkSource[];
+  chunkNodeCounts: ReadonlyMap<string, number>;
   parallelism: number;
 }): Promise<string[]> {
   // Loading Babel in separate V8 heaps has a fixed startup and memory cost.
@@ -41,20 +67,11 @@ export async function transformSystemJsChunks({ chunks, parallelism }: {
     return chunks.map(transformSystemJsChunk);
   }
 
-  // Balance the largest modules first. Include a small per-module cost for
-  // the many tiny locale chunks, which still require a full Babel pass.
-  const batches = Array.from({ length: count }, () => ({ weight: 0, indices: new Array<number>() }));
-  const indices = chunks.map((_, index) => index).sort((a, b) => chunks[b].code.length - chunks[a].code.length);
-  for (const index of indices) {
-    const batch = batches.reduce((a, b) => a.weight <= b.weight ? a : b);
-    batch.indices.push(index);
-    batch.weight += chunks[index].code.length + 1024;
-  }
-
+  const batches = planSystemJsBatches({ chunks, chunkNodeCounts, count });
   const results = new Array<string>(chunks.length);
   const workers: Worker[] = [];
   try {
-    await Promise.all(batches.map(async ({ indices }, batchIndex) => {
+    await Promise.all(batches.map(async (indices, batchIndex) => {
       // Start the helpers before using the build's existing Babel instance
       // for the last batch. This saves another worker heap and startup.
       if (batchIndex === batches.length - 1) {

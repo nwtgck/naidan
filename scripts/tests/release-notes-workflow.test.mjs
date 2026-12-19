@@ -1,6 +1,6 @@
 // Execute the actual inline workflow JavaScript with mocked GitHub methods.
 // No copied implementation, npm packages, credentials, or network are needed.
-// !!! ALLOW-EXTERNAL-COMMAND bash -e:* !!! -- Exercise the prerelease shell with a local gh stub.
+// !!! ALLOW-EXTERNAL-COMMAND bash -e:* !!! -- Exercise workflow steps with local gh and docker stubs.
 import assert from 'node:assert/strict';
 import {mkdtemp, mkdir, readFile, writeFile, rm} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -444,6 +444,49 @@ it('protects host publication tooling and Git state across dependency installati
   assert.doesNotMatch(build, /setup-go@|go mod download|go run build\.go|naidan-server-binary/);
 });
 
+it('waits for the same attempt and only hands off verified Standalone builds', async t => {
+  const main = await readFile(new URL('.github/workflows/main.yml', root), 'utf8');
+  const hosted = main.split('  build:\n')[1].split(/^  [a-z_]+:/m)[0];
+  const standalone = main.split('  build_standalone:\n')[1].split(/^  [a-z_]+:/m)[0];
+  assert.doesNotMatch(hosted + standalone, /^    needs:/m);
+  assert.match(standalone, /if: github\.run_attempt == '1'[\s\S]*\*web-source[\s\S]*\*web-install[\s\S]*\*web-check[\s\S]*npm run build:standalone/);
+  assert.match(standalone, /if: failure\(\)[\s\S]*Re-run failed jobs[\s\S]*GITHUB_STEP_SUMMARY/);
+  for (const job of [hosted, standalone]) {
+    assert.ok(job.includes('name: standalone-input-${{ github.run_attempt }}'));
+  }
+  assert.match(hosted, /if \[ "\$GITHUB_RUN_ATTEMPT" = 1 \]; then[\s\S]*--detach.*\/handoff:ro[\s\S]*args=\(hosted\)/);
+  assert.match(hosted, /name: standalone-input-.+\n +digest-mismatch: error\n +path: .*\/standalone/);
+  assert.match(hosted, /cmp .*naidan-standalone-source\.json[\s\S]*touch .*\/handoff\/ready[\s\S]*docker wait naidan-hosted[\s\S]*test "\$status" = 0[\s\S]*seal-build/);
+  assert.ok(hosted.includes('cmp "$archive" "dist/${archive##*/}"'));
+  const poll = hosted.split('Wait for this attempt')[1].split('run: |\n')[1].split('\n      - name:')[0];
+  assert.ok(poll.includes('select(.name == "build_standalone")'));
+  const cwd = await mkdtemp(path.join(tmpdir(), 'naidan-ci-poll-'));
+  t.after(() => rm(cwd, {recursive: true, force: true}));
+  const stub = `\
+docker() { echo "$RUNNING"; }
+gh() {
+  test "$1" = api || exit 10
+  test "$2" = "repos/example/repo/actions/runs/42/attempts/1/jobs?per_page=100" || exit 11
+  if [[ "$STATE" == unavailable || "$STATE" == transient ]]; then return 1; fi
+  echo "$STATE"
+}
+sleep() { if [[ "$STATE" != unavailable ]]; then STATE=success; fi; }
+`;
+  for (const [running, state, expected] of [
+    ['true', 'success', 0], ['true', 'in_progress', 0], ['true', 'failure', 1],
+    ['true', 'cancelled', 1], ['true', 'skipped', 1], ['false', 'success', 1],
+    ['true', 'unavailable', 1], ['true', 'transient', 0],
+  ]) {
+    const result = runCommandSync({
+      argv: ['bash', '-e', '-c', stub + poll],
+      options: {cwd, encoding: 'utf8', timeout: 3000, env: {
+        RUNNING: running, STATE: state, GITHUB_REPOSITORY: 'example/repo', GITHUB_RUN_ID: '42', GITHUB_RUN_ATTEMPT: '1',
+      }},
+    });
+    assert.equal(result.status, expected, result.stderr || result.error?.message);
+  }
+});
+
 it('keeps CI builds, tests and release checks in offline containers with preloaded images', async () => {
   const workflow = await readFile(new URL('.github/workflows/main.yml', root), 'utf8');
   const commands = workflow.replaceAll(/\\\n\s*/g, ' ').split('\n').filter(line => line.includes('docker run '));
@@ -454,7 +497,8 @@ it('keeps CI builds, tests and release checks in offline containers with preload
     assert.match(command, /--security-opt=no-new-privileges:true/);
   }
   for (const entry of ['node scripts/ci-web-build.mjs', 'node scripts/release-integrity.mjs',
-    'node --test scripts/tests/*.test.mjs', 'npm run test:only-failed', 'npm run test:docs', 'npm run build:docs']) {
+    'node --test scripts/tests/*.test.mjs', 'npm run test:only-failed -- --reporter=default --config build/vitest.ci.config.ts',
+    'npm run test:only-failed -- --reporter=default --config docs/vitest.config.ts --maxWorkers=2 docs', 'npm run build:docs']) {
     assert.ok(commands.some(command => command.includes(entry)), `Expected offline command: ${entry}`);
   }
   const {scripts} = JSON.parse(await readFile(new URL('package.json', root), 'utf8'));
@@ -480,8 +524,8 @@ it('keeps checkout code and lifecycle hooks out of the network-enabled install',
     '$stage:/work/node_modules',
     '$HOME/.npm:/npm-cache:ro',
   ]);
-  assert.match(offline, /"\$NODE_IMAGE" npm ci --offline --ignore-scripts; then\s+mv -T "\$stage" "\$GITHUB_WORKSPACE\/node_modules"\s+echo 'installed=true'/);
-  assert.match(download, /"\$NODE_IMAGE" npm ci --ignore-scripts; then/);
+  assert.match(offline, /"\$NODE_IMAGE" npm ci --offline --ignore-scripts &&\s+\(cd "\$stage" .*native-packages"\); then\s+mv -T "\$stage" "\$GITHUB_WORKSPACE\/node_modules"\s+echo 'installed=true'/);
+  assert.match(download, /"\$NODE_IMAGE" npm ci --ignore-scripts &&\s+\(cd "\$GITHUB_WORKSPACE\/node_modules" .*native-packages"\); then/);
   assert.doesNotMatch(download, /\$stage|\/scripts|bash -/);
   assert.deepEqual([...download.matchAll(/-v "([^"]+)"/g)].map(match => match[1]), [
     ...manifests,
@@ -494,15 +538,86 @@ it('keeps checkout code and lifecycle hooks out of the network-enabled install',
   assert.doesNotMatch(install.slice(install.indexOf('- name: Run dependency install scripts')), /if:/);
 });
 
+it('rejects partial native installs even when npm ci returns zero and retries the download', async t => {
+  const install = await readFile(new URL('.github/actions/retry-npm-ci/action.yml', root), 'utf8');
+  const step = name => install.split(`    - name: ${name}`)[1].split('      run: |\n')[1].split('\n    - name:')[0];
+  const cache = step('Try the npm cache without network access');
+  const download = step('Download dependencies with npm ci (network enabled)');
+  const cwd = await mkdtemp(path.join(tmpdir(), 'naidan-native-'));
+  t.after(() => rm(cwd, {recursive: true, force: true}));
+  await mkdir(path.join(cwd, '.npm/_cacache'), {recursive: true});
+  const nested = 'vite/node_modules/lightningcss-linux-x64-gnu/package.json';
+  await writeFile(path.join(cwd, 'native-packages'), `@esbuild/linux-x64/package.json\0${nested}\0`);
+  // Simulate a successful npm exit with a missing nested native dependency
+  // both on the offline attempt and on the first network attempt.
+  const script = `\
+docker() {
+  dest=\${stage:-node_modules}
+  mkdir -p "$dest/@esbuild/linux-x64"
+  touch "$dest/@esbuild/linux-x64/package.json"
+  if [ "$attempt" = 2 ]; then
+    mkdir -p "$dest/${path.dirname(nested)}"
+    touch "$dest/${nested}"
+  fi
+}
+sleep() { :; }
+(
+${cache}
+)
+test ! -s "$GITHUB_OUTPUT"
+test ! -e node_modules
+(
+${download}
+)
+test -f "node_modules/${nested}"
+`;
+  const result = runCommandSync({
+    argv: ['bash', '-e', '-c', script],
+    options: {cwd, encoding: 'utf8', env: {
+      HOME: cwd, RUNNER_TEMP: cwd, GITHUB_WORKSPACE: cwd, GITHUB_OUTPUT: path.join(cwd, 'outputs'),
+    }},
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
+it('restores the original ZIPs before verifying the server inputs and the release candidate', async () => {
+  const main = await readFile(new URL('.github/workflows/main.yml', root), 'utf8');
+  assert.match(main, /name: full-dist-build[\s\S]*?path: \|\n +dist\/\n +!dist\/\*\.zip/);
+  assert.ok(main.includes('hosted-artifact-id: ${{ steps.hosted.outputs.artifact-id }}'));
+  assert.match(main, /artifact-ids: \$\{\{ needs\.build\.outputs\.hosted-artifact-id \}\}\n +digest-mismatch: error/);
+  for (const name of ['build_naidan_server', 'prepare_release']) {
+    const job = main.split(`  ${name}:\n`)[1].split(/^  [a-z_]+:/m)[0];
+    assert.match(job, /Download the web build[\s\S]*download-hosted-zip[\s\S]*restore-release-zips[\s\S]*verify-build/);
+  }
+  assert.ok(main.includes('cp "$RUNNER_TEMP/hosted-archive/naidan-hosted.zip" dist/'));
+  assert.ok(main.includes('cp dist/hosted/naidan-standalone*.zip dist/'));
+});
+
+it('requires both Local-Only deployments for the original status and reports only the primary URL', async () => {
+  const main = await readFile(new URL('.github/workflows/main.yml', root), 'utf8');
+  const primary = main.split('  publish_local_primary:\n')[1].split(/^  [a-z_]+:/m)[0];
+  const legacy = main.split('  publish_local_legacy:\n')[1].split(/^  [a-z_]+:/m)[0];
+  const status = main.split('  publish_to_cloudflare_local_only:\n')[1].split(/^  [a-z_]+:/m)[0];
+  assert.match(primary, /LOCAL_ONLY_CLOUDFLARE_API_TOKEN[\s\S]*--project-name=naidan-local-only\n/);
+  assert.match(legacy, /ONLY_LOCAL_CLOUDFLARE_API_TOKEN[\s\S]*--project-name=naidan-only-local\n/);
+  assert.doesNotMatch(primary + legacy, /createCommitStatus/);
+  assert.match(status, /needs: \[build, build_docs, publish_local_primary, publish_local_legacy\]/);
+  assert.match(status, /needs\.build\.result == 'success' && needs\.build_docs\.result == 'success'/);
+  assert.match(status, /test "\$PRIMARY" = success && test "\$LEGACY" = success && test -n "\$URL"[\s\S]*createCommitStatus/);
+  assert.ok(status.includes('DEPLOYMENT_URL: ${{ needs.publish_local_primary.outputs.url }}'));
+  assert.ok(status.includes('target_url: process.env.DEPLOYMENT_URL'));
+});
+
 it('starts Go tests independently and builds the server from the verified Web build alongside Cloudflare', async () => {
   const main = await readFile(new URL('.github/workflows/main.yml', root), 'utf8');
-  for (const name of ['publish_to_cloudflare', 'publish_to_cloudflare_local_only', 'publish_to_cloudflare_curated']) {
+  for (const name of ['publish_to_cloudflare', 'publish_local_primary', 'publish_local_legacy', 'publish_to_cloudflare_curated']) {
     const deployment = main.split(`  ${name}:\n`)[1].split(/^  [a-z_]+:/m)[0];
     assert.match(deployment, /^    needs: \[build, build_docs\]$/m);
   }
 
   const server = main.split('  build_naidan_server:\n')[1].split(/^  [a-z_]+:/m)[0];
   const tests = main.split('  test_naidan_server:\n')[1].split(/^  [a-z_]+:/m)[0];
+  const release = main.split('  prepare_release:\n')[1].split(/^  [a-z_]+:/m)[0];
   assert.match(server, /^    needs: build$/m);
   const binaryName = server.match(/^      binary-artifact-name: (naidan-server-binary-\$\{\{ github\.run_attempt \}\})$/m)?.[1];
   assert.ok(binaryName);
@@ -510,23 +625,44 @@ it('starts Go tests independently and builds the server from the verified Web bu
   assert.doesNotMatch(tests, /^    needs:|^      - name: Download the web build/m);
   assert.doesNotMatch(server, /id-token: write|attestations: write/);
   assert.match(server, /artifact-ids: \$\{\{ needs\.build\.outputs\.artifact-id \}\}\n +digest-mismatch: error/);
-  assert.ok(server.indexOf('Download the web build') < server.indexOf('verify-build dist/naidan-build-receipt.json'));
-  assert.ok(server.indexOf('verify-build dist/naidan-build-receipt.json') < server.indexOf('Build the branch server binary'));
-  assert.ok(server.indexOf('verify-build dist/naidan-build-receipt.json') < server.indexOf('Package server targets for this tag'));
+  for (const [job, sequence] of [
+    [server, ['&pull-node-image', 'docker pull node:22-bookworm', 'actions/checkout', 'go mod download',
+      '&check-node-image', 'docker run --detach --name naidan-go-dependencies', 'Download the web build',
+      'verify-build dist/naidan-build-receipt.json', 'docker wait naidan-go-dependencies']],
+    [release, ['*pull-node-image', 'actions/checkout', 'Download the web build', 'Download the CI server binary',
+      'Download tagged server packages', '*check-node-image', 'verify-build dist/naidan-build-receipt.json']],
+  ]) {
+    let previous = -1;
+    for (const marker of sequence) {
+      const position = job.indexOf(marker);
+      assert.ok(position > previous, `Missing or out of order: ${marker}`);
+      previous = position;
+    }
+  }
+  assert.match(server, /flock -w \d+ "\$RUNNER_TEMP\/node-pull\.status"[\s\S]*exit "\$\(cat "\$RUNNER_TEMP\/node-pull\.status"\)"/);
+  assert.match(server, /docker wait naidan-go-dependencies[\s\S]*test "\$status" = 0/);
+  assert.match(server, /always\(\) && steps\.go_dependencies\.outcome == 'success'[\s\S]*docker rm --force naidan-go-dependencies/);
+  assert.ok(server.indexOf('docker wait naidan-go-dependencies') < server.indexOf('Build the branch server binary'));
+  assert.ok(server.indexOf('docker wait naidan-go-dependencies') < server.indexOf('Package server targets for this tag'));
 
   for (const job of [server, tests]) {
     const serverModules = job.split('name: Download Go modules')[1].split(/^      - name:/m)[0];
     assert.match(serverModules, /working-directory: naidan-server[\s\S]*GOMODCACHE: \$\{\{ runner\.temp \}\}\/naidan-go-mod/);
     assert.match(serverModules, /cat-file -e "\$GITHUB_SHA:naidan-server\/go\.sum"\n +go mod download\n +git --no-replace-objects diff --exit-code --no-ext-diff "\$GITHUB_SHA" -- go\.mod go\.sum/);
   }
+  const dependencies = server.split('id: go_dependencies')[1].split(/^      - name:/m)[0];
+  assert.match(dependencies, /source=\$PWD\/naidan-server,target=\/work\/naidan-server,readonly/);
+  assert.doesNotMatch(dependencies, /source=\$PWD,|\/dist\b|go run|main\.go/);
+  assert.match(dependencies, /go build \.\/internal\/packbuild[\s\S]*CGO_ENABLED=0[\s\S]*go build -trimpath \.\/internal\/packedfs/);
   const branch = server.split('name: Build the branch server binary')[1].split(/^      - name:/m)[0];
   const tag = server.split('name: Package server targets for this tag')[1].split(/^      - name:/m)[0];
   const race = tests.split('name: Test the server offline with the race detector')[1];
-  for (const step of [branch, tag, race]) {
+  for (const step of [dependencies, branch, tag, race]) {
     assert.match(step, /--pull=never --network none --read-only/);
     assert.match(step, /source=\$RUNNER_TEMP\/naidan-go-mod,target=\/gomod,readonly/);
     assert.match(step, /-e GOMODCACHE=\/gomod -e GOPROXY=off/);
-    assert.match(step, /GOTMPDIR=\/scratch/);
+    assert.match(step, /source=\$RUNNER_TEMP\/naidan-go,target=\/scratch/);
+    assert.match(step, /GOCACHE=\/scratch\/cache -e GOTMPDIR=\/scratch/);
   }
   assert.match(branch, /if: github\.ref_type == 'branch'[\s\S]*go run build\.go/);
   assert.match(tag, /if: github\.ref_type == 'tag'[\s\S]*goreleaser release --skip=publish --clean/);

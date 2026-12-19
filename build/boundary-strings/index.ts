@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import MagicString from 'magic-string';
+import { prefixRegex, withFilter } from 'rolldown/filter';
 import { transformWithOxc } from 'vite';
 import type { Plugin, ResolvedConfig } from 'vite';
 
@@ -700,5 +701,10 @@ export function createBoundaryStringsPlugin({ onLocaleAssets, generateTypeCatalo
     },
   };
 
-  return [analysisPlugin, injectionPlugin, compactionPlugin];
+  // Keep virtual modules (including each independent locale message) out of
+  // all three source transforms before Rolldown passes their code to JS.
+  // Vue submodules with queries still need the owner's compaction bindings.
+  return withFilter([analysisPlugin, injectionPlugin, compactionPlugin], {
+    transform: { id: { exclude: [prefixRegex('\0'), prefixRegex('virtual:')] } },
+  });
 }

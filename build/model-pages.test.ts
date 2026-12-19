@@ -296,7 +296,7 @@ describe('model pages in the Hosted Vite output', () => {
     expect(parsed.jobs.build?.steps.some(step => step.run?.includes('node:22-bookworm node scripts/ci-web-build.mjs'))).toBe(true);
     expect(workflow).not.toContain('build:model-pages');
     expect(workflow).not.toContain('model-page-publication');
-    for (const name of ['publish_to_cloudflare', 'publish_to_cloudflare_local_only', 'publish_to_cloudflare_curated']) {
+    for (const name of ['publish_to_cloudflare', 'publish_local_primary', 'publish_local_legacy', 'publish_to_cloudflare_curated']) {
       expect(parsed.jobs[name]?.steps.some(step => step.run?.includes('test -d dist/hosted/llama-cpp-browser'))).toBe(true);
       expect(parsed.jobs[name]?.steps.some(step => step.run?.includes('test ! -e dist/hosted/404.html'))).toBe(true);
       expect(parsed.jobs[name]?.steps.some(step => step.run?.includes('test ! -e dist/hosted/docs'))).toBe(true);

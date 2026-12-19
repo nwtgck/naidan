@@ -37,6 +37,7 @@ function applySystemJsChunk({
 
 export function createSystemJsOutputPlugin({
   diagnostics,
+  chunkNodeCounts,
   systemRuntimeFileName,
   systemJsFileScriptLoaderPatchFileName,
   systemJsRetryHookFileName,
@@ -44,6 +45,7 @@ export function createSystemJsOutputPlugin({
   effectFreeEmptyCssFileNames,
 }: Readonly<{
   diagnostics: StandaloneBuildDiagnostics;
+  chunkNodeCounts: ReadonlyMap<string, number>;
   systemRuntimeFileName: string;
   systemJsFileScriptLoaderPatchFileName: string;
   systemJsRetryHookFileName: string;
@@ -100,6 +102,7 @@ export function createSystemJsOutputPlugin({
         // chunk, and the HTML rewrite must see a fully transformed bundle.
         const transformed = await transformSystemJsChunks({
           chunks: chunkOutputs.map(({ fileName, code }) => ({ fileName, code })),
+          chunkNodeCounts,
           parallelism: availableParallelism(),
         });
         for (const [index, output] of chunkOutputs.entries()) {

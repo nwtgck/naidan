@@ -1,7 +1,7 @@
 import { JSDOM } from 'jsdom';
 import { describe, expect, it } from 'vitest';
 import { loadConfigFromFile, type Plugin, type PluginOption } from 'vite';
-import { transformSystemJsChunks } from './plugin/systemjs-transform.js';
+import { planSystemJsBatches, transformSystemJsChunks } from './plugin/systemjs-transform.js';
 
 function collectPlugins(options: readonly PluginOption[]): Plugin[] {
   const plugins: Plugin[] = [];
@@ -153,6 +153,19 @@ describe('file protocol standalone Vite config Babel interop', { timeout: 20_000
     expect(bundle['assets/probe.js'].code).toContain('_context.import("./dependency.js")');
   });
 
+  it('balances code-heavy chunks even when a larger binary literal dominates the source length', () => {
+    const chunks = [
+      { fileName: 'binary.js', code: `export const base64 = "${'A'.repeat(50000)}";` },
+      { fileName: 'first.js', code: 'a();'.repeat(1000) },
+      { fileName: 'second.js', code: 'b();'.repeat(900) },
+      { fileName: 'added-later.js', code: 'export {};' },
+    ];
+    const chunkNodeCounts = new Map([['binary.js', 7], ['first.js', 3002], ['second.js', 2702]]);
+    const batches = planSystemJsBatches({ chunks, chunkNodeCounts, count: 2 });
+    expect(batches.map(indices => indices[0])).toEqual([1, 2]);
+    expect(batches.flat().sort()).toEqual([0, 1, 2, 3]);
+  });
+
   it('keeps the original chunk order and inline Babel output when a large bundle is split across workers', async () => {
     const { generateBundle } = await createSystemJsOutputHarness();
     const chunks = Array.from({ length: 1025 }, (_, index) => ({
@@ -169,7 +182,7 @@ describe('file protocol standalone Vite config Babel interop', { timeout: 20_000
         : `export const value = ${index};`,
       map: {},
     }));
-    const expected = await transformSystemJsChunks({ chunks, parallelism: 1 });
+    const expected = await transformSystemJsChunks({ chunks, chunkNodeCounts: new Map(), parallelism: 1 });
     const bundle = Object.fromEntries(chunks.map(chunk => [chunk.fileName, chunk]));
 
     await expect(generateBundle(bundle)).rejects.toThrow('requires exactly one HTML entry; found 0');
@@ -182,7 +195,7 @@ describe('file protocol standalone Vite config Babel interop', { timeout: 20_000
       fileName: `assets/chunk-${index}.js`,
       code: index === 42 ? 'export const broken = ;' : 'export {};',
     }));
-    await expect(transformSystemJsChunks({ chunks, parallelism: 2 })).rejects.toThrow('chunk-42.js');
+    await expect(transformSystemJsChunks({ chunks, chunkNodeCounts: new Map(), parallelism: 2 })).rejects.toThrow('chunk-42.js');
   });
 
   it('uses parsed HTML semantics for an unquoted, reordered Vite application entry', async () => {

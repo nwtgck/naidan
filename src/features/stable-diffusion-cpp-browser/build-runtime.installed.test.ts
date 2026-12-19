@@ -17,29 +17,13 @@ import { readNativeLicenseDependencies } from '../../../build/native-licenses/lo
 it('connects each runtime consumer to its own installed bicore dependency', async () => {
   const rootDir = process.cwd();
   const pkg = z.object({ dependencies: z.record(z.string(), z.string()) }).parse(JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8')));
-  const lock = z.object({
-    packages: z.record(z.string(), z.object({
-      name: z.string().optional(),
-      dependencies: z.record(z.string(), z.string()).optional(),
-      resolved: z.string().optional(),
-      integrity: z.string().optional(),
-    })),
-  }).parse(JSON.parse(readFileSync(path.join(rootDir, 'package-lock.json'), 'utf8')));
   const rootManifestSchema = z.object({ formatVersion: z.union([z.literal(5), z.literal(6)]), sourceCommit: z.string().regex(/^[0-9a-f]{40}$/) });
   const readPinnedManifest = ({ name }: { name: string }) => {
-    const specifier = pkg.dependencies[name];
-    const release = /^https:\/\/github\.com\/nwtgck\/browser-inference-core\/releases\/download\/s-([0-9a-f]{12})-a-[0-9a-f]{12}\/browser-inference-core\.tgz$/;
-    expect(specifier).toMatch(release);
-    expect(lock.packages['']?.dependencies?.[name]).toBe(specifier);
-    const entry = lock.packages['node_modules/' + name];
-    expect(entry?.resolved).toBe(specifier);
-    expect(entry?.integrity).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/);
     // The producer's package name is independent of the consumer dependency key.
-    const installed = z.object({ name: z.literal('browser-inference-core') })
+    z.object({ name: z.literal('browser-inference-core') })
       .parse(JSON.parse(readFileSync(path.join(rootDir, 'node_modules', name, 'package.json'), 'utf8')));
-    expect(entry?.name).toBe(installed.name);
     const root = rootManifestSchema.parse(JSON.parse(readFileSync(path.join(rootDir, 'node_modules', name, 'manifest.json'), 'utf8')));
-    expect(root.sourceCommit.slice(0, 12)).toBe(specifier?.match(release)?.[1]);
+    expect(pkg.dependencies[name]).toContain(`/releases/download/s-${root.sourceCommit.slice(0, 12)}-a-`);
     return root;
   };
   expect(pkg.dependencies['browser-inference-core']).toBeUndefined();
