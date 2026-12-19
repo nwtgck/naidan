@@ -9,7 +9,8 @@ import { diagnosticSchema } from '@/features/llama-cpp-browser/debug-log';
 import { createBlobZipSource, createWebZipCompressionCodec, StreamingZipReader } from '@/utils/zip-stream';
 import type { PerformanceSnapshot } from './types';
 import { performanceTools } from './tool-continuation';
-import { createPerformancePlan } from './plan';
+import { createCombinedPerformancePlan, createPerformancePlan } from './plan';
+import { captureScopedArchive } from './scoped-export';
 import { gpuProfilingProfile } from '@/features/llama-cpp-browser/types';
 import { beginGpuProfileMeasurement } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
 
@@ -312,6 +313,29 @@ ordinary chat tok/s`);
     expect(readme).toContain('## Tool result continuation');
     expect(readme).toContain('Current paired runs include both lanes.');
     expect(readme).toContain('generation-overlap includes delivery and decode');
+  });
+
+  it('keeps the first native lookahead and its sample ordinal in the standard trial summary', async () => {
+    const source = snapshot();
+    const trial = source.trials[0]!;
+    trial.lane = 'standard';
+    const metrics = trial.summary!.performance!;
+    metrics.qwen4DecodeWindow = {
+      capacity: 3,
+      attempts: 17,
+      tickets: 17,
+      accepted: 45,
+      evaluated: 45,
+      maximumAccepted: 3,
+      discarded: 0,
+      firstNativeDecodeMs: 4500,
+      firstAttempt: { sampleOrdinal: 2, requested: 1, evaluated: 1, nativeStatus: 0, ticket: 'published' },
+      ranked: { mismatches: 0 },
+    };
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    const record = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
+    expect(record.lane).toBe('standard');
+    expect(diagnosticSchema.parse(record.summary).performance!.qwen4DecodeWindow).toEqual(metrics.qwen4DecodeWindow);
   });
 
   it.each(['clean', 'dirty', 'unknown'] as const)('preserves the run app identity with a %s working tree at export', async workingTree => {
@@ -869,4 +893,91 @@ describe('Diagnostics streaming archive', () => {
     expect(JSON.parse(await zip.file('trials.jsonl')!.async('string')).id).toBe('attempt_one');
     expect(await zip.file('README.md')!.async('string')).toContain('droppedIntervals');
   });
+});
+
+it('streams one model and mode with local model indexes and intact trial, image, and dependency references', async () => {
+  const source = snapshot();
+  const modelPlan = performancePlan({ models: 2, mode: 'both' });
+  source.plan = createCombinedPerformancePlan({
+    ...modelPlan,
+    settings: { ...modelPlan.settings, diagnostics: 'none', qwen4Comparison: 'ba', memoryPolicyVariants: ['global', 'speed-priority'] },
+  });
+  source.status = 'cancelled';
+  source.q8KernelDiagnostic = { status: 'running', startedMs: 32, hiddenObserved: false };
+  const base = source.trials[0]!;
+  const inScope = source.plan.steps.filter(step => step.modelIndex === 1 && step.lane === 'standard');
+  source.trials = source.plan.steps.map((step, index) => ({
+    ...base,
+    id: `attempt-${index}`,
+    stepId: step.id,
+    modelIndex: step.modelIndex,
+    lane: step.lane,
+    vision: step.vision,
+    status: step === inScope[0] ? 'failed' : step === inScope[1] ? 'cancelled' : 'skipped',
+    partialText: step.modelIndex === 1 && step.lane === 'standard' ? 'selected-output' : 'outside-output',
+  }));
+  source.modelErrors = [
+    { modelIndex: 1, lane: 'standard', error: 'selected-error' },
+    { modelIndex: 1, lane: 'gpu-profile', error: 'outside-gpu-error' },
+    { modelIndex: 0, lane: 'standard', error: 'outside-model-error' },
+  ];
+  source.execution = {
+    startedAt: source.plan.createdAt,
+    intervals: source.plan.steps.map(step => ({
+      kind: 'visibility-wait',
+      modelIndex: step.modelIndex,
+      lane: step.lane,
+      memoryPolicyVariant: step.memoryPolicyVariant,
+      stepId: step.id,
+      startedMs: inScope.includes(step) ? 10 : 20,
+      elapsedMs: 1,
+      hiddenAtStart: false,
+      outcome: 'completed',
+    })),
+    droppedIntervals: 1,
+    visibility: [{ atMs: 10, hidden: true }, { atMs: 20, hidden: false }],
+    droppedVisibilityEvents: 0,
+  };
+  const captured = captureScopedArchive({
+    snapshot: source,
+    selection: { modelIndex: 1, modelId: 'user/m1', kind: 'standard', status: 'partial' },
+  });
+  // The arrays and live status may advance after the click, before writing starts.
+  source.trials.push({ ...base, id: 'later', stepId: inScope[0]!.id, modelIndex: 1 });
+  source.modelErrors.push({ modelIndex: 1, error: 'later' });
+  const stream = createPerformanceArchiveStream({ ...captured, capturedAt: new Date('2026-12-06'), signal: new AbortController().signal });
+  const zip = await JSZip.loadAsync(await new Response(stream).arrayBuffer());
+  const read = ({ name }: { name: string }) => zip.file(name)!.async('string');
+  expect(JSON.parse(await read({ name: 'manifest.json' }))).toMatchObject({
+    id: source.plan.id,
+    status: 'cancelled',
+    scope: { modelIndex: 1, modelId: 'user/m1', kind: 'standard', status: 'partial', runStatus: 'cancelled', lanes: ['standard'] },
+    modelErrors: [{ modelIndex: 0, lane: 'standard', error: 'selected-error' }],
+  });
+  const plan: PerformanceSnapshot['plan'] = JSON.parse(await read({ name: 'plan.json' }));
+  expect(plan.models).toEqual([source.plan.models[1]]);
+  expect(plan.settings.memoryPolicyVariants).toEqual(['global', 'speed-priority']);
+  expect(new Set(plan.steps.map(step => step.qwen4Optimization))).toEqual(new Set(['disabled', 'enabled']));
+  expect(plan.steps).toEqual(inScope.map(step => {
+    // JSON omits undefined optional fields.
+    return JSON.parse(JSON.stringify({ ...step, modelIndex: 0 }));
+  }));
+  expect(plan.steps.some(step => step.vision)).toBe(true);
+  const stepIds = plan.steps.map(step => step.id);
+  expect(plan.steps.filter(step => step.dependsOn).every(step => stepIds.includes(step.dependsOn!))).toBe(true);
+  const trials: PerformanceSnapshot['trials'] = (await read({ name: 'trials.jsonl' })).trim().split('\n').map(row => JSON.parse(row));
+  expect(trials.map(trial => trial.stepId)).toEqual(stepIds);
+  expect(trials.map(trial => trial.status).slice(0, 3)).toEqual(['failed', 'cancelled', 'skipped']);
+  expect(trials.every(trial => trial.modelIndex === 0 && trial.lane === 'standard')).toBe(true);
+  expect(Object.keys(zip.files).filter(name => name.startsWith('outputs/'))).toEqual(trials.map(trial => `outputs/${trial.id}.json`));
+  for (const trial of trials) {
+    expect(await read({ name: `outputs/${trial.id}.json` })).toContain('selected-output');
+  }
+  const execution: PerformanceSnapshot['execution'] = JSON.parse(await read({ name: 'execution.json' }));
+  expect(execution?.intervals.map(interval => [interval.stepId, interval.modelIndex, interval.lane]))
+    .toEqual(stepIds.map(id => [id, 0, 'standard']));
+  expect(execution?.visibility).toEqual([{ atMs: 10, hidden: true }]);
+  expect((await read({ name: 'gpu-profile.jsonl' })).trim()).toBe('');
+  expect(zip.file('vision-fixture.json')).toBeTruthy();
+  expect(zip.file('q8-kernel-diagnostic.json')).toBeNull();
 });

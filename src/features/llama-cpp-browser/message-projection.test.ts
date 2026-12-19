@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { LmProvider } from '@/01-models/lm';
 import { EMPTY_LM_PARAMETERS, type ChatMessage } from '@/01-models/types';
 import { toMessageId, toAttachmentId, toBinaryObjectId, toToolCallId } from '@/01-models/ids';
+import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { prepareLlamaCppRequest } from './message-projection';
 
 const id = toMessageId({ raw: 'message' });
@@ -33,6 +34,24 @@ function request({ messages }: { messages: ChatMessage[] }): Parameters<LmProvid
 }
 
 describe('parts to llama.cpp input', () => {
+  it('reports a disabled image before reading its bytes and keeps text-only requests usable', async () => {
+    await ensureAllStringsForTest({ locale: 'en' });
+    const readBinaryObject = vi.fn();
+    const imageHistory = request({
+      messages: [
+        { id, role: 'user', parts: [image({ status: 'persisted' })] },
+        { id, role: 'user', parts: [text({ value: 'follow-up' })] },
+      ],
+    });
+    await expect(prepareLlamaCppRequest({ ...imageHistory, readBinaryObject, imageInput: 'disabled' })).rejects.toThrow(/image.*disabled/i);
+    expect(readBinaryObject).not.toHaveBeenCalled();
+    const textRequest = request({ messages: [{ id, role: 'user', parts: [text({ value: 'only text' })] }] });
+    expect(await prepareLlamaCppRequest({ ...textRequest, imageInput: 'disabled' })).toMatchObject({
+      imageInput: 'disabled',
+      messages: [{ role: 'user', content: 'only text' }],
+    });
+  });
+
   it('preserves literal tags and whitespace in text instead of inferring reasoning', async () => {
     const raw = '<think> literal </think>  🙂\r\n';
     const input = request({ messages: [{ id, role: 'assistant', parts: [{ ...text({ value: raw }), completeness: 'partial' }] }] });

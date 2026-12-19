@@ -38,7 +38,7 @@ describe('disposable diagnostics URL configuration', () => {
   });
 
   it('rejects duplicated scalars, empty choices and invalid flags independently', () => {
-    expect(parseDiagnosticsQuery({ query: { mode: ['both', 'standard'], text: ['0', '1'], image: '', repeats: ['3'], placement: 'true', profile: 'webgpu-wasm64-jspi-gpu-profile' } })).toEqual({});
+    expect(parseDiagnosticsQuery({ query: { mode: ['both', 'standard'], worker: ['dedicated', 'shared'], text: ['0', '1'], image: '', repeats: ['3'], placement: 'true', profile: 'webgpu-wasm64-jspi-gpu-profile' } })).toEqual({});
   });
 
   it('decodes independent workload exclusions and ignores the former choice', () => {
@@ -54,6 +54,7 @@ describe('disposable diagnostics URL configuration', () => {
       includeText: false,
       includeImages: true,
       mode: 'standard' as const,
+      workerMode: 'shared' as const,
       repeats: 5,
       maxTokens: 512,
       timeoutMinutes: 60,

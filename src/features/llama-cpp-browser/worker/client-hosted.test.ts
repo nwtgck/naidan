@@ -17,11 +17,11 @@ import type { Progress } from '@/features/llama-cpp-browser/types';
 import { readDiagnostics } from '@/features/llama-cpp-browser/test-utils/diagnostics.test-support';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
-import type { AcceptedGenerateInput, AcceptedAudioInput, LlamaCppWorkerApi } from './types';
+import { llamaCppSharedWorkerPageNamePrefix, type AcceptedGenerateInput, type AcceptedAudioInput, type LlamaCppWorkerApi } from './types';
 import { visionAdmission } from '@/features/llama-cpp-browser/performance/vision.test-support';
 import { performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
 import type { Diagnostic } from '@/features/llama-cpp-browser/debug-log';
-import { createLlamaCppWorkerClient } from './client-hosted';
+import { confirmMeasurementWorkerRelease, createLlamaCppWorkerClient, TEST_ONLY } from './client-hosted';
 import { createLlamaCppWorkerSessionClient } from './client-session';
 const transport = vi.hoisted(() => ({ remote: { configureResidency: vi.fn(async () => {}), release: vi.fn(), releaseLoadedModel: vi.fn(), prepareVision: vi.fn(), prepareModel: vi.fn(), requestAudioPreview: vi.fn(async () => {}), finishAudioGeneration: vi.fn(), generateAudio: vi.fn(), probeProfiles: vi.fn(), listModelEntries: vi.fn(), importModel: vi.fn(), importDirectory: vi.fn(), removeModel: vi.fn(), generate: vi.fn(), cancelGeneration: vi.fn(), interruptLive: vi.fn() }, release: vi.fn() }));
 const openSharedConnection = vi.hoisted(() => vi.fn());
@@ -83,7 +83,7 @@ async function waitForCall({ received }: { received: () => boolean }): Promise<v
   expect(received()).toBe(true);
 }
 
-function connectedMixedClient() {
+function connectedMixedClient({ measurement }: { measurement: true | undefined }) {
   vi.stubGlobal('SharedWorker', class {});
   vi.stubGlobal('crypto', webcrypto);
   const endpoint = new EventTarget();
@@ -97,6 +97,8 @@ function connectedMixedClient() {
       activity: { loadingModelIds: [], runningModelIds: [] },
     })),
     generate: vi.fn(async () => result),
+    cancelGeneration: vi.fn(async () => {}),
+    stopAndReleaseRuntime: vi.fn(async () => {}),
     live: vi.fn<LlamaCppWorkerApi['live']>(),
     releaseLoadedModel: vi.fn(() => new Promise(() => {})),
   };
@@ -109,7 +111,15 @@ function connectedMixedClient() {
     call: ({ operation }: { operation(input: { remote: typeof remote }): Promise<unknown> }) => operation({ remote }),
   });
   return {
-    client: createLlamaCppWorkerClient({ route: { type: 'shared', modelId: undefined, residency: 'multiple', fileAccess: 'snapshot-opfs' } }),
+    client: createLlamaCppWorkerClient({
+      route: {
+        type: 'shared',
+        modelId: undefined,
+        residency: 'multiple',
+        fileAccess: 'snapshot-opfs',
+        ...(measurement ? { measurement } : {}),
+      },
+    }),
     endpoint,
     remote,
     result,
@@ -118,7 +128,7 @@ function connectedMixedClient() {
 
 describe('Shared route with a Dedicated fallback', () => {
   it('stops only the matching Shared live session without invalidating queued Shared inference', async () => {
-    const { client, endpoint, remote, result } = connectedMixedClient();
+    const { client, endpoint, remote, result } = connectedMixedClient({ measurement: undefined });
     await using _cleanup = {
       async [Symbol.asyncDispose]() {
         await client.dispose();
@@ -150,7 +160,7 @@ describe('Shared route with a Dedicated fallback', () => {
   });
 
   it('stops only Shared scopes, including queued work that later selects Shared', async () => {
-    const { client, endpoint, remote, result } = connectedMixedClient();
+    const { client, endpoint, remote, result } = connectedMixedClient({ measurement: undefined });
     const native = Promise.withResolvers<typeof result>();
     await using _cleanup = {
       async [Symbol.asyncDispose]() {
@@ -192,7 +202,7 @@ describe('Shared route with a Dedicated fallback', () => {
   });
 
   it('releases a Dedicated-only resident without calling its unresponsive Shared peer', async () => {
-    const { client, remote, result } = connectedMixedClient();
+    const { client, remote, result } = connectedMixedClient({ measurement: undefined });
     await using _cleanup = {
       async [Symbol.asyncDispose]() {
         await client.dispose();
@@ -1120,4 +1130,124 @@ describe('image diagnostic admission before Blob transport', () => {
     expect(transport.remote.generate).not.toHaveBeenCalled();
     expect(TestWorker.instances[0]!.terminate).toHaveBeenCalledOnce();
   });
+});
+
+it('keeps diagnostic Shared Workers private and rejects unavailable profiles without a Dedicated fallback', async () => {
+  const { getBrowserInferenceWorkerActualMode } = await import('@/logic/browser-inference-worker-config');
+  const first = connectedMixedClient({ measurement: true });
+  const second = connectedMixedClient({ measurement: true });
+  await using _cleanup = {
+    async [Symbol.asyncDispose]() {
+      await first.client.dispose();
+      await second.client.dispose();
+    },
+  };
+  const requested = { signal: undefined, preferredProfile: 'webgpu-wasm64-jspi' as const };
+  const profiles = await first.client.probeProfiles(requested);
+  expect(profiles.profiles).toEqual([{ profile: 'cpu-wasm32', status: 'available' }]);
+  await second.client.probeProfiles(requested);
+  expect(first.client.getSharedWorkerName?.()).toContain('local:');
+  expect(second.client.getSharedWorkerName?.()).not.toBe(first.client.getSharedWorkerName?.());
+  expect(getBrowserInferenceWorkerActualMode({ engine: 'llamaCppBrowser' })?.mode).toBe('shared');
+  const generation = { ...generationInput(), options: { profile: requested.preferredProfile } };
+  await expect(first.client.generate({ request: generation, onEvent: () => {}, onProgress: () => {}, signal: undefined })).rejects.toThrow('unavailable');
+  expect(TestWorker.instances).toHaveLength(0);
+  expect(first.remote.generate).not.toHaveBeenCalled();
+});
+
+it.each(['generation-abort', 'release-ack'] as const)('recovers an abandoned Shared measurement using its private address after %s timeout', async reason => {
+  vi.useFakeTimers();
+  const { client, remote, result } = connectedMixedClient({ measurement: true });
+  const key = TEST_ONLY.recoveryStorageKey();
+  const control = new AbortController();
+  const native = Promise.withResolvers<typeof result>();
+  const release = Promise.withResolvers<void>();
+  const recovered = Promise.withResolvers<void>();
+  await using _cleanup = {
+    async [Symbol.asyncDispose]() {
+      native.resolve(result);
+      release.resolve();
+      recovered.resolve();
+      await client.dispose();
+    },
+  };
+  const request = { ...generationInput(), options: { profile: 'cpu-wasm32' as const }, measurement: { sequence: 'fresh' as const } };
+  const args = { request, onEvent: () => {}, onProgress: () => {}, signal: control.signal };
+  if (reason === 'generation-abort') {
+    remote.generate.mockReturnValueOnce(native.promise);
+    const pending = client.generate(args);
+    const rejected = expect(pending).rejects.toThrow('aborted');
+    await waitForCall({ received: () => remote.generate.mock.calls.length > 0 });
+    control.abort();
+    await vi.advanceTimersByTimeAsync(5000);
+    await rejected;
+  } else {
+    await client.generate(args);
+    remote.stopAndReleaseRuntime.mockReturnValueOnce(release.promise);
+    const stopping = client.stopAndReleaseSharedRuntime!();
+    const rejected = expect(stopping).rejects.toBeInstanceOf(Error);
+    await vi.advanceTimersByTimeAsync(10000);
+    await rejected;
+  }
+  await client.dispose();
+  const address = sessionStorage.getItem(key);
+  expect(address).toContain('local:');
+  const WorkerForRecovery = vi.fn(function () {});
+  vi.stubGlobal('SharedWorker', WorkerForRecovery);
+  openSharedConnection.mockRejectedValueOnce(new Error('Old Worker has not answered'));
+  await expect(confirmMeasurementWorkerRelease({ signal: undefined })).rejects.toThrow('has not answered');
+  expect(sessionStorage.getItem(key)).toBe(address);
+  const close = vi.fn();
+  const stop = vi.fn(() => recovered.promise);
+  openSharedConnection.mockResolvedValueOnce({
+    close,
+    call: ({ operation }: { operation: ({ remote }: { remote: { stopAndReleaseRuntime: typeof stop } }) => Promise<unknown> }) =>
+      operation({ remote: { stopAndReleaseRuntime: stop } }),
+  });
+  const pendingRecovery = confirmMeasurementWorkerRelease({ signal: undefined });
+  await waitForCall({ received: () => stop.mock.calls.length > 0 });
+  expect(WorkerForRecovery).toHaveBeenCalledWith(expect.any(URL), { type: 'module', name: address });
+  expect(close).not.toHaveBeenCalled();
+  expect(sessionStorage.getItem(key)).toBe(address);
+  recovered.resolve();
+  await pendingRecovery;
+  expect(close).toHaveBeenCalledOnce();
+  expect(sessionStorage.getItem(key)).toBeNull();
+  await confirmMeasurementWorkerRelease({ signal: undefined });
+  expect(WorkerForRecovery).toHaveBeenCalledTimes(2);
+});
+
+it('recovers a previously abandoned private address loaded from the tab session', async () => {
+  const WorkerForRecovery = vi.fn(function () {});
+  vi.stubGlobal('SharedWorker', WorkerForRecovery);
+  const key = TEST_ONLY.recoveryStorageKey();
+  const address = `${llamaCppSharedWorkerPageNamePrefix()}local:00000000-0000-4000-8000-000000000009`;
+  sessionStorage.setItem(key, address);
+  using _cleanup = {
+    [Symbol.dispose]() {
+      sessionStorage.removeItem(key);
+    },
+  };
+  const acknowledge = vi.fn(async () => {});
+  const close = vi.fn();
+  openSharedConnection.mockResolvedValueOnce({
+    call: ({ operation }: { operation: ({ remote }: { remote: { stopAndReleaseRuntime: typeof acknowledge } }) => Promise<unknown> }) =>
+      operation({ remote: { stopAndReleaseRuntime: acknowledge } }),
+    close,
+  });
+  await confirmMeasurementWorkerRelease({ signal: undefined });
+  expect(WorkerForRecovery).toHaveBeenCalledWith(expect.any(URL), { type: 'module', name: address });
+  expect(acknowledge).toHaveBeenCalledOnce();
+  expect(close).toHaveBeenCalledOnce();
+  expect(sessionStorage.getItem(key)).toBeNull();
+});
+
+it('does not create a release fence when a private Shared Worker disconnects before model dispatch', async () => {
+  const { client } = connectedMixedClient({ measurement: true });
+  await client.probeProfiles({ signal: undefined });
+  await client.dispose();
+  await client.stopAndReleaseSharedRuntime!();
+  await confirmMeasurementWorkerRelease({ signal: undefined });
+  expect(openSharedConnection).toHaveBeenCalledOnce();
+  expect(sessionStorage.getItem(TEST_ONLY.recoveryStorageKey())).toBeNull();
 });

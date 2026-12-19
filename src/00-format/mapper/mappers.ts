@@ -423,14 +423,30 @@ const toolConfigsToDomain = ({
   toolConfigs: ExperimentalToolConfigsDto | undefined,
 }): ToolConfig[] | undefined => toolConfigs?.map(dto => toolConfigToDomain({ dto }));
 
-const toolConfigsToExperimentalDto = ({
+const scopedChatSettingsToExperimentalDto = ({
   toolConfigs,
+  llamaCppBrowser,
 }: {
   toolConfigs: ToolConfig[] | undefined,
-}): { toolConfigs: ExperimentalToolConfigsDto | undefined } | undefined => {
-  return toolConfigs === undefined
-    ? undefined
-    : { toolConfigs: toolConfigs.map(domain => toolConfigToDto({ domain })) };
+  llamaCppBrowser: Chat['llamaCppBrowser'] & ChatMeta['llamaCppBrowser'] & ChatGroup['llamaCppBrowser'],
+}): ChatMetaDto['experimental'] => {
+  // Account for every field declared by any of the three scopes.
+  const { multimodalInput, mtp, ...unhandledBrowser } = llamaCppBrowser ?? { multimodalInput: undefined, mtp: undefined };
+  unhandledBrowser satisfies Record<PropertyKey, never>;
+  const { image, ...unhandledMultimodalInput } = multimodalInput ?? { image: undefined };
+  unhandledMultimodalInput satisfies Record<PropertyKey, never>;
+  const { mode, ...unhandledMtp } = mtp ?? { mode: undefined };
+  unhandledMtp satisfies Record<PropertyKey, never>;
+  if (toolConfigs === undefined && image === undefined && mode === undefined) {
+    return undefined;
+  }
+  return {
+    toolConfigs: toolConfigs?.map(domain => toolConfigToDto({ domain })),
+    llamaCppBrowser: image === undefined && mode === undefined ? undefined : {
+      multimodalInput: image === undefined ? undefined : { image },
+      mtp: mode === undefined ? undefined : { mode },
+    },
+  };
 };
 
 const mountToDomain = ({ dto }: { dto: MountDto }): Mount => {
@@ -591,6 +607,10 @@ export const chatMetaToDomain = ({ dto }: { dto: ChatMetaDto }): ChatMeta => {
     lmParameters: lmParametersToDomain({ dto: lmParameters }),
     mounts: mounts?.map(dto => mountToDomain({ dto })),
     toolConfigs: toolConfigsToDomain({ toolConfigs: experimental?.toolConfigs }),
+    llamaCppBrowser: {
+      multimodalInput: experimental?.llamaCppBrowser?.multimodalInput,
+      mtp: experimental?.llamaCppBrowser?.mtp,
+    },
   });
 };
 
@@ -634,6 +654,10 @@ export function chatGroupConfigurationToDomain({ dto }: { dto: ChatGroupDto }): 
     lmParameters: lmParametersToDomain({ dto: lmParameters }),
     mounts: mounts?.map(dto => mountToDomain({ dto })),
     toolConfigs: toolConfigsToDomain({ toolConfigs: experimental?.toolConfigs }),
+    llamaCppBrowser: {
+      multimodalInput: experimental?.llamaCppBrowser?.multimodalInput,
+      mtp: experimental?.llamaCppBrowser?.mtp,
+    },
   });
 }
 
@@ -651,6 +675,7 @@ export const chatGroupToDto = ({ domain }: { domain: ChatGroup }): ChatGroupDto 
     lmParameters,
     mounts,
     toolConfigs,
+    llamaCppBrowser,
     ...unhandled
   } = domain;
 
@@ -658,7 +683,7 @@ export const chatGroupToDto = ({ domain }: { domain: ChatGroup }): ChatGroupDto 
 
   return exactObject<ChatGroupDtoV2>()({
     id: idToRaw({ id }),
-    experimental: toolConfigsToExperimentalDto({ toolConfigs }),
+    experimental: scopedChatSettingsToExperimentalDto({ toolConfigs, llamaCppBrowser }),
     name,
     updatedAt,
     isCollapsed,
@@ -1881,6 +1906,10 @@ export const chatToDomain = ({ dto }: { dto: ChatDto }): Chat => {
     lmParameters: lmParametersToDomain({ dto: lmParameters }),
     mounts: mounts?.map(dto => mountToDomain({ dto })),
     toolConfigs: toolConfigsToDomain({ toolConfigs: experimental?.toolConfigs }),
+    llamaCppBrowser: {
+      multimodalInput: experimental?.llamaCppBrowser?.multimodalInput,
+      mtp: experimental?.llamaCppBrowser?.mtp,
+    },
   });
 };
 
@@ -1902,6 +1931,7 @@ export const chatMetaToDto = ({ domain }: { domain: ChatMeta }): ChatMetaDto => 
     lmParameters,
     mounts,
     toolConfigs,
+    llamaCppBrowser,
     ...unhandled
   } = domain;
 
@@ -1909,7 +1939,7 @@ export const chatMetaToDto = ({ domain }: { domain: ChatMeta }): ChatMetaDto => 
 
   return exactObject<ChatMetaDtoV2>()({
     id: idToRaw({ id }),
-    experimental: toolConfigsToExperimentalDto({ toolConfigs }),
+    experimental: scopedChatSettingsToExperimentalDto({ toolConfigs, llamaCppBrowser }),
     title,
     currentLeafId: currentLeafId === undefined ? undefined : idToRaw({ id: currentLeafId }),
     updatedAt,
@@ -1984,6 +2014,7 @@ export const chatToDto = ({ domain }: { domain: Chat }): ChatDto => {
     lmParameters,
     mounts,
     toolConfigs,
+    llamaCppBrowser,
     ...unhandled
   } = domain;
 
@@ -1991,7 +2022,7 @@ export const chatToDto = ({ domain }: { domain: Chat }): ChatDto => {
 
   return exactObject<ChatDtoV2>()({
     id: idToRaw({ id }),
-    experimental: toolConfigsToExperimentalDto({ toolConfigs }),
+    experimental: scopedChatSettingsToExperimentalDto({ toolConfigs, llamaCppBrowser }),
     title,
     currentLeafId: currentLeafId === undefined ? undefined : idToRaw({ id: currentLeafId }),
     updatedAt,

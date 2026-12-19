@@ -16,7 +16,7 @@ import { modelLaunchChatGroupName, modelLaunchChoices, readLaunchCatalog, rememb
 import { isModelLaunchTargetReady } from '@/features/llama-cpp-browser/model-launch/readiness';
 import { registerModelLaunchPreparation } from '@/features/llama-cpp-browser/model-launch/preparation';
 import type { ModelLaunchDefaultSnapshot } from '@/features/llama-cpp-browser/model-launch/defaults';
-import type { Progress } from '@/features/llama-cpp-browser/types';
+import type { GenerateInput, Progress } from '@/features/llama-cpp-browser/types';
 import { errorDetails } from '@/features/llama-cpp-browser/error-details';
 import { modelLaunchPresentation } from '@/features/llama-cpp-browser/model-launch/presentation';
 import { isMissing, readJournal, repositoryFolder } from '@/features/llama-cpp-browser/hugging-face/storage';
@@ -28,7 +28,7 @@ import { observeLegacyModelDownload } from '@/features/llama-cpp-browser/model-l
 import { hostModelPermissionGranted } from '@/logic/host-model-directories';
 
 export function useModelLaunchChat({ chat, resolved }: {
-  chat: ComputedRef<Chat | null>, resolved: ComputedRef<{ endpoint: Endpoint, modelId: string | undefined } | undefined>,
+  chat: ComputedRef<Chat | null>, resolved: ComputedRef<{ endpoint: Endpoint, modelId: string | undefined, llamaCppBrowser?: { multimodalInput: { image: GenerateInput['imageInput'] } } } | undefined>,
 }) {
   const settingsApi = useSettings();
   const appEntry = useAppEntry();
@@ -87,6 +87,7 @@ export function useModelLaunchChat({ chat, resolved }: {
   const failureDetails = ref<string>();
   let warmupController: AbortController | undefined;
   let warmupKey: string | undefined;
+  const imageInput = computed(() => resolved.value?.llamaCppBrowser?.multimodalInput.image);
   const operation = ref<'idle' | 'adopting' | 'checking'>('idle');
   const error = ref(false);
   const defaultWarning = ref(false);
@@ -146,7 +147,7 @@ export function useModelLaunchChat({ chat, resolved }: {
       || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
       return;
     }
-    const key = `${idToRaw({ id: current.id })}:${target.modelId}`;
+    const key = `${idToRaw({ id: current.id })}:${target.modelId}:${imageInput.value ?? ''}`;
     if (warmupKey === key) {
       return;
     }
@@ -160,6 +161,7 @@ export function useModelLaunchChat({ chat, resolved }: {
     failureDetails.value = undefined;
     void llamaCppBrowserService.prepareModel({
       modelId: launch.value!.effectiveModelId,
+      ...(imageInput.value === undefined ? {} : { imageInput: imageInput.value }),
       signal: controller.signal,
       onProgress: ({ progress }) => {
       // Operation-local, not the engine's global progress: another chat may own
@@ -189,7 +191,7 @@ export function useModelLaunchChat({ chat, resolved }: {
       }
     });
   }
-  watch([() => chat.value?.id, () => effectiveTarget.value?.modelId, () => settingsApi.settings.value.storageType, isCurrentRoute, selectionChanged, readiness], () => {
+  watch([() => chat.value?.id, () => effectiveTarget.value?.modelId, () => settingsApi.settings.value.storageType, isCurrentRoute, selectionChanged, readiness, imageInput], () => {
     warmupController?.abort();
     warmupController = undefined;
     warmupKey = undefined;
@@ -199,7 +201,7 @@ export function useModelLaunchChat({ chat, resolved }: {
   watch([() => chat.value?.id, () => effectiveTarget.value?.modelId, () => settingsApi.settings.value.storageType, isCurrentRoute, selectionChanged], () => {
     failureDetails.value = undefined;
   });
-  watch([readiness, verification, busy, selectionChanged, effectiveTarget, isCurrentRoute], prepareWhenIdle);
+  watch([readiness, verification, busy, selectionChanged, effectiveTarget, isCurrentRoute, imageInput], prepareWhenIdle);
 
   async function refresh(): Promise<void> {
     const target = selectedTarget.value;

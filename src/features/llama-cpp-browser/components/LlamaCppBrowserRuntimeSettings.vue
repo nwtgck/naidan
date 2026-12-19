@@ -15,6 +15,9 @@ import { resolveProfilePreference, profileFeatures, type ProfileCapabilities, ty
 
 const props = defineProps<{ disabled: boolean, releaseDisabled: boolean, hideChatSettings?: boolean }>();
 const emit = defineEmits<{ runtimeReady: [ready: boolean] }>();
+defineSlots<{
+  'chat-preferences'(): unknown,
+}>();
 const id = useId();
 const profileState = shallowRef<ProfileState>(llamaCppBrowserService.getProfileState());
 const options = ref(llamaCppBrowserService.getOptions());
@@ -307,6 +310,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
         </div>
       </div>
     </fieldset>
+    <slot v-if="!hideChatSettings" name="chat-preferences" />
     <p v-if="profileState.status === 'checking'" role="status" data-testid="llama-cpp-browser-profile-checking" :tw-class="['flex items-center gap-2 leading-5 text-gray-500 dark:text-gray-400', isSettingsTypography ? 'text-xs' : 'text-[11px]']"><Loader2Icon aria-hidden="true" tw-class="h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none" />{{ lazyStrings.llamaCppBrowser__checking_browser_support() }}</p>
     <p v-else-if="profileState.status === 'ready' && selectedProfile === undefined" role="status" tw-class="text-xs text-amber-600 dark:text-amber-400">{{ lazyStrings.llamaCppBrowser__no_compatible_runtime() }}</p>
     <p v-else-if="selectedFailure" role="status" data-testid="llama-cpp-browser-profile-unavailable" tw-class="text-xs text-amber-600 dark:text-amber-400">{{ lazyStrings.llamaCppBrowser__unavailable_feature({ feature: profileFeatures[selectedFailure] }) }}</p>

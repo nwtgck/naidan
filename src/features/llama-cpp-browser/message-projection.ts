@@ -1,4 +1,5 @@
 import type { LmProvider } from '@/01-models/lm';
+import { ensureStrings } from '@/strings';
 import type { TextOrBinaryObject } from '@/01-models/tool';
 import { formatToolExecutionOutcomeForLm } from '@/01-models/tool';
 import { idToRaw } from '@/01-models/ids';
@@ -6,8 +7,19 @@ import { snapshotChatRequest } from '@/features/lm/chat-request';
 import { defaultLlamaCppSampling, LlamaCppBrowserError, type GenerateInput } from './types';
 
 /** Resolve local content before loading a model; never rebuild history from UI text. */
-export async function prepareLlamaCppRequest({ messages, model, parameters, tools, readBinaryObject, debug, signal }: { messages: Parameters<LmProvider['chat']>[0]['messages'], model: Parameters<LmProvider['chat']>[0]['model'], parameters: Parameters<LmProvider['chat']>[0]['parameters'], tools: Parameters<LmProvider['chat']>[0]['tools'], readBinaryObject: Parameters<LmProvider['chat']>[0]['readBinaryObject'], debug: Parameters<LmProvider['chat']>[0]['debug'], signal: Parameters<LmProvider['chat']>[0]['signal'] }): Promise<Omit<GenerateInput, 'options'>> {
+export async function prepareLlamaCppRequest({ messages, model, parameters, tools, readBinaryObject, debug, signal, imageInput }: { messages: Parameters<LmProvider['chat']>[0]['messages'], model: Parameters<LmProvider['chat']>[0]['model'], parameters: Parameters<LmProvider['chat']>[0]['parameters'], tools: Parameters<LmProvider['chat']>[0]['tools'], readBinaryObject: Parameters<LmProvider['chat']>[0]['readBinaryObject'], debug: Parameters<LmProvider['chat']>[0]['debug'], signal: Parameters<LmProvider['chat']>[0]['signal'], imageInput?: GenerateInput['imageInput'] }): Promise<Omit<GenerateInput, 'options'>> {
   const snapshot = snapshotChatRequest({ messages, parameters, tools });
+  const imageDisabled = (() => {
+    switch (imageInput) {
+    case undefined:
+    case 'when_available': return false;
+    case 'disabled': return true;
+    default: {
+      const exhaustive: never = imageInput;
+      throw new Error(String(exhaustive));
+    }
+    }
+  })();
   const accepted: GenerateInput['messages'] = [];
   const callNames = new Map<string, string>();
   const unsupported = (): never => {
@@ -56,6 +68,9 @@ export async function prepareLlamaCppRequest({ messages, model, parameters, tool
           const { id: _attachmentId, binaryObjectId, mimeType, originalName: _name, size: _size, uploadedAt: _uploadedAt, ...state } = attachment;
           if (!mimeType.startsWith('image/')) {
             return unsupported();
+          }
+          if (imageDisabled) {
+            throw new LlamaCppBrowserError({ code: 'unsupported-input', details: await ensureStrings.llamaCppBrowserChatPreferences__image_disabled_input() });
           }
           let blob: Blob;
           switch (state.status) {
@@ -174,6 +189,7 @@ export async function prepareLlamaCppRequest({ messages, model, parameters, tool
   signal?.throwIfAborted();
   return {
     modelId: model,
+    ...(imageDisabled ? { imageInput: 'disabled' as const } : {}),
     debug,
     messages: accepted,
     tools: snapshot.tools?.map(tool => ({ type: 'function', function: { ...tool } })),

@@ -21,7 +21,7 @@ const worker = vi.hoisted(() => ({
   dispose: vi.fn(),
 }));
 const factory = vi.hoisted(() => vi.fn(() => ({ ...worker })));
-vi.mock('@/features/llama-cpp-browser/worker/client', () => ({ createLlamaCppWorkerClient: factory }));
+vi.mock('@/features/llama-cpp-browser/worker/client', () => ({ confirmMeasurementWorkerRelease: async () => {}, createLlamaCppWorkerClient: factory }));
 vi.mock('@/storage/service', () => ({ storageService: { loadHostModelDirectories: vi.fn(), loadSettings: vi.fn(), subscribeToChanges: () => () => {} } }));
 vi.mock('./runtime/model-store', () => ({ listStoredModels: vi.fn(), removeStoredModel: vi.fn(), withModelMutationLock: ({ operation }: { operation: () => Promise<unknown> }) => operation() }));
 vi.mock('./runtime/detect-profile', () => ({ resolveRuntimeProfile: vi.fn(async () => 'cpu-wasm32') }));

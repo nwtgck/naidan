@@ -356,7 +356,7 @@ export const LauncherSettings__only_changes_visibility_on_home_and_in_the_launch
 
 export const LauncherSettings__show_unimplemented_launcher_entries = (): string => 'Mostrar elementos del lanzador aún no implementados';
 
-export const LlamaCppBrowserArchitectureSettings__applies_on_next_qwen4_use = (): string => 'Se aplica la próxima vez que uses un modelo Qwen4 compatible.';
+export const LlamaCppBrowserArchitectureSettings__applies_on_next_qwen4_use = (): string => 'Se aplica la próxima vez que uses un modelo Qwen4 compatible. Si la generación se vuelve mucho más lenta, prueba a desactivar este ajuste.';
 
 export const LlamaCppBrowserArchitectureSettings__could_not_save_optimization_settings = (): string => 'No se ha podido guardar la configuración de optimización de la inferencia.';
 

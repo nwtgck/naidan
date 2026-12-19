@@ -358,7 +358,7 @@ export const LauncherSettings__only_changes_visibility_on_home_and_in_the_launch
 
 export const LauncherSettings__show_unimplemented_launcher_entries = (): string => '显示尚未实现的启动器项目';
 
-export const LlamaCppBrowserArchitectureSettings__applies_on_next_qwen4_use = (): string => '下次使用兼容的 Qwen4 模型时生效。';
+export const LlamaCppBrowserArchitectureSettings__applies_on_next_qwen4_use = (): string => '下次使用兼容的 Qwen4 模型时生效。如果生成速度明显下降，请尝试关闭此设置。';
 
 export const LlamaCppBrowserArchitectureSettings__could_not_save_optimization_settings = (): string => '无法保存推理优化设置。';
 

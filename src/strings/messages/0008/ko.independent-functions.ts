@@ -358,7 +358,7 @@ export const LauncherSettings__only_changes_visibility_on_home_and_in_the_launch
 
 export const LauncherSettings__show_unimplemented_launcher_entries = (): string => '아직 구현되지 않은 런처 항목 표시';
 
-export const LlamaCppBrowserArchitectureSettings__applies_on_next_qwen4_use = (): string => '호환되는 Qwen4 모델을 다음에 사용할 때 적용됩니다.';
+export const LlamaCppBrowserArchitectureSettings__applies_on_next_qwen4_use = (): string => '호환되는 Qwen4 모델을 다음에 사용할 때 적용됩니다. 생성이 크게 느려지면 이 설정을 꺼 보세요.';
 
 export const LlamaCppBrowserArchitectureSettings__could_not_save_optimization_settings = (): string => '추론 최적화 설정을 저장할 수 없습니다.';
 

@@ -2,7 +2,7 @@
 import { lazyStrings } from '@/strings';
 import { computed, ref, onMounted, onBeforeUnmount, watch, nextTick } from 'vue';
 import { BrainIcon } from 'lucide-vue-next';
-import ReasoningSettingsHelp from './ReasoningSettingsHelp.vue';
+import SettingsInlineHelp from './SettingsInlineHelp.vue';
 import SettingsSourceBadge, { type SettingsSourcePresentation } from './SettingsSourceBadge.vue';
 import type { Reasoning } from '@/01-models/types';
 
@@ -201,7 +201,7 @@ defineExpose({
     <div :tw-class="['flex items-center gap-2', layout === 'inline' ? 'min-h-4 shrink-0 whitespace-nowrap' : surface === 'plain' ? 'min-h-4 mb-0.5' : 'mb-2']">
       <BrainIcon tw-class="w-3.5 h-3.5 text-gray-400 dark:text-gray-500" />
       <span :tw-class="[surface === 'plain' ? 'text-xs font-medium text-gray-500 dark:text-gray-400' : 'text-[9px] font-bold text-gray-400 uppercase tracking-wider']">{{ headingLabel }}</span>
-      <ReasoningSettingsHelp v-if="notice === 'inline-help'" :popup-target="popupTarget" />
+      <SettingsInlineHelp v-if="notice === 'inline-help'" :text="lazyStrings.ReasoningSettings__effort_levels_may_be_ignored_by_some_models()" :popup-target="popupTarget" test-id="reasoning-help" />
       <slot name="heading-extra" />
     </div>
 

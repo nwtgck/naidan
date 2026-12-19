@@ -8,6 +8,8 @@ describe('scoped setting fields', () => {
       'model_id',
       'title_generation',
       'system_prompt',
+      'llama_cpp_browser_image',
+      'llama_cpp_browser_mtp',
       'lm_param_temperature',
       'lm_param_top_p',
       'lm_param_max_completion_tokens',

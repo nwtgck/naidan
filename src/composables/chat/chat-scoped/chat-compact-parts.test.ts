@@ -1,13 +1,16 @@
 import { createChatContentWrite, readChatContentWrite, chatContentFingerprint, type ChatContentModelBinding } from '@/storage/service/chat-content-binding';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ChatGenerationItem, ChatGenerationResult, LmProvider } from '@/01-models/lm';
-import type { Chat, ChatContent, ChatMeta, MessageNode } from '@/01-models/types';
+import type { Chat, ChatContent, ChatMeta, Endpoint, MessageNode } from '@/01-models/types';
 import { EMPTY_LM_PARAMETERS } from '@/01-models/types';
 import { toChatId, toMessageId, toToolCallId } from '@/01-models/ids';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { getChatBranchIterator } from '@/logic/chat-tree';
 const state = vi.hoisted(() => ({
   chat: undefined as Chat | undefined,
+  providerOptions: vi.fn(),
+  endpoint: undefined as Endpoint | undefined,
+  llamaCppBrowser: undefined as ReturnType<typeof import('@/logic/chat-settings-resolver').resolveChatSettings>['llamaCppBrowser'],
   request: undefined as Parameters<LmProvider['chat']>[0] | undefined,
   progress: vi.fn(),
   save: vi.fn(),
@@ -44,16 +47,27 @@ vi.mock('@/logic/context-compact', async importOriginal => {
   const actual = await importOriginal<typeof import('@/logic/context-compact')>();
   return {
     ...actual,
-    createProviderForCompact: async () => ({
-      chat: (request: Parameters<LmProvider['chat']>[0]) => {
-        state.request = request;
-        return state.generate!();
-      },
-      listModelIds: vi.fn(),
-    }),
+    createProviderForCompact: async (options: Parameters<typeof actual.createProviderForCompact>[0]) => {
+      state.providerOptions(options);
+      return {
+        chat: (request: Parameters<LmProvider['chat']>[0]) => {
+          state.request = request;
+          return state.generate!();
+        },
+        listModelIds: vi.fn(),
+      };
+    },
   };
 });
-vi.mock('@/logic/chat-settings-resolver', () => ({ resolveChatSettings: () => ({ modelId: 'm', endpoint: { type: 'openai', url: 'https://example.invalid', httpHeaders: [] }, lmParameters: EMPTY_LM_PARAMETERS, sources: { endpoint: 'global', modelId: 'global' } }) }));
+vi.mock('@/logic/chat-settings-resolver', () => ({
+  resolveChatSettings: () => ({
+    modelId: 'm',
+    endpoint: state.endpoint ?? { type: 'openai', url: 'https://example.invalid', httpHeaders: [] },
+    lmParameters: EMPTY_LM_PARAMETERS,
+    sources: { endpoint: 'global', modelId: 'global' },
+    llamaCppBrowser: state.llamaCppBrowser,
+  }),
+}));
 vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: { value: {} }, synchronizeModelBindingSettings: async () => 'synchronized' }) }));
 vi.mock('@/composables/useGlobalEvents', () => ({ useGlobalEvents: () => ({ addErrorEvent: vi.fn() }) }));
 vi.mock('@/features/tools/composables/useChatWeshPreferences', () => ({ useChatWeshPreferences: () => ({ getNaidanSysfsAccessScope: () => 'none' }) }));
@@ -82,6 +96,8 @@ function generate({ result }: { result: ChatGenerationResult }): AsyncIterable<C
 beforeEach(async () => {
   await ensureAllStringsForTest({ locale: 'en' });
   vi.clearAllMocks();
+  state.endpoint = undefined;
+  state.llamaCppBrowser = undefined;
   state.chat = makeChat();
   state.active = undefined;
   state.generate = () => generate({ result: { type: 'finished', next: 'user' } });
@@ -96,6 +112,15 @@ beforeEach(async () => {
 });
 
 describe('context compaction generation', () => {
+  it('passes the resolved local image preference to the provider', async () => {
+    const chat = state.chat!;
+    const endpoint = { type: 'llama_cpp_browser' } as const;
+    state.endpoint = endpoint;
+    state.llamaCppBrowser = { multimodalInput: { image: 'disabled' }, mtp: { mode: 'when_available' } };
+    await runCompactCurrentBranchForChat({ chatId: chat.id, keepRecentMessages: 1, instructionOverride: undefined });
+    expect(state.providerOptions).toHaveBeenCalledExactlyOnceWith({ endpoint, llamaCppBrowserImageInput: 'disabled' });
+  });
+
   it('retains the admitted write while awaiting the compact response', async () => {
     const chat = state.chat!;
     const originalContent = chatContentFingerprint({ content: chat });

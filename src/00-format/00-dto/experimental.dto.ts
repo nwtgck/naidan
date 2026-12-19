@@ -96,6 +96,14 @@ export const ExperimentalVolumeBaseDtoSchema = EmptyExperimentalDtoSchema;
 export const ExperimentalVolumeIndexDtoSchema = EmptyExperimentalDtoSchema;
 export const ExperimentalMountVolumeDtoSchema = EmptyExperimentalDtoSchema;
 export const ExperimentalChatGroupDtoSchema = resolveMissingAsUndefined(dtozod.object({
+  llamaCppBrowser: missingAsUndefined(resolveMissingAsUndefined(dtozod.object({
+    multimodalInput: missingAsUndefined(resolveMissingAsUndefined(dtozod.object({
+      image: missingAsUndefined(dtozod.enum(['when_available', 'disabled'])),
+    }))),
+    mtp: missingAsUndefined(resolveMissingAsUndefined(dtozod.object({
+      mode: missingAsUndefined(dtozod.enum(['when_available', 'disabled'])),
+    }))),
+  }))),
   toolConfigs: missingAsUndefined(ExperimentalToolConfigsDtoSchema),
 }));
 export const ExperimentalHierarchyChatNodeDtoSchema = EmptyExperimentalDtoSchema;
@@ -126,6 +134,14 @@ export const ExperimentalMessageNodeSystemDtoSchema = EmptyExperimentalDtoSchema
 export const ExperimentalMessageNodeToolDtoSchema = EmptyExperimentalDtoSchema;
 export const ExperimentalMessageBranchDtoSchema = EmptyExperimentalDtoSchema;
 export const ExperimentalChatMetaDtoSchema = resolveMissingAsUndefined(dtozod.object({
+  llamaCppBrowser: missingAsUndefined(resolveMissingAsUndefined(dtozod.object({
+    multimodalInput: missingAsUndefined(resolveMissingAsUndefined(dtozod.object({
+      image: missingAsUndefined(dtozod.enum(['when_available', 'disabled'])),
+    }))),
+    mtp: missingAsUndefined(resolveMissingAsUndefined(dtozod.object({
+      mode: missingAsUndefined(dtozod.enum(['when_available', 'disabled'])),
+    }))),
+  }))),
   toolConfigs: missingAsUndefined(ExperimentalToolConfigsDtoSchema),
 }));
 export const ExperimentalChatMetaIndexDtoSchema = EmptyExperimentalDtoSchema;
@@ -212,6 +228,12 @@ export const ExperimentalBrowserImageModelSelectionDtoSchema = dtozod.object({
   })),
 });
 export const ExperimentalLlamaCppBrowserSettingsDtoSchema = resolveMissingAsUndefined(dtozod.object({
+  multimodalInput: missingAsUndefined(resolveMissingAsUndefined(dtozod.object({
+    image: missingAsUndefined(dtozod.enum(['when_available', 'disabled'])),
+  }))),
+  mtp: missingAsUndefined(resolveMissingAsUndefined(dtozod.object({
+    mode: missingAsUndefined(dtozod.enum(['when_available', 'disabled'])),
+  }))),
   // Persist each architecture checkbox independently. The domain supplies
   // the defaults for missing preferences, including for older exports.
   architectureOptimizations: missingAsUndefined(resolveMissingAsUndefined(dtozod.object({

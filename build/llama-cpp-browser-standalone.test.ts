@@ -30,10 +30,6 @@ const coreId = path.join(repo, 'node_modules/llama-cpp-browser-core/runtimes/lla
 const binaryId = '\0virtual:file-protocol-standalone/binary/llama-cpp-browser';
 const core32Id = path.join(repo, 'node_modules/llama-cpp-browser-core/runtimes/llama-cpp-browser-core/profiles/webgpu-wasm32-jspi/browser/core.mjs');
 const binary32Id = '\0virtual:file-protocol-standalone/binary/llama-cpp-browser-wasm32-jspi';
-// The pinned BiCore 991f188a artifact uses 2,254,657 Brotli bytes on wasm64
-// and 2,113,614 on wasm32. Keep a fixed 2.4 MB budget for both profiles with
-// headroom for upstream updates.
-const maxCompressedWasmBytes = 2_400_000;
 
 function closure({ entry, chunks, dynamic }: { entry: Rollup.OutputChunk, chunks: Rollup.OutputChunk[], dynamic: boolean }): Set<string> {
   const found = new Set<string>();
@@ -148,6 +144,7 @@ describe('manifest-verified standalone native artifacts', () => {
     expect(dependencies.some(item => item.id === 'native:llama-cpp:nlohmann-json')).toBe(true);
   });
 
+  // Each build compresses both JSPI binaries at Brotli quality 11 and writes eight ZIPs in sequence.
   it.each([false, 'oxc'] as const)('validates and packages the real three-Worker graph with minify=%s in every locale ZIP', async minify => {
     const root = mkdtempSync(path.join(os.tmpdir(), 'naidan-llama-package-'));
     using _cleanupResource = {
@@ -258,7 +255,7 @@ describe('manifest-verified standalone native artifacts', () => {
             },
           },
         })],
-      build: { outDir: outputDirectory, write: true, minify, assetsInlineLimit: 0, modulePreload: false },
+      build: { outDir: outputDirectory, write: true, minify, assetsInlineLimit: 0, modulePreload: false, reportCompressedSize: false },
     });
     if (Array.isArray(result) || !('output' in result)) {
       throw new Error('Unexpected build result');
@@ -289,21 +286,24 @@ describe('manifest-verified standalone native artifacts', () => {
     if (!core || !binary || !core32 || !binary32 || !licenses) {
       throw new Error('Missing lazy native or license chunks');
     }
-    const { base64, byteLength, sha256 } = z.object({ base64: z.string(), byteLength: z.number().int(), sha256: z.string() }).parse(evaluateDataModule({ source: binary.code }));
-    const wasm = readFileSync(coreId.replace('core.mjs', 'core.wasm'));
-    expect(byteLength).toBe(wasm.byteLength);
-    expect(sha256).toBe(createHash('sha256').update(wasm).digest('hex'));
-    expect(Buffer.from(base64, 'base64').byteLength, 'Brotli size for webgpu-wasm64-jspi').toBeLessThan(maxCompressedWasmBytes);
+    const binarySchema = z.object({ base64: z.string(), byteLength: z.number().int(), sha256: z.string() });
+    // BiCore 4a63a1d7 uses 2,415,857 Brotli bytes on wasm64 and 2,284,359 on wasm32.
+    // Only wasm64 exceeds the previous 2.4 MB budget.
+    for (const { profile, corePath, source, maxCompressedWasmBytes } of [
+      { profile: 'webgpu-wasm64-jspi', corePath: coreId, source: binary.code, maxCompressedWasmBytes: 2_500_000 },
+      { profile: 'webgpu-wasm32-jspi', corePath: core32Id, source: binary32.code, maxCompressedWasmBytes: 2_400_000 },
+    ]) {
+      const { base64, byteLength, sha256 } = binarySchema.parse(evaluateDataModule({ source }));
+      const wasm = readFileSync(corePath.replace('core.mjs', 'core.wasm'));
+      const compressed = Buffer.from(base64, 'base64');
+      expect(compressed.byteLength, `Brotli size for ${profile}`).toBeLessThan(maxCompressedWasmBytes);
+      expect(byteLength, profile).toBe(wasm.byteLength);
+      expect(sha256, profile).toBe(createHash('sha256').update(wasm).digest('hex'));
+      expect(brotliDecompressSync(compressed).equals(wasm), profile).toBe(true);
+    }
     expect(restoreLicenseCatalog({ factory: evaluateDataModule({ source: licenses.code }).default })).toEqual([...collectedDependencies, ...nativeDependencies]);
     expect(nativeDependencies.map(item => item.licenseText).join('\n')).toContain('Niels Lohmann');
     expect(nativeDependencies.map(item => item.licenseText).join('\n')).toContain('David Reid');
-    expect(brotliDecompressSync(Buffer.from(base64, 'base64')).equals(readFileSync(coreId.replace('core.mjs', 'core.wasm')))).toBe(true);
-    const data32 = z.object({ base64: z.string(), byteLength: z.number().int(), sha256: z.string() }).parse(evaluateDataModule({ source: binary32.code }));
-    const wasm32 = readFileSync(core32Id.replace('core.mjs', 'core.wasm'));
-    expect(Buffer.from(data32.base64, 'base64').byteLength, 'Brotli size for webgpu-wasm32-jspi').toBeLessThan(maxCompressedWasmBytes);
-    expect(data32.byteLength).toBe(wasm32.byteLength);
-    expect(data32.sha256).toBe(createHash('sha256').update(wasm32).digest('hex'));
-    expect(brotliDecompressSync(Buffer.from(data32.base64, 'base64')).equals(wasm32)).toBe(true);
     for (const entry of chunks.filter(chunk => chunk.isEntry)) {
       const initial = closure({ entry, chunks, dynamic: false });
       expect(initial.has(binary.fileName)).toBe(false);
@@ -323,10 +323,14 @@ describe('manifest-verified standalone native artifacts', () => {
     expect(writerGraph.has(core32.fileName)).toBe(false);
     expect(archives).toHaveLength(8);
     expect(archives.map(archive => archive.locale)).toEqual([undefined, ...BOUNDARY_STRING_LOCALES]);
+    const expectedChunks = [core, binary, core32, binary32, licenses].map(({ fileName }) => ({
+      fileName,
+      hash: createHash('sha256').update(readFileSync(path.join(outputDirectory, fileName))).digest('hex'),
+    }));
     for (const archive of archives) {
-      for (const fileName of [core.fileName, binary.fileName, core32.fileName, binary32.fileName, licenses.fileName]) {
+      for (const { fileName, hash } of expectedChunks) {
         expect(archive.names.filter(name => name === fileName)).toHaveLength(1);
-        expect(archive.hashes.get(fileName)).toBe(createHash('sha256').update(readFileSync(path.join(outputDirectory, fileName))).digest('hex'));
+        expect(archive.hashes.get(fileName)).toBe(hash);
       }
       expect(archive.names).not.toContain('release-report.json');
       expect(archive.names).not.toContain('debug-report.json');
@@ -338,5 +342,5 @@ describe('manifest-verified standalone native artifacts', () => {
       expect.objectContaining({ virtualId: binaryId.slice(1), compression: 'brotli', owners: [binary.fileName] }),
       expect.objectContaining({ virtualId: binary32Id.slice(1), compression: 'brotli', owners: [binary32.fileName] }),
     ]));
-  }, 120_000);
+  }, 210_000);
 });

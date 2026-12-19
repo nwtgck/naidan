@@ -170,6 +170,7 @@ export const defaultLlamaCppSampling = { temperature: 0.7, topP: 0.95 } as const
 export const measurementSamplingSeedSchema = z.number().int().min(0).max(0xfffffffe);
 export type GenerateInput = z.infer<typeof generateInputSchema>;
 export const generateInputSchema = z.object({
+  imageInput: z.enum(['when_available', 'disabled']).optional(),
   debug: z.enum(['off', 'on']).optional(),
   modelId: modelIdSchema,
   messages: z.array(chatMessageSchema).min(1),

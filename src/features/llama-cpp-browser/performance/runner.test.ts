@@ -1,19 +1,20 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { LlamaCppBrowserService, LlamaCppPerformanceScope } from '@/features/llama-cpp-browser/service-contract';
+import { MeasurementWorkerReleaseError, type LlamaCppBrowserService, type LlamaCppPerformanceScope } from '@/features/llama-cpp-browser/service-contract';
 import { LlamaCppBrowserError, RuntimeControlTimeoutError } from '@/features/llama-cpp-browser/types';
 import { performanceEnvironment, performancePlan, performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
 import { createPerformanceRunner } from './runner';
 import { createPerformancePlan } from './plan';
-import { maximumExecutionIntervals, planSchema, snapshotSchema, type MeasurementMode } from './types';
+import { maximumExecutionIntervals, planSchema, snapshotSchema, type MeasurementMode, type MemoryPolicyVariant } from './types';
+import { createScopedExportTracker } from './scoped-export';
 import { summarizePerformance, performanceFindings, summarizeQwen4Comparison } from './summary';
 import type { Q8DiagnosticClient } from './q8-diagnostic-worker-types';
 
-function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, q2Placement, swaCache, promptLookup, qwen4Comparison }: { repeats?: number, models?: number, diagnostics?: 'none' | 'placement', mode?: MeasurementMode, workload?: 'baseline' | 'tool-continuation', q2Placement?: 'ab', swaCache?: 'ab', promptLookup?: true, qwen4Comparison?: 'ab' | 'ba' } = {}) {
+function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, q2Placement, swaCache, promptLookup, qwen4Comparison, memoryPolicyVariants }: { repeats?: number, models?: number, diagnostics?: 'none' | 'placement', mode?: MeasurementMode, workload?: 'baseline' | 'tool-continuation', q2Placement?: 'ab', swaCache?: 'ab', promptLookup?: true, qwen4Comparison?: 'ab' | 'ba', memoryPolicyVariants?: MemoryPolicyVariant[] } = {}) {
   const original = performancePlan({ models, diagnostics, mode, repeats, workload });
   const selected = promptLookup ? original.models.map(model => ({ ...model, modelId: `user/Qwen4-${model.modelId}` })) : original.models;
-  const plan = q2Placement === undefined && swaCache === undefined && !promptLookup && qwen4Comparison === undefined ? original
-    : createPerformancePlan({ ...original, models: selected, settings: { ...original.settings, q2Placement, swaCache, qwen4Comparison } });
+  const plan = q2Placement === undefined && swaCache === undefined && !promptLookup && qwen4Comparison === undefined && memoryPolicyVariants === undefined ? original
+    : createPerformancePlan({ ...original, models: selected, settings: { ...original.settings, q2Placement, swaCache, qwen4Comparison, memoryPolicyVariants } });
   const order: string[] = [];
   let clock = 0, hidden = false;
   const generate = vi.fn<LlamaCppPerformanceScope['generate']>(async ({ input, sequence, promptLookup, onEvent, onSummary }) => {
@@ -46,6 +47,7 @@ function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, 
     hidden = false;
   });
   const publish = vi.fn<Parameters<typeof createPerformanceRunner>[0]['publish']>();
+  const scopeFinished = vi.fn<NonNullable<Parameters<typeof createPerformanceRunner>[0]['scopeFinished']>>();
   const runner = createPerformanceRunner({
     service,
     runKernelDiagnostic: undefined,
@@ -54,9 +56,11 @@ function setup({ models = 1, diagnostics = 'none', mode, repeats = 1, workload, 
     hidden: () => hidden,
     waitUntilVisible,
     publish,
+    scopeFinished,
   });
   return {
     publish,
+    scopeFinished,
     advance: (ms: number) => {
       clock += ms;
     },
@@ -83,10 +87,10 @@ it('runs independent Qwen4 optimization arms and keeps an unconfirmed route out 
   await test.start();
   expect(test.service.runPerformanceOperation.mock.calls.map(([{ options }]) =>
     [options.profile, options.architectureOptimizations?.qwen4])).toEqual([
-    ['webgpu-wasm64-jspi', 'disabled'],
-    ['webgpu-wasm64-jspi', 'enabled'],
     ['webgpu-wasm64-jspi-gpu-profile', 'disabled'],
     ['webgpu-wasm64-jspi-gpu-profile', 'enabled'],
+    ['webgpu-wasm64-jspi', 'disabled'],
+    ['webgpu-wasm64-jspi', 'enabled'],
   ]);
   const snapshot = snapshotSchema.parse(test.runner.snapshot());
   const succeeded = snapshot.trials.filter(trial => trial.status === 'succeeded');
@@ -180,6 +184,48 @@ it('keeps kernel measurements when the runtime cannot start the separate product
   );
   expect(snapshot.trials.some(trial => trial.status === 'succeeded' && trial.lane === 'gpu-profile')).toBe(true);
   expect(snapshot.modelErrors).toEqual([]);
+});
+
+it('runs all three short decode arms in one resident production scope before standard measurements', async () => {
+  const test = setup({ mode: 'both' });
+  const models = [{ ...test.plan.models[0]!, modelId: 'host/ggml-org/Qwen4-35B-A3B-GGUF/Q4_K_M' }];
+  const plan = createPerformancePlan({
+    ...test.plan,
+    models,
+    settings: { ...test.plan.settings, chatSamplingProbe: true, gpuProductionProbe: true, qwen4DecodeProbe: true },
+  });
+  test.service.listModelEntries.mockResolvedValue(models);
+  const scopes: unknown[][] = [];
+  const generate = test.generate.getMockImplementation()!;
+  test.service.runPerformanceOperation.mockImplementation(async ({ options, signal, operation }) => {
+    const arms: unknown[] = [];
+    scopes.push(arms);
+    await operation({
+      scope: {
+        options,
+        workerMode: 'dedicated',
+        signal: signal ?? new AbortController().signal,
+        generate: async args => {
+          if (args.qwen4DecodeMode !== undefined) {
+            arms.push({ mode: args.qwen4DecodeMode, input: args.input, samplingSeed: args.samplingSeed, sequence: args.sequence });
+          }
+          return generate(args);
+        },
+      },
+    });
+  });
+  await test.runner.start({ plan, environment: performanceEnvironment() });
+  expect(scopes.map(scope => scope.length)).toEqual([0, 3, 0]);
+  expect(scopes[1]).toEqual(['window-and-pair', 'pair-only', 't1-only'].map(mode => ({
+    ...(scopes[1]?.[0] as object),
+    mode,
+    sequence: 'fresh',
+  })));
+  const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  expect(snapshot.trials.map(trial => trial.stepId)).toEqual(plan.steps.map(step => step.id));
+  expect(test.service.runPerformanceOperation.mock.calls.map(([args]) => args.options.profile)).toEqual([
+    'webgpu-wasm64-jspi-gpu-profile', 'webgpu-wasm64-jspi-gpu-profile', 'webgpu-wasm64-jspi',
+  ]);
 });
 
 it.each([256, 128])('selects at most one measured microbatch width for the longer input when 256 takes effect as %i', async effective => {
@@ -371,7 +417,7 @@ describe('tool result continuation measurement', () => {
   it('uses the matching tool call from each runtime lane in the paired result measurements', async () => {
     const test = setup({ mode: 'both', workload: 'tool-continuation' });
     const ordinary = test.generate.getMockImplementation()!;
-    const generated = ['ordinary', 'profiled'].map(lane => ({
+    const generated = ['profiled', 'ordinary'].map(lane => ({
       ...call,
       function: { ...call.function, arguments: rawArguments.replace('Text in the archive.', `Text in the ${lane} archive.`) },
     }));
@@ -386,19 +432,19 @@ describe('tool result continuation measurement', () => {
     await test.start();
 
     expect(test.service.runPerformanceOperation.mock.calls.map(([{ options }]) => options.profile)).toEqual([
-      'webgpu-wasm64-jspi', 'webgpu-wasm64-jspi-gpu-profile',
+      'webgpu-wasm64-jspi-gpu-profile', 'webgpu-wasm64-jspi',
     ]);
     const snapshot = snapshotSchema.parse(test.runner.snapshot());
     const results = snapshot.trials.filter(trial => trial.input.at(-1)?.role === 'tool');
     expect(results.map(trial => ({ lane: trial.lane, profile: trial.options.profile, status: trial.status }))).toEqual([
-      { lane: 'standard', profile: 'webgpu-wasm64-jspi', status: 'succeeded' },
       { lane: 'gpu-profile', profile: 'webgpu-wasm64-jspi-gpu-profile', status: 'succeeded' },
+      { lane: 'standard', profile: 'webgpu-wasm64-jspi', status: 'succeeded' },
     ]);
     expect(results.map(trial => trial.input[1])).toMatchObject(generated.map(toolCall => ({
       role: 'assistant',
       tool_calls: [{ ...toolCall, id: 'perfcall1' }],
     })));
-    expect(results[1]?.exclusion).toContain('instrumented');
+    expect(results[0]?.exclusion).toContain('instrumented');
     expect(summarizePerformance({ snapshot }).filter(group => group.scenario === 'tool-continuation')).toHaveLength(1);
   });
 
@@ -479,6 +525,19 @@ describe('additional GPU kernel diagnostics', () => {
     expect(test.runner.snapshot()?.q8KernelDiagnostic).toMatchObject({ status: 'unavailable', result: { status: 'unavailable', reason: 'artifact' }, progress: { shapeIndex: 0 } });
     expect(run.mock.calls[0]![0].timeoutMs).toBeLessThanOrEqual(120000);
     expect(snapshotSchema.safeParse(test.runner.snapshot()).success).toBe(true);
+  });
+
+  it('marks ZIP overlap in the separate Q8 kernel evidence', async () => {
+    const run = vi.fn<Q8DiagnosticClient['run']>(async () => {
+      test.runner.beginArchiveExport();
+      test.runner.endArchiveExport();
+      return { status: 'unavailable', reason: 'artifact' };
+    });
+    const test = setupKernelDiagnostic({ mode: 'gpu-profile', run });
+    await test.start();
+    const snapshot = snapshotSchema.parse(test.runner.snapshot());
+    expect(snapshot.q8KernelDiagnostic).toMatchObject({ archiveExportOverlap: true });
+    expect(snapshot.trials.every(trial => !trial.exclusion.includes('archive-export-overlap'))).toBe(true);
   });
 
   it('keeps completed model evidence when an additional diagnostic fails', async () => {
@@ -952,14 +1011,15 @@ describe('runtime profiling lane isolation', () => {
     const test = setup({ models: 2, diagnostics: 'placement', mode: 'both' });
     await test.start();
     expect(test.order).toEqual([0, 0, 1, 1].flatMap(index => ['acquire', ...Array(6).fill(`user/m${index}`), 'release']));
-    expect(test.service.runPerformanceOperation.mock.calls.map(([args]) => args.options.profile)).toEqual(['webgpu-wasm64-jspi', 'webgpu-wasm64-jspi-gpu-profile', 'webgpu-wasm64-jspi', 'webgpu-wasm64-jspi-gpu-profile']);
+    expect(test.service.runPerformanceOperation.mock.calls.map(([args]) => args.options.profile)).toEqual(['webgpu-wasm64-jspi-gpu-profile', 'webgpu-wasm64-jspi', 'webgpu-wasm64-jspi-gpu-profile', 'webgpu-wasm64-jspi']);
     const snapshot = snapshotSchema.parse(test.runner.snapshot());
     expect(snapshot.trials).toHaveLength(24);
     expect(snapshot.trials.every(trial => trial.status === 'succeeded')).toBe(true);
     const diagnostic = snapshot.trials.filter(trial => trial.lane === 'gpu-profile');
     expect(diagnostic).toHaveLength(12);
     expect(diagnostic.every(trial => trial.exclusion.includes('instrumented') && trial.warnings.includes('gpu-profile-missing'))).toBe(true);
-    expect(snapshot.execution?.intervals.filter(interval => interval.kind === 'model-release').map(interval => interval.lane)).toEqual(['standard', 'gpu-profile', 'standard', 'gpu-profile']);
+    expect(snapshot.execution?.intervals.filter(interval => interval.kind === 'model-release').map(interval => interval.lane)).toEqual(['gpu-profile', 'standard', 'gpu-profile', 'standard']);
+    expect(snapshot.trials.map(trial => trial.stepId)).toEqual(snapshot.plan.steps.map(step => step.id));
     expect(summarizePerformance({ snapshot })).toHaveLength(10);
     for (const start of [0, 6, 12, 18]) {
       expect(snapshot.trials[start + 2]!.input[1]?.content).toBe(snapshot.trials[start + 1]!.output?.content);
@@ -981,7 +1041,7 @@ describe('runtime profiling lane isolation', () => {
     await test.start();
     const snapshot = snapshotSchema.parse(test.runner.snapshot());
     expect(snapshot.trials.slice(0, 5).map(trial => trial.status)).toEqual(['failed', 'skipped', 'skipped', 'skipped', 'skipped']);
-    expect(snapshot.trials.slice(5).every(trial => trial.lane === 'gpu-profile' && trial.status === 'succeeded')).toBe(true);
+    expect(snapshot.trials.slice(5).every(trial => trial.lane === 'standard' && trial.status === 'succeeded')).toBe(true);
     expect(test.service.runPerformanceOperation).toHaveBeenCalledTimes(2);
   });
 
@@ -995,13 +1055,13 @@ describe('runtime profiling lane isolation', () => {
     const snapshot = snapshotSchema.parse(test.runner.snapshot());
     expect(snapshot.status).toBe('cancelled');
     expect(test.service.runPerformanceOperation).toHaveBeenCalledOnce();
-    expect(snapshot.trials.slice(5).every(trial => trial.status === 'skipped' && trial.lane === 'gpu-profile' && trial.options.profile === 'webgpu-wasm64-jspi-gpu-profile')).toBe(true);
+    expect(snapshot.trials.slice(5).every(trial => trial.status === 'skipped' && trial.lane === 'standard' && trial.options.profile === 'webgpu-wasm64-jspi')).toBe(true);
   });
 
   it('rejects cross-lane continuations, mismatched modes and an accidentally selected diagnostic chat profile', () => {
     const plan = performancePlan({ mode: 'both' });
     const continuation = plan.steps.find(step => step.lane === 'gpu-profile' && step.dependsOn)!;
-    continuation.dependsOn = plan.steps[1]!.id;
+    continuation.dependsOn = plan.steps.find(step => step.lane === 'standard' && step.scenario === 'short')!.id;
     expect(planSchema.safeParse(plan).success).toBe(false);
     const normal = performancePlan();
     normal.steps[0]!.lane = 'gpu-profile';
@@ -1050,7 +1110,7 @@ describe('interrupt only the current performance trial', () => {
     expect(test.generate).toHaveBeenCalledTimes(expected - 1);
     expect(test.service.runPerformanceOperation).toHaveBeenCalledTimes((mode === 'both' ? 4 : 2) + 1);
     expect(snapshot.execution?.intervals).toContainEqual(expect.objectContaining({ kind: 'model-release', runtimeSegment: 0, outcome: 'interrupted' }));
-    expect(summarizePerformance({ snapshot }).some(group => group.scenario === 'short' && group.position === 'before' && group.modelIndex === 0)).toBe(false);
+    expect(summarizePerformance({ snapshot }).some(group => group.scenario === 'short' && group.position === 'before' && group.modelIndex === 0)).toBe(mode === 'both');
   });
 
   it.each([0, 2, 3, 4, 5])('interrupts step %i without retrying it or changing other independent work', async index => {
@@ -1349,3 +1409,68 @@ it('runs large plans beyond the old model/step limits and bounds only orchestrat
   expect(result.execution?.droppedIntervals).toBeGreaterThan(0);
   expect(test.service.runPerformanceOperation).toHaveBeenCalledTimes(320);
 }, 30000);
+
+it('offers a mode only after releasing all memory policy and optimization scopes for that model', async () => {
+  const test = setup({ models: 2, mode: 'both', qwen4Comparison: 'ab', memoryPolicyVariants: ['balanced', 'speed-priority'] });
+  const tracker = createScopedExportTracker({ plan: test.plan });
+  const counts: number[] = [];
+  test.scopeFinished.mockImplementation(({ scope }) => {
+    expect(test.order.at(-1)).toBe('release');
+    tracker.record({ scope });
+    counts.push(tracker.progress({ ended: false }).count);
+  });
+  test.generate.mockRejectedValue(new LlamaCppBrowserError({ code: 'runtime-error' }))
+    .mockRejectedValueOnce(new Error('cancelled'));
+  await test.start();
+  // The first eight scopes only finish the balanced memory policy. The
+  // speed-priority policy completes a mode only after both optimization arms.
+  expect(counts).toEqual([0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 3, 3, 4, 4, 6]);
+  expect(tracker.progress({ ended: true }).latest).toMatchObject({ modelIndex: 1, kind: 'model', status: 'complete' });
+  expect(test.runner.snapshot()?.trials.map(trial => trial.status)).toContain('skipped');
+});
+
+it('excludes only timed attempts overlapping a ZIP stream', async () => {
+  const test = setup();
+  const generate = test.generate.getMockImplementation()!;
+  test.generate.mockImplementationOnce(async args => {
+    test.runner.beginArchiveExport();
+    return generate(args);
+  }).mockImplementationOnce(async args => {
+    test.runner.endArchiveExport();
+    return generate(args);
+  });
+  await test.start();
+  const measured = test.runner.snapshot()!;
+  expect(measured.trials.map(trial => trial.exclusion.includes('archive-export-overlap')))
+    .toEqual([true, true, false, false, false]);
+  expect(summarizePerformance({ snapshot: measured }).every(group => group.scenario !== 'initial')).toBe(true);
+});
+
+it('retains the requested memory policy in cancellation records for unstarted scopes', async () => {
+  const test = setup({ memoryPolicyVariants: ['balanced', 'speed-priority'] });
+  test.generate.mockImplementationOnce(async ({ signal }) => {
+    test.runner.stop();
+    signal.throwIfAborted();
+    throw new Error('Expected the runner to stop');
+  });
+  await test.start();
+  const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  expect(snapshot.status).toBe('cancelled');
+  expect(snapshot.trials.map(trial => trial.options.memoryPolicy))
+    .toEqual(test.plan.steps.map(step => step.memoryPolicyVariant));
+  const speedSteps = new Set(test.plan.steps.filter(step => step.memoryPolicyVariant === 'speed-priority').map(step => step.id));
+  expect(snapshot.trials.filter(trial => speedSteps.has(trial.stepId))).toMatchObject(
+    [...speedSteps].map(() => ({ status: 'skipped', error: 'cancelled', options: { memoryPolicy: 'speed-priority' } })),
+  );
+});
+
+it('stops before the next model when the measured Shared runtime has no release acknowledgement', async () => {
+  const test = setup({ models: 2 });
+  test.service.runPerformanceOperation.mockRejectedValueOnce(new MeasurementWorkerReleaseError({ cause: new Error('Worker stopped responding') }));
+  await test.start();
+  const snapshot = snapshotSchema.parse(test.runner.snapshot());
+  expect(snapshot.status).toBe('cancelled');
+  expect(test.service.runPerformanceOperation).toHaveBeenCalledOnce();
+  expect(snapshot.modelErrors).toMatchObject([{ modelIndex: 0, error: 'Could not confirm release of the diagnostics SharedWorker runtime' }]);
+  expect(snapshot.trials.every(trial => trial.status === 'skipped' && trial.error === 'cancelled')).toBe(true);
+});

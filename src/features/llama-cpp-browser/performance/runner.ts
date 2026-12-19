@@ -1,9 +1,9 @@
 import { combinedProtocol, visionProtocol } from './vision-plan';
-import { optionsForLane, performanceLanes, q2PlacementForLane } from './plan';
+import { optionsForLane, q2PlacementForLane } from './plan';
 import { nanoid } from 'nanoid';
-import type { LlamaCppBrowserService } from '@/features/llama-cpp-browser/service-contract';
+import { MeasurementWorkerReleaseError, type LlamaCppBrowserService } from '@/features/llama-cpp-browser/service-contract';
 import { type GenerateInput, type RuntimeOptions, errorCode, RuntimeControlTimeoutError } from '@/features/llama-cpp-browser/types';
-import { matchesPlannedSampling, maximumExecutionIntervals, planSchema, qwen4OptimizationArms, type PerformanceSnapshot, type PerformanceStep, type PerformanceTrial } from './types';
+import { matchesPlannedSampling, maximumExecutionIntervals, planSchema, type PerformanceSnapshot, type PerformanceStep, type PerformanceTrial } from './types';
 import type { Q8DiagnosticClient } from './q8-diagnostic-worker-types';
 import { q8DiagnosticWorkerResultSchema } from './q8-diagnostic-worker-types';
 import { q8KernelBenchmarkProgressSchema } from './q8-kernel-schema';
@@ -11,6 +11,7 @@ import { performanceTools, toolCallForContinuation } from './tool-continuation';
 import { swaCacheModeForLane } from './swa-cache';
 import { observedQwen4Optimization } from './model-execution';
 import { selectLongPrefillMicrobatch } from './prefill-microbatch-probe';
+import type { FinishedPerformanceScope } from './scoped-export';
 
 function scopeKey({ modelIndex, lane, qwen4Optimization, memoryPolicyVariant, gpuProfileProduction }: {
   modelIndex: number, lane?: PerformanceStep['lane'], qwen4Optimization?: PerformanceStep['qwen4Optimization'],
@@ -20,16 +21,18 @@ function scopeKey({ modelIndex, lane, qwen4Optimization, memoryPolicyVariant, gp
 }
 
 /** No chat store, alternate inference loop, rendering or archive work here. */
-export function createPerformanceRunner({ service, now, date, hidden, waitUntilVisible, publish, runKernelDiagnostic }: {
+export function createPerformanceRunner({ service, now, date, hidden, waitUntilVisible, publish, runKernelDiagnostic, scopeFinished }: {
   service: Pick<LlamaCppBrowserService, 'runPerformanceOperation' | 'listModelEntries'>,
   now: () => number, date: () => string, hidden: () => boolean,
   waitUntilVisible: ({ signal }: { signal: AbortSignal }) => Promise<void>,
   publish: ({ snapshot, current }: { snapshot: PerformanceSnapshot, current: PerformanceTrial | undefined }) => void,
   runKernelDiagnostic: Q8DiagnosticClient['run'] | undefined,
+  scopeFinished?: ({ scope }: { scope: FinishedPerformanceScope }) => void,
 }) {
   let controller: AbortController | undefined;
   let snapshot: PerformanceSnapshot | undefined;
   let current: PerformanceTrial | undefined;
+  let archiveExportActive = false;
   const trialsByStep = new Map<string, PerformanceTrial>();
   let runStarted: number | undefined;
   // A stale click is bound to an attempt ID, never to whichever request is next.
@@ -65,6 +68,19 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
   };
   return {
     snapshot: () => snapshot,
+    beginArchiveExport(): void {
+      archiveExportActive = true;
+      if (current?.status === 'running' && !current.exclusion.includes('archive-export-overlap')) {
+        current.exclusion.push('archive-export-overlap');
+      }
+      const kernel = snapshot?.q8KernelDiagnostic;
+      if (kernel && kernel.elapsedMs === undefined) {
+        kernel.archiveExportOverlap = true;
+      }
+    },
+    endArchiveExport(): void {
+      archiveExportActive = false;
+    },
     stop(): void {
       controller?.abort();
     },
@@ -155,24 +171,19 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
       try {
         let pendingImage: Promise<Blob> | undefined;
         control.signal.throwIfAborted();
-        const lanes = performanceLanes({ mode: plan.settings.mode, q2Placement: plan.settings.q2Placement, swaCache: plan.settings.swaCache });
-        const arms = qwen4OptimizationArms({ order: plan.settings.qwen4Comparison });
-        const scopes = (plan.settings.memoryPolicyVariants ?? [undefined]).flatMap(memoryPolicyVariant =>
-          plan.models.flatMap((model, modelIndex) => lanes.flatMap(lane =>
-            arms.flatMap(qwen4Optimization => {
-              const normal = { modelIndex, model, lane, qwen4Optimization, memoryPolicyVariant, gpuProfileProduction: undefined };
-              const production = { ...normal, gpuProfileProduction: true as const };
-              return stepsByLane.has(scopeKey(production)) ? [normal, production] : [normal];
-            }))));
-        for (const { modelIndex, model, lane, qwen4Optimization, memoryPolicyVariant, gpuProfileProduction } of scopes) {
+        // The first planned step determines each scope's execution position.
+        // Continuations still execute within their original loaded runtime.
+        for (const steps of stepsByLane.values()) {
           if (control.signal.aborted) {
             break;
           }
-          const steps = stepsByLane.get(scopeKey({ modelIndex, lane, qwen4Optimization, memoryPolicyVariant, gpuProfileProduction })) ?? [];
+          const { modelIndex, lane = 'standard', qwen4Optimization, memoryPolicyVariant, gpuProfileProduction } = steps[0]!;
+          const model = plan.models[modelIndex]!;
           const options = optionsForLane({ plan, lane, qwen4Optimization, memoryPolicyVariant });
           const q2Placement = q2PlacementForLane({ lane });
           const swaCacheMode = swaCacheModeForLane({ lane });
           const comparison = q2Placement !== undefined || swaCacheMode !== undefined || qwen4Optimization !== undefined || memoryPolicyVariant !== undefined;
+          const modelErrorCount = activeSnapshot.modelErrors.length;
           let runtimeSegment = 0;
           let remaining = steps;
           let resuming: PerformanceTrial | undefined;
@@ -209,6 +220,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
               try {
                 await service.runPerformanceOperation({
                   options,
+                  ...(plan.settings.workerMode === undefined ? {} : { workerMode: plan.settings.workerMode }),
                   signal: control.signal,
                   operation: async ({ scope }) => {
                     entered = true;
@@ -323,7 +335,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                           receivedEvents: 0,
                           hiddenObserved: hidden() || Boolean(parent?.hiddenObserved),
                           warnings: runtimeSegment > 0 && firstInScope ? ['runtime-restarted'] : [],
-                          exclusion: [],
+                          exclusion: archiveExportActive ? ['archive-export-overlap'] : [],
                         };
                         if (parent?.output?.finishReason !== undefined && parent.output.finishReason !== 'stop') {
                           trial.warnings.push('incomplete-parent');
@@ -400,6 +412,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                             ...(step.sampling === undefined ? {} : { samplingSeed: step.sampling.seed }),
                             ...(probe === undefined ? {} : { prefillMicrobatchWidth: probe.width }),
                             ...(gpuProfileProduction ? { gpuProfileProduction } : {}),
+                            ...(step.qwen4DecodeMode === undefined ? {} : { qwen4DecodeMode: step.qwen4DecodeMode }),
                             sequence: step.sequence,
                             observation,
                             onVisionAdmission: ({ admission }) => {
@@ -643,6 +656,9 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                 });
               } catch (error) {
                 operationOutcome = control.signal.aborted ? 'cancelled' : interrupted && errorCode({ error }) === 'aborted' ? 'interrupted' : 'failed';
+                if (error instanceof MeasurementWorkerReleaseError) {
+                  control.abort();
+                }
                 throw error;
               } finally {
                 if (!entered) {
@@ -747,9 +763,48 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
           if (resuming?.interruption && resuming.interruption.recovery === 'pending') {
             resuming.interruption.recovery = 'stopped';
           }
+          if (scopeFinished && steps.length) {
+            let finishedSteps = 0;
+            let hasEvidence = activeSnapshot.modelErrors.length > modelErrorCount;
+            for (const step of steps) {
+              const trial = trialsByStep.get(step.id);
+              if (!trial) {
+                continue;
+              }
+              switch (trial.status) {
+              case 'running': break;
+              case 'cancelled':
+                hasEvidence = true;
+                break;
+              case 'skipped':
+                if (control.signal.aborted && trial.error === 'cancelled') {
+                  break;
+                }
+                // Intentional skips are completed evidence, like failed trials.
+                hasEvidence = true;
+                finishedSteps++;
+                break;
+              case 'succeeded': case 'failed': case 'interrupted':
+                hasEvidence = true;
+                finishedSteps++;
+                break;
+              default: {
+                const exhaustive: never = trial.status;
+                throw new Error(String(exhaustive));
+              }
+              }
+            }
+            scopeFinished({ scope: { modelIndex, lane, finishedSteps, hasEvidence } });
+          }
         }
-        if (plan.settings.qwen4Comparison === undefined && plan.protocol !== visionProtocol && runKernelDiagnostic && !control.signal.aborted && lanes.includes('gpu-profile')) {
-          const diagnostic: NonNullable<PerformanceSnapshot['q8KernelDiagnostic']> = { status: 'running', startedMs: elapsed(), hiddenObserved: hidden() };
+        if (plan.settings.qwen4Comparison === undefined && plan.protocol !== visionProtocol && runKernelDiagnostic && !control.signal.aborted
+          && plan.steps.some(step => step.lane === 'gpu-profile')) {
+          const diagnostic: NonNullable<PerformanceSnapshot['q8KernelDiagnostic']> = {
+            status: 'running',
+            startedMs: elapsed(),
+            hiddenObserved: hidden(),
+            ...(archiveExportActive ? { archiveExportOverlap: true } : {}),
+          };
           activeSnapshot.q8KernelDiagnostic = diagnostic;
           notify();
           try {
@@ -817,7 +872,11 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
         activeSnapshot.status = control.signal.aborted ? 'cancelled' : 'completed';
         for (const step of plan.steps) {
           if (!trialsByStep.has(step.id)) {
-            skip({ step, options: optionsForLane({ plan, lane: step.lane ?? 'standard', qwen4Optimization: step.qwen4Optimization }), error: 'cancelled' });
+            skip({
+              step,
+              options: optionsForLane({ plan, lane: step.lane ?? 'standard', qwen4Optimization: step.qwen4Optimization, memoryPolicyVariant: step.memoryPolicyVariant }),
+              error: 'cancelled',
+            });
           }
         }
         execution.finishedAt = date();

@@ -26,11 +26,12 @@ const resourceWorker = vi.hoisted(() => ({
   releaseLoadedModel: vi.fn<NonNullable<LlamaCppWorkerClient['releaseLoadedModel']>>(),
   releaseSharedLoadedModel: vi.fn<NonNullable<LlamaCppWorkerClient['releaseSharedLoadedModel']>>(),
 }));
+const confirmRelease = vi.hoisted(() => vi.fn<({ signal }: { signal: AbortSignal | undefined }) => Promise<void>>());
 const factory = vi.hoisted(() => vi.fn(() => ({ ...worker, ...resourceWorker })));
 const mutationLock = vi.hoisted(() => vi.fn());
 const observeWorkers = vi.hoisted(() => vi.fn<typeof observeSharedInferenceWorkers>());
 const openSharedConnection = vi.hoisted(() => vi.fn());
-vi.mock('@/features/llama-cpp-browser/worker/client', () => ({ createLlamaCppWorkerClient: factory }));
+vi.mock('@/features/llama-cpp-browser/worker/client', () => ({ confirmMeasurementWorkerRelease: confirmRelease, createLlamaCppWorkerClient: factory }));
 vi.mock('@/logic/shared-inference-worker-discovery', () => ({ observeSharedInferenceWorkers: observeWorkers }));
 vi.mock('@/utils/shared-worker-connection', async importOriginal => ({
   ...await importOriginal<typeof import('@/utils/shared-worker-connection')>(),
@@ -48,6 +49,7 @@ let storage: typeof storageService;
 beforeEach(async () => {
   vi.resetModules();
   vi.resetAllMocks();
+  confirmRelease.mockResolvedValue(undefined);
   vi.stubGlobal('SharedWorker', vi.fn());
   observeWorkers.mockReturnValue(() => {});
   mutationLock.mockImplementation(async ({ operation }: { operation: () => Promise<unknown> }) => operation());
@@ -1039,7 +1041,7 @@ describe('model-scoped worker routing', () => {
       signal: undefined,
       operation: async ({ scope }) => {
         expect(scope.workerMode).toBe('dedicated');
-        expect(getBrowserInferenceWorkerActualMode({ engine: 'llamaCppBrowser' })).toBeUndefined();
+        expect(getBrowserInferenceWorkerActualMode({ engine: 'llamaCppBrowser' })?.mode).toBe('dedicated');
         await expect(service.restartRuntime({ modelId: input().modelId, signal: undefined })).rejects.toThrow('busy');
         expect(worker.dispose).not.toHaveBeenCalled();
       },
@@ -2116,4 +2118,119 @@ it('keeps structured template arguments through the scoped generation service an
   });
   expect(worker.generate.mock.calls[0]?.[0].request.chatTemplateKwargs).toEqual(chatTemplateKwargs);
   expect(worker.generate.mock.calls[0]?.[0].request.messages).toEqual(input().messages);
+});
+
+it('uses the diagnostics worker selection independently of the global chat worker', async () => {
+  const { getBrowserInferenceWorkerActualMode, setBrowserInferenceWorkerPreferences } = await import('@/logic/browser-inference-worker-config');
+  setBrowserInferenceWorkerPreferences({ modes: { llamaCppBrowser: 'shared' }, modelPlacement: 'per_engine' });
+  await service.runPerformanceOperation({
+    options: { profile: 'cpu-wasm32' },
+    signal: undefined,
+    operation: async ({ scope }) => {
+      expect(scope.workerMode).toBe('dedicated');
+      expect(getBrowserInferenceWorkerActualMode({ engine: 'llamaCppBrowser' })?.mode).toBe('dedicated');
+    },
+  });
+  expect(factory).toHaveBeenNthCalledWith(1);
+  expect(worker.dispose).toHaveBeenCalledOnce();
+  expect(getBrowserInferenceWorkerActualMode({ engine: 'llamaCppBrowser' })).toBeUndefined();
+
+  setBrowserInferenceWorkerPreferences({ modes: { llamaCppBrowser: 'dedicated' }, modelPlacement: 'per_engine' });
+  const stopAndReleaseSharedRuntime = vi.fn(async () => {});
+  factory.mockImplementationOnce(() => ({ ...worker, ...resourceWorker, stopAndReleaseSharedRuntime }));
+  await service.runPerformanceOperation({
+    options: { profile: 'cpu-wasm32' },
+    signal: undefined,
+    workerMode: 'shared',
+    operation: async ({ scope }) => {
+      expect(scope.workerMode).toBe('shared');
+    },
+  });
+  expect(factory).toHaveBeenNthCalledWith(2, {
+    route: { type: 'shared', modelId: undefined, residency: 'single', fileAccess: 'snapshot-opfs', measurement: true },
+  });
+  expect(worker.dispose).toHaveBeenCalledTimes(2);
+  expect(stopAndReleaseSharedRuntime).toHaveBeenCalledOnce();
+  await service.generate({ input: input(), onEvent: () => {}, signal: undefined });
+  expect(factory).toHaveBeenNthCalledWith(3, {
+    route: { type: 'dedicated', modelId: undefined, residency: 'multiple', fileAccess: 'snapshot-opfs' },
+  });
+});
+
+it.each([false, true])('holds the measurement lane until a private Shared runtime acknowledges release (operation failed: %s)', async fail => {
+  const resources = (await import('./index-hosted')).llamaCppBrowserResources;
+  const acknowledgement = Promise.withResolvers<void>();
+  const release = vi.fn(() => acknowledgement.promise);
+  factory.mockImplementationOnce(() => ({ ...worker, ...resourceWorker, stopAndReleaseSharedRuntime: release }));
+  const operation = vi.fn(async () => {
+    if (fail) {
+      throw new Error('Model operation failed');
+    }
+  });
+  const pending = service.runPerformanceOperation({
+    options: { profile: 'cpu-wasm32' },
+    signal: undefined,
+    workerMode: 'shared',
+    operation,
+  });
+  void pending.catch(() => {});
+  try {
+    await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
+    expect(resources.getStatus()).toBe('busy');
+    expect(worker.dispose).not.toHaveBeenCalled();
+    expect(worker.releaseRuntime).not.toHaveBeenCalled();
+    await expect(service.runPerformanceOperation({ options: { profile: 'cpu-wasm32' }, signal: undefined, operation }))
+      .rejects.toThrow('busy');
+    expect(factory).toHaveBeenCalledOnce();
+  } finally {
+    acknowledgement.resolve();
+  }
+  if (fail) {
+    await expect(pending).rejects.toThrow('runtime-error');
+  } else {
+    await pending;
+  }
+  expect(worker.dispose).toHaveBeenCalledOnce();
+  expect(resources.getStatus()).not.toBe('busy');
+});
+
+it('retires the measured Shared connection if the runtime cannot acknowledge release', async () => {
+  const stopAndReleaseSharedRuntime = vi.fn().mockRejectedValue(new Error('Owner disconnected'));
+  factory.mockImplementationOnce(() => ({ ...worker, ...resourceWorker, stopAndReleaseSharedRuntime }));
+  await expect(service.runPerformanceOperation({
+    options: { profile: 'cpu-wasm32' },
+    signal: undefined,
+    workerMode: 'shared',
+    operation: async () => {},
+  })).rejects.toMatchObject({ name: 'MeasurementWorkerReleaseError' });
+  expect(worker.dispose).toHaveBeenCalledOnce();
+});
+
+it.each(['dedicated', 'shared'] as const)('blocks a new %s measurement until the abandoned Shared worker acknowledges release', async workerMode => {
+  const resources = (await import('./index-hosted')).llamaCppBrowserResources;
+  const recovered = Promise.withResolvers<void>();
+  confirmRelease.mockReturnValueOnce(recovered.promise);
+  const operation = vi.fn(async () => {});
+  const stopAndReleaseSharedRuntime = vi.fn(async () => {});
+  factory.mockImplementationOnce(() => ({ ...worker, ...resourceWorker, stopAndReleaseSharedRuntime }));
+  const args = { options: { profile: 'cpu-wasm32' as const }, signal: undefined, workerMode, operation };
+  const pending = service.runPerformanceOperation(args);
+  try {
+    await vi.waitFor(() => expect(confirmRelease).toHaveBeenCalledOnce());
+    expect(resources.getStatus()).toBe('busy');
+    expect(factory).not.toHaveBeenCalled();
+    expect(operation).not.toHaveBeenCalled();
+  } finally {
+    recovered.resolve();
+  }
+  await pending;
+  expect(operation).toHaveBeenCalledOnce();
+
+  confirmRelease.mockRejectedValueOnce(new Error('Old runtime stopped responding'));
+  await expect(service.runPerformanceOperation(args)).rejects.toMatchObject({
+    name: 'MeasurementWorkerReleaseError',
+    message: 'A previous diagnostics SharedWorker has not confirmed release',
+  });
+  expect(factory).toHaveBeenCalledOnce();
+  expect(operation).toHaveBeenCalledOnce();
 });

@@ -15,6 +15,12 @@ export type StreamDownloadOptions = {
 };
 
 type StreamFactory = () => Promise<ReadableStream<Uint8Array>>;
+type DownloadFallback = { kind: 'buffered' } | { kind: 'file', file: Blob } | { kind: 'none' };
+type SavePickerWindow = Window & {
+  // eslint-disable-next-line local-rules-named-args/require-named-args -- Window.showSaveFilePicker is an external browser signature.
+  showSaveFilePicker?(options: { suggestedName: string }): Promise<FileSystemFileHandle>,
+};
+
 type DownloadTarget = { registration: ServiceWorkerRegistration, worker: ServiceWorker, base: URL };
 const DOWNLOAD_SETUP_TIMEOUT_MS = 5_000;
 const DOWNLOAD_BLOB_RELEASE_DELAY_MS = 60_000;
@@ -189,7 +195,7 @@ async function downloadBufferedStream({ openStream, filename, size, signal }: {
  * Completion is stream EOF / Blob-link dispatch, NOT a durable disk-write event.
  */
 export async function downloadStream({ openStream, filename, size, signal }: { openStream: StreamFactory, filename: StreamDownloadOptions['filename'], size: StreamDownloadOptions['size'], signal: StreamDownloadOptions['signal'] }): Promise<void> {
-  await downloadSource({ openStream, filename, size, signal, fallbackFile: undefined });
+  await downloadSource({ openStream, filename, size, signal, fallback: { kind: 'buffered' } });
 }
 
 /**
@@ -200,17 +206,94 @@ export async function downloadStream({ openStream, filename, size, signal }: { o
 export async function downloadFile({ file, filename, signal }: {
   file: Blob, filename: string, signal: AbortSignal | undefined,
 }): Promise<void> {
-  await downloadSource({ openStream: async () => file.stream(), filename, size: file.size, signal, fallbackFile: file });
+  await downloadSource({ openStream: async () => file.stream(), filename, size: file.size, signal, fallback: { kind: 'file', file } });
 }
 
-async function downloadSource({ openStream, filename, size, signal, fallbackFile }: { openStream: StreamFactory, filename: StreamDownloadOptions['filename'], size: StreamDownloadOptions['size'], signal: StreamDownloadOptions['signal'], fallbackFile: Blob | undefined }): Promise<void> {
-  signal?.throwIfAborted();
-  const metadata = downloadMetadataSchema.parse({ filename: normalizeDownloadFilename({ filename }), size });
+function savePickerWindow(): SavePickerWindow | undefined {
+  const candidate: SavePickerWindow = window;
+  return globalThis.isSecureContext && window === window.top && typeof candidate.showSaveFilePicker === 'function'
+    ? candidate : undefined;
+}
+
+export async function canDownloadDirectly({ signal }: { signal: AbortSignal }): Promise<boolean> {
+  signal.throwIfAborted();
+  if (savePickerWindow()) {
+    return true;
+  }
+  try {
+    return (await findDownloadTarget({ signal })) !== undefined;
+  } catch {
+    signal.throwIfAborted();
+    return false;
+  }
+}
+
+/** Call from the click handler to preserve activation for the file picker.
+ * The producer starts only after an actual streaming destination is available. */
+export async function downloadStreamDirectly({ openStream, filename, signal }: {
+  openStream: StreamFactory, filename: string, signal: AbortSignal,
+}): Promise<'saved' | 'cancelled'> {
+  signal.throwIfAborted();
+  const picker = savePickerWindow();
+  if (!picker?.showSaveFilePicker) {
+    await downloadSource({ openStream, filename, size: undefined, signal, fallback: { kind: 'none' } });
+    return 'saved';
+  }
+  const lifecycle = createDownloadLifecycle({ signal });
+  try {
+    let handle: FileSystemFileHandle;
+    try {
+      handle = await picker.showSaveFilePicker({ suggestedName: normalizeDownloadFilename({ filename }) });
+    } catch (reason) {
+      lifecycle.signal.throwIfAborted();
+      if (reason instanceof DOMException && reason.name === 'AbortError') {
+        return 'cancelled';
+      }
+      // A context or policy restriction can block a present picker. The worker
+      // still works if a streaming registration is available.
+      if (reason instanceof DOMException && reason.name === 'SecurityError') {
+        await downloadSource({ openStream, filename, size: undefined, signal: lifecycle.signal, fallback: { kind: 'none' } });
+        return 'saved';
+      }
+      throw reason;
+    }
+    lifecycle.signal.throwIfAborted();
+    const writable = await handle.createWritable();
+    try {
+      lifecycle.signal.throwIfAborted();
+      const stream = await openStream();
+      await createAbortableByteStream({ stream, signal: lifecycle.signal, onCancel: undefined }).pipeTo(writable, { signal: lifecycle.signal });
+      return 'saved';
+    } catch (reason) {
+      if (!writable.locked) {
+        await writable.abort(reason).catch(() => undefined);
+      }
+      throw reason;
+    }
+  } finally {
+    lifecycle.dispose();
+  }
+}
+
+function createDownloadLifecycle({ signal }: { signal: AbortSignal | undefined }) {
   const lifecycle = new AbortController();
   const onAbort = () => lifecycle.abort(signal?.reason);
   const onPageHide = () => lifecycle.abort(new DOMException('Download page closed', 'AbortError'));
   signal?.addEventListener('abort', onAbort, { once: true });
   window.addEventListener('pagehide', onPageHide, { once: true });
+  return {
+    signal: lifecycle.signal,
+    dispose() {
+      signal?.removeEventListener('abort', onAbort);
+      window.removeEventListener('pagehide', onPageHide);
+    },
+  };
+}
+
+async function downloadSource({ openStream, filename, size, signal, fallback }: { openStream: StreamFactory, filename: StreamDownloadOptions['filename'], size: StreamDownloadOptions['size'], signal: StreamDownloadOptions['signal'], fallback: DownloadFallback }): Promise<void> {
+  signal?.throwIfAborted();
+  const metadata = downloadMetadataSchema.parse({ filename: normalizeDownloadFilename({ filename }), size });
+  const lifecycle = createDownloadLifecycle({ signal });
   let sourceOpened = false;
   let responseClaimed = false;
   try {
@@ -237,22 +320,30 @@ async function downloadSource({ openStream, filename, size, signal, fallbackFile
       // Claim may open a save dialog even before the first read. Retrying then
       // could create duplicate downloads. Independent port ordering also means
       // a data pull can arrive before the claimed notification; check both.
-      if (sourceOpened || responseClaimed) {
+      if (sourceOpened || responseClaimed || fallback.kind === 'none') {
         throw reason;
       }
       // Worker/API/protocol/permission failures before this boundary are safe
       // to retry with the untouched input, after downloadWithWorker's cleanup.
     }
     lifecycle.signal.throwIfAborted();
-    if (fallbackFile !== undefined) {
+    switch (fallback.kind) {
+    case 'file':
       // Keep the browser-backed File intact: no reader, chunks, or second Blob.
-      downloadBlob({ blob: fallbackFile, filename: metadata.filename });
-    } else {
+      downloadBlob({ blob: fallback.file, filename: metadata.filename });
+      break;
+    case 'buffered':
       await downloadBufferedStream({ openStream, filename: metadata.filename, size: metadata.size, signal: lifecycle.signal });
+      break;
+    case 'none':
+      throw new Error('A streaming download destination is unavailable');
+    default: {
+      const exhaustive: never = fallback;
+      throw new Error(String(exhaustive));
+    }
     }
   } finally {
-    signal?.removeEventListener('abort', onAbort);
-    window.removeEventListener('pagehide', onPageHide);
+    lifecycle.dispose();
   }
 }
 

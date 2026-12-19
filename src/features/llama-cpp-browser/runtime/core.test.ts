@@ -32,6 +32,10 @@ describe('native call adaptation', () => {
     expect(core.contextInitializationAbortSupported).toBe(true);
   });
 
+  it('exposes output placement only when the installed Wasm declares the capability', () => {
+    expect(typeof core.readModelOutputColumnPlacement === 'function').toBe(core.hasFunction({ name: 'llama_model_get_output_column_placement' }));
+  });
+
   it('selects a Q2 expert from a real metadata-only GGUF using the installed Wasm ABI', async () => {
     const { api, module } = core;
     const params = core.allocRecord({ name: 'ggml_init_params' });

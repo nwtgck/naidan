@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { maximumGpuDecodeTimelineCalls, maximumGpuDistributionRowsPerKind, maximumGpuNativePhaseRecords, maximumGpuProfileGroups, maximumPendingGpuProfilePasses } from '@/features/llama-cpp-browser/performance/gpu-profile-schema';
+import { maximumQwen4WindowPhaseRecords } from '@/features/llama-cpp-browser/performance/qwen4-window-phase-schema';
 import { beginGpuProductionProfileMeasurement, captureGpuDistributionLine, captureGpuNativePhaseLine } from './gpu-profiler';
-import { createGpuProfileFixture, createMeasurementFixture, nativeDistributionLines, nativePhaseLines } from './gpu-profiler.test-support';
+import { createGpuProfileFixture, createMeasurementFixture, nativeDistributionLines, nativePhaseLines, nativeWindowPhaseLines } from './gpu-profiler.test-support';
 
 describe('diagnostic-only public WebGPU timestamp observation', () => {
   it('times an existing mixed-pipeline production pass without splitting it or adding a submit', async () => {
@@ -46,6 +47,242 @@ describe('diagnostic-only public WebGPU timestamp observation', () => {
     expect(scope.finish()).toMatchObject({ status: 'unavailable', pendingPasses: 1, measuredPasses: 0 });
     expect(gpu.calls.maps).toBe(0);
     expect(gpu.calls.submits).toBe(0);
+  });
+
+  it('captures a delayed burst of 128 command buffers with two readbacks', async () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    using gpu = createGpuProfileFixture({ production: true });
+    scope.enter({ phase: 'prefill' });
+    const commands = Array.from({ length: 128 }, () => {
+      const encoder = gpu.device.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      pass.dispatchWorkgroups(1);
+      pass.end();
+      return encoder.finish();
+    });
+    expect(gpu.calls).toMatchObject({ buffers: 4, maps: 0, submits: 0 });
+    gpu.device.queue.submit(commands.slice(0, 63));
+    expect(gpu.calls.maps).toBe(0);
+    gpu.device.queue.submit(commands.slice(63));
+    expect(gpu.calls.maps).toBe(2);
+    await scope.drain?.({ signal: undefined });
+    expect(scope.finish()).toMatchObject({
+      status: 'complete',
+      observedPasses: 128,
+      measuredPasses: 128,
+      droppedPasses: 0,
+      scheduleWork: { commandBuffers: 128, computePasses: 128 },
+      rows: [{ phase: 'prefill', shader: 'profile_production_pass', passes: 128, totalGpuMs: 128 }],
+    });
+    expect(gpu.calls).toMatchObject({ buffers: 4, resolves: 128, copies: 128, maps: 2, submits: 2 });
+  });
+
+  it('captures more than 32 passes in an encoder and reads only submitted slices at the end', async () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    using gpu = createGpuProfileFixture({ production: true });
+    const encode = ({ passes }: { passes: number }) => {
+      const encoder = gpu.device.createCommandEncoder();
+      for (let i = 0; i < passes; i++) {
+        const pass = encoder.beginComputePass();
+        pass.dispatchWorkgroups(1);
+        pass.end();
+      }
+      return encoder.finish();
+    };
+    scope.enter({ phase: 'prefill' });
+    const prefill = encode({ passes: 40 });
+    encode({ passes: 3 });
+    scope.enter({ phase: 'decode' });
+    const decode = encode({ passes: 2 });
+    gpu.device.queue.submit([prefill, decode]);
+    expect(gpu.calls.maps).toBe(0);
+    await scope.drain?.({ signal: undefined });
+    expect(scope.finish()).toMatchObject({
+      status: 'partial',
+      observedPasses: 45,
+      measuredPasses: 42,
+      pendingPasses: 3,
+      droppedPasses: 0,
+      scheduleWork: { commandBuffers: 2, computePasses: 42 },
+      rows: [{ phase: 'prefill', passes: 40 }, { phase: 'decode', passes: 2 }],
+    });
+    expect(gpu.calls).toMatchObject({ buffers: 2, resolves: 5, copies: 5, maps: 1, reads: 4, submits: 1 });
+  });
+
+  it.each([
+    {
+      name: 'prefill fills every shared page',
+      prefill: Array.from({ length: 7_028 }, (_, index) => index < 6_770 ? 3 : 2),
+      measuredPrefill: 3_072,
+      total: 21_240,
+    },
+    {
+      name: 'prefill fills the shared sample budget',
+      prefill: Array.from({ length: 256 }, () => 16),
+      measuredPrefill: 4_096,
+      total: 4_510,
+    },
+  ])('preserves the first speculative window when $name and counts dropped passes during later calls', async ({ prefill, measuredPrefill, total }) => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    using gpu = createGpuProfileFixture({ production: true });
+    const deferredMaps: (() => void)[] = [];
+    gpu.setMapResult({ run: () => new Promise<void>(resolve => deferredMaps.push(resolve)) });
+
+    const encode = ({ passes }: { passes: number }) => {
+      const encoder = gpu.device.createCommandEncoder();
+      for (let index = 0; index < passes; index++) {
+        const pass = encoder.beginComputePass();
+        pass.dispatchWorkgroups(1);
+        pass.end();
+      }
+      return encoder.finish();
+    };
+    scope.enter({ phase: 'prefill' });
+    for (let start = 0; start < prefill.length; start += 64) {
+      gpu.device.queue.submit(prefill.slice(start, start + 64).map(passes => encode({ passes })));
+    }
+
+    scope.enter({ phase: 'decode' });
+    const prefillMaps = deferredMaps.length;
+    // The first ordinary decode precedes the first speculative window.
+    scope.beginDecodeStep();
+    for (let index = 0; index < 16; index++) {
+      gpu.device.queue.submit([encode({ passes: 3 })]);
+    }
+    scope.endDecodeStep({ succeeded: true });
+    expect(deferredMaps).toHaveLength(prefillMaps);
+
+    scope.beginDecodeStep();
+    for (let index = 0; index < 56; index++) {
+      gpu.device.queue.submit([encode({ passes: index < 27 ? 7 : 6 })]);
+    }
+    scope.endDecodeStep({ succeeded: true });
+    expect(deferredMaps).toHaveLength(prefillMaps + 1);
+    for (let index = 0; index < 2; index++) {
+      scope.beginDecodeStep();
+      scope.endDecodeStep({ succeeded: true });
+    }
+    expect(deferredMaps).toHaveLength(prefillMaps + 2);
+
+    scope.beginDecodeStep();
+    gpu.device.queue.submit([encode({ passes: 3 })]);
+    scope.endDecodeStep({ succeeded: true });
+    scope.beginDecodeStep();
+    scope.endDecodeStep({ succeeded: true });
+
+    const drain = scope.drain?.({ signal: undefined });
+    for (const complete of deferredMaps) {
+      complete();
+    }
+    await drain;
+    expect(scope.finish()).toMatchObject({
+      status: 'partial',
+      observedPasses: total,
+      measuredPasses: measuredPrefill + 411,
+      droppedPasses: total - measuredPrefill - 411,
+      pendingPasses: 0,
+      instrumentationErrors: 0,
+      scheduleWork: { computePasses: total },
+      decodeTimeline: {
+        calls: 6,
+        firstCalls: [
+          { succeeded: true, observedPasses: 48, measuredPasses: 48, coveredMs: 48 },
+          { succeeded: true, observedPasses: 363, measuredPasses: 363 },
+          { succeeded: true, observedPasses: 0, measuredPasses: 0 },
+          { succeeded: true, observedPasses: 0, measuredPasses: 0 },
+          { succeeded: true, observedPasses: 3, measuredPasses: 0 },
+          { succeeded: true, observedPasses: 0, measuredPasses: 0 },
+        ],
+      },
+    });
+  });
+
+  it('bounds early decode pages and waits for submitted slices before reading', async () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    using gpu = createGpuProfileFixture({ production: true });
+    scope.enter({ phase: 'decode' });
+    scope.beginDecodeStep();
+    const commands = Array.from({ length: 257 }, () => {
+      const encoder = gpu.device.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      pass.dispatchWorkgroups(1);
+      pass.end();
+      return encoder.finish();
+    });
+    scope.endDecodeStep({ succeeded: true });
+    expect(gpu.calls).toMatchObject({ buffers: 8, maps: 0 });
+    gpu.device.queue.submit(commands);
+    await scope.drain?.({ signal: undefined });
+    expect(scope.finish()).toMatchObject({
+      observedPasses: 257,
+      measuredPasses: 256,
+      droppedPasses: 1,
+      pendingPasses: 0,
+      decodeTimeline: { firstCalls: [{ observedPasses: 257, measuredPasses: 256 }] },
+    });
+    expect(gpu.calls).toMatchObject({ submits: 1, maps: 4 });
+  });
+
+  it('reads a partially filled early page only after reserved commands are submitted', async () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    using gpu = createGpuProfileFixture({ production: true });
+    scope.enter({ phase: 'decode' });
+    scope.beginDecodeStep();
+    const commands = Array.from({ length: 2 }, () => {
+      const encoder = gpu.device.createCommandEncoder();
+      const pass = encoder.beginComputePass();
+      pass.dispatchWorkgroups(1);
+      pass.end();
+      return encoder.finish();
+    });
+    scope.endDecodeStep({ succeeded: true });
+    for (let index = 0; index < 3; index++) {
+      scope.beginDecodeStep();
+      scope.endDecodeStep({ succeeded: true });
+    }
+    expect(gpu.calls).toMatchObject({ buffers: 2, maps: 0 });
+    gpu.device.queue.submit(commands.slice(0, 1));
+    expect(gpu.calls.maps).toBe(0);
+    gpu.device.queue.submit(commands.slice(1));
+    expect(gpu.calls.maps).toBe(1);
+    await scope.drain?.({ signal: undefined });
+    expect(scope.finish()).toMatchObject({
+      observedPasses: 2,
+      measuredPasses: 2,
+      pendingPasses: 0,
+    });
+  });
+
+  it('continues the original GPU pass if the next timestamp page cannot be allocated', async () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    using gpu = createGpuProfileFixture({ production: true });
+    const encoder = gpu.device.createCommandEncoder();
+    for (let index = 0; index < 1024; index++) {
+      const pass = encoder.beginComputePass();
+      pass.dispatchWorkgroups(1);
+      pass.end();
+    }
+    gpu.failNextQueryAllocation();
+    const unmeasured = encoder.beginComputePass();
+    unmeasured.dispatchWorkgroups(1);
+    unmeasured.end();
+    gpu.device.queue.submit([encoder.finish()]);
+    await scope.drain?.({ signal: undefined });
+    expect(scope.finish()).toMatchObject({
+      status: 'partial',
+      observedPasses: 1025,
+      measuredPasses: 1024,
+      droppedPasses: 1,
+      instrumentationErrors: 1,
+      scheduleWork: { commandBuffers: 1, computePasses: 1025 },
+    });
+    expect(gpu.calls).toMatchObject({ dispatches: 1025, resolves: 64, maps: 1, submits: 1 });
   });
 
   it('reuses existing query readback without adding GPU work and keeps native receivers and buffer identity', () => {
@@ -645,6 +882,68 @@ describe('native WebGPU workload distributions', () => {
     expect(interrupted.finish()).toBe(result);
     using next = createMeasurementFixture();
     expect(next.finish()).not.toHaveProperty('distributions');
+  });
+});
+
+describe('native Qwen4 window phases', () => {
+  it('retains nested production-decode intervals with an exact ticket and skipped intervals', () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    scope.enter({ phase: 'prefill' });
+    expect(captureGpuNativePhaseLine({ message: nativeWindowPhaseLines.context })).toBe(true);
+    scope.enter({ phase: 'decode' });
+    for (const message of Object.values(nativeWindowPhaseLines)) {
+      expect(captureGpuNativePhaseLine({ message: message + '\r\n' })).toBe(true);
+    }
+    const result = scope.finish();
+    expect(result.qwen4WindowPhases).toEqual({
+      source: 'webgpu_window_phase_v1',
+      invalidRecords: 0,
+      droppedRecords: 0,
+      records: [
+        { scope: 'provider', ticket: '18446744073709551615', requested: 1, reused: false, totalUs: 200, undoUs: 20, rankedSetupUs: 30, retentionSetupUs: 0, bindUs: 10, encodeSubmitUs: 40, collectUs: 80, mapWaitUs: 60 },
+        { scope: 'registry', ticket: '18446744073709551615', requested: 1, totalUs: 350, sealUs: 20, createUs: 10, submitWaitUs: 300 },
+        { scope: 'context', ticket: '18446744073709551615', requested: 3, ranked: true, evaluated: 1, published: true, totalUs: 900, factoryUs: 5, baseUs: 450, reserveUs: 20, deviceUs: 400, finalizeUs: 5 },
+        { scope: 'context', ticket: '0', requested: 1, ranked: false, evaluated: 0, published: false, totalUs: 10, factoryUs: 0, baseUs: -1, reserveUs: -1, deviceUs: -1, finalizeUs: -1 },
+      ],
+    });
+    expect(result.nativePhases).toBeUndefined();
+    expect(captureGpuNativePhaseLine({ message: nativeWindowPhaseLines.provider })).toBe(true);
+    expect(scope.finish()).toBe(result);
+    using ordinary = createMeasurementFixture();
+    ordinary.enter({ phase: 'decode' });
+    expect(captureGpuNativePhaseLine({ message: nativeWindowPhaseLines.provider })).toBe(true);
+    expect(ordinary.finish().qwen4WindowPhases).toBeUndefined();
+  });
+
+  it('counts invalid records and bounds retained records', () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    scope.enter({ phase: 'decode' });
+    const line = nativeWindowPhaseLines.context;
+    const invalid = [
+      line.replace('context', 'unknown'),
+      line.replace('ranked=1', 'ranked=2'),
+      line.replace('evaluated=1', 'evaluated=4'),
+      line.replace('base_us=450', 'base_us=-2'),
+      line.replace('base_us=450', 'base_us=9007199254740992'),
+      line.replace('18446744073709551615', '18446744073709551616'),
+      nativeWindowPhaseLines.registry.replace('18446744073709551615', '0'),
+      line.replace(' reserve_us=20', ''),
+      line + ' device_us=5',
+      line + ' ignored=42',
+      line + '\ndevice_us=5',
+      line + ' '.repeat(512),
+    ];
+    for (const message of invalid) {
+      expect(captureGpuNativePhaseLine({ message })).toBe(true);
+    }
+    for (let index = 0; index <= maximumQwen4WindowPhaseRecords; index++) {
+      captureGpuNativePhaseLine({ message: line });
+    }
+    const capture = scope.finish().qwen4WindowPhases!;
+    expect(capture).toMatchObject({ invalidRecords: invalid.length, droppedRecords: 1 });
+    expect(capture.records).toHaveLength(maximumQwen4WindowPhaseRecords);
   });
 });
 

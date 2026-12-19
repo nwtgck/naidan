@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import type { Secret } from '@/utils/secret';
+import { clonePlainData } from '@/utils/clone-plain-data';
+import LlamaCppBrowserGenerationPreferences from '@/features/llama-cpp-browser/components/LlamaCppBrowserGenerationPreferences.vue';
 import { areScopedTitleGenerationsEqual } from '@/01-models/title-generation';
 import { preservesUnlistedModel } from '@/logic/unlisted-model-selection';
 import RpcRegistrationSelect from '@/features/naidan-rpc-integration/components/RpcRegistrationSelect.vue';
@@ -54,6 +56,8 @@ import {
 import {
   createChangedLmParameterSettingChanges,
   createSystemPromptSettingChange,
+  getScopedLlamaCppBrowserPreference,
+  setScopedLlamaCppBrowserPreference,
 } from '@/logic/scoped-setting-changes';
 import PromptApiStatus from '@/features/prompt-api/components/PromptApiStatus.vue';
 import { endpointTypeLabel, endpointTypeDescription, endpointUrlPlaceholder } from './endpoint-type-label';
@@ -101,6 +105,7 @@ type GroupSettingsDraft = {
   titleGeneration: ScopedTitleGeneration | undefined,
   systemPrompt: SystemPrompt | undefined,
   lmParameters: LmParameters | undefined,
+  llamaCppBrowser: ChatGroup['llamaCppBrowser'],
 };
 
 function emptyDraft(): GroupSettingsDraft {
@@ -110,6 +115,7 @@ function emptyDraft(): GroupSettingsDraft {
     titleGeneration: undefined,
     systemPrompt: undefined,
     lmParameters: undefined,
+    llamaCppBrowser: undefined,
   };
 }
 
@@ -120,6 +126,7 @@ function cloneDraft({ draft }: { draft: GroupSettingsDraft }): GroupSettingsDraf
     titleGeneration: cloneScopedTitleGeneration({ titleGeneration: draft.titleGeneration }),
     systemPrompt: draft.systemPrompt === undefined ? undefined : { ...draft.systemPrompt },
     lmParameters: clonePlainLmParameters({ lmParameters: draft.lmParameters }),
+    llamaCppBrowser: clonePlainData({ value: draft.llamaCppBrowser }),
   };
 }
 
@@ -134,6 +141,7 @@ function draftFromCurrent(): GroupSettingsDraft | undefined {
     titleGeneration: cloneScopedTitleGeneration({ titleGeneration: group.titleGeneration }),
     systemPrompt: group.systemPrompt === undefined ? undefined : { ...group.systemPrompt },
     lmParameters: clonePlainLmParameters({ lmParameters: group.lmParameters }),
+    llamaCppBrowser: clonePlainData({ value: group.llamaCppBrowser }),
   };
 }
 
@@ -659,6 +667,17 @@ function createChanges({
         changes.push(createSystemPromptSettingChange({ systemPrompt: next.systemPrompt }));
       }
       break;
+    case 'llama_cpp_browser_image':
+    case 'llama_cpp_browser_mtp': {
+      const previousValue = getScopedLlamaCppBrowserPreference({ current: previous.llamaCppBrowser, field });
+      const nextValue = getScopedLlamaCppBrowserPreference({ current: next.llamaCppBrowser, field });
+      if (previousValue !== nextValue) {
+        changes.push(nextValue === undefined
+          ? { field, behavior: 'inherit' }
+          : { field, behavior: 'override', value: nextValue });
+      }
+      break;
+    }
     case 'lm_param_temperature':
     case 'lm_param_top_p':
     case 'lm_param_max_completion_tokens':
@@ -1246,6 +1265,14 @@ function applyFieldFromDraft({
   case 'system_prompt':
     target.systemPrompt = source.systemPrompt === undefined ? undefined : { ...source.systemPrompt };
     return;
+  case 'llama_cpp_browser_image':
+  case 'llama_cpp_browser_mtp':
+    target.llamaCppBrowser = setScopedLlamaCppBrowserPreference({
+      current: target.llamaCppBrowser,
+      field,
+      value: getScopedLlamaCppBrowserPreference({ current: source.llamaCppBrowser, field }),
+    });
+    return;
   case 'lm_param_temperature':
   case 'lm_param_top_p':
   case 'lm_param_max_completion_tokens':
@@ -1419,6 +1446,19 @@ async function saveChangesFromUi(): Promise<void> {
   } catch {
     // saveChanges records a user-visible error while preserving the draft.
   }
+}
+
+function changeLlamaCppBrowserPreference({ update }: {
+  update: Omit<Parameters<typeof setScopedLlamaCppBrowserPreference>[0], 'current'>,
+}): void {
+  if (editingChatGroupId.value !== currentChatGroup.value?.id) {
+    return;
+  }
+  localSettings.value.llamaCppBrowser = setScopedLlamaCppBrowserPreference({
+    current: localSettings.value.llamaCppBrowser,
+    ...update,
+  });
+  void saveChangesFromUi();
 }
 
 async function setChatGroupModelOverride({ modelId }: { modelId: string | undefined }): Promise<void> {
@@ -2006,6 +2046,12 @@ defineExpose({
             <fieldset :disabled="effectiveEndpointType === 'browser_provided_lm'" :tw-class="['min-w-0', effectiveEndpointType === 'browser_provided_lm' && 'opacity-50']"><ReasoningSettings :selected-effort="localSettings.lmParameters?.reasoning?.effort" :default-label="lazyStrings.ChatGroupSettingsPanel__inherited()" :disabled="effectiveEndpointType === 'browser_provided_lm'" surface="plain" notice="inline-help" @update:effort="effort => { localSettings.lmParameters = { ...(localSettings.lmParameters || EMPTY_LM_PARAMETERS), reasoning: { effort } }; saveChangesFromUi(); }"><template #heading-extra><SettingsSourceBadge :source="mainReasoningSource" /></template></ReasoningSettings></fieldset>
           </div>
         </div>
+        <LlamaCppBrowserGenerationPreferences
+          v-if="effectiveEndpointType === 'llama_cpp_browser'"
+          :preferences="localSettings.llamaCppBrowser"
+          :inherited="{ global: settings.experimental?.llamaCppBrowser }"
+          @change="update => changeLlamaCppBrowserPreference({ update })"
+        />
         <SettingsCollapse :id="connectionDetailsId" :open="connectionOpen" :return-focus="connectionTrigger ?? undefined"><div tw-class="space-y-4 rounded-xl bg-gray-50/70 p-4 dark:bg-gray-800/25">
           <div tw-class="max-w-sm space-y-2"><span class="scoped-field-label">{{ lazyStrings.ChatGroupSettingsPanel__endpoint_type() }}</span><SettingsSelect ref="endpointTypeSelect" :model-value="localSettings.endpoint?.type || 'global'" :options="mainEndpointChoices" :label="lazyStrings.ChatGroupSettingsPanel__endpoint_type()" @update:model-value="value => changeMainType({ value })" data-testid="group-setting-endpoint-type-select" /></div>
           <RpcRegistrationSelect surface="settings" v-if="localSettings.endpoint?.type === 'naidan_rpc'" :model-value="localSettings.endpoint.registrationId" @update:model-value="registrationId => changeRpcRegistration({ registrationId, title: false })" />

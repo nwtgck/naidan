@@ -46,7 +46,7 @@ describe('persisted llama.cpp browser destination preferences', () => {
     const restored = await reopenedProvider.loadSettings();
 
     expect(restored).not.toBeNull();
-    expect(restored?.experimental?.llamaCppBrowser).toStrictEqual({ modelDownloadDestination, contextTokens: undefined, architectureOptimizations: undefined, memoryPolicy: undefined, visionBf16Storage: undefined, modelPlacement: undefined, maxResidentModels: undefined });
+    expect(restored?.experimental?.llamaCppBrowser).toStrictEqual({ modelDownloadDestination, multimodalInput: undefined, mtp: undefined, contextTokens: undefined, architectureOptimizations: undefined, memoryPolicy: undefined, visionBf16Storage: undefined, modelPlacement: undefined, maxResidentModels: undefined });
     expect(restored?.experimental?.browserImageGeneration).toMatchObject(settings.experimental!.browserImageGeneration!);
     expect(restored?.experimental?.hostModelDirectories).toStrictEqual(settings.experimental!.hostModelDirectories);
     expect(restored?.experimental?.locale).toBe('ja');
@@ -79,7 +79,7 @@ describe('persisted experimental chat capacity', () => {
     expect(JSON.parse(raw).experimental.llamaCppBrowser).toStrictEqual({ contextTokens: 131072, modelDownloadDestination: { kind: 'opfs' }, architectureOptimizations: { qwen4: 'disabled' }, memoryPolicy: 'speed-priority' });
     const reopened = new LocalStorageProvider();
     const restored = await reopened.loadSettings();
-    expect(restored?.experimental?.llamaCppBrowser).toStrictEqual({ ...settings.experimental!.llamaCppBrowser, visionBf16Storage: undefined, modelPlacement: undefined, maxResidentModels: undefined });
+    expect(restored?.experimental?.llamaCppBrowser).toStrictEqual({ ...settings.experimental!.llamaCppBrowser, multimodalInput: undefined, mtp: undefined, visionBf16Storage: undefined, modelPlacement: undefined, maxResidentModels: undefined });
     expect(restored?.experimental?.locale).toBe('ja');
     expect(restored?.experimental?.browserImageGeneration?.width).toBe(768);
     await reopened.saveSettings({ settings: restored! });

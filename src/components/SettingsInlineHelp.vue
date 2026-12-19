@@ -2,10 +2,9 @@
 import { computed, onBeforeUnmount, ref, useId, nextTick } from 'vue';
 import { onClickOutside } from '@vueuse/core';
 import { InfoIcon } from 'lucide-vue-next';
-import { lazyStrings } from '@/strings';
 import { useAnchoredPopup } from '@/composables/useAnchoredPopup';
 
-defineProps<{ popupTarget?: HTMLElement }>();
+const props = defineProps<{ text: string | undefined, testId: string, popupTarget?: HTMLElement }>();
 
 const buttonRef = ref<HTMLButtonElement | null>(null);
 const tooltipRef = ref<HTMLElement | null>(null);
@@ -101,9 +100,9 @@ defineExpose({
   <button
     ref="buttonRef"
     type="button"
-    data-testid="reasoning-help-button"
+    :data-testid="`${props.testId}-button`"
     tw-class="p-1 -m-1 rounded text-gray-400 hover:text-gray-600 dark:hover:text-gray-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-gray-400/50"
-    :aria-label="lazyStrings.ReasoningSettings__effort_levels_may_be_ignored_by_some_models()"
+    :aria-label="props.text"
     :aria-expanded="visibility !== 'closed'"
     :aria-controls="helpId"
     :aria-describedby="visibility !== 'closed' ? helpId : undefined"
@@ -116,13 +115,13 @@ defineExpose({
   >
     <InfoIcon tw-class="w-3.5 h-3.5" />
   </button>
-  <Teleport :to="popupTarget ?? 'body'">
+  <Teleport :to="props.popupTarget ?? 'body'">
     <div
       v-if="visibility !== 'closed'"
       :id="helpId"
       ref="tooltipRef"
       role="tooltip"
-      data-testid="reasoning-help"
+      :data-testid="props.testId"
       :style="style"
       tw-class="px-3 py-2 rounded-xl border border-gray-200 dark:border-gray-600 bg-white dark:bg-gray-800 shadow-xl text-xs text-gray-600 dark:text-gray-300 leading-relaxed overflow-y-auto overscroll-contain"
       @mouseenter="hovered = true; cancelHide()"
@@ -130,7 +129,7 @@ defineExpose({
       @mousedown.prevent.stop
       @click.stop
     >
-      {{ lazyStrings.ReasoningSettings__effort_levels_may_be_ignored_by_some_models() }}
+      {{ props.text }}
     </div>
   </Teleport>
 </template>

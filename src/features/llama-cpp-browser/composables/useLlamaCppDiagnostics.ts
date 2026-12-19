@@ -3,13 +3,13 @@ import { diagnosticsModelSelection, resolveDiagnosticsModels, type DiagnosticsMo
 import { buildAllowsGpuProfiling, gpuProfilingUnavailableReason } from '@/features/llama-cpp-browser/performance/profiling-mode';
 import { resolvePerformanceModelInput } from '@/features/llama-cpp-browser/performance/model-input';
 import { runtimeBuild } from 'virtual:llama-cpp-browser-core/runtime-build';
-import { computed, onScopeDispose, ref, shallowRef } from 'vue';
+import { computed, onScopeDispose, ref, shallowRef, watch } from 'vue';
 import { nanoid } from 'nanoid';
 import { llamaCppBrowserResources, llamaCppBrowserService as service } from '@/features/llama-cpp-browser';
 import { speechCppBrowserResources } from '@/features/speech-cpp-browser/resources';
 import { stableDiffusionCppBrowserResources } from '@/features/stable-diffusion-cpp-browser/inference/engine';
 import { promiseAllKeyed } from '@/utils/promise';
-import { DEFAULT_LLAMA_CPP_BROWSER_ARCHITECTURE_OPTIMIZATIONS } from '@/01-models/types';
+import { DEFAULT_LLAMA_CPP_BROWSER_ARCHITECTURE_OPTIMIZATIONS, type BrowserInferenceWorkerMode } from '@/01-models/types';
 import { DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY } from '@/01-models/llama-cpp-browser-memory-policy';
 import { useSettings } from '@/composables/useSettings';
 import { getDownloadQueue, jobIsBusy } from '@/features/llama-cpp-browser/hugging-face/download-queue';
@@ -17,6 +17,8 @@ import { gpuProfilingProfile, mayUseQwen4Optimization, type LocalModel, type Run
 import { resolveProfilePreference, type ProfileCapabilities } from '@/features/llama-cpp-browser/runtime/profile-capabilities';
 import { createCombinedPerformancePlan, createPerformancePlan, createVisionPerformancePlan } from '@/features/llama-cpp-browser/performance/plan';
 import { createPerformanceRunner } from '@/features/llama-cpp-browser/performance/runner';
+import { captureScopedArchive, createScopedExportTracker, type ScopedExport, type ScopedExportProgress } from '@/features/llama-cpp-browser/performance/scoped-export';
+import { canDownloadDirectly, downloadReadableStream, downloadStreamDirectly } from '@/utils/stream-download';
 import { runQ8Diagnostic } from '@/features/llama-cpp-browser/performance/run-q8-diagnostic';
 import { isQwen4DiagnosticModel } from '@/features/llama-cpp-browser/performance/production-profile-probe';
 import { measurementLanes, protocolSchema, type MeasurementMode, type MemoryPolicyVariant, type PerformanceSnapshot, type PerformanceTrial } from '@/features/llama-cpp-browser/performance/types';
@@ -47,9 +49,18 @@ export function useLlamaCppDiagnostics() {
   const swaCacheConflicts = shallowRef<string[]>([]);
   const comparing = computed(() => q2Placement.value !== undefined || swaCache.value !== undefined);
   const chatSamplingProbe = computed(() => includeText.value && !comparing.value && qwen4Comparison.value === undefined);
+  const qwen4DecodeProbe = computed(() => chatSamplingProbe.value && mode.value !== 'standard'
+    && maxTokens.value >= 4 && requestedQwen4.value !== 'disabled');
   const hosted = buildAllowsGpuProfiling();
   const mode = ref<MeasurementMode>(hosted ? 'gpu-profile' : 'standard');
-  const capabilities = shallowRef<ProfileCapabilities>();
+  const canSelectSharedWorker = hosted && typeof SharedWorker === 'function';
+  const workerMode = ref<BrowserInferenceWorkerMode>('dedicated');
+  const workerProfileProbeFailed = ref(false), probingWorkerProfiles = ref(false);
+  const availableWorkerModes = computed(() => ({ dedicated: true, shared: canSelectSharedWorker && !workerProfileProbeFailed.value }));
+  const measuredProfiles = shallowRef<{ workerMode: BrowserInferenceWorkerMode, capabilities: ProfileCapabilities }>();
+  const capabilities = computed(() => measuredProfiles.value?.workerMode === workerMode.value ? measuredProfiles.value.capabilities : undefined);
+  let profiledWorker: BrowserInferenceWorkerMode | undefined;
+  let workerProfileProbe: AbortController | undefined;
   let modeInitialized = false;
   let refreshController: AbortController | undefined;
   const profilingUnavailableReason = computed(() => gpuProfilingUnavailableReason({ hosted, capabilities: capabilities.value }));
@@ -89,6 +100,7 @@ export function useLlamaCppDiagnostics() {
   const defaults = computed(() => ({
     includeText: true,
     includeImages: true,
+    workerMode: 'dedicated' as const,
     mode: qwen4Comparison.value === undefined && profilingSupported.value ? 'gpu-profile' as const : 'standard' as const,
     repeats: 1,
     maxTokens: 64,
@@ -107,9 +119,10 @@ export function useLlamaCppDiagnostics() {
     diagnostics.value = swaCache.value === undefined && qwen4Comparison.value === undefined && (placement ?? defaults.value.placement);
   }
   function applyConfiguration({ config }: { config: DiagnosticsQueryConfig }): void {
-    const { modelIds: _modelIds, allModels: _allModels, modelFilter, includeText: text, includeImages: images, mode: measurementMode, repeats: count, maxTokens: limit,
+    const { modelIds: _modelIds, allModels: _allModels, modelFilter, includeText: text, includeImages: images, mode: measurementMode, workerMode: workerSelection, repeats: count, maxTokens: limit,
       timeoutMinutes: timeout, longContext: contextWorkload, placement, q2Placement: placementComparison, swaCache: cacheComparison, qwen4Comparison: optimizationComparison, memoryPolicyVariants: variants, profile: preference, contextTokens: context, visionBf16Storage: storage, notes: memo, ...unhandled } = config;
     unhandled satisfies Record<PropertyKey, never>;
+    workerMode.value = workerSelection ?? defaults.value.workerMode;
     modelSelection.value = diagnosticsModelSelection({ config });
     query.value = modelFilter ?? defaults.value.modelFilter;
     q2Placement.value = placementComparison;
@@ -131,6 +144,7 @@ export function useLlamaCppDiagnostics() {
     notes.value = memo ?? defaults.value.notes;
   }
   function configurationEdited({ config }: { config: DiagnosticsQueryConfig }): void {
+    workerMode.value = config.workerMode ?? defaults.value.workerMode;
     explicitMemoryPolicyVariants.value = config.memoryPolicyVariants;
     if (!comparing.value && config.qwen4Comparison !== qwen4Comparison.value) {
       applyMeasurementConfiguration({ qwen4Comparison: config.qwen4Comparison, mode: config.mode, placement: config.placement });
@@ -143,11 +157,15 @@ export function useLlamaCppDiagnostics() {
   const downloadStarted = ref(false), pageHidden = ref(document.hidden);
   const snapshot = shallowRef<PerformanceSnapshot>(), current = shallowRef<PerformanceTrial>();
   const preview = ref('');
+  const scopedExports = shallowRef<ScopedExportProgress>();
+  const directDownload = ref<'checking' | 'available' | 'unavailable'>('checking');
+  let exportTracker: ReturnType<typeof createScopedExportTracker> | undefined;
   const queue = getDownloadQueue();
   let disposed = false;
   let currentLive: PerformanceTrial | undefined;
   let startController: AbortController | undefined;
   let exportController: AbortController | undefined;
+  let downloadProbe: AbortController | undefined;
   let partialExportCount = 0;
   const filteredModels = computed(() => models.value.filter(model => model.modelId.toLocaleLowerCase().includes(query.value.trim().toLocaleLowerCase())));
   const draftResolution = computed(() => resolvePerformanceModelInput({ text: modelDraft.value, models: models.value, selected: selected.value }));
@@ -168,7 +186,7 @@ export function useLlamaCppDiagnostics() {
     && protocolSchema.safeParse({ mode: mode.value, repeats: repeats.value, maxTokens: maxTokens.value, timeoutMs: timeoutMinutes.value * 60000 }).success);
   const canStart = computed(() => inventoryReady.value && !running.value && !exporting.value && !loading.value && !otherWork.value && valid.value
     && (includeText.value || includeImages.value)
-    && initialized.value
+    && initialized.value && !probingWorkerProfiles.value && availableWorkerModes.value[workerMode.value]
     && qwen4ComparisonSupported.value
     && (comparing.value || mode.value === 'standard' || profilingSupported.value));
   const callCount = computed(() => {
@@ -183,7 +201,8 @@ export function useLlamaCppDiagnostics() {
     const chatSamples = chatSamplingProbe.value ? 3 : 0;
     const longChatSamples = chatSamplingProbe.value && longContext.value === '16k' && measurementModes.includes('standard')
       ? selectedModels.value.filter(model => isQwen4DiagnosticModel({ model })).length : 0;
-    return (selectedModels.value.length * lanes * (text + images + toolCalls + chatSamples) + longChatSamples) * (qwen4Comparison.value === undefined ? 1 : 2) * memoryPolicyVariants.value.length;
+    const decodeSamples = qwen4DecodeProbe.value ? selectedModels.value.filter(model => isQwen4DiagnosticModel({ model })).length * 2 : 0;
+    return (selectedModels.value.length * lanes * (text + images + toolCalls + chatSamples) + longChatSamples + decodeSamples) * (qwen4Comparison.value === undefined ? 1 : 2) * memoryPolicyVariants.value.length;
   });
   const runner = createPerformanceRunner({
     service,
@@ -220,6 +239,11 @@ export function useLlamaCppDiagnostics() {
         }
       });
     },
+    scopeFinished: ({ scope }) => {
+      if (!disposed && exportTracker?.record({ scope })) {
+        scopedExports.value = exportTracker.progress({ ended: false });
+      }
+    },
     publish: ({ snapshot: value, current: trial }) => {
       if (disposed) {
         return;
@@ -227,6 +251,16 @@ export function useLlamaCppDiagnostics() {
       // Trials are append-only; a fresh shell notifies the UI without copying
       // all previous attempts on each publication. Download takes its own copy.
       snapshot.value = { ...value };
+      switch (value.status) {
+      case 'running': break;
+      case 'completed': case 'cancelled':
+        scopedExports.value = exportTracker?.progress({ ended: true });
+        break;
+      default: {
+        const exhaustive: never = value.status;
+        throw new Error(String(exhaustive));
+      }
+      }
       currentLive = trial;
       current.value = trial ? { ...trial } : undefined;
     },
@@ -249,6 +283,45 @@ export function useLlamaCppDiagnostics() {
     current.value = currentLive ? { ...currentLive } : undefined;
     preview.value = currentLive ? `${currentLive.partialReasoning}\n${currentLive.partialText}`.slice(-3000) : '';
   }, 250);
+  async function probeMeasurementProfiles(): Promise<void> {
+    workerProfileProbe?.abort();
+    const requested = workerMode.value;
+    const controller = new AbortController();
+    workerProfileProbe = controller;
+    probingWorkerProfiles.value = true;
+    workerProfileProbeFailed.value = false;
+    try {
+      if (!availableWorkerModes.value[requested]) {
+        measuredProfiles.value = undefined;
+        return;
+      }
+      const detected = await service.probeProfiles({ signal: controller.signal, purpose: 'measurement', workerMode: requested });
+      if (!disposed && !controller.signal.aborted) {
+        measuredProfiles.value = { workerMode: requested, capabilities: detected };
+      }
+    } catch {
+      if (!disposed && !controller.signal.aborted) {
+        measuredProfiles.value = undefined;
+        workerProfileProbeFailed.value = true;
+      }
+    } finally {
+      if (workerProfileProbe === controller) {
+        workerProfileProbe = undefined;
+        probingWorkerProfiles.value = false;
+        profiledWorker = requested;
+        // An explicit URL choice remains visible even if this Worker cannot run it.
+        if (!modeInitialized && !disposed) {
+          mode.value = defaults.value.mode;
+          modeInitialized = true;
+        }
+      }
+    }
+  }
+  watch([workerMode, running], ([requested, measuring], [previous]) => {
+    if (!measuring && inventoryReady.value && (requested !== previous || requested !== profiledWorker)) {
+      void probeMeasurementProfiles();
+    }
+  });
   async function refresh({ defaultModel }: { defaultModel: string | undefined }): Promise<void> {
     if (running.value || loading.value || disposed) {
       return;
@@ -266,22 +339,7 @@ export function useLlamaCppDiagnostics() {
       models.value = found;
       inventoryReady.value = true;
       defaultModelId.value = defaultModel;
-      try {
-        const detected = await service.probeProfiles({ signal: control.signal, purpose: 'measurement' });
-        if (!disposed && !control.signal.aborted) {
-          capabilities.value = detected;
-        }
-      } catch {
-        if (!disposed) {
-          capabilities.value = undefined;
-        }
-      }
-      // Only initialize the default. Never silently change a user's selected
-      // mode when a later probe fails; keep it disabled with its explanation.
-      if (!modeInitialized && !disposed) {
-        mode.value = defaults.value.mode;
-        modeInitialized = true;
-      }
+      await probeMeasurementProfiles();
     } catch (cause) {
       if (!disposed) {
         error.value = cause instanceof Error ? cause.message : String(cause);
@@ -293,44 +351,103 @@ export function useLlamaCppDiagnostics() {
       refreshController = undefined;
     }
   }
-  async function download(): Promise<void> {
+  async function refreshDownloadAvailability(): Promise<void> {
+    downloadProbe?.abort();
+    const probe = new AbortController();
+    downloadProbe = probe;
+    try {
+      const available = await canDownloadDirectly({ signal: probe.signal });
+      if (!disposed && !probe.signal.aborted) {
+        directDownload.value = available ? 'available' : 'unavailable';
+      }
+    } catch {
+      if (!disposed && !probe.signal.aborted) {
+        directDownload.value = 'unavailable';
+      }
+    } finally {
+      if (downloadProbe === probe) {
+        downloadProbe = undefined;
+      }
+    }
+  }
+  const downloadWorkers = navigator.serviceWorker;
+  downloadWorkers?.addEventListener('controllerchange', refreshDownloadAvailability);
+  void refreshDownloadAvailability();
+  async function download({ selection }: { selection: ScopedExport | undefined }): Promise<void> {
     const value = snapshot.value;
     if (!value || exporting.value || disposed) {
+      return;
+    }
+    const available = scopedExports.value?.rows.find(row => row.modelIndex === selection?.modelIndex)
+      ?.actions.find(action => action.kind === selection?.kind);
+    if (selection && (!available || directDownload.value !== 'available')) {
       return;
     }
     exporting.value = true;
     error.value = '';
     downloadStarted.value = false;
+    const control = new AbortController();
+    exportController = control;
     try {
       const capturedAt = new Date();
-      let captured: PerformanceSnapshot;
-      let suffix = '';
-      switch (value.status) {
-      case 'running':
-        // Fix the input before the imports or the download can yield. Only a
-        // download of a live run needs a copy of the mutable runner data.
-        captured = structuredClone(value);
-        suffix = `-partial-${++partialExportCount}`;
-        break;
-      case 'completed': case 'cancelled':
-        captured = value;
-        break;
-      default: {
-        const exhaustive: never = value.status;
-        throw new Error(String(exhaustive));
+      // Fix the input before imports or the destination picker can yield. Closed
+      // model scopes only need to copy their containers, even during a live run.
+      const capture = () => {
+        if (available) {
+          const capture = captureScopedArchive({ snapshot: value, selection: available });
+          let statusSuffix: string;
+          switch (capture.scope.status) {
+          case 'complete': statusSuffix = '';
+            break;
+          case 'partial': statusSuffix = '-partial';
+            break;
+          default: {
+            const exhaustive: never = capture.scope.status;
+            throw new Error(String(exhaustive));
+          }
+          }
+          return { ...capture, suffix: `-model-${capture.scope.modelIndex + 1}-${capture.scope.kind}${statusSuffix}` };
+        }
+        switch (value.status) {
+        case 'running': return { snapshot: structuredClone(value), scope: undefined, suffix: `-partial-${++partialExportCount}` };
+        case 'completed': case 'cancelled': return { snapshot: value, scope: undefined, suffix: '' };
+        default: {
+          const exhaustive: never = value.status;
+          throw new Error(String(exhaustive));
+        }
+        }
+      };
+      const { snapshot: captured, scope, suffix } = (() => {
+        // Copying the evidence can compete with inference. End this interval
+        // before waiting for either the destination or the archive module.
+        runner.beginArchiveExport();
+        try {
+          return capture();
+        } finally {
+          runner.endArchiveExport();
+        }
+      })();
+      const filename = `naidan-llama-cpp-browser-diagnostics-${captured.plan.id}${suffix}.zip`;
+      const openStream = async () => {
+        const { createPerformanceArchiveStream } = await import('@/features/llama-cpp-browser/performance/archive');
+        control.signal.throwIfAborted();
+        runner.beginArchiveExport();
+        return createPerformanceArchiveStream({ snapshot: captured, scope, capturedAt, signal: control.signal });
+      };
+      if (scope === undefined) {
+        await downloadReadableStream({ stream: await openStream(), filename, size: undefined, signal: control.signal });
+      } else {
+        // Call before awaiting imports to preserve the native picker's activation.
+        const outcome = await downloadStreamDirectly({ openStream, filename, signal: control.signal });
+        switch (outcome) {
+        case 'saved': break;
+        case 'cancelled': return;
+        default: {
+          const exhaustive: never = outcome;
+          throw new Error(String(exhaustive));
+        }
+        }
       }
-      }
-      const control = new AbortController();
-      exportController = control;
-      const { createPerformanceArchiveStream } = await import('@/features/llama-cpp-browser/performance/archive');
-      const { downloadReadableStream } = await import('@/utils/stream-download');
-      control.signal.throwIfAborted();
-      await downloadReadableStream({
-        stream: createPerformanceArchiveStream({ snapshot: captured, capturedAt, signal: control.signal }),
-        filename: `naidan-llama-cpp-browser-diagnostics-${captured.plan.id}${suffix}.zip`,
-        size: undefined,
-        signal: control.signal,
-      });
       if (!disposed) {
         downloadStarted.value = true;
       }
@@ -339,10 +456,11 @@ export function useLlamaCppDiagnostics() {
         error.value = cause instanceof Error ? cause.message : String(cause);
       }
     } finally {
+      runner.endArchiveExport();
+      exportController = undefined;
       if (!disposed) {
         exporting.value = false;
       }
-      exportController = undefined;
     }
   }
   function commitModels(): boolean {
@@ -416,6 +534,7 @@ export function useLlamaCppDiagnostics() {
       models: selectedModels.value,
       settings: {
         mode: mode.value,
+        workerMode: workerMode.value,
         repeats: repeats.value,
         maxTokens: maxTokens.value,
         timeoutMs: timeoutMinutes.value * 60000,
@@ -427,6 +546,7 @@ export function useLlamaCppDiagnostics() {
         ...(explicitMemoryPolicyVariants.value === undefined ? {} : { memoryPolicyVariants: explicitMemoryPolicyVariants.value }),
         ...(chatSamplingProbe.value ? { chatSamplingProbe: true } : {}),
         ...(includeText.value && chatSamplingProbe.value ? { gpuProductionProbe: true } : {}),
+        ...(qwen4DecodeProbe.value ? { qwen4DecodeProbe: true } : {}),
       },
       options: { profile: profile.value, memoryPolicy, ...(contextTokens.value !== undefined ? { contextTokens: contextTokens.value } : {}), ...(visionBf16Storage.value !== undefined ? { visionBf16Storage: visionBf16Storage.value } : {}), ...(qwen4 === undefined ? {} : { architectureOptimizations: { qwen4 } }) },
       notes: notes.value,
@@ -447,6 +567,8 @@ export function useLlamaCppDiagnostics() {
     error.value = '';
     preview.value = '';
     snapshot.value = undefined;
+    scopedExports.value = undefined;
+    exportTracker = undefined;
     partialExportCount = 0;
     const control = new AbortController();
     startController = control;
@@ -469,7 +591,7 @@ export function useLlamaCppDiagnostics() {
       // The comparison pins the ordinary profile. Let each scope report any
       // load or capability failure into that arm's archive evidence.
       if (plan.settings.q2Placement === undefined && plan.settings.swaCache === undefined) {
-        const capabilities = await service.probeProfiles({ signal: control.signal, purpose: 'measurement' });
+        const capabilities = await service.probeProfiles({ signal: control.signal, purpose: 'measurement', workerMode: plan.settings.workerMode });
         control.signal.throwIfAborted();
         if (plan.settings.mode === 'gpu-profile' || plan.settings.mode === 'both') {
           for (const required of [gpuProfilingProfile, 'webgpu-wasm64-jspi'] as const) {
@@ -502,6 +624,8 @@ export function useLlamaCppDiagnostics() {
         }).catch(() => {});
       } catch { /* Optional; visibility is recorded independently. */ }
       control.signal.throwIfAborted();
+      exportTracker = createScopedExportTracker({ plan });
+      scopedExports.value = exportTracker.progress({ ended: false });
       startedRunner = true;
       await runner.start({ plan, environment });
     } catch (cause) {
@@ -537,7 +661,10 @@ export function useLlamaCppDiagnostics() {
     disposed = true;
     startController?.abort();
     refreshController?.abort();
+    workerProfileProbe?.abort();
     exportController?.abort();
+    downloadProbe?.abort();
+    downloadWorkers?.removeEventListener('controllerchange', refreshDownloadAvailability);
     runner.stop();
     clearInterval(previewTimer);
     document.removeEventListener('visibilitychange', visibilityChanged);
@@ -556,6 +683,10 @@ export function useLlamaCppDiagnostics() {
     interruptionPending,
     interruptCurrent,
     mode,
+    workerMode,
+    canSelectSharedWorker,
+    probingWorkerProfiles,
+    availableWorkerModes,
     comparing,
     q2Placement,
     qwen4Comparison,
@@ -598,6 +729,8 @@ export function useLlamaCppDiagnostics() {
     otherWork,
     canStart,
     callCount,
+    scopedExports,
+    directDownload,
     refresh,
     download,
     start,

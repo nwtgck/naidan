@@ -416,6 +416,31 @@ describe('multiple native resident models', () => {
 });
 
 describe('Qwen4 model optimization preference', () => {
+  it('recreates only the context for every Qwen4 decode comparison arm', async () => {
+    using _profile = vi.spyOn(profileModule, 'resolveRuntimeProfile').mockResolvedValue('webgpu-wasm64-jspi-gpu-profile');
+    using _descriptor = vi.spyOn(loadedModelDescriptorModule, 'readLoadedModelDescriptor')
+      .mockResolvedValue({ source: 'loaded-model-native-api', architecture: 'qwen4exp' });
+    const core = host.core!;
+    vi.mocked(core.api.llama_init_from_model).mockResolvedValueOnce(firstContext).mockResolvedValueOnce(secondContext);
+    const input = { ...request({ debug: 'off' }), options: { profile: 'webgpu-wasm64-jspi-gpu-profile' as const } };
+    const run = ({ qwen4DecodeMode }: { qwen4DecodeMode: 'window-and-pair' | 'pair-only' | 't1-only' }) => prepareGenerationSession({
+      request: { ...input, measurement: { sequence: 'fresh', gpuProfileProduction: true, qwen4DecodeMode } },
+      signal: undefined,
+      onProgress: () => {},
+    });
+    const window = await run({ qwen4DecodeMode: 'window-and-pair' });
+    const pair = await run({ qwen4DecodeMode: 'pair-only' });
+    const t1 = await run({ qwen4DecodeMode: 't1-only' });
+    expect(window.context).toBe(firstContext);
+    expect(pair.context).toBe(secondContext);
+    expect(t1.modelAllocation).toEqual(window.modelAllocation);
+    expect(core.api.llama_free).toHaveBeenNthCalledWith(1, firstContext);
+    expect(core.api.llama_free).toHaveBeenNthCalledWith(2, secondContext);
+    expect(core.api.llama_init_from_model).toHaveBeenCalledTimes(3);
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledOnce();
+    expect(core.api.llama_model_free).not.toHaveBeenCalled();
+  });
+
   it.each(['qwen4exp', 'gemma4'] as const)('applies the next preference only to a resident %s model when eligible', async architecture => {
     using _profile = vi.spyOn(profileModule, 'resolveRuntimeProfile').mockResolvedValue('webgpu-wasm64-jspi');
     using _architecture = vi.spyOn(loadedModelDescriptorModule, 'readLoadedModelArchitecture').mockResolvedValue(architecture);
@@ -437,6 +462,42 @@ describe('Qwen4 model optimization preference', () => {
 });
 
 describe('bounded output storage for WebGPU chat', () => {
+  function widthFixture({ placement, available }: {
+    placement: ReturnType<NonNullable<Core['readModelOutputColumnPlacement']>>,
+    available: boolean,
+  }) {
+    const core = host.core!;
+    const models = [firstModel, secondModel, thirdModel];
+    const loadWithOutputLimit = vi.fn<NonNullable<NonNullable<Core['expertStorageRecovery']>['loadWithOutputLimit']>>()
+      .mockImplementation(async () => models.shift()!);
+    let width = 0;
+    vi.mocked(core.setField).mockImplementation(({ field, value }) => {
+      if (field === 'n_ubatch' && typeof value === 'number') {
+        width = value;
+      }
+    });
+    Object.assign(core.api, { llama_n_ubatch: vi.fn(async () => width) });
+    core.expertStorageRecovery = {
+      loadWithOutputLimit,
+      reload: vi.fn(),
+      initialize: vi.fn(async () => ({ context: firstContext, retry: false })),
+    };
+    const read = vi.fn<NonNullable<Core['readModelOutputColumnPlacement']>>().mockReturnValue(placement);
+    core.readModelOutputColumnPlacement = available ? read : undefined;
+    host.directory!.files.length = 1;
+    return {
+      prepare({ width }: { width: 128 | 256 }) {
+        return prepareGenerationSession({
+          request: { ...request({ debug: 'off' }), measurement: { sequence: 'fresh', prefillMicrobatchWidth: width } },
+          signal: undefined,
+          onProgress: () => {},
+        });
+      },
+      read,
+      loadWithOutputLimit,
+    };
+  }
+
   it.each([1, 2])('loads %i model shards with the physical microbatch limit and reuses an OOM recovery', async count => {
     using profile = vi.spyOn(profileModule, 'resolveRuntimeProfile').mockResolvedValue('webgpu-wasm64-jspi');
     const core = host.core!;
@@ -466,6 +527,48 @@ describe('bounded output storage for WebGPU chat', () => {
     await prepareGenerationSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
     expect(profile).toHaveBeenCalledOnce();
     expect(host.core!.api.llama_model_load_from_file).toHaveBeenCalledOnce();
+  });
+
+  it('retains a width-independent native model and reconfigures the context for the requested widths', async () => {
+    using _profile = vi.spyOn(profileModule, 'resolveRuntimeProfile').mockResolvedValue('webgpu-wasm64-jspi');
+    const { prepare, read, loadWithOutputLimit } = widthFixture({ available: true, placement: { status: 'not-evaluated', effectiveLimit: 0 } });
+    const results = [];
+    for (const width of [128, 256, 256, 128] as const) {
+      const session = await prepare({ width });
+      expect(session.prefillMicrobatch).toEqual({ requested: width, effective: width });
+      results.push(session);
+    }
+    expect(results.map(session => session.model)).toEqual([firstModel, firstModel, firstModel, firstModel]);
+    expect(loadWithOutputLimit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ maximumOutputColumns: 128 }));
+    expect(host.core!.api.llama_model_free).not.toHaveBeenCalled();
+    expect(host.core!.expertStorageRecovery!.initialize).toHaveBeenCalledTimes(3);
+    expect(read).toHaveBeenCalledWith({ model: firstModel });
+  });
+
+  it.each([
+    { name: 'getter is unavailable', available: false, placement: undefined },
+    { name: 'placement is unknown', available: true, placement: undefined },
+    { name: 'placement was not requested', available: true, placement: { status: 'not-requested', effectiveLimit: 0 } },
+    { name: 'evaluated placement used ordinary storage', available: true, placement: { status: 'evaluated', effectiveLimit: 0 } },
+    { name: 'evaluated placement has a limit', available: true, placement: { status: 'evaluated', effectiveLimit: 128 } },
+  ] as const)('reloads with the new width when $name', async ({ available, placement }) => {
+    using _profile = vi.spyOn(profileModule, 'resolveRuntimeProfile').mockResolvedValue('webgpu-wasm64-jspi');
+    const { prepare, loadWithOutputLimit } = widthFixture({ available, placement });
+    expect((await prepare({ width: 128 })).model).toBe(firstModel);
+    expect((await prepare({ width: 256 })).model).toBe(secondModel);
+    expect(loadWithOutputLimit.mock.calls.map(([{ maximumOutputColumns }]) => maximumOutputColumns)).toEqual([128, 256]);
+    expect(host.core!.api.llama_model_free).toHaveBeenCalledExactlyOnceWith(firstModel);
+  });
+
+  it('does not use width independence to retain a model after its file changes', async () => {
+    using _profile = vi.spyOn(profileModule, 'resolveRuntimeProfile').mockResolvedValue('webgpu-wasm64-jspi');
+    const { prepare, read, loadWithOutputLimit } = widthFixture({ available: true, placement: { status: 'not-evaluated', effectiveLimit: 0 } });
+    expect((await prepare({ width: 128 })).model).toBe(firstModel);
+    const file = { ...host.directory!.files[0]!, relativePath: 'different.gguf' };
+    host.directory = { ...host.directory!, files: [file], primaryFile: file };
+    expect((await prepare({ width: 256 })).model).toBe(secondModel);
+    expect(loadWithOutputLimit).toHaveBeenCalledTimes(2);
+    expect(read).not.toHaveBeenCalled();
   });
 });
 
@@ -1259,6 +1362,36 @@ describe('one-use synchronized initial memory proof', () => {
 });
 
 describe('on-demand generation companions', () => {
+  it('defers the projector in chat preparation and rejects image history when images are disabled', async () => {
+    const core = host.core!;
+    const req = request({ debug: 'off' });
+    const args = { signal: undefined, onProgress: () => {} };
+    const warmup = await prepareSession({ ...args, request: { ...req, imageInput: 'when_available' } });
+    expect(warmup.projector).toBe(0n);
+    expect(host.load).not.toHaveBeenCalled();
+    const image = {
+      ...req,
+      messages: [
+        { role: 'user', content: [{ type: 'image', blob: new Blob(['image']) }] },
+        { role: 'assistant', content: 'previous answer' },
+        { role: 'user', content: 'follow-up' },
+      ],
+    } satisfies WorkerGenerateInput;
+    await expect(prepareGenerationSession({ ...args, request: { ...image, imageInput: 'disabled' } })).rejects.toThrow('Image input is disabled');
+    expect(host.load).not.toHaveBeenCalled();
+
+    vi.mocked(core.api.llama_init_from_model).mockResolvedValueOnce(secondContext).mockResolvedValueOnce(firstContext);
+    const vision = await prepareGenerationSession({ ...args, request: image });
+    expect(vision.projector).not.toBe(0n);
+    expect(host.load).toHaveBeenCalledOnce();
+    const text = await prepareGenerationSession({ ...args, request: { ...req, imageInput: 'disabled' } });
+    expect(text.projector).toBe(0n);
+    expect(releases[0]).toHaveBeenCalledOnce();
+    expect(core.api.llama_free).toHaveBeenCalledWith(vision.context);
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledOnce();
+    expect(core.api.llama_model_free).not.toHaveBeenCalled();
+  });
+
   it.each(['plain', 'text-parts', 'marker', 'tool-history', 'reasoning'] as const)('defers the companion for %s text input', async kind => {
     const req = request({ debug: 'off' });
     switch (kind) {
