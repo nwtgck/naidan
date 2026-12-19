@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { mount, flushPromises } from '@vue/test-utils';
 import FileExplorer from './FileExplorer.vue';
+import FileExplorerModal from './FileExplorerModal.vue';
+import { useFileExplorerModal } from '@/features/file-explorer/composables/useFileExplorerModal';
 import FileExplorerModelView from './FileExplorerModelView.vue';
 import EditorV4 from '@/features/editor-v4/components/EditorV4.vue';
 import type { FileExplorerRemoteMount, FileExplorerWorkerClient } from '@/features/file-explorer/worker/types';
@@ -758,7 +760,23 @@ Ada,98
       prepareGgufMetadataRewrite: vi.fn(),
     };
     vi.mocked(createFileExplorerWorkerClient).mockResolvedValueOnce(client);
-    const wrapper = tracked(mountExplorer(root, { initialPath: ['folder'] }));
+    activeRoot = root;
+    const { openFileExplorer, closeFileExplorer, isFileExplorerOpen } = useFileExplorerModal();
+    using _modal = { [Symbol.dispose]: closeFileExplorer };
+    openFileExplorer({
+      options: {
+        kind: 'native-directory',
+        title: root.name,
+        rootName: root.name,
+        readOnly: root.readOnly,
+        handle: {} as FileSystemDirectoryHandle,
+        initialPath: ['folder'],
+      },
+    });
+    const dispose = vi.spyOn(client, 'dispose');
+    const wrapper = tracked(mount(defineComponent({
+      render: () => isFileExplorerOpen.value ? h(FileExplorerModal) : undefined,
+    }), { attachTo: document.body, global: { stubs: { Teleport: true } } }));
     await flushPromises();
     const preview = wrapper.get('[data-testid="preview-panel"]');
     const entry = wrapper.get('[data-testid="entry-item-scores.csv"]');
@@ -828,6 +846,23 @@ Ada,98
     expect(wrapper.get('[data-testid="breadcrumb-current"]').text()).toBe('folder');
     expect(wrapper.text()).toContain('1 selected');
     expect(document.activeElement).toBe(open.element);
+
+    await open.trigger('click');
+    const cell = `${view} [data-testid="delimited-cell-button"]`;
+    await vi.waitFor(() => expect(wrapper.find(cell).exists()).toBe(true));
+    await wrapper.get(cell).trigger('click');
+    await wrapper.get<HTMLTextAreaElement>(`${view} [data-testid="delimited-cell-input"]`).setValue('Edited');
+    const close = wrapper.get('[data-testid="file-explorer-modal-close"]');
+    await close.trigger('click');
+    await wrapper.get('[data-testid="file-view-leave-cancel"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get(view).text()).toContain('Edited');
+    expect(dispose).not.toHaveBeenCalled();
+    await close.trigger('click');
+    await wrapper.get('[data-testid="file-view-leave-discard"]').trigger('click');
+    await flushPromises();
+    expect(isFileExplorerOpen.value).toBe(false);
+    expect(dispose).toHaveBeenCalledOnce();
   });
 
   it('offers the file view alongside the browser views before a file has been selected', async () => {

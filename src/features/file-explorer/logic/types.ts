@@ -1,4 +1,5 @@
 import type {
+  FileExplorerRemoteMount,
   FileExplorerRootDescriptor,
   FileExplorerZipUploadPlacement,
   FileExplorerZipUploadPreviewEntry,
@@ -14,6 +15,15 @@ export type ViewMode = 'icon' | 'list' | 'column';
 export type SortField = 'name' | 'size' | 'dateModified' | 'type';
 export type SortDirection = 'ascending' | 'descending';
 export type PreviewVisibility = 'visible' | 'hidden';
+export interface FileExplorerProps {
+  root: FileExplorerRootDescriptor,
+  remoteMounts?: readonly FileExplorerRemoteMount[],
+  initialViewMode: ViewMode,
+  initialPreviewVisibility: PreviewVisibility,
+  initialPath: string[] | undefined,
+  /** When true, the explorer starts in locked mode (write operations disabled). */
+  initialLocked: boolean,
+}
 export type ClipboardOperation = 'cut' | 'copy';
 export type PathBarMode = 'breadcrumb' | 'editable';
 export type RenameState = 'idle' | 'renaming';
