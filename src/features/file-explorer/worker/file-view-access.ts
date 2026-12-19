@@ -217,6 +217,35 @@ export async function findExistingFileHandle({ directory, name }: {
   }
 }
 
+export async function reserveNewNativeFile({ directory, name, signal }: {
+  directory: FileSystemDirectoryHandle, name: string, signal: AbortSignal,
+}): Promise<{ handle: FileSystemFileHandle, checkBeforeCommit: ({ directory }: { directory: FileSystemDirectoryHandle }) => Promise<void> }> {
+  const exists = new DOMException('A file with that name already exists', 'InvalidModificationError');
+  if (await findExistingFileHandle({ directory, name })) {
+    throw exists;
+  }
+  signal.throwIfAborted();
+  const handle = await directory.getFileHandle(name, { create: true });
+  const baseline = await handle.getFile();
+  if (baseline.size !== 0) {
+    throw exists;
+  }
+  // Native creation cannot prove ownership of an empty file: never unlink it on failure.
+  return {
+    handle,
+    async checkBeforeCommit({ directory: currentDirectory }) {
+      const current = await findExistingFileHandle({ directory: currentDirectory, name });
+      if (!current || !await current.isSameEntry(handle)) {
+        throw exists;
+      }
+      const snapshot = await current.getFile();
+      if (snapshot.size !== 0 || snapshot.lastModified !== baseline.lastModified) {
+        throw exists;
+      }
+    },
+  };
+}
+
 export async function writeFileViewBlob({ blob, handle, signal, beforeCommit, onProgress }: {
   blob: Blob,
   handle: FileSystemFileHandle,
