@@ -147,3 +147,39 @@ export const workflow__workflows = (): string => "Workflows";
 export const workflow__write_file = (): string => "Write file";
 
 export const workflow__written_files = (): string => "Files saved during this run. Downloads capture their contents when first opened.";
+
+export const LlamaCppBrowserGenerationPreferences__disabled = (): string => "Desativado";
+
+export const LlamaCppBrowserGenerationPreferences__image_input = (): string => "Entrada de imagens";
+
+export const LlamaCppBrowserGenerationPreferences__inherit = ({ value }: { value: string | undefined }): string => value === undefined ? "Herdar" : "Herdar: " + value;
+
+export const LlamaCppBrowserGenerationPreferences__mtp_support_is_pending = (): string => "O suporte a MTP no chat está em preparação. Esta preferência é salva.";
+
+export const LlamaCppBrowserGenerationPreferences__multi_token_prediction = (): string => "Previsão de vários tokens (MTP)";
+
+export const LlamaCppBrowserGenerationPreferences__when_available = (): string => "Quando disponível";
+
+export const LlamaCppBrowserGlobalGenerationPreferences__could_not_save = (): string => "Não foi possível salvar estas preferências.";
+
+export const llamaCppBrowserChatPreferences__image_disabled_input = (): string => "A entrada de imagens está desativada neste chat. Remova as imagens ou permita a entrada de imagens nas configurações do chat.";
+
+export const llamaCppDiagnostics__checking_shared_worker = (): string => "Verificando o SharedWorker…";
+
+export const llamaCppDiagnostics__diagnostics_worker = (): string => "Worker de diagnóstico";
+
+export const llamaCppDiagnostics__latest_completed_result = (): string => "Último resultado concluído";
+
+export const llamaCppDiagnostics__partial_results = (): string => "Resultados parciais";
+
+export const llamaCppDiagnostics__results_by_model = (): string => "Resultados por modelo";
+
+export const llamaCppDiagnostics__shared_worker_could_not_start = (): string => "Não foi possível iniciar o SharedWorker. Atualize a lista de modelos para tentar novamente.";
+
+export const llamaCppDiagnostics__shared_worker_unavailable = (): string => "O SharedWorker não está disponível neste ambiente.";
+
+export const llamaCppDiagnostics__streaming_zip_unavailable = (): string => "Não é possível salvar ZIPs de modelos por streaming neste ambiente. Use o botão abaixo para salvar todos os resultados.";
+
+export const llamaCppDiagnostics__whole_model = (): string => "Modelo completo";
+
+export const llamaCppDiagnostics__zips_available = ({ count }: { count: number }): string => `${count} ${count === 1 ? 'ZIP disponível' : 'ZIPs disponíveis'}`;

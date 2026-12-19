@@ -147,3 +147,39 @@ export const workflow__workflows = (): string => "Workflows";
 export const workflow__write_file = (): string => "Write file";
 
 export const workflow__written_files = (): string => "Files saved during this run. Downloads capture their contents when first opened.";
+
+export const LlamaCppBrowserGenerationPreferences__disabled = (): string => "사용 안 함";
+
+export const LlamaCppBrowserGenerationPreferences__image_input = (): string => "이미지 입력";
+
+export const LlamaCppBrowserGenerationPreferences__inherit = ({ value }: { value: string | undefined }): string => value === undefined ? "상속" : "상속: " + value;
+
+export const LlamaCppBrowserGenerationPreferences__mtp_support_is_pending = (): string => "채팅의 MTP 지원은 준비 중입니다. 이 설정은 저장됩니다.";
+
+export const LlamaCppBrowserGenerationPreferences__multi_token_prediction = (): string => "다중 토큰 예측(MTP)";
+
+export const LlamaCppBrowserGenerationPreferences__when_available = (): string => "사용 가능한 경우";
+
+export const LlamaCppBrowserGlobalGenerationPreferences__could_not_save = (): string => "이 설정을 저장할 수 없습니다.";
+
+export const llamaCppBrowserChatPreferences__image_disabled_input = (): string => "이 채팅에서는 이미지 입력을 사용할 수 없습니다. 이미지를 삭제하거나 채팅 설정에서 이미지 입력을 허용하세요.";
+
+export const llamaCppDiagnostics__checking_shared_worker = (): string => "SharedWorker 확인 중…";
+
+export const llamaCppDiagnostics__diagnostics_worker = (): string => "진단용 Worker";
+
+export const llamaCppDiagnostics__latest_completed_result = (): string => "최근 완료된 결과";
+
+export const llamaCppDiagnostics__partial_results = (): string => "일부 결과";
+
+export const llamaCppDiagnostics__results_by_model = (): string => "모델별 결과";
+
+export const llamaCppDiagnostics__shared_worker_could_not_start = (): string => "SharedWorker를 시작하지 못했습니다. 다시 시도하려면 모델 목록을 새로고침하세요.";
+
+export const llamaCppDiagnostics__shared_worker_unavailable = (): string => "이 환경에서는 SharedWorker를 사용할 수 없습니다.";
+
+export const llamaCppDiagnostics__streaming_zip_unavailable = (): string => "이 환경에서는 모델별 ZIP을 스트리밍으로 저장할 수 없습니다. 아래 버튼으로 전체 결과를 저장할 수 있습니다.";
+
+export const llamaCppDiagnostics__whole_model = (): string => "모델 전체";
+
+export const llamaCppDiagnostics__zips_available = ({ count }: { count: number }): string => `저장할 수 있는 ZIP ${count}개`;

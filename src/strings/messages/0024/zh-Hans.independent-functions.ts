@@ -147,3 +147,39 @@ export const workflow__workflows = (): string => "Workflows";
 export const workflow__write_file = (): string => "Write file";
 
 export const workflow__written_files = (): string => "Files saved during this run. Downloads capture their contents when first opened.";
+
+export const LlamaCppBrowserGenerationPreferences__disabled = (): string => "停用";
+
+export const LlamaCppBrowserGenerationPreferences__image_input = (): string => "图像输入";
+
+export const LlamaCppBrowserGenerationPreferences__inherit = ({ value }: { value: string | undefined }): string => value === undefined ? "继承" : "继承：" + value;
+
+export const LlamaCppBrowserGenerationPreferences__mtp_support_is_pending = (): string => "聊天中的 MTP 支持正在准备中。此设置会保存。";
+
+export const LlamaCppBrowserGenerationPreferences__multi_token_prediction = (): string => "多令牌预测（MTP）";
+
+export const LlamaCppBrowserGenerationPreferences__when_available = (): string => "可用时使用";
+
+export const LlamaCppBrowserGlobalGenerationPreferences__could_not_save = (): string => "无法保存这些偏好设置。";
+
+export const llamaCppBrowserChatPreferences__image_disabled_input = (): string => "此聊天已停用图像输入。请移除图像，或在聊天设置中允许图像输入。";
+
+export const llamaCppDiagnostics__checking_shared_worker = (): string => "正在检查 SharedWorker…";
+
+export const llamaCppDiagnostics__diagnostics_worker = (): string => "诊断 Worker";
+
+export const llamaCppDiagnostics__latest_completed_result = (): string => "最近完成的结果";
+
+export const llamaCppDiagnostics__partial_results = (): string => "部分结果";
+
+export const llamaCppDiagnostics__results_by_model = (): string => "按模型查看结果";
+
+export const llamaCppDiagnostics__shared_worker_could_not_start = (): string => "无法启动 SharedWorker。请刷新模型列表后重试。";
+
+export const llamaCppDiagnostics__shared_worker_unavailable = (): string => "当前环境不支持 SharedWorker。";
+
+export const llamaCppDiagnostics__streaming_zip_unavailable = (): string => "当前环境无法以流式方式保存模型 ZIP。请使用下方的按钮保存全部结果。";
+
+export const llamaCppDiagnostics__whole_model = (): string => "整个模型";
+
+export const llamaCppDiagnostics__zips_available = ({ count }: { count: number }): string => `${count} 个可用的 ZIP`;

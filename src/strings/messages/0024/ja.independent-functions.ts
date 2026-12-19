@@ -147,3 +147,39 @@ export const workflow__workflows = (): string => "ワークフロー";
 export const workflow__write_file = (): string => "ファイルに保存";
 
 export const workflow__written_files = (): string => "この実行で保存したファイルです。ダウンロードには、結果を最初に開いた時点の内容が含まれます。";
+
+export const LlamaCppBrowserGenerationPreferences__disabled = (): string => "無効";
+
+export const LlamaCppBrowserGenerationPreferences__image_input = (): string => "画像入力";
+
+export const LlamaCppBrowserGenerationPreferences__inherit = ({ value }: { value: string | undefined }): string => value === undefined ? "継承" : "継承: " + value;
+
+export const LlamaCppBrowserGenerationPreferences__mtp_support_is_pending = (): string => "チャットでの MTP 対応は準備中です。設定は保存されます。";
+
+export const LlamaCppBrowserGenerationPreferences__multi_token_prediction = (): string => "複数トークン予測（MTP）";
+
+export const LlamaCppBrowserGenerationPreferences__when_available = (): string => "利用できる場合に使う";
+
+export const LlamaCppBrowserGlobalGenerationPreferences__could_not_save = (): string => "設定を保存できませんでした。";
+
+export const llamaCppBrowserChatPreferences__image_disabled_input = (): string => "このチャットでは画像入力が無効です。画像を外すか、チャット設定で画像入力を許可してください。";
+
+export const llamaCppDiagnostics__checking_shared_worker = (): string => "SharedWorker を確認しています…";
+
+export const llamaCppDiagnostics__diagnostics_worker = (): string => "診断用 Worker";
+
+export const llamaCppDiagnostics__latest_completed_result = (): string => "直近の完了結果";
+
+export const llamaCppDiagnostics__partial_results = (): string => "途中結果";
+
+export const llamaCppDiagnostics__results_by_model = (): string => "モデル別の結果";
+
+export const llamaCppDiagnostics__shared_worker_could_not_start = (): string => "SharedWorker を起動できませんでした。再試行するにはモデル一覧を更新してください。";
+
+export const llamaCppDiagnostics__shared_worker_unavailable = (): string => "この環境では SharedWorker を利用できません。";
+
+export const llamaCppDiagnostics__streaming_zip_unavailable = (): string => "この環境ではモデル別 ZIP をストリーム保存できません。すべての結果は画面下部のボタンから保存できます。";
+
+export const llamaCppDiagnostics__whole_model = (): string => "モデル全体";
+
+export const llamaCppDiagnostics__zips_available = ({ count }: { count: number }): string => `保存可能な ZIP ${count} 件`;
