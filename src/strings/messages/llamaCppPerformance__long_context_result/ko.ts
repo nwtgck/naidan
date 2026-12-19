@@ -1,1 +1,0 @@
-export const llamaCppPerformance__long_context_result = ({ confirmed, input, capacity, kv }: { confirmed: boolean, input: string, capacity: string, kv: string }): string => `${confirmed ? "16K 디코딩 확인됨" : "16K 디코딩 미확인"} · 입력 토큰 ${input} · 유효 컨텍스트 ${capacity} · 패딩 포함 KV 행 ${kv}`;

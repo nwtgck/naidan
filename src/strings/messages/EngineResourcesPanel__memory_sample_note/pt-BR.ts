@@ -1,1 +1,0 @@
-export const EngineResourcesPanel__memory_sample_note = (): string => "Veja os recursos conectados a esta aba. A memória só é medida quando o mecanismo está ocioso. Os buffers do gerenciador de modelos de imagem mostram a última medição manual do mesmo modelo.";

@@ -1,9 +1,11 @@
 import { observedModelExecution } from './model-execution';
+import { qwen4DecodeModeSchema } from './qwen4-decode-mode';
 import { createAbortableByteStream } from '@/utils/abortable-byte-stream';
 import { isGpuProfileTrial, summarizeGpuProfiles } from './gpu-profile-summary';
 import { createMemoryZipCentralDirectoryStore, createReadableZipOutput } from '@/utils/zip-stream/memory';
 import { StreamingZipWriter, createWebZipCompressionCodec } from '@/utils/zip-stream';
-import { performanceProtocol, snapshotSchema, type PerformanceSnapshot } from './types';
+import { performanceProtocol, scopedArchiveSnapshotSchema, snapshotSchema, type PerformanceSnapshot } from './types';
+import type { ScopedArchiveManifest } from './scoped-export';
 import { summarizePerformance, performanceFindings, summarizeQwen4Comparison, trialRates } from './summary';
 import { combinedProtocol, visionProtocol } from './vision-plan';
 import { swaCacheProtocol } from './swa-cache';
@@ -25,6 +27,12 @@ function archiveReadme({ protocol, q2Placement, longContext, hasPromptLookup }: 
 ## Start here
 - manifest.json: collection status, capture and export times, and model-level errors; completed
   means collection ended, not that every model or attempt succeeded.
+- Scoped archives add scope with the original model ID and zero-based model index,
+  measurement lanes, and complete or partial scope status. The manifest ID,
+  run status, settings, and step/attempt IDs retain their original meaning.
+  Index 0 in scoped data refers to the sole model in the scoped plan. Execution
+  clock and dropped-record counters describe the original run. Visibility events
+  are limited to the recorded intervals and timed trials in the selected scope.
 - A running archive shows the state captured during collection. Trials with
   status running can have partial output and no final measurements. Planned
   steps without an attempt in trials.jsonl had not been recorded at capture.
@@ -68,6 +76,7 @@ function archiveReadme({ protocol, q2Placement, longContext, hasPromptLookup }: 
   The workload and image_residency columns identify text and image requests.
   The worker_mode column records the Worker selected for each attempted request.
 
+plan.settings.workerMode is the selected model measurement transport.
 workerMode in trials.jsonl, summary.json, and q8-kernel-diagnostic.json records
 the executing Worker kind when available. Without this field, the Worker kind
 was unrecorded.
@@ -105,6 +114,15 @@ as joint wall time, not decode-only or GPU time. Neither closure boundary proves
 completed native call: failed/aborted cleanup can also cause stage-transition. Truncated
 flags mark the capture limits. Nonzero clockAnomalies invalidates timing precision;
 exceptional, non-finite or backward clock reads retain the last valid timestamp.
+
+qwen4DecodeWindow.firstNativeDecodeMs measures the first native lookahead call
+through ticket retrieval. Standard and GPU Profile diagnostics can both record
+it when native lookahead is attempted.
+It includes host work and native waits. Compare it with earlyGenerationTiming
+and deliveryDecode to locate a stall near the first lookahead.
+qwen4DecodeWindow.firstAttempt links that duration to the preceding sample
+ordinal and reports requested and evaluated lookahead, the native status and
+whether the call published a ticket. A call that traps can omit its status.
 
 GPU Profile text trials may include promptLookupReplay in
 summary.performance. It replays two candidate widths using up to the first 512
@@ -376,6 +394,16 @@ profiling core. Up to 4096 native phase records contribute to the aggregates.
 Invalid and dropped records are counted separately. Older profiles may omit
 nativePhases or grammarRanks.
 
+Qwen4 production-schedule trials can include observation.qwen4WindowPhases in
+gpu-profile.jsonl. The context, registry and provider rows report nested host
+wall times in microseconds. Join rows using the decimal ticket string within
+one trial. A context row with ticket "0" ended without reserving a ticket.
+The context's requested count is the initial limit. The registry and provider
+report the count that was actually reserved. A duration of -1 means that
+interval was skipped. A zero duration is a measured interval. The first 384
+valid records are retained in source order. Invalid records and lines received
+after reaching that limit are counted separately.
+
 Optional prefillAttribution groups existing prefill timestamps by prompt
 position, actual native ubatch and operation. It preserves a bounded sample of
 kernel shapes and QSA selector outcomes and reports coverage across the request.
@@ -395,7 +423,25 @@ freezes inference time before its final drain. Trial elapsed time includes
 that drain. Check requestedSchedule and
 observedSchedule to distinguish a requested test from a verified runtime mode.
 These runs use the GPU Profile lane and do not enter ordinary throughput summaries.
-When the native decode window is admitted, qwen4DecodeWindow.rounds records
+When both measurement lanes are selected, plans with gpuProfileFirst run each
+model's GPU Profile workloads before its standard workloads. The plan records
+the intended order and the trial records show the order actually reached.
+
+In the Qwen4 short-text decode comparison, qwen4DecodeComparison in
+gpu-profile.jsonl records the arm and its one-based planned order. The arms
+use the same prompt, output limit, sampler, and seed. They run window-and-pair,
+pair-only, and t1-only in that order with Qwen4 optimization requested. Check
+modelExecution to confirm what the runtime selected. Each
+request uses a new context and preserves the loaded weights when possible.
+modelWeights reports whether this was observed. The arms share the Worker and
+its pipeline cache while they remain in the same runtimeSegment. Later arms
+can benefit from earlier pipeline work. firstDecodeCalls records up to four
+early Worker-to-native decode calls, including any pair continuations. The
+entry identifies the call selected by the Worker. Its nativeStatus is the
+returned status when known. An attempted path may fall back, so use the
+decode-window and decode-pair observations in trials.jsonl to confirm which
+candidates were produced and accepted.
+In the GPU Profile production schedule, qwen4DecodeWindow.rounds records
 requested and evaluated lookahead, accepted tokens, status, elapsed time and
 queue submissions or waits observed during each retained round. A committed
 round counts the base decode plus accepted lookahead. An unfinished round has
@@ -770,7 +816,12 @@ visibility waits, inventory checks, model acquisition/release and bounded visibi
 changes. These intervals are orchestration wall time, not CPU/GPU kernel time.
 Trial startedMs is relative to runner start. Manual delay before Save ZIP is not
 inference time; elapsed time between trials must not be attributed to the GPU.
-Export happens only after measuring; there is no ZIP compression during generation.
+ZIP creation only starts after a save request. An attempt with the
+archive-export-overlap exclusion shared time with snapshot capture, ZIP
+generation, or streaming output. It remains available as evidence and is
+excluded from standard summaries. Both GPU profile entries retain this exclusion
+alongside the observed timings and rankings.
+A synthetic Q8 diagnostic with the same overlap records archiveExportOverlap.
 Hidden-page attempts remain recorded but are excluded; the next call waits for
 visibility. Cancellation and failed attempts retain available partial output.
 Model IDs, names, sizes, and import timestamps are identifiers, not content hashes.
@@ -813,11 +864,13 @@ function csvCell({ value }: { value: string | number | undefined }): string {
 // not a stable API or persisted application state. Its shape may change each
 // commit: keep the README/field semantics current instead of adding migrations
 // or old-format readers that obscure the evidence from the measured build.
-export function createPerformanceArchiveStream({ snapshot: input, capturedAt, signal }: { snapshot: PerformanceSnapshot, capturedAt: Date | undefined, signal: AbortSignal }): ReadableStream<Uint8Array> {
+export function createPerformanceArchiveStream({ snapshot: input, capturedAt, signal, scope }: {
+  snapshot: PerformanceSnapshot, capturedAt: Date | undefined, signal: AbortSignal, scope?: ScopedArchiveManifest,
+}): ReadableStream<Uint8Array> {
   signal.throwIfAborted();
   // Capture the input before yielding to the streaming writer. The runner may
   // keep appending trials and updating existing records during export.
-  const snapshot = snapshotSchema.parse(input);
+  const snapshot = (scope === undefined ? snapshotSchema : scopedArchiveSnapshotSchema).parse(input);
   const stepsById = new Map(snapshot.plan.steps.map(step => [step.id, step]));
   const trialsByStep = new Map(snapshot.trials.toReversed().map(trial => [trial.stepId, trial]));
   const output = createReadableZipOutput({ highWaterMarkBytes: 256 * 1024 });
@@ -825,8 +878,8 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
   const writer = new StreamingZipWriter({ output: output.sink, centralDirectoryStore: directory, compressionCodec: createWebZipCompressionCodec() });
   const modifiedAt = new Date();
   const add = async ({ name, text }: { name: string, text: string }) => writer.addFile({ name, modifiedAt, compression: 'deflate', stream: new Blob([text]).stream() });
-  const addLines = async <T>({ name, values, format }: { name: string, values: T[], format: ({ value }: { value: T }) => string }) => {
-    let index = 0;
+  const addChunks = async ({ name, chunks }: { name: string, chunks: Iterable<string> }) => {
+    const iterator = chunks[Symbol.iterator]();
     const encoder = new TextEncoder();
     await writer.addFile({
       name,
@@ -835,19 +888,40 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
       stream: new ReadableStream<Uint8Array>({
         pull(controller) {
           signal.throwIfAborted();
-          const value = values[index++];
-          if (value === undefined) {
-            if (!values.length) {
-              controller.enqueue(encoder.encode('\n'));
-            }
+          const next = iterator.next();
+          if (next.done) {
             controller.close();
           } else {
-            controller.enqueue(encoder.encode(format({ value }) + '\n'));
+            controller.enqueue(encoder.encode(next.value));
           }
+        },
+        cancel() {
+          iterator.return?.();
         },
       }, { highWaterMark: 0 }),
     });
   };
+  function* lines<T>({ values, format }: { values: Iterable<T>, format: ({ value }: { value: T }) => string }): Generator<string> {
+    let written = false;
+    for (const value of values) {
+      yield format({ value }) + '\n';
+      written = true;
+    }
+    if (!written) {
+      yield '\n';
+    }
+  }
+  function* jsonArray({ values }: { values: Iterable<unknown> }): Generator<string> {
+    yield '[';
+    let separator = '\n';
+    for (const value of values) {
+      yield separator + JSON.stringify(value);
+      separator = ',\n';
+    }
+    yield ']\n';
+  }
+  const addLines = async <T>({ name, values, format }: { name: string, values: Iterable<T>, format: ({ value }: { value: T }) => string }) =>
+    addChunks({ name, chunks: lines({ values, format }) });
   const json = ({ value }: { value: unknown }) => JSON.stringify(value, undefined, 2) + '\n';
   const completed = (async () => {
     try {
@@ -866,6 +940,7 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
           value: {
             version: 1,
             id: snapshot.plan.id,
+            ...(scope === undefined ? {} : { scope }),
             mode: snapshot.plan.settings.mode ?? 'standard',
             ...(snapshot.plan.settings.q2Placement === undefined ? {} : { q2Placement: snapshot.plan.settings.q2Placement }),
             ...(snapshot.plan.settings.swaCache === undefined ? {} : { swaCache: snapshot.plan.settings.swaCache }),
@@ -888,13 +963,16 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
       if (qwen4Comparison !== undefined) {
         await add({ name: 'qwen4-comparison.json', text: json({ value: qwen4Comparison }) });
       }
-      await add({ name: 'gpu-profile-summary.json', text: json({ value: summarizeGpuProfiles({ snapshot }) }) });
+      await addChunks({ name: 'gpu-profile-summary.json', chunks: jsonArray({ values: summarizeGpuProfiles({ snapshot, stepsById }) }) });
       await addLines({
         name: 'gpu-profile.jsonl',
         values: snapshot.trials.filter(trial => isGpuProfileTrial({ trial, snapshot, stepsById })),
         format: ({ value: trial }) => {
           const step = stepsById.get(trial.stepId);
           const memoryCheckpoints = gpuProfileMemoryCheckpoints({ trial });
+          const performance = trial.summary?.performance;
+          const reuse = performance?.preparationEvents?.some(event => event.event === 'model-reused');
+          const loaded = performance?.preparationEvents?.some(event => event.event === 'load-complete');
           return JSON.stringify({
             attemptId: trial.id,
             stepId: trial.stepId,
@@ -911,9 +989,16 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
             observationStatus: trial.summary?.performance?.gpuProfile?.status ?? 'missing',
             requestedSchedule: step?.gpuProfileProduction ? 'production' : undefined,
             observedSchedule: trial.summary?.performance?.gpuProfile?.schedule,
+            qwen4DecodeComparison: step?.qwen4DecodeMode === undefined ? undefined : {
+              mode: step.qwen4DecodeMode,
+              order: qwen4DecodeModeSchema.options.indexOf(step.qwen4DecodeMode) + 1,
+              modelWeights: loaded ? 'loaded' : reuse ? 'reused' : undefined,
+              ...performance?.qwen4DecodeProbe,
+            },
             observation: trial.summary?.performance?.gpuProfile,
             memoryCheckpoints: memoryCheckpoints.length === 0 ? undefined : memoryCheckpoints,
             warnings: trial.warnings,
+            exclusion: trial.exclusion,
             error: trial.error,
           });
         },
@@ -933,7 +1018,8 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
             return { samples: samples.length, droppedSamples, nativeAllocations: nativeAllocations.length, droppedNativeAllocations, nativeSettings: nativeSettings.length, droppedNativeSettings };
           })();
           const gpuProfile = record.summary?.performance?.gpuProfile;
-          const { rows: _gpuRows, distributions: _gpuDistributions, nativePhases: _gpuNativePhases, prefillAttribution: _gpuPrefillAttribution, hcOccupancy: _gpuHcOccupancy,
+          const { rows: _gpuRows, distributions: _gpuDistributions, nativePhases: _gpuNativePhases,
+            qwen4WindowPhases: _gpuQwen4WindowPhases, prefillAttribution: _gpuPrefillAttribution, hcOccupancy: _gpuHcOccupancy,
             computePassTimeline: _gpuTimeline, decodeTimeline: _gpuDecodeTimeline, ...gpuCoverage } = gpuProfile ?? {};
           const summary = record.summary?.performance && gpuProfile ? { ...record.summary, performance: { ...record.summary.performance, gpuProfile: undefined } } : record.summary;
           return JSON.stringify({
@@ -962,7 +1048,7 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
         'qwen4_optimization_requested', 'qwen4_optimization_selected', 'memory_policy_variant', 'memory_policy_requested', 'chat_sampling_probe',
         'prefill_microbatch_stage', 'prefill_microbatch_requested', 'prefill_microbatch_effective', 'gpu_schedule_requested', 'gpu_schedule_observed',
       ]];
-      if (snapshot.plan.visionFixture) {
+      if (snapshot.plan.visionFixture && (scope === undefined || snapshot.plan.steps.some(step => step.vision))) {
         await add({ name: 'vision-fixture.json', text: json({ value: { ...snapshot.plan.visionFixture, imageBytesIncluded: false, decodedRgbIdentity: 'not-observed', storagePolicy: 'see-trial-vision-storage', storageComparison: 'unavailable', pureLmPrefill: 'unavailable', physicalMemoryPeak: 'unavailable' } }) });
       }
       for (const trial of snapshot.trials) {

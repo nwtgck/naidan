@@ -1,1 +1,0 @@
-export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "Las comparaciones de texto normal usan el muestreo predeterminado del chat y la misma semilla aleatoria en ambas pruebas.";

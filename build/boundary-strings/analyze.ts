@@ -9,7 +9,7 @@ import {
 } from '@vue/compiler-sfc';
 import * as ts from 'typescript';
 
-import { stripModuleQuery } from './module-id.ts';
+import { BOUNDARY_STRINGS_MESSAGE_MODULE_PREFIX, stripModuleQuery } from './module-id.ts';
 
 const supportedBindings = new Set(['lazyStrings', 'ensureStrings']);
 const generatedTemplateContexts = new Set(['$setup', '_ctx', '__returned__']);
@@ -222,6 +222,9 @@ function isDirectLocaleModuleSpecifier({ moduleId, moduleSpecifier }: {
   moduleSpecifier: string;
 }): boolean {
   const withoutQuery = moduleSpecifier.split(/[?#]/u, 1)[0] ?? moduleSpecifier;
+  if (withoutQuery.startsWith(BOUNDARY_STRINGS_MESSAGE_MODULE_PREFIX)) {
+    return true;
+  }
   const normalizedSpecifier = path.posix.normalize(withoutQuery.replaceAll('\\', '/'));
   if (
     normalizedSpecifier.startsWith('@/strings/messages/')

@@ -39,6 +39,10 @@ import statementLayout from './eslint-local-rules/statement-layout.js';
 import externalCommandPolicy from './eslint-local-rules/external-command-policy.js';
 import nodeEnvPolicy from './eslint-local-rules/node-env-policy.js';
 import requireNativeConfigImports from './eslint-local-rules/require-native-config-imports.js';
+import { tsImport } from 'tsx/esm/api';
+
+const { synchronizeStringCatalogs } = await tsImport('./build/boundary-strings/generate-catalogs.ts', import.meta.url);
+synchronizeStringCatalogs({ root: import.meta.dirname, mode: 'write' });
 
 // TODO: Re-enable this full ESLint configuration once underlying issues are resolved or project stability allows for stricter enforcement.
 // export default tseslint.config(
@@ -102,7 +106,7 @@ const mainConfig = tseslint.config(
     // Preserve upstream structure; Naidan-owned fix integration code and tests remain linted.
     // Temporary test support is excluded from tsconfig.app.json and uses isolated lint configurations.
     // Generated, vendored and deliberate negative fixtures are not owned lint targets.
-    ignores: ['dist/**', 'docs/dist/**', 'docs/.cache/**', 'node_modules/**', 'public/**', 'naidan-server/**', 'eslint-local-rules/fixtures/**', 'src/test-tmp/**', 'build/transformers-js-fixes/upstream/**'],
+    ignores: ['dist/**', 'docs/dist/**', 'docs/.cache/**', 'node_modules/**', 'public/**', 'naidan-server/**', 'eslint-local-rules/fixtures/**', 'src/test-tmp/**', 'src/strings/catalogs/**', 'build/transformers-js-fixes/upstream/**'],
   },
   eslint.configs.recommended,
   ...tseslint.configs.recommended,

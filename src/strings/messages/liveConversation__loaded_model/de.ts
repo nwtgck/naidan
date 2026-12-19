@@ -1,1 +1,0 @@
-export const liveConversation__loaded_model = ({ name }: { name: string }): string => `Geladen: ${name}`;

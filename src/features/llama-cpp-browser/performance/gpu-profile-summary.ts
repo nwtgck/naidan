@@ -12,12 +12,14 @@ export function isGpuProfileTrial({ trial, snapshot, stepsById }: { trial: Perfo
 
 /** Rankings are request- and phase-local. Never merge warm-up, placement,
  * different tensor grids or another model into an apparently precise average. */
-export function summarizeGpuProfiles({ snapshot }: { snapshot: PerformanceSnapshot }) {
-  const stepsById = new Map(snapshot.plan.steps.map(step => [step.id, step]));
-  return snapshot.trials.filter(trial => isGpuProfileTrial({ trial, snapshot, stepsById })).map(trial => {
+export function* summarizeGpuProfiles({ snapshot, stepsById }: { snapshot: PerformanceSnapshot, stepsById: ReadonlyMap<string, PerformanceStep> }) {
+  for (const trial of snapshot.trials) {
+    if (!isGpuProfileTrial({ trial, snapshot, stepsById })) {
+      continue;
+    }
     const step = stepsById.get(trial.stepId);
     const profile = trial.summary?.performance?.gpuProfile;
-    return {
+    yield {
       attemptId: trial.id,
       modelExecution: observedModelExecution({ summary: trial.summary }),
       stepId: trial.stepId,
@@ -28,6 +30,7 @@ export function summarizeGpuProfiles({ snapshot }: { snapshot: PerformanceSnapsh
       scenario: step?.scenario,
       position: step?.position,
       status: trial.status,
+      exclusion: trial.exclusion,
       interruption: trial.interruption,
       runtimeSegment: trial.runtimeSegment,
       observationStatus: profile?.status ?? 'missing',
@@ -51,7 +54,7 @@ export function summarizeGpuProfiles({ snapshot }: { snapshot: PerformanceSnapsh
         };
       }),
     };
-  });
+  }
 }
 
 export const TEST_ONLY = {

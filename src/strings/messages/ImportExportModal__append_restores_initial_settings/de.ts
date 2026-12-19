@@ -1,1 +1,0 @@
-export const ImportExportModal__append_restores_initial_settings = (): string => 'Wenn du noch die Standardeinstellungen verwendest, werden beim Hinzufügen auch die Einstellungen aus der ZIP-Datei übernommen.';

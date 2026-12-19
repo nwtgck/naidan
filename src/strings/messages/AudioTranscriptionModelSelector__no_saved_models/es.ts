@@ -1,1 +1,0 @@
-export const AudioTranscriptionModelSelector__no_saved_models = (): string => "No hay modelos guardados";

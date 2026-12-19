@@ -1,1 +1,0 @@
-export const ModelSelectorRepositoryRow__configuration_for_model = ({ model }: { model: string }): string => `${model} 구성`;

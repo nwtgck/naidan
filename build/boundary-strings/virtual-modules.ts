@@ -9,6 +9,7 @@ import {
   type BoundaryStringLocale,
   type BoundaryStringMessageDefinition,
 } from './message-catalog.ts';
+import { BOUNDARY_STRINGS_MESSAGE_MODULE_PREFIX } from './module-id.ts';
 
 export const BOUNDARY_STRINGS_BOUNDARY_MODULE_PREFIX = 'virtual:naidan-boundary-strings/boundary/';
 export const RESOLVED_BOUNDARY_STRINGS_BOUNDARY_MODULE_PREFIX = `\0${BOUNDARY_STRINGS_BOUNDARY_MODULE_PREFIX}`;
@@ -84,6 +85,7 @@ export function resolveBoundaryStringsVirtualId({ id }: {
   if (
     id.startsWith(BOUNDARY_STRINGS_BOUNDARY_MODULE_PREFIX)
     || id.startsWith(BOUNDARY_STRINGS_PACK_MODULE_PREFIX)
+    || id.startsWith(BOUNDARY_STRINGS_MESSAGE_MODULE_PREFIX)
   ) {
     return `\0${id}`;
   }

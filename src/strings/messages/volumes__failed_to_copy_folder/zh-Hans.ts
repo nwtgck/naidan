@@ -1,1 +1,0 @@
-export const volumes__failed_to_copy_folder = ({ errorMessage }: { errorMessage: string }): string => `复制文件夹失败：${errorMessage}`;

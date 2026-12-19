@@ -362,7 +362,7 @@ function hasResidentForModel({ modelId, sourceScopeId }: { modelId: string, sour
   return false;
 }
 
-type SessionRequest = Pick<WorkerGenerateInput, 'modelId' | 'options' | 'assetBaseURL' | 'debug' | 'measurement' | 'resolvedModel' | 'maxResidentModels' | 'tools'>;
+type SessionRequest = Pick<WorkerGenerateInput, 'modelId' | 'imageInput' | 'options' | 'assetBaseURL' | 'debug' | 'measurement' | 'resolvedModel' | 'maxResidentModels' | 'tools'>;
 
 function readSourceScopeId({ resolvedModel }: { resolvedModel: SessionRequest['resolvedModel'] }): string | undefined {
   const primaryFile = resolvedModel.directory.primaryFile;
@@ -447,7 +447,7 @@ export async function releaseModelSession({ request }: { request: SessionRequest
   }
 }
 
-type ProjectorPolicy = 'load-if-present' | 'defer';
+type ProjectorPolicy = 'load-if-present' | 'defer' | 'disabled';
 type SessionPurpose = { kind: 'chat', projector: ProjectorPolicy } | { kind: 'audio', contextTokens: number, audioBackend: AudioBackend } | { kind: 'live', contextTokens: number };
 type SessionPreparation = {
   projector: 'absent' | 'deferred' | 'retained' | 'loaded' | 'reused',
@@ -462,11 +462,23 @@ function requireSupportedSwaCacheMeasurement({ measurement, textGeneration }: {
   }
 }
 
-/** Explicit preparation continues to load every available companion. */
+/** A chat warmup defers image resources until an image request needs them. */
 export async function prepareSession({ request, onProgress, signal }: {
   request: SessionRequest, onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined,
 }) {
-  return prepareChatSession({ request, onProgress, signal, projector: 'load-if-present' });
+  const { imageInput } = request;
+  const projector = (() => {
+    switch (imageInput) {
+    case undefined: return 'load-if-present';
+    case 'when_available': return 'defer';
+    case 'disabled': return 'disabled';
+    default: {
+      const exhaustive: never = imageInput;
+      throw new Error(String(exhaustive));
+    }
+    }
+  })();
+  return prepareChatSession({ request, onProgress, signal, projector });
 }
 
 /** A text-only request needs the LM, not the image encoder. Inspect all history
@@ -484,7 +496,23 @@ export async function prepareGenerationSession({ request, onProgress, signal }: 
     }
     }
   }));
-  return prepareChatSession({ request, onProgress, signal, projector: needsProjector ? 'load-if-present' : 'defer' });
+  const { imageInput } = request;
+  const projector = (() => {
+    switch (imageInput) {
+    case undefined:
+    case 'when_available': return needsProjector ? 'load-if-present' : 'defer';
+    case 'disabled':
+      if (needsProjector) {
+        throw new LlamaCppBrowserError({ code: 'unsupported-input', details: 'Image input is disabled for this chat.' });
+      }
+      return 'disabled';
+    default: {
+      const exhaustive: never = imageInput;
+      throw new Error(String(exhaustive));
+    }
+    }
+  })();
+  return prepareChatSession({ request, onProgress, signal, projector });
 }
 
 async function prepareChatSession({ request, onProgress, signal, projector }: {
@@ -770,9 +798,9 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     switch (purpose.kind) {
     case 'chat':
       if (swaCacheMode !== undefined) {
-        requireSupportedSwaCacheMeasurement({ measurement: request.measurement, textGeneration: purpose.projector === 'defer' });
+        requireSupportedSwaCacheMeasurement({ measurement: request.measurement, textGeneration: purpose.projector !== 'load-if-present' });
       }
-      if (requestedMicrobatch !== undefined && purpose.projector !== 'defer') {
+      if (requestedMicrobatch !== undefined && purpose.projector === 'load-if-present') {
         throw new LlamaCppBrowserError({ code: 'unsupported-input', details: 'Prefill microbatch comparisons require text input.' });
       }
       return chatContextTokensSchema.parse(request.options.contextTokens ?? defaultChatContextTokens);
@@ -825,10 +853,13 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   const sameIdentity = resident !== undefined && (retainsMultipleModels() || (sourceId !== undefined || resident.sourceId !== undefined
     ? sourceId !== undefined && resident.sourceId === sourceId
     : resident.modelId === request.modelId));
+  const sameOutputColumns = resident?.outputColumnLimit === outputColumnLimit;
+  const readOutputPlacement = resident?.outputColumnLimit !== undefined && outputColumnLimit !== undefined
+    ? core.readModelOutputColumnPlacement : undefined;
   let unchanged = sameIdentity && resident !== undefined && resident.q2Placement === q2Placement &&
     (resident.qwen4Optimization === undefined || resident.qwen4Optimization.requested === requestedQwen4) &&
     (resident.memoryPolicy ?? DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY) === (memoryPolicy ?? DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY) &&
-    resident.outputColumnLimit === outputColumnLimit && resident.files.length === directory.files.length;
+    (sameOutputColumns || readOutputPlacement !== undefined) && resident.files.length === directory.files.length;
   if (unchanged && resident) {
     for (let index = 0; index < directory.files.length; index++) {
       const next = directory.files[index]!;
@@ -838,6 +869,13 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         break;
       }
     }
+  }
+  if (unchanged && resident && !sameOutputColumns) {
+    checkCancelled();
+    // A previous allocation fallback can have no active limit even though the
+    // width was considered. In that case a different width can change placement.
+    const placement = readOutputPlacement?.({ model: resident.model });
+    unchanged = placement?.status === 'not-evaluated' && placement.effectiveLimit === 0;
   }
   if (resident && !unchanged) {
     await releaseSlot({ slot });
@@ -1161,13 +1199,39 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     }
     }
   }
+  // Keep the LM allocation when a text request opts out of image input. A
+  // context built with the projector cannot carry its KV into the text path.
+  if (purpose.kind === 'chat' && purpose.projector === 'disabled' && current.projector) {
+    try {
+      const { contextProjector } = current;
+      switch (contextProjector) {
+      case 'present':
+        await releaseResidentContext({ core, current });
+        break;
+      case 'absent':
+      case undefined: break;
+      default: {
+        const exhaustive: never = contextProjector;
+        throw new Error(String(exhaustive));
+      }
+      }
+      await current.projector.release();
+      current.projector = undefined;
+    } catch (error) {
+      try {
+        await retireFailedSlot({ slot });
+      } catch { /* Preserve the original failure. */ }
+      throw error;
+    }
+    checkCancelled();
+  }
   const wantsCensus = request.measurement?.observation === 'placement';
   const requestedPromptLookup = request.measurement?.promptLookup;
   const promptLookupMode = requestedPromptLookup !== undefined && purpose.kind === 'chat'
-    && purpose.projector === 'defer' && current.descriptor?.architecture === 'qwen4exp'
+    && purpose.projector !== 'load-if-present' && current.descriptor?.architecture === 'qwen4exp'
     && request.measurement?.observation === undefined && q2Placement === undefined && swaCacheMode === undefined
     ? requestedPromptLookup : undefined;
-  const textContext = purpose.kind === 'chat' && (purpose.projector === 'defer' || !directory.projectorFile) && !current.projector;
+  const textContext = purpose.kind === 'chat' && (purpose.projector !== 'load-if-present' || !directory.projectorFile) && !current.projector;
   const pairField = textContext && (profile === 'webgpu-wasm64-jspi' || request.measurement?.gpuProfileProduction) && core.qwen4Pair !== undefined
     && current.qwen4Optimization?.requested === 'enabled' && current.qwen4Optimization.selected === 'enabled'
     && requestedPromptLookup === undefined && request.measurement?.observation === undefined
@@ -1183,9 +1247,11 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     || current.chatMetadata?.prefillMicrobatch?.requested !== requestedMicrobatch
     || current.contextSwaCacheMode !== swaCacheMode || current.contextPromptLookup !== promptLookupMode
     || (textContext && Boolean(current.contextQwen4Pair) !== reuseQwen4Pair));
-  if (current.context !== 0n && (Boolean(current.census) !== wantsCensus || changedContext)) {
+  const freshDecodeProbeContext = request.measurement?.qwen4DecodeMode !== undefined;
+  if (current.context !== 0n && (Boolean(current.census) !== wantsCensus || changedContext || freshDecodeProbeContext)) {
     // A diagnostic callback belongs to a context, not to all future requests.
     // Keep the loaded model when the context size, SWA mode, or callback changes.
+    // Decode-mode comparisons also start without earlier candidates or graph state.
     try {
       await releaseResidentContext({ core, current });
     } catch (error) {
@@ -1348,7 +1414,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
       const textOnlyContext = purpose.kind === 'chat' && !current.projector
         && request.measurement?.observation !== 'vision';
       let compactPoolEnabled = false;
-      if (textOnlyContext && (purpose.projector === 'defer' || !directory.projectorFile)) {
+      if (textOnlyContext && (purpose.projector !== 'load-if-present' || !directory.projectorFile)) {
         const compactPool = optionalContextField({ core, field: 'qsa_compact_pool' });
         // The engine checks the actual architecture and cache layout. A later
         // projector load already releases this context before image input.
@@ -1357,7 +1423,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
           compactPoolEnabled = true;
         }
       }
-      if (promptLookupCandidates === undefined && textOnlyContext && (purpose.projector === 'defer' || initializeQwen4Pair) && usesWebGpu({ profile })
+      if (promptLookupCandidates === undefined && textOnlyContext && (purpose.projector !== 'load-if-present' || initializeQwen4Pair) && usesWebGpu({ profile })
         && readContextUint32({ core, params: cp, field: 'n_seq_max' }) === 1) {
         const outputs = readContextUint32({ core, params: cp, field: 'n_outputs_max' });
         if (outputs !== undefined && outputs !== 1) {

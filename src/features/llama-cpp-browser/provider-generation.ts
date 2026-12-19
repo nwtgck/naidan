@@ -6,15 +6,16 @@ import { toToolCallId } from '@/01-models/ids';
 import { createChatGenerationStream } from '@/logic/create-chat-generation-stream';
 import { snapshotChatRequest } from '@/features/lm/chat-request';
 import { prepareLlamaCppRequest } from './message-projection';
-import { errorCode, generationEventSchema, generationResultSchema, LlamaCppBrowserError } from './types';
+import { errorCode, generationEventSchema, generationResultSchema, LlamaCppBrowserError, type GenerateInput } from './types';
 import type { LlamaCppBrowserService, LlamaCppGenerationScope } from './service-contract';
 
 // Native templates may constrain IDs to nine alphanumeric characters.
 const createCallId = customAlphabet('0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz', 9);
 
-export function createLlamaCppGeneration({ request, generate }: {
+export function createLlamaCppGeneration({ request, generate, imageInput }: {
   request: Parameters<LmProvider['chat']>[0],
   generate: LlamaCppBrowserService['generate'],
+  imageInput?: GenerateInput['imageInput'],
 }): AsyncIterable<ChatGenerationItem> {
   const { messages, parameters, tools, model, readBinaryObject, debug, signal, onGenerationMetrics, ...unhandled } = request;
   unhandled satisfies Record<PropertyKey, never>;
@@ -22,7 +23,7 @@ export function createLlamaCppGeneration({ request, generate }: {
   return createChatGenerationStream({
     signal,
     run: async ({ writer, signal }) => {
-      const input = await prepareLlamaCppRequest({ ...snapshot, model, readBinaryObject, debug, signal });
+      const input = await prepareLlamaCppRequest({ ...snapshot, model, readBinaryObject, debug, signal, imageInput });
       const usedIds = new Set(input.messages.flatMap(message => message.tool_calls?.map(call => call.id) ?? []));
       let content = '';
       let reasoning = '';
@@ -156,7 +157,7 @@ export function createLlamaCppGeneration({ request, generate }: {
 }
 
 /** The outer operation owns every local child, not only the native RPC promise. */
-export function createScopedGeneration({ scope }: { scope: LlamaCppGenerationScope }) {
+export function createScopedGeneration({ scope, imageInput }: { scope: LlamaCppGenerationScope, imageInput?: GenerateInput['imageInput'] }) {
   let phase: 'open' | 'closed' = 'open';
   let generating = false;
   const readers = new Set<AsyncIterator<ChatGenerationItem>>();
@@ -174,7 +175,7 @@ export function createScopedGeneration({ scope }: { scope: LlamaCppGenerationSco
     assertOpen();
     const local = new AbortController();
     // Capture before the returned iterable is consumed or waits for the native lane.
-    const items = createLlamaCppGeneration({ request: { messages, model, parameters, tools, readBinaryObject, debug, signal: local.signal, onGenerationMetrics }, generate: scope.generate });
+    const items = createLlamaCppGeneration({ request: { messages, model, parameters, tools, readBinaryObject, debug, signal: local.signal, onGenerationMetrics }, generate: scope.generate, imageInput });
     let claimed = false;
     return {
       [Symbol.asyncIterator](): AsyncIterator<ChatGenerationItem> {

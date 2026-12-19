@@ -1,1 +1,0 @@
-export const BrowserInferenceWorkerSettings__reuse_loaded_models_across_tabs = (): string => 'O compartilhamento permite que abas da mesma versão do Naidan reutilizem modelos carregados e reduzam o uso de memória. As alterações se aplicam após as tarefas em andamento.';

@@ -1,1 +1,0 @@
-export const GlobalSearchModal__chats_found = ({ count }: { count: number }): string => `${count} CHATS FOUND`;

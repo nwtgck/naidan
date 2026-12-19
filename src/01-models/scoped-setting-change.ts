@@ -47,6 +47,15 @@ export type ScopedSettingChange =
       content: string,
     }>
   | Readonly<{
+      field: 'llama_cpp_browser_image' | 'llama_cpp_browser_mtp',
+      behavior: 'inherit',
+    }>
+  | Readonly<{
+      field: 'llama_cpp_browser_image' | 'llama_cpp_browser_mtp',
+      behavior: 'override',
+      value: 'when_available' | 'disabled',
+    }>
+  | Readonly<{
       field: 'lm_param_temperature',
       behavior: 'inherit',
     }>
@@ -122,6 +131,8 @@ const scopedSettingFieldRecord: Readonly<Record<ScopedSettingChange['field'], tr
   model_id: true,
   title_generation: true,
   system_prompt: true,
+  llama_cpp_browser_image: true,
+  llama_cpp_browser_mtp: true,
   lm_param_temperature: true,
   lm_param_top_p: true,
   lm_param_max_completion_tokens: true,

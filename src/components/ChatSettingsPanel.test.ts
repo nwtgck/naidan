@@ -15,7 +15,8 @@ import { useSettings } from '@/composables/useSettings';
 import { useChatModels } from '@/composables/chat/useChatModels';
 import { useChatMetadata } from '@/composables/chat/useChatMetadata';
 import { applyScopedSettingChangesToChat } from '@/logic/scoped-setting-changes';
-import { EMPTY_LM_PARAMETERS, type Chat, type Endpoint, type LmParameters, type SettingsTitleGeneration, type Settings } from '@/01-models/types';
+import { EMPTY_LM_PARAMETERS, type Chat, type ChatGroup, type Endpoint, type LmParameters, type SettingsTitleGeneration, type Settings } from '@/01-models/types';
+import { toChatGroupId } from '@/01-models/ids';
 import { BROWSER_PROVIDED_LM_MODEL_ID } from '@/features/prompt-api';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 
@@ -61,6 +62,44 @@ vi.mock('../composables/useLayout', () => ({
 }));
 
 describe('ChatSettingsPanel.vue', () => {
+  it('inherits image and MTP preferences independently and saves chat overrides', async () => {
+    mockCurrentChat.value.endpoint = { type: 'llama_cpp_browser' };
+    mockCurrentGroup.value = {
+      id: toChatGroupId({ raw: 'group' }),
+      name: 'Group',
+      items: [],
+      updatedAt: 0,
+      isCollapsed: false,
+      llamaCppBrowser: { multimodalInput: { image: 'disabled' }, mtp: undefined },
+    };
+    mockSettings.value.experimental = { llamaCppBrowser: { mtp: { mode: 'disabled' } } };
+    const wrapper = mount(ChatSettingsPanel, { props: { show: true }, global: { stubs: globalStubs } });
+    await flushPromises();
+    const image = wrapper.get<HTMLSelectElement>('[data-testid="llama-cpp-browser-image-input"]');
+    const mtp = wrapper.get<HTMLSelectElement>('[data-testid="llama-cpp-browser-mtp"]');
+    expect(image.element.value).toBe('inherit');
+    expect(image.get('option[value="inherit"]').text()).toBe('Chat group: Inherit: Disabled');
+    expect(mtp.get('option[value="inherit"]').text()).toBe('Global: Inherit: Disabled');
+    expect(wrapper.get(`label[for="${image.element.id}"]`).element.parentElement?.textContent).toContain('Chat group');
+    expect(wrapper.get(`label[for="${mtp.element.id}"]`).element.parentElement?.textContent).toContain('Global');
+    expect(wrapper.get(`[id="${mtp.attributes('aria-describedby')}"]`).text()).toContain('Support for MTP in chat is pending.');
+    expect(image.attributes('aria-describedby')).toBeUndefined();
+
+    await image.setValue('when_available');
+    await mtp.setValue('disabled');
+    await flushPromises();
+    expect(mockCurrentChat.value.llamaCppBrowser).toEqual({
+      multimodalInput: { image: 'when_available' },
+      mtp: { mode: 'disabled' },
+    });
+
+    await image.setValue('inherit');
+    await flushPromises();
+    expect(mockCurrentChat.value.llamaCppBrowser?.multimodalInput).toBeUndefined();
+    expect(mockCurrentChat.value.llamaCppBrowser?.mtp?.mode).toBe('disabled');
+    expect(mockCurrentGroup.value.llamaCppBrowser?.multimodalInput?.image).toBe('disabled');
+  });
+
   it('synchronizes credential-only external changes without discarding an unsaved prompt', async () => {
     mockCurrentChat.value.endpoint = { type: 'openai', url: 'https://example.invalid/v1', httpHeaders: [['X-Custom', Secret.from({ value: 'before' })]] };
     mockCurrentChat.value.systemPrompt = { behavior: 'override', content: 'original prompt' };
@@ -151,6 +190,7 @@ describe('ChatSettingsPanel.vue', () => {
     }
   });
   const mockCurrentChat = ref<any>(null);
+  const mockCurrentGroup = ref<ChatGroup | null>(null);
 
   const mockSettings = reactive<{
     value: {
@@ -238,6 +278,7 @@ describe('ChatSettingsPanel.vue', () => {
       ],
     };
 
+    mockCurrentGroup.value = null;
     // Create a NEW reactive object for each test to avoid cross-test pollution
     mockCurrentChat.value = reactive({
       id: 'chat-1',
@@ -326,7 +367,7 @@ describe('ChatSettingsPanel.vue', () => {
     (useCurrentChatState as unknown as Mock).mockReturnValue({
       currentChatId: computed(() => mockCurrentChat.value?.id),
       currentChat: computed(() => mockCurrentChat.value),
-      currentChatGroup: computed(() => null),
+      currentChatGroup: computed(() => mockCurrentGroup.value),
       activeMessages: computed(() => []),
       allMessages: computed(() => []),
       resolvedSettings: mockResolvedSettings,
@@ -370,6 +411,10 @@ describe('ChatSettingsPanel.vue', () => {
             break;
           case 'system_prompt':
             updates.systemPrompt = updated.systemPrompt;
+            break;
+          case 'llama_cpp_browser_image':
+          case 'llama_cpp_browser_mtp':
+            updates.llamaCppBrowser = updated.llamaCppBrowser;
             break;
           case 'lm_param_temperature':
           case 'lm_param_top_p':

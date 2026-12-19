@@ -310,12 +310,12 @@ it('workflow keeps audit boundaries, shared non-dropping lock, and guarded asset
   assert.doesNotMatch(assets, /^\s+(body|body_path|generate_release_notes):/m);
 });
 
-it('shares the signed candidate across branch builds and both Release destinations', async () => {
+it('shares the signed candidate across push builds and both Release destinations', async () => {
   const main = await readFile(new URL('.github/workflows/main.yml', root), 'utf8');
   const [candidate, publications] = main.split('  prepare_release:\n')[1].split('  release_to_github:\n');
   const [stable, prerelease] = publications.split('  prerelease_to_github:\n');
   assert.match(candidate, /needs: \[build, build_naidan_server, test_naidan_server, test_release_tooling\]/);
-  assert.doesNotMatch(candidate.split('    steps:')[0], /\n    if:/);
+  assert.match(candidate.split('    steps:')[0], /^    if: github\.event_name == 'push'$/m);
   assert.match(candidate, /id-token: write/);
   assert.match(candidate, /attestations: write/);
   assert.doesNotMatch(candidate, /setup-go@|goreleaser-action@|go mod download|goreleaser release/);

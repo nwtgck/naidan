@@ -1,6 +1,7 @@
 import type { LocalModel } from '@/features/llama-cpp-browser/types';
 import { longContextFixture, longContextPrompt, shortPrompt } from './text-prompts';
 import { toolCallPrompt, toolCallTokenLimit, toolChatSampling, toolContinuationTokenLimit, toolResult } from './tool-continuation';
+import { qwen4DecodeModeSchema } from './qwen4-decode-mode';
 
 export function isQwen4DiagnosticModel({ model }: { model: LocalModel }): boolean {
   return [model.modelId, model.source?.repository, model.source?.primaryRelativePath]
@@ -22,8 +23,8 @@ export function longChatSamplingWorkload({ maxTokens }: { maxTokens: number }) {
   };
 }
 
-export function productionProfileProbeSteps({ modelIndex, maxTokens, longContext }: {
-  modelIndex: number, maxTokens: number, longContext: boolean,
+export function productionProfileProbeSteps({ modelIndex, maxTokens, longContext, compareDecode }: {
+  modelIndex: number, maxTokens: number, longContext: boolean, compareDecode: boolean,
 }) {
   const scope = {
     modelIndex,
@@ -34,7 +35,7 @@ export function productionProfileProbeSteps({ modelIndex, maxTokens, longContext
     sampling: toolChatSampling,
   };
   const prefix = `m${modelIndex}-gpu-production`;
-  return [{
+  const short = {
     ...scope,
     id: `${prefix}-short`,
     scenario: 'short' as const,
@@ -43,7 +44,15 @@ export function productionProfileProbeSteps({ modelIndex, maxTokens, longContext
     role: 'measurement' as const,
     prompt: shortPrompt,
     maxTokens,
-  }, ...(longContext ? [{
+  };
+  const shortSteps = compareDecode
+    ? qwen4DecodeModeSchema.options.map((qwen4DecodeMode, index) => ({
+      ...short,
+      id: index === 0 ? short.id : `${short.id}-${qwen4DecodeMode}`,
+      qwen4DecodeMode,
+    }))
+    : [short];
+  return [...shortSteps, ...(longContext ? [{
     ...scope,
     id: `${prefix}-long`,
     ...longChatSamplingWorkload({ maxTokens }),

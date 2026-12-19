@@ -1,3 +1,4 @@
+// @vitest-environment node
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { ESLint, Linter } from 'eslint';
@@ -6,6 +7,7 @@ import * as tsParser from '@typescript-eslint/parser';
 import * as vueParser from 'vue-eslint-parser';
 import { describe, expect, it } from 'vitest';
 import cssLayout from './css-layout.js';
+import { prepareRepositoryEslint } from '../build/repository-eslint.test-support';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ruleId = 'local-rules-css-layout/css-layout';
@@ -503,8 +505,10 @@ const css = '.a{color:red}';
 });
 
 describe('repository CSS layout integration', () => {
+  const eslint = prepareRepositoryEslint();
+  const fixer = new ESLint({ cwd: repoRoot, fix: true });
+
   it('enables only CSS layout rules for owned CSS and keeps TypeScript rules on Vue', async () => {
-    const eslint = new ESLint({ cwd: repoRoot });
     const cssConfig = await eslint.calculateConfigForFile('src/style.css');
     expect(cssConfig.rules).toEqual({ [ruleId]: [2] });
     const vueConfig = await eslint.calculateConfigForFile('src/components/PrintView.vue');
@@ -516,14 +520,12 @@ describe('repository CSS layout integration', () => {
   });
 
   it('fixes CSS through the real repository config and accepts Tailwind at-rules', async () => {
-    const eslint = new ESLint({ cwd: repoRoot, fix: true });
-    const [result] = await eslint.lintText('@reference "x";.a{@apply dark:text-red-500;color:red}', { filePath: 'src/style.css' });
+    const [result] = await fixer.lintText('@reference "x";.a{@apply dark:text-red-500;color:red}', { filePath: 'src/style.css' });
     expect(result.messages).toEqual([]);
     expect(result.output).toBe('@reference "x";\n.a {\n  @apply dark:text-red-500;\n  color: red;\n}');
   });
 
   it('includes Docs CSS and Vue in whole-repository lint without applying JavaScript rules to CSS', async () => {
-    const eslint = new ESLint({ cwd: repoRoot });
     const docsVue = await eslint.calculateConfigForFile('docs/components/DocLayout.vue');
     expect(docsVue.rules[ruleId]).toEqual([2]);
     expect(docsVue.languageOptions.parserOptions.project).toEqual(['./docs/tsconfig.json']);
@@ -531,7 +533,7 @@ describe('repository CSS layout integration', () => {
     expect(docsCss.rules).toEqual({ [ruleId]: [2] });
     expect(await eslint.isPathIgnored('docs/styles/site.css')).toBe(false);
     const input = '.media-step { border-top:1px solid var(--line);margin-top:36px;padding-top:22px; }';
-    const [result] = await new ESLint({ cwd: repoRoot, fix: true }).lintText(input, { filePath: 'docs/styles/site.css' });
+    const [result] = await fixer.lintText(input, { filePath: 'docs/styles/site.css' });
     expect(result.messages).toEqual([]);
     expect(result.output).toBe('.media-step {\n  border-top: 1px solid var(--line);\n  margin-top: 36px;\n  padding-top: 22px;\n}');
     const vue = linter.verifyAndFix(`<template><div/></template><style>${input}</style>`, config, { filename: 'docs/example.vue' });
@@ -540,7 +542,6 @@ describe('repository CSS layout integration', () => {
   });
 
   it('does not include generated and negative-fixture CSS', async () => {
-    const eslint = new ESLint({ cwd: repoRoot });
     for (const filePath of ['dist/example.css', 'public/example.css', 'node_modules/example.css', 'src/test-tmp/example.css', 'eslint-local-rules/fixtures/example.css']) {
       expect(await eslint.isPathIgnored(filePath)).toBe(true);
     }

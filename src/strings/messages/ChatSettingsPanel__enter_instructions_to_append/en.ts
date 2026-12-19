@@ -1,1 +1,0 @@
-export const ChatSettingsPanel__enter_instructions_to_append = (): string => 'Enter instructions to append...';

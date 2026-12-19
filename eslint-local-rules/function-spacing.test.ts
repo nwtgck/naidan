@@ -1,17 +1,16 @@
 // @vitest-environment node
-import { ESLint, Linter } from 'eslint';
+import { Linter } from 'eslint';
 import * as parser from '@typescript-eslint/parser';
 import * as vueParser from 'vue-eslint-parser';
 import * as ts from 'typescript';
 import { describe, expect, it } from 'vitest';
-import path from 'node:path';
 import config, { rule } from './function-spacing.js';
 import objectConfig from './object-layout.js';
 import testConfig from './test-structure-spacing.js';
+import { prepareRepositoryEslint } from '../build/repository-eslint.test-support';
 
 const ruleId = 'local-rules-function-spacing/function-spacing';
 const linter = new Linter();
-const repoRoot = path.resolve(import.meta.dirname, '..');
 
 function settings({ vue = false, extra = {} }: {
   vue?: boolean;
@@ -597,6 +596,8 @@ describe('function-spacing Vue scripts', () => {
 });
 
 describe('function-spacing registration and integration', () => {
+  const eslint = prepareRepositoryEslint();
+
   it.each(['js', 'jsx', 'mjs', 'cjs', 'ts', 'tsx', 'mts', 'cts', 'test.ts', 'spec.ts'])('is enabled for .%s', extension => {
     expectFixed({ input: 'const value = 1;\nconst run = () => {};', output: 'const value = 1;\n\nconst run = () => {};', filename: `fixture.${extension}` });
   });
@@ -657,10 +658,8 @@ describe('function-spacing registration and integration', () => {
   });
 
   it('is registered as an error in the actual Naidan config for scripts, tests and Vue', async () => {
-    // Resolve configuration only; do not run the full project lint/typecheck.
-    const eslint = new ESLint({ cwd: repoRoot });
     for (const filename of ['src/main.ts', 'src/utils/example.test.ts', 'src/components/Example.vue', 'eslint-local-rules/function-spacing.js']) {
-      const resolved = await eslint.calculateConfigForFile(path.join(repoRoot, filename));
+      const resolved = await eslint.calculateConfigForFile(filename);
       expect(resolved?.rules[ruleId]).toEqual([2]);
       expect(resolved?.plugins['local-rules-function-spacing'].rules['function-spacing'].meta).toEqual(rule.meta);
     }

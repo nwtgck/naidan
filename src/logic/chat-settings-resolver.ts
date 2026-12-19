@@ -7,6 +7,7 @@ import type {
   LmParameters,
   Reasoning,
   ScopedTitleGeneration,
+  Settings,
   SettingsTitleGeneration,
   SystemPrompt,
 } from '@/01-models/types';
@@ -32,6 +33,7 @@ export interface ResolvableSettings {
   titleGeneration?: SettingsTitleGeneration,
   systemPrompt?: string,
   lmParameters?: ResolvableLmParameters,
+  experimental?: Pick<NonNullable<Settings['experimental']>, 'llamaCppBrowser'> | undefined,
 }
 
 export type ResolvedTitleGeneration =
@@ -340,13 +342,41 @@ export function resolveChatSettings({ chat, groups, globalSettings }: { chat: Ch
     }
   }
 
+  const { endpoint } = chatGeneration;
+  const llamaCppBrowser = (() => {
+    switch (endpoint.type) {
+    case 'llama_cpp_browser':
+      return {
+        multimodalInput: {
+          image: chat.llamaCppBrowser?.multimodalInput?.image ?? group?.llamaCppBrowser?.multimodalInput?.image
+            ?? globalSettings.experimental?.llamaCppBrowser?.multimodalInput?.image ?? 'when_available',
+        },
+        mtp: {
+          mode: chat.llamaCppBrowser?.mtp?.mode ?? group?.llamaCppBrowser?.mtp?.mode
+            ?? globalSettings.experimental?.llamaCppBrowser?.mtp?.mode ?? 'when_available',
+        },
+      } as const;
+    case 'openai':
+    case 'ollama':
+    case 'transformers_js':
+    case 'browser_provided_lm':
+    case 'naidan_rpc':
+    case 'unsupported_experimental_endpoint': return undefined;
+    default: {
+      const exhaustive: never = endpoint;
+      throw new Error(`Unhandled endpoint: ${String(exhaustive)}`);
+    }
+    }
+  })();
+
   return {
-    endpoint: chatGeneration.endpoint,
+    endpoint,
     modelId: chatGeneration.modelId,
     autoTitleEnabled: chatTitleGeneration !== 'disabled',
     titleGeneration: chatTitleGeneration,
     systemPromptMessages: systemPrompts,
     lmParameters: chatLmParameters,
+    llamaCppBrowser,
     sources: {
       ...binding.sources,
       titleGeneration: titleSource({ chat, group }),
@@ -364,6 +394,7 @@ export function hasChatOverrides({ chat }: {
     titleGeneration?: ScopedTitleGeneration,
     systemPrompt?: SystemPrompt,
     lmParameters?: ResolvableLmParameters,
+    llamaCppBrowser?: Chat['llamaCppBrowser'],
   },
 }): boolean {
   return !!(
@@ -371,6 +402,8 @@ export function hasChatOverrides({ chat }: {
     chat.modelId ||
     hasLocalTitleGenerationOverride({ titleGeneration: chat.titleGeneration }) ||
     chat.systemPrompt ||
+    chat.llamaCppBrowser?.multimodalInput?.image !== undefined ||
+    chat.llamaCppBrowser?.mtp?.mode !== undefined ||
     hasLmParameterOverrides({ lmParameters: chat.lmParameters })
   );
 }
@@ -385,6 +418,7 @@ export function hasGroupOverrides({ group }: {
     titleGeneration?: ScopedTitleGeneration,
     systemPrompt?: SystemPrompt,
     lmParameters?: ResolvableLmParameters,
+    llamaCppBrowser?: ChatGroup['llamaCppBrowser'],
     mounts?: readonly { type: string }[],
   },
 }): boolean {
@@ -393,6 +427,8 @@ export function hasGroupOverrides({ group }: {
     group.modelId ||
     hasLocalTitleGenerationOverride({ titleGeneration: group.titleGeneration }) ||
     group.systemPrompt ||
+    group.llamaCppBrowser?.multimodalInput?.image !== undefined ||
+    group.llamaCppBrowser?.mtp?.mode !== undefined ||
     (group.mounts && group.mounts.length > 0) ||
     hasLmParameterOverrides({ lmParameters: group.lmParameters })
   );

@@ -1,1 +1,0 @@
-export const OnBoardingModalV2__model_source = (): string => "모델 소스";

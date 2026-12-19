@@ -18,6 +18,14 @@ export const nativePhaseLines = {
   logits: 'webgpu_phase_v1 logits host=0 bytes=993280 request_us=20',
 };
 
+// Beyond the JavaScript safe-integer range, so ticket correlation exercises the string contract.
+export const nativeWindowPhaseLines = {
+  provider: 'webgpu_window_phase_v1 provider ticket=18446744073709551615 requested=1 reused=0 total_us=200 undo_us=20 ranked_setup_us=30 retention_setup_us=0 bind_us=10 encode_submit_us=40 collect_us=80 map_wait_us=60',
+  registry: 'webgpu_window_phase_v1 registry ticket=18446744073709551615 requested=1 total_us=350 seal_us=20 create_us=10 submit_wait_us=300',
+  context: 'webgpu_window_phase_v1 context ticket=18446744073709551615 ranked=1 requested=3 evaluated=1 published=1 total_us=900 factory_us=5 base_us=450 reserve_us=20 device_us=400 finalize_us=5',
+  failed: 'webgpu_window_phase_v1 context ticket=0 ranked=0 requested=1 evaluated=0 published=0 total_us=10 factory_us=0 base_us=-1 reserve_us=-1 device_us=-1 finalize_us=-1',
+};
+
 export function createMeasurementFixture() {
   const scope = beginGpuProfileMeasurement();
   return {
@@ -38,6 +46,7 @@ export function createGpuProfileFixture({ now, production }: { now?: () => numbe
   let frozenBuffer = false;
   let frozenMapMethod = false;
   const nativeFailure = new Error('native read failure');
+  let queryAllocationFailed = false;
   let readFailure = false;
   let mapResult: (() => Promise<void>) | undefined;
   function brand({ received, expected }: { received: unknown, expected: unknown }): void {
@@ -55,6 +64,10 @@ export function createGpuProfileFixture({ now, production }: { now?: () => numbe
     },
     createQuerySet({ count }: GPUQuerySetDescriptor) {
       brand({ received: this, expected: native });
+      if (queryAllocationFailed) {
+        queryAllocationFailed = false;
+        throw new Error('timestamp query allocation failed');
+      }
       const querySet = {
         destroy() {
           brand({ received: this, expected: querySet });
@@ -205,6 +218,9 @@ export function createGpuProfileFixture({ now, production }: { now?: () => numbe
     calls,
     rawBuffers,
     nativeFailure,
+    failNextQueryAllocation() {
+      queryAllocationFailed = true;
+    },
     setMapResult({ run }: { run: () => Promise<void> }) {
       mapResult = run;
     },

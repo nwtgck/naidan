@@ -1,4 +1,5 @@
 import { RUNTIME_MODULE_ID } from 'rolldown';
+import { parseIndependentMessageModuleId } from '../../boundary-strings/module-id.ts';
 
 import {
   parseResolvedBoundaryModuleId,
@@ -49,6 +50,13 @@ function parseMessageModuleLocale({ moduleId, supportedLocales }: Readonly<{
   moduleId: string;
   supportedLocales: readonly string[];
 }>): string | undefined {
+  const independent = parseIndependentMessageModuleId({ moduleId });
+  if (independent !== undefined) {
+    if (!supportedLocales.includes(independent.locale)) {
+      throw new Error(`Unknown Boundary Strings source locale in module ID: ${moduleId}`);
+    }
+    return independent.locale;
+  }
   const marker = '/src/strings/messages/';
   const markerIndex = moduleId.lastIndexOf(marker);
   if (markerIndex < 0) {

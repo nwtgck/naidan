@@ -1,6 +1,7 @@
 import path from 'node:path';
 
 import MagicString from 'magic-string';
+import { transformWithOxc } from 'vite';
 import type { Plugin, ResolvedConfig } from 'vite';
 
 import {
@@ -14,6 +15,7 @@ import {
 } from './catalog-state.ts';
 import {
   compactBoundaryStringsModule,
+  compactMessageImplementation,
   createBoundaryStringsCompactionState,
   type BoundaryStringsCompactionState,
 } from './compaction.ts';
@@ -24,16 +26,19 @@ import {
   unknownMessageKeyDiagnostic,
   type BoundaryStringDiagnostic,
 } from './diagnostics.ts';
+import { synchronizeStringCatalogs } from './generate-catalogs.ts';
 import {
   BOUNDARY_STRING_LOCALES,
   createBoundaryStringProjectPaths,
   readBoundaryStringMessageCatalog,
   type BoundaryStringMessageCatalog,
   type BoundaryStringProjectPaths,
+  type IndependentMessageCache,
 } from './message-catalog.ts';
 import {
   isSupportedSourceModuleId,
   normalizeModuleId,
+  parseIndependentMessageModuleId,
   stripModuleQuery,
 } from './module-id.ts';
 import { collectBoundaryLocaleAssets, type PublishLocaleAssets } from './locale-assets.ts';
@@ -56,8 +61,7 @@ import {
   type BoundaryStringBoundaryDefinition,
 } from './virtual-modules.ts';
 
-// Boundary Strings preserves key-per-file authoring without either eagerly
-// loading every locale message or producing one dynamic chunk per message. The
+// Boundary Strings loads messages independently of their source file grouping. The
 // plugin discovers the keys used by each existing JavaScript module boundary
 // and generates one virtual locale pack for that boundary. This keeps copy
 // ownership independent from chunk ownership and lets Vite/Rolldown retain
@@ -69,6 +73,9 @@ function projectRelativeModulePath({ moduleId, root }: {
   moduleId: string;
   root: string;
 }): string | undefined {
+  if (moduleId.startsWith('\0') || moduleId.startsWith('virtual:')) {
+    return undefined;
+  }
   const filePath = stripModuleQuery({ moduleId });
   const relativePath = path.relative(root, filePath).replaceAll('\\', '/');
   if (relativePath === '..' || relativePath.startsWith('../') || path.isAbsolute(relativePath)) {
@@ -130,15 +137,6 @@ function prependBoundaryImport({ boundary, code, moduleId }: {
   };
 }
 
-function addCatalogWatchFiles({ addWatchFile, paths }: {
-  addWatchFile: (filePath: string) => void;
-  paths: BoundaryStringProjectPaths;
-}): void {
-  for (const locale of BOUNDARY_STRING_LOCALES) {
-    addWatchFile(paths.catalogFilePathsByLocale[locale]);
-  }
-}
-
 function buildCatalogResolutionForBoundary({ boundary, catalog }: {
   boundary: BoundaryStringBoundaryDefinition;
   catalog: BoundaryStringMessageCatalog;
@@ -159,8 +157,9 @@ function buildCatalogResolutionForBoundary({ boundary, catalog }: {
   };
 }
 
-export function createBoundaryStringsPlugin({ onLocaleAssets }: {
+export function createBoundaryStringsPlugin({ onLocaleAssets, generateTypeCatalogs }: {
   onLocaleAssets?: PublishLocaleAssets;
+  generateTypeCatalogs?: true;
 } = {}): Plugin[] {
   let resolvedConfig: ResolvedConfig | undefined;
   let pluginMode: BoundaryStringPluginMode | undefined;
@@ -172,6 +171,7 @@ export function createBoundaryStringsPlugin({ onLocaleAssets }: {
   const serveCoordinators = new Set<BoundaryStringServeCoordinator>();
   let missingSourcePaths: Set<string> | undefined;
   const sourceRegistry: BoundaryStringSourceRegistry = createBoundaryStringSourceRegistry();
+  const independentSources: IndependentMessageCache = new Map();
 
   function requireResolvedConfig(): ResolvedConfig {
     if (resolvedConfig === undefined) {
@@ -234,7 +234,59 @@ export function createBoundaryStringsPlugin({ onLocaleAssets }: {
     return readBoundaryStringMessageCatalog({
       paths: requireProjectPaths(),
       root: requireResolvedConfig().root,
+      cache: independentSources,
     });
+  }
+
+  function refreshTypeCatalogs(): void {
+    const state = requireCatalogState();
+    if (!generateTypeCatalogs || state.resolve().status !== 'valid') {
+      return;
+    }
+    try {
+      synchronizeStringCatalogs({ root: requireResolvedConfig().root, mode: 'write', cache: independentSources });
+    } catch (error) {
+      if (!(error instanceof BoundaryStringDiagnosticError)) {
+        throw error;
+      }
+      // A save can change the input between resolving it and generating types.
+      state.markDirty();
+    }
+  }
+
+  async function loadIndependentModule({ identity, addWatchFile }: {
+    identity: NonNullable<ReturnType<typeof parseIndependentMessageModuleId>>;
+    addWatchFile: (filePath: string) => void;
+  }) {
+    const { key, locale } = identity;
+    const resolution = catalogState?.resolve() ?? { status: 'valid' as const, catalog: requireBuildCatalog() };
+    switch (resolution.status) {
+    case 'invalid':
+      return diagnosticModuleOrThrow({ diagnostic: resolution.diagnostic });
+    case 'valid':
+      break;
+    default: {
+      const exhaustive: never = resolution;
+      throw new Error(`Unsupported Boundary Strings catalog resolution: ${String(exhaustive)}`);
+    }
+    }
+    const module = resolution.catalog.messagesByKey.get(key)?.modulesByLocale[locale];
+    const independent = module?.independent;
+    if (module === undefined || independent === undefined) {
+      return diagnosticModuleOrThrow({ diagnostic: unknownMessageKeyDiagnostic({ key, moduleId: `independent message (${locale})` }) });
+    }
+    addWatchFile(module.filePath);
+    const { sourceFile, start, end, declaration } = independent;
+    const script = new MagicString(sourceFile.text);
+    if (compactionState !== undefined) {
+      compactMessageImplementation({ key, magicString: script, messageFunction: declaration, sourceFile, state: compactionState });
+    }
+    script.remove(0, start).remove(end, sourceFile.text.length);
+    const config = requireResolvedConfig();
+    const sourcemap = compactionState === undefined || Boolean(config.build.sourcemap);
+    const map = sourcemap ? script.generateMap({ source: module.filePath, includeContent: true, hires: true }) : undefined;
+    const result = await transformWithOxc(script.toString(), module.filePath, { lang: 'ts', sourcemap }, map, config);
+    return { code: result.code, map: result.map };
   }
 
   function resolveCatalogForBoundary({ boundary }: {
@@ -454,6 +506,7 @@ export function createBoundaryStringsPlugin({ onLocaleAssets }: {
       resolvedConfig = config;
       pluginMode = config.command;
       projectPaths = createBoundaryStringProjectPaths({ root: config.root });
+      independentSources.clear();
       switch (pluginMode) {
       case 'serve':
         sourceRegistry.reset();
@@ -479,12 +532,14 @@ export function createBoundaryStringsPlugin({ onLocaleAssets }: {
       }
     },
     configureServer(server) {
+      refreshTypeCatalogs();
       const coordinator = createBoundaryStringServeCoordinator({
         catalogState: requireCatalogState(),
         missingSourcePaths: requireMissingSourcePaths(),
         paths: requireProjectPaths(),
         registry: sourceRegistry,
         server,
+        onStructureChange: refreshTypeCatalogs,
       });
       serveCoordinators.add(coordinator);
       serveCoordinator = coordinator;
@@ -515,10 +570,6 @@ export function createBoundaryStringsPlugin({ onLocaleAssets }: {
       sourceRegistry.reset();
       onLocaleAssets?.({ result: undefined });
       const paths = requireProjectPaths();
-      addCatalogWatchFiles({
-        addWatchFile: (filePath) => this.addWatchFile(filePath),
-        paths,
-      });
       this.addWatchFile(paths.messagesDirectoryPath);
       const nextCatalog = readCatalogFromDisk();
       for (const message of nextCatalog.messages) {
@@ -562,6 +613,10 @@ export function createBoundaryStringsPlugin({ onLocaleAssets }: {
       return resolveBoundaryStringsVirtualId({ id });
     },
     load(id) {
+      const messageIdentity = parseIndependentMessageModuleId({ moduleId: id });
+      if (messageIdentity !== undefined) {
+        return loadIndependentModule({ identity: messageIdentity, addWatchFile: (filePath) => this.addWatchFile(filePath) });
+      }
       const boundaryIdentity = parseResolvedBoundaryModuleId({ id });
       if (boundaryIdentity !== undefined) {
         return loadBoundaryModule({

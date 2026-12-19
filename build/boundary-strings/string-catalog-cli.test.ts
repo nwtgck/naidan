@@ -7,8 +7,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 const usage = `\
 Usage: npm run strings:catalogs [-- --check | --help]
 
-Regenerate locale catalogs from the message directories and supported locales.
-  --check  Compare without writing; exit nonzero if any catalog differs.
+Generate local type catalogs from message sources and supported locales.
+  --check  Validate message sources without reading or writing generated catalogs.
   --help   Show this help without reading or writing catalogs.
 
 Only catalog files are written. Message implementations are never modified.
@@ -69,8 +69,8 @@ describe('String catalog CLI boundary', { concurrent: false }, () => {
     expect(synchronize).not.toHaveBeenCalled();
   });
 
-  it('preserves the order of all stale catalog paths and writes no process output', async () => {
-    const synchronize = vi.fn(() => ({ changedFiles: ['src/strings/catalogs/en.ts', 'src/strings/catalogs/ja.ts'], messageCount: 3, localeCount: 12 }));
+  it('validates source without writing process output', async () => {
+    const synchronize = vi.fn(() => ({ changedFiles: [], messageCount: 3, localeCount: 12 }));
     vi.doMock('./generate-catalogs', () => ({ synchronizeStringCatalogs: synchronize }));
     const { runStringCatalogCli } = await import('./string-catalog-cli');
     const scriptUrl = new URL('../../scripts/fixture.ts', import.meta.url).href;
@@ -81,16 +81,11 @@ describe('String catalog CLI boundary', { concurrent: false }, () => {
     using log = vi.spyOn(console, 'log').mockImplementation(() => {});
     using error = vi.spyOn(console, 'error').mockImplementation(() => {});
     expect(runStringCatalogCli({ args: ['--check'], scriptUrl })).toEqual({
-      exitCode: 1,
-      stdout: '',
-      stderr: `\
-String catalogs differ:
-  src/strings/catalogs/en.ts
-  src/strings/catalogs/ja.ts
-Run \`npm run strings:catalogs\` to regenerate them.
-`,
+      exitCode: 0,
+      stdout: 'String catalogs: 3 messages, 12 locales, 0 files updated.\n',
+      stderr: '',
     });
-    expect(synchronize).toHaveBeenCalledExactlyOnceWith({ root: fileURLToPath(new URL('..', scriptUrl)), mode: 'check' });
+    expect(synchronize).toHaveBeenCalledExactlyOnceWith({ root: fileURLToPath(new URL('..', scriptUrl)), mode: 'validate' });
     expect(stdout).not.toHaveBeenCalled();
     expect(stderr).not.toHaveBeenCalled();
     expect(log).not.toHaveBeenCalled();

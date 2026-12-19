@@ -3,6 +3,7 @@ import { modelGraphRequestRegistrationsSchema } from '@/features/llama-cpp-brows
 import { FILE_SYSTEM_HANDLE_CLONING_REQUIRES_SUCCESSFUL_RUNTIME_FEATURE_DETECTION } from '@/utils/worker-transport-capabilities';
 import { promptLookupModes } from '@/features/llama-cpp-browser/prompt-lookup-mode';
 import { diagnosticMicrobatchWidthSchema } from '@/features/llama-cpp-browser/performance/prefill-batch-schema';
+import { qwen4DecodeModeSchema } from '@/features/llama-cpp-browser/performance/qwen4-decode-mode';
 import type { LiveRequest, LiveResult, LiveEvent, LiveEventHandler } from '@/features/llama-cpp-browser/live-types';
 import type { VisionAdmission } from '@/features/llama-cpp-browser/performance/vision-admission-schema';
 import { workerResolvedModelSchema, type PortableModelRequest } from './model-transport-schema';
@@ -106,6 +107,7 @@ export type LlamaCppWorkerRoute = {
   modelId: string | undefined,
   residency: 'single' | 'multiple',
   fileAccess: 'default' | 'snapshot-opfs',
+  measurement?: true,
 };
 export const workerResidencySchema = z.strictObject({
   mode: z.enum(['single', 'multiple']),
@@ -121,6 +123,7 @@ const workerMeasurementSchema = z.object({
   samplingSeed: measurementSamplingSeedSchema.optional(),
   prefillMicrobatchWidth: diagnosticMicrobatchWidthSchema.optional(),
   gpuProfileProduction: z.literal(true).optional(),
+  qwen4DecodeMode: qwen4DecodeModeSchema.optional(),
 }).strict().refine(({ swaCacheMode, observation, q2Placement }) =>
   swaCacheMode === undefined || (observation !== 'vision' && q2Placement === undefined), {
   path: ['swaCacheMode'],
@@ -134,6 +137,11 @@ const workerMeasurementSchema = z.object({
     && swaCacheMode === undefined && promptLookup === undefined && sequence === 'fresh'), {
   path: ['prefillMicrobatchWidth'],
   error: 'Prefill microbatch comparisons require a fresh text measurement.',
+}).refine(({ qwen4DecodeMode, gpuProfileProduction, observation, q2Placement, swaCacheMode, promptLookup, prefillMicrobatchWidth, sequence }) =>
+  qwen4DecodeMode === undefined || (gpuProfileProduction === true && observation === undefined && q2Placement === undefined
+    && swaCacheMode === undefined && promptLookup === undefined && prefillMicrobatchWidth === undefined && sequence === 'fresh'), {
+  path: ['qwen4DecodeMode'],
+  error: 'Qwen4 decode comparisons require a fresh production GPU Profile text measurement.',
 });
 
 const workerGenerateBaseSchema = generateInputSchema.extend({ options: runtimeOptionsSchema.extend({ profile: profileSchema }), measurement: workerMeasurementSchema.optional(), assetBaseURL: z.url().optional(), resolvedModel: workerResolvedModelSchema, modelGraphRegistrations: modelGraphRequestRegistrationsSchema.optional(), maxResidentModels: maxResidentModelsSchema.optional() }).strict();
@@ -145,10 +153,15 @@ export const workerGenerateInputSchema = workerGenerateBaseSchema.refine(request
   .refine(({ temperature, measurement }) => measurement?.samplingSeed === undefined || temperature > 0, {
     path: ['measurement', 'samplingSeed'],
     error: 'A fixed seed requires nonzero temperature',
+  })
+  .refine(({ messages, tools, measurement }) => measurement?.qwen4DecodeMode === undefined
+    || (!tools?.length && messages.length === 1 && messages[0]?.role === 'user' && typeof messages[0].content === 'string'), {
+    path: ['measurement', 'qwen4DecodeMode'],
+    error: 'Qwen4 decode comparisons require one text prompt without tools.',
   });
 export type WorkerGenerateInput = z.infer<typeof workerGenerateInputSchema>;
 
-const workerPrepareBaseSchema = workerGenerateBaseSchema.pick({ modelId: true, options: true, debug: true, assetBaseURL: true, resolvedModel: true, modelGraphRegistrations: true, maxResidentModels: true }).strict();
+const workerPrepareBaseSchema = workerGenerateBaseSchema.pick({ modelId: true, imageInput: true, options: true, debug: true, assetBaseURL: true, resolvedModel: true, modelGraphRegistrations: true, maxResidentModels: true }).strict();
 export const workerPrepareInputSchema = workerPrepareBaseSchema.refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' });
 export type WorkerPrepareInput = z.infer<typeof workerPrepareInputSchema>;
 export const workerPrepareCallSchema = workerPrepareBaseSchema.extend({ generationId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' });

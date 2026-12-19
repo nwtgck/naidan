@@ -15,7 +15,8 @@ export type ImageUpload = { mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
 export function prepareTranscript({ input }: { input: PeerChatInput }): {
   transcript: ReadableStream<Uint8Array>; images: ImageUpload[];
 } {
-  const { messages, modelId: _modelId, debug: _debug, tools, reasoningEffort, chatTemplateKwargs, temperature, topP, maxTokens,
+  // Image preferences are local chat settings and are not part of the peer protocol.
+  const { messages, modelId: _modelId, debug: _debug, imageInput: _imageInput, tools, reasoningEffort, chatTemplateKwargs, temperature, topP, maxTokens,
     presencePenalty, frequencyPenalty, stop, ...rest } = input;
   rest satisfies Record<PropertyKey, never>;
   // The current peer protocol has no template-argument capability. Reject

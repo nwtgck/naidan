@@ -259,7 +259,7 @@ describe('Chat Mapping', () => {
     const dto = chatToDto({ domain: chat });
     const expectedDto: ChatDto = {
       id: 'chat-complete',
-      experimental: { toolConfigs },
+      experimental: { toolConfigs, llamaCppBrowser: undefined },
       title: 'Complete Chat',
       currentLeafId: 'message-tool',
       updatedAt: 20,

@@ -5,8 +5,8 @@ import { synchronizeStringCatalogs } from './generate-catalogs.js';
 const usage = `\
 Usage: npm run strings:catalogs [-- --check | --help]
 
-Regenerate locale catalogs from the message directories and supported locales.
-  --check  Compare without writing; exit nonzero if any catalog differs.
+Generate local type catalogs from message sources and supported locales.
+  --check  Validate message sources without reading or writing generated catalogs.
   --help   Show this help without reading or writing catalogs.
 
 Only catalog files are written. Message implementations are never modified.
@@ -25,22 +25,10 @@ export function runStringCatalogCli({ args, scriptUrl }: { args: readonly string
   }
 
   try {
-    const mode = args.length === 0 ? 'write' : 'check';
+    const mode = args.length === 0 ? 'write' : 'validate';
     // Resolve against the entry script, not the caller's working directory.
     const root = fileURLToPath(new URL('..', scriptUrl));
     const { changedFiles, messageCount, localeCount } = synchronizeStringCatalogs({ root, mode });
-    if (mode === 'check' && changedFiles.length > 0) {
-      return {
-        exitCode: 1,
-        stdout: '',
-        stderr: [
-          'String catalogs differ:',
-          ...changedFiles.map(file => `  ${file}`),
-          'Run `npm run strings:catalogs` to regenerate them.',
-          '',
-        ].join('\n'),
-      };
-    }
     return {
       exitCode: 0,
       stdout: `String catalogs: ${messageCount} messages, ${localeCount} locales, ${changedFiles.length} files updated.\n`,

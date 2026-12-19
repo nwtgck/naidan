@@ -295,6 +295,8 @@ export function cloneScopedSettingChanges({
       }
     case 'model_id':
     case 'system_prompt':
+    case 'llama_cpp_browser_image':
+    case 'llama_cpp_browser_mtp':
     case 'lm_param_temperature':
     case 'lm_param_top_p':
     case 'lm_param_max_completion_tokens':
@@ -365,7 +367,39 @@ type ScopedSettingsState = {
   titleGeneration: ScopedTitleGeneration | undefined,
   systemPrompt: SystemPrompt | undefined,
   lmParameters: LmParameters | undefined,
+  llamaCppBrowser: Chat['llamaCppBrowser'],
 };
+
+export function setScopedLlamaCppBrowserPreference({ current, field, value }: {
+  current: Chat['llamaCppBrowser'],
+  field: 'llama_cpp_browser_image' | 'llama_cpp_browser_mtp',
+  value: 'when_available' | 'disabled' | undefined,
+}): Chat['llamaCppBrowser'] {
+  let image = current?.multimodalInput?.image;
+  let mode = current?.mtp?.mode;
+  switch (field) {
+  case 'llama_cpp_browser_image': image = value;
+    break;
+  case 'llama_cpp_browser_mtp': mode = value;
+    break;
+  default: throw new Error(String(field satisfies never));
+  }
+  return image === undefined && mode === undefined ? undefined : {
+    multimodalInput: image === undefined ? undefined : { image },
+    mtp: mode === undefined ? undefined : { mode },
+  };
+}
+
+export function getScopedLlamaCppBrowserPreference({ current, field }: {
+  current: Chat['llamaCppBrowser'],
+  field: 'llama_cpp_browser_image' | 'llama_cpp_browser_mtp',
+}): 'when_available' | 'disabled' | undefined {
+  switch (field) {
+  case 'llama_cpp_browser_image': return current?.multimodalInput?.image;
+  case 'llama_cpp_browser_mtp': return current?.mtp?.mode;
+  default: throw new Error(String(field satisfies never));
+  }
+}
 
 function applyChanges({
   current,
@@ -388,6 +422,7 @@ function applyChanges({
     lmParameters: current.lmParameters === undefined
       ? undefined
       : cloneLmParameters({ lmParameters: current.lmParameters }),
+    llamaCppBrowser: current.llamaCppBrowser,
   };
 
   // The command union is applied through an exhaustive field/behavior switch.
@@ -468,6 +503,22 @@ function applyChanges({
       default: {
         const _ex: never = change;
         throw new Error(`Unhandled system prompt behavior: ${String(_ex)}`);
+      }
+      }
+      break;
+
+    case 'llama_cpp_browser_image':
+    case 'llama_cpp_browser_mtp':
+      switch (change.behavior) {
+      case 'inherit':
+        next.llamaCppBrowser = setScopedLlamaCppBrowserPreference({ current: next.llamaCppBrowser, field: change.field, value: undefined });
+        break;
+      case 'override':
+        next.llamaCppBrowser = setScopedLlamaCppBrowserPreference({ current: next.llamaCppBrowser, field: change.field, value: change.value });
+        break;
+      default: {
+        const _ex: never = change;
+        throw new Error(`Unhandled browser inference override: ${String(_ex)}`);
       }
       }
       break;
@@ -649,6 +700,7 @@ export function applyScopedSettingChangesToChat({
       titleGeneration: current.titleGeneration,
       systemPrompt: current.systemPrompt,
       lmParameters: current.lmParameters,
+      llamaCppBrowser: current.llamaCppBrowser,
     },
     changes,
   });
@@ -680,6 +732,7 @@ export function applyScopedSettingChangesToChatMeta({
       titleGeneration: current.titleGeneration,
       systemPrompt: current.systemPrompt,
       lmParameters: current.lmParameters,
+      llamaCppBrowser: current.llamaCppBrowser,
     },
     changes,
   });
@@ -711,6 +764,7 @@ export function applyScopedSettingChangesToChatGroup({
       titleGeneration: current.titleGeneration,
       systemPrompt: current.systemPrompt,
       lmParameters: current.lmParameters,
+      llamaCppBrowser: current.llamaCppBrowser,
     },
     changes,
   });

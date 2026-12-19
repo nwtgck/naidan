@@ -1,1 +1,0 @@
-export const llamaCppPerformance__long_context_result = ({ confirmed, input, capacity, kv }: { confirmed: boolean, input: string, capacity: string, kv: string }): string => `${confirmed ? "已确认 16K 解码" : "未确认 16K 解码"} · 输入词元 ${input} · 有效上下文 ${capacity} · 含填充的 KV 行 ${kv}`;

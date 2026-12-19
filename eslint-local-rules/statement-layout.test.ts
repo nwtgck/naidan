@@ -1,15 +1,13 @@
 // @vitest-environment node
-import path from 'node:path';
 import vm from 'node:vm';
-import { fileURLToPath } from 'node:url';
-import { ESLint, Linter, type Rule } from 'eslint';
+import { Linter, type Rule } from 'eslint';
 import * as tsParser from '@typescript-eslint/parser';
 import * as vueParser from 'vue-eslint-parser';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import statementLayout from './statement-layout.js';
+import { prepareRepositoryEslint } from '../build/repository-eslint.test-support';
 
-const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const ruleId = 'local-rules-statement-layout/statement-layout';
 const linter = new Linter();
 const config: Linter.Config[] = [
@@ -48,6 +46,8 @@ function expectFixed({ code, expected, preserveAst }: { code: string; expected: 
 }
 
 describe('statement layout', () => {
+  const eslint = prepareRepositoryEslint();
+
   it('builds the whitespace protection index only on the first report in each lint pass', () => {
     let indexes = 0;
     const wrapped = statementLayout.plugins['local-rules-statement-layout'].rules['no-trailing-spaces'];
@@ -487,7 +487,6 @@ if (ready) work();
   });
 
   it('registers the rule for owned JavaScript, TypeScript, Vue, Docs, scripts, and rule tests', async () => {
-    const eslint = new ESLint({ cwd: repoRoot });
     for (const filename of [
       'src/utils/example.ts', 'src/components/Example.vue', 'docs/components/Example.vue',
       'scripts/example.ts', 'eslint-local-rules/statement-layout.test.ts', 'eslint.config.js',

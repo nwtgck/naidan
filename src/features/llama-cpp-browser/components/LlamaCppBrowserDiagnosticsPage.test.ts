@@ -4,6 +4,7 @@ import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { flushPromises, mount } from '@vue/test-utils';
 import { shallowRef } from 'vue';
 import type { useSettings } from '@/composables/useSettings';
+import type { canDownloadDirectly, downloadStreamDirectly } from '@/utils/stream-download';
 import type { LlamaCppBrowserService } from '@/features/llama-cpp-browser/service-contract';
 import type { BrowserInferenceResourceControl } from '@/01-models/browser-inference-resources';
 import type { PerformanceSnapshot } from '@/features/llama-cpp-browser/performance/types';
@@ -21,6 +22,8 @@ const mocks = vi.hoisted(() => ({
   releaseSpeech: vi.fn<BrowserInferenceResourceControl['release']>(),
   archive: vi.fn(),
   download: vi.fn(),
+  canDownloadDirectly: vi.fn<typeof canDownloadDirectly>(),
+  downloadScope: vi.fn<typeof downloadStreamDirectly>(),
   jobs: [] as never[],
 }));
 vi.mock('@/features/llama-cpp-browser/performance/profiling-mode', async importOriginal => ({
@@ -52,7 +55,11 @@ vi.mock('@/composables/useSettings', () => ({
   useSettings: () => ({ settings: diagnosticSettings, initialized: diagnosticSettingsReady }),
 }));
 vi.mock('@/features/llama-cpp-browser/performance/archive', () => ({ createPerformanceArchiveStream: mocks.archive }));
-vi.mock('@/utils/stream-download', () => ({ downloadReadableStream: mocks.download }));
+vi.mock('@/utils/stream-download', () => ({
+  downloadReadableStream: mocks.download,
+  canDownloadDirectly: mocks.canDownloadDirectly,
+  downloadStreamDirectly: mocks.downloadScope,
+}));
 // String loading is outside this workflow suite; retain the real English UI.
 let router: Router;
 let wrapper: ReturnType<typeof mount<typeof LlamaCppBrowserDiagnosticsPage>> | undefined;
@@ -84,6 +91,11 @@ beforeEach(async () => {
     },
   }));
   mocks.download.mockResolvedValue(undefined);
+  mocks.canDownloadDirectly.mockResolvedValue(true);
+  mocks.downloadScope.mockImplementation(async ({ openStream }) => {
+    await openStream();
+    return 'saved';
+  });
   mocks.runPerformanceOperation.mockImplementation(async ({ options, signal, operation }) => operation({
     scope: {
       options,
@@ -120,6 +132,7 @@ afterEach(() => {
   wrapper?.unmount();
   wrapper = undefined;
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('in-app llama Diagnostics page', () => {
@@ -783,12 +796,12 @@ describe('profiling modes and safe result actions', () => {
     expect(wrapper!.text()).toContain(`1 models · ${expected} generations including preparation`);
     await wrapper!.get('[data-testid="llama-performance-start"]').trigger('click');
     await saveManually();
-    expect(mocks.runPerformanceOperation.mock.calls.map(([args]) => args.options.profile)).toEqual(mode === 'both' ? ['webgpu-wasm64-jspi', 'webgpu-wasm64-jspi-gpu-profile', 'webgpu-wasm64-jspi-gpu-profile'] : ['webgpu-wasm64-jspi']);
+    expect(mocks.runPerformanceOperation.mock.calls.map(([args]) => args.options.profile)).toEqual(mode === 'both' ? ['webgpu-wasm64-jspi-gpu-profile', 'webgpu-wasm64-jspi', 'webgpu-wasm64-jspi-gpu-profile'] : ['webgpu-wasm64-jspi']);
     const snapshot: PerformanceSnapshot = mocks.archive.mock.calls[0]![0].snapshot;
     expect(snapshot.trials).toHaveLength(expected);
     expect(snapshot.plan.settings.mode).toBe(mode);
     expect(snapshot.plan.steps.filter(step => step.scenario === 'tool-continuation').map(step => [step.lane, step.chatSamplingProbe]))
-      .toEqual(mode === 'both' ? [['standard', undefined], ['standard', true], ['gpu-profile', undefined], ['gpu-profile', true]]
+      .toEqual(mode === 'both' ? [['gpu-profile', undefined], ['gpu-profile', true], ['standard', undefined], ['standard', true]]
         : [['standard', undefined], ['standard', true]]);
   });
 
@@ -1234,7 +1247,8 @@ describe('Diagnostics page URL contract', () => {
     expect(wrapper.find('[data-testid="llama-diagnostics-profile-conflict"]').exists()).toBe(false);
   });
 
-  it('runs more than sixteen models, limits rendered rows only, and keeps every trial in the export', async () => {
+  // Allow for progress updates and all 260 result rows to render in jsdom during parallel CI runs.
+  it('runs more than sixteen models, limits rendered rows only, and keeps every trial in the export', { timeout: 15_000 }, async () => {
     mocks.listModelEntries.mockResolvedValue(performancePlan({ models: 20 }).models);
     await router.replace(path + '?all-models&mode=standard');
     wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: undefined } });
@@ -1462,4 +1476,199 @@ describe('Diagnostics page layout and start transaction', () => {
     expect(router.currentRoute.value.path).toBe('/');
     expect(mocks.runPerformanceOperation).not.toHaveBeenCalled();
   });
+});
+
+it('keeps a live, completed mode available and captures it before the save destination is chosen', async () => {
+  await router.replace('/llama-cpp-browser/diagnostics?all-models&mode=both&image=0');
+  mocks.probeProfiles.mockResolvedValue({
+    recommended: 'webgpu-wasm64-jspi',
+    profiles: [
+      { profile: 'webgpu-wasm64-jspi', status: 'available' },
+      { profile: 'webgpu-wasm64-jspi-gpu-profile', status: 'available' },
+    ],
+  });
+  const ordinary = mocks.runPerformanceOperation.getMockImplementation()!;
+  const standard = Promise.withResolvers<void>();
+  mocks.runPerformanceOperation.mockImplementation(async args => {
+    if (args.options.profile === 'webgpu-wasm64-jspi-gpu-profile') {
+      return ordinary(args);
+    }
+    await args.operation({
+      scope: {
+        options: args.options,
+        workerMode: 'dedicated',
+        signal: args.signal!,
+        generate: async ({ signal }) => {
+          standard.resolve();
+          await new Promise<void>(resolve => signal?.addEventListener('abort', () => resolve(), { once: true }));
+          throw new DOMException('Measurement stopped', 'AbortError');
+        },
+      },
+    });
+  });
+  const chooseDestination = Promise.withResolvers<void>();
+  mocks.downloadScope.mockImplementationOnce(async ({ openStream }) => {
+    await chooseDestination.promise;
+    await openStream();
+    return 'saved';
+  });
+  wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
+  await flushPromises();
+  await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
+  await standard.promise;
+
+  const section = wrapper.get<HTMLDetailsElement>('[data-testid="llama-diagnostics-scoped-results"]');
+  expect(section.element.open).toBe(false);
+  expect(section.text()).toContain('1 ZIP available');
+  expect(section.get('[data-testid="llama-diagnostics-latest-scope"]').text()).toContain('user/m0');
+  section.element.open = true;
+  await section.trigger('toggle');
+  expect(section.findAll('[data-testid="llama-diagnostics-scoped-model"]')).toHaveLength(1);
+  await section.get('[data-testid="llama-diagnostics-scope-0-gpu-profile"]').trigger('click');
+  expect(mocks.archive).not.toHaveBeenCalled();
+  expect(mocks.downloadScope.mock.calls[0]![0].filename).toMatch(/-model-1-gpu-profile\.zip$/);
+  expect(wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-download"]').element.disabled).toBe(true);
+
+  await wrapper.get('[data-testid="llama-performance-stop"]').trigger('click');
+  await vi.waitFor(() => {
+    expect(section.get('[data-testid="llama-diagnostics-scope-0-standard"]').text()).toContain('Partial results');
+    expect(section.get('[data-testid="llama-diagnostics-scope-0-model"]').text()).toContain('Partial results');
+  });
+  expect(section.element.open).toBe(true);
+  expect(section.findAll('[data-testid="llama-diagnostics-scoped-model"]')).toHaveLength(1);
+  chooseDestination.resolve();
+  await vi.waitFor(() => expect(mocks.archive).toHaveBeenCalledOnce());
+  const captured = mocks.archive.mock.calls[0]![0];
+  expect(captured.scope).toMatchObject({ kind: 'gpu-profile', status: 'complete', runStatus: 'running' });
+  expect(captured.snapshot.plan.models).toMatchObject([{ modelId: 'user/m0' }]);
+  expect(captured.snapshot.trials.map((trial: PerformanceSnapshot['trials'][number]) => trial.lane))
+    .toEqual(captured.snapshot.trials.map(() => 'gpu-profile'));
+});
+
+it('offers one action for a single mode and leaves full ZIP saving enabled when streaming is unavailable', async () => {
+  mocks.canDownloadDirectly.mockResolvedValue(false);
+  await router.replace('/llama-cpp-browser/diagnostics?mode=standard&image=0');
+  wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
+  await flushPromises();
+  await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
+  await vi.waitFor(() => expect(wrapper!.get('[data-testid="llama-diagnostics-scoped-results"]').text()).toContain('1 ZIP available'));
+  const section = wrapper.get<HTMLDetailsElement>('[data-testid="llama-diagnostics-scoped-results"]');
+  section.element.open = true;
+  await section.trigger('toggle');
+  expect(section.get('[data-testid="llama-diagnostics-streaming-unavailable"]').text()).toContain('save all results');
+  expect(section.findAll('button')).toHaveLength(1);
+  expect(section.get<HTMLButtonElement>('[data-testid="llama-diagnostics-scope-0-standard"]').element.disabled).toBe(true);
+  await saveManually();
+  expect(mocks.downloadScope).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('excludes capture but not time waiting for a scoped ZIP picker (cancelled: %s)', async cancelled => {
+  await router.replace('/llama-cpp-browser/diagnostics?all-models&mode=standard&image=0');
+  const runScope = mocks.runPerformanceOperation.getMockImplementation()!;
+  const inTrial = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const picker = Promise.withResolvers<void>();
+  using _cleanup = {
+    [Symbol.dispose]() {
+      resume.resolve();
+      picker.resolve();
+    },
+  };
+  let paused = false;
+  mocks.runPerformanceOperation.mockImplementation(async args => runScope({
+    ...args,
+    operation: async ({ scope }) => args.operation({
+      scope: {
+        ...scope,
+        generate: async input => {
+          if (input.input.modelId === 'user/m1' && !paused) {
+            paused = true;
+            inTrial.resolve();
+            await resume.promise;
+          }
+          return scope.generate(input);
+        },
+      },
+    }),
+  }));
+  mocks.downloadScope.mockImplementationOnce(async ({ openStream }) => {
+    if (cancelled) {
+      await picker.promise;
+      return 'cancelled';
+    }
+    await openStream();
+    throw new Error('Scoped write failed');
+  });
+  wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
+  await flushPromises();
+  await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
+  await inTrial.promise;
+  const section = wrapper.get<HTMLDetailsElement>('[data-testid="llama-diagnostics-scoped-results"]');
+  section.element.open = true;
+  await section.trigger('toggle');
+  await section.get('[data-testid="llama-diagnostics-scope-0-standard"]').trigger('click');
+  if (!cancelled) {
+    await vi.waitFor(() => expect(wrapper!.get('[role="alert"]').text()).toContain('Scoped write failed'));
+  }
+  resume.resolve();
+  await vi.waitFor(() => expect(wrapper!.find('[data-testid="llama-performance-stop"]').exists()).toBe(false));
+  if (cancelled) {
+    expect(wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-download"]').element.disabled).toBe(true);
+    expect(mocks.archive).not.toHaveBeenCalled();
+    picker.resolve();
+  }
+  await vi.waitFor(() => expect(wrapper!.get('[data-testid="llama-performance-download"]').text()).toBe('Save results ZIP'));
+  await wrapper.get('[data-testid="llama-performance-download"]').trigger('click');
+  await vi.waitFor(() => expect(mocks.archive).toHaveBeenCalledTimes(cancelled ? 1 : 2));
+  const completed: PerformanceSnapshot = mocks.archive.mock.calls.at(-1)![0].snapshot;
+  const overlapped = completed.trials.filter(trial => trial.exclusion.includes('archive-export-overlap'));
+  expect(overlapped).toEqual([completed.trials.find(trial => trial.modelIndex === 1)]);
+  expect(wrapper.text()).toContain('archive-export-overlap');
+});
+
+it('preflights and records the worker selected in the diagnostics URL', async () => {
+  vi.stubGlobal('SharedWorker', class {});
+  await router.replace('/llama-cpp-browser/diagnostics?worker=shared&mode=standard&image=0');
+  const ordinary = mocks.runPerformanceOperation.getMockImplementation()!;
+  mocks.runPerformanceOperation.mockImplementation(async args => ordinary({
+    ...args,
+    operation: ({ scope }) => args.operation({ scope: { ...scope, workerMode: args.workerMode ?? 'dedicated' } }),
+  }));
+  wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
+  await flushPromises();
+  expect(wrapper.get<HTMLInputElement>('[data-testid="llama-diagnostics-worker-shared"]').element.checked).toBe(true);
+  expect(mocks.probeProfiles.mock.lastCall?.[0]).toMatchObject({ purpose: 'measurement', workerMode: 'shared' });
+  expect(router.currentRoute.value.query.worker).toBe('shared');
+  await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
+  await saveManually();
+  const latestProbe = mocks.probeProfiles.mock.invocationCallOrder.at(-1)!;
+  for (const release of [mocks.releaseLlama, mocks.releaseSpeech, mocks.releaseImage]) {
+    expect(release.mock.invocationCallOrder[0]).toBeLessThan(latestProbe);
+  }
+  expect(mocks.runPerformanceOperation.mock.lastCall?.[0].workerMode).toBe('shared');
+  const archived: PerformanceSnapshot = mocks.archive.mock.calls[0]![0].snapshot;
+  expect(archived.plan.settings.workerMode).toBe('shared');
+  const measured = archived.trials.filter(trial => trial.status !== 'skipped');
+  expect(measured.length).toBeGreaterThan(0);
+  expect(measured.every(trial => trial.workerMode === 'shared')).toBe(true);
+  expect(wrapper.get('[data-testid="llama-performance-worker-mode"]').text()).toContain('SharedWorker');
+});
+
+it('keeps an unavailable SharedWorker selection visible until the user chooses the dedicated default', async () => {
+  vi.stubGlobal('SharedWorker', undefined);
+  await router.replace('/llama-cpp-browser/diagnostics?worker=shared&mode=standard');
+  wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
+  await flushPromises();
+  const shared = wrapper.get<HTMLInputElement>('[data-testid="llama-diagnostics-worker-shared"]').element;
+  expect(shared.checked).toBe(true);
+  expect(shared.disabled).toBe(true);
+  expect(wrapper.get<HTMLButtonElement>('[data-testid="llama-performance-start"]').element.disabled).toBe(true);
+  expect(wrapper.text()).toContain('SharedWorker is unavailable in this environment.');
+  expect(mocks.probeProfiles).not.toHaveBeenCalled();
+  await wrapper.get('[data-testid="llama-diagnostics-worker-dedicated"]').setValue(true);
+  await vi.waitFor(() => {
+    expect(wrapper!.get<HTMLButtonElement>('[data-testid="llama-performance-start"]').element.disabled).toBe(false);
+    expect(router.currentRoute.value.query.worker).toBeUndefined();
+  });
+  expect(mocks.probeProfiles.mock.lastCall?.[0]).toMatchObject({ purpose: 'measurement', workerMode: 'dedicated' });
 });

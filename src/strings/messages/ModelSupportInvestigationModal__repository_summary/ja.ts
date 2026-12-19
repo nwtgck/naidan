@@ -1,1 +1,0 @@
-export const ModelSupportInvestigationModal__repository_summary = ({ fileCount, pipelineTag }: { fileCount: number; pipelineTag: string | undefined }): string => `${fileCount}ファイル · ${pipelineTag ?? 'パイプライン不明'}`;

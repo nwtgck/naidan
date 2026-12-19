@@ -161,6 +161,14 @@ function happyGraph(): PackageChunk[] {
 }
 
 describe('locale package projection', () => {
+  it('rejects an independent message in another locale pack', () => {
+    const chunks = happyGraph().map(output => output.fileName === 'en-root.js' ? {
+      ...output,
+      modules: { ...output.modules, '\0virtual:naidan-boundary-strings/message/ja/Example__wrong.js': { renderedLength: 10 } },
+    } : output);
+    expect(() => createPlan({ chunks, targetLocale: 'en', supportedLocales: locales })).toThrow('mixes Boundary Strings payload locales');
+  });
+
   it('removes only the foreign-exclusive closure and retains shared/common/worker chunks', () => {
     const plan = createPlan({ chunks: happyGraph(), targetLocale: 'ja', supportedLocales: locales });
     expect([...plan.removeChunkFileNames].sort()).toEqual(['en-helper.js', 'en-root.js']);

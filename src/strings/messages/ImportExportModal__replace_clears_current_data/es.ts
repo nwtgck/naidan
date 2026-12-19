@@ -1,1 +1,0 @@
-export const ImportExportModal__replace_clears_current_data = (): string => "Borra los chats, ajustes, flujos de trabajo, datos de generación de imágenes, carpetas del navegador, vínculos a carpetas, definiciones de grafos de modelos y conexiones RPC actuales. Después, restaura los datos del ZIP. Se eliminan los elementos actuales que falten en el ZIP.";

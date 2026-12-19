@@ -1,1 +1,0 @@
-export const llamaCppPerformance__results_are_memory_only = (): string => "Ergebnisse bleiben nur im Speicher, solange diese Seite geöffnet ist. Speichern Sie vor dem Verlassen oder Neuladen die ZIP-Datei. Sie enthält Testeingaben, generierten Text, Denkprozesse und Zeitmessungen.";

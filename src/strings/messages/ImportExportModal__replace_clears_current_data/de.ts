@@ -1,1 +1,0 @@
-export const ImportExportModal__replace_clears_current_data = (): string => "Löscht aktuelle Chats, Einstellungen, Workflows, Bildgenerierungsdaten, Browser-Ordner, Verknüpfungen zu Ordnern, Modellgraph-Definitionen und RPC-Verbindungen und stellt danach die Daten aus der ZIP-Datei wieder her. Aktuelle Einträge, die in der ZIP-Datei fehlen, werden entfernt.";

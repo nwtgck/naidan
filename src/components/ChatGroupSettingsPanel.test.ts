@@ -177,6 +177,30 @@ vi.mock('../features/global-search/composables/useGlobalSearch', () => ({
 }));
 
 describe('ChatGroupSettingsPanel.vue', () => {
+  it('overrides the global image preference without clearing the group MTP preference', async () => {
+    mockSettings.endpoint = { type: 'llama_cpp_browser' };
+    mockSettings.experimental = { llamaCppBrowser: { multimodalInput: { image: 'disabled' } } };
+    mockGroup.llamaCppBrowser = { multimodalInput: undefined, mtp: { mode: 'disabled' } };
+    const wrapper = mount(ChatGroupSettingsPanel, { global: { stubs: globalStubs } });
+    await flushPromises();
+    const image = wrapper.get<HTMLSelectElement>('[data-testid="llama-cpp-browser-image-input"]');
+    const mtp = wrapper.get<HTMLSelectElement>('[data-testid="llama-cpp-browser-mtp"]');
+    expect(image.get('option[value="inherit"]').text()).toBe('Global: Inherit: Disabled');
+    expect(mtp.element.value).toBe('disabled');
+
+    await image.setValue('when_available');
+    await flushPromises();
+    expect(mockGroup.llamaCppBrowser).toEqual({
+      multimodalInput: { image: 'when_available' },
+      mtp: { mode: 'disabled' },
+    });
+
+    await image.setValue('inherit');
+    await flushPromises();
+    expect(mockGroup.llamaCppBrowser?.multimodalInput).toBeUndefined();
+    expect(mockGroup.llamaCppBrowser?.mtp?.mode).toBe('disabled');
+  });
+
   it('synchronizes credential-only external changes without discarding an unsaved prompt', async () => {
     mockGroup.endpoint = { type: 'openai', url: 'https://example.invalid/v1', httpHeaders: [['X-Custom', Secret.from({ value: 'before' })]] };
     mockGroup.systemPrompt = { behavior: 'override', content: 'original prompt' };
@@ -342,6 +366,10 @@ describe('ChatGroupSettingsPanel.vue', () => {
           case 'system_prompt':
             updates.systemPrompt = updated.systemPrompt;
             break;
+          case 'llama_cpp_browser_image':
+          case 'llama_cpp_browser_mtp':
+            updates.llamaCppBrowser = updated.llamaCppBrowser;
+            break;
           case 'lm_param_temperature':
           case 'lm_param_top_p':
           case 'lm_param_max_completion_tokens':
@@ -394,6 +422,7 @@ describe('ChatGroupSettingsPanel.vue', () => {
       titleGeneration: 'inherit',
       systemPrompt: undefined,
       lmParameters: { reasoning: { effort: undefined } },
+      llamaCppBrowser: undefined,
       mounts: undefined,
     });
     mockCurrentGroup.value = mockGroup;
@@ -401,6 +430,7 @@ describe('ChatGroupSettingsPanel.vue', () => {
     mockSettings.endpoint = { type: 'openai', url: 'http://global-url' };
     mockSettings.defaultModelId = 'global-model';
     mockSettings.titleGeneration = { endpoint: 'same_scope', model: 'same_scope', lmParameters: EMPTY_LM_PARAMETERS };
+    mockSettings.experimental = undefined;
     mockSettings.providerProfiles = [];
     mockSettings.systemPrompt = undefined;
     mockSettings.experimental = { toolConfigPersistence: 'enabled' };

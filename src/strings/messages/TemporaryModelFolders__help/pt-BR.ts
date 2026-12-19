@@ -1,1 +1,0 @@
-export const TemporaryModelFolders__help = (): string => "A geração de texto e imagens compartilha estas pastas nesta página. Ao remover o registro, a pasta sai de ambas as listas; os arquivos originais e as cópias salvas no navegador são mantidos.";

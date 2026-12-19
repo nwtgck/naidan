@@ -1371,3 +1371,19 @@ it('lets a translation owner tab the existing library without unmounting drafts 
   expect(chat.findComponent({ name: 'LlamaCppBrowserRuntimeSettings' }).exists()).toBe(true);
   expect(chat.get('[data-testid="llama-cpp-browser-choose-files"]').isVisible()).toBe(true);
 });
+
+it('places the opted-in chat preferences in the existing inference settings', async () => {
+  const wrapper = mount(LlamaCppBrowserManager, { props: { presentation: 'settings' } });
+  wrappers.push(wrapper);
+  await flushPromises();
+  expect(wrapper.find('[data-testid="llama-cpp-browser-image-input"]').exists()).toBe(false);
+
+  await wrapper.setProps({ chatPreferences: true, suspended: true });
+  const profile = wrapper.get('[data-testid="llama-cpp-browser-profile"]');
+  const image = wrapper.get<HTMLButtonElement>('[data-testid="llama-cpp-browser-image-input"]');
+  const mtp = wrapper.get<HTMLButtonElement>('[data-testid="llama-cpp-browser-mtp"]');
+  expect(profile.element.closest('section')?.contains(image.element)).toBe(true);
+  expect(profile.element.closest('section')?.contains(mtp.element)).toBe(true);
+  expect(image.element.disabled).toBe(true);
+  expect(mtp.element.disabled).toBe(true);
+});

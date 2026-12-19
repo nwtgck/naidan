@@ -1,1 +1,0 @@
-export const BrowserInferenceWorkerSettings__model_limit_applies_when_models_use_one_worker = (): string => "Wenn ein Worker Platz für ein neues Modell braucht, gibt er das Modell frei, das am längsten nicht verwendet wurde.";

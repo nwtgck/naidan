@@ -1,1 +1,0 @@
-export const liveConversation__new_conversation_confirmation = (): string => 'Start a new conversation? The current conversation, draft, queued messages, retained audio, investigation input and investigation results will be cleared. The loaded model stays in memory. To switch models, load the selected model separately. Files written by the browser shell are not deleted.';

@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest';
 import JSZip from 'jszip';
 import { performanceEnvironment, performancePlan, performanceReport } from '@/features/llama-cpp-browser/test-utils/performance.test-support';
 import { gpuProfilingProfile } from '@/features/llama-cpp-browser/types';
-import { captureGpuDistributionLine, captureGpuNativePhaseLine } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
-import { createGpuProfileFixture, createMeasurementFixture, nativeDistributionLines } from '@/features/llama-cpp-browser/runtime/gpu-profiler.test-support';
+import { beginGpuProductionProfileMeasurement, captureGpuDistributionLine, captureGpuNativePhaseLine } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
+import { createGpuProfileFixture, createMeasurementFixture, nativeDistributionLines, nativeWindowPhaseLines } from '@/features/llama-cpp-browser/runtime/gpu-profiler.test-support';
 import { performanceArchive } from './archive';
 import { summarizePerformance } from './summary';
 import { summarizeGpuProfiles } from './gpu-profile-summary';
@@ -78,7 +78,7 @@ describe('GPU profiling archive attribution and quality', () => {
       observationStatus: 'missing',
     };
     expect(JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string'))).toMatchObject(runtime);
-    expect(summarizeGpuProfiles({ snapshot: source })).toMatchObject([runtime]);
+    expect([...summarizeGpuProfiles({ snapshot: source, stepsById: new Map(source.plan.steps.map(step => [step.id, step])) })]).toMatchObject([runtime]);
     const [header, row] = (await zip.file('summary.csv')!.async('string')).trim().split('\r\n');
     const columns = header!.split(',');
     const cells = row!.split(',');
@@ -250,6 +250,81 @@ describe('GPU profiling archive attribution and quality', () => {
     expect(JSON.parse(await zip.file('gpu-profile-summary.json')!.async('string'))[0].observationStatus).toBe('missing');
   });
 
+  it('preserves Qwen4 window phase records in one ZIP entry, even without pass timestamps', async () => {
+    const scope = beginGpuProductionProfileMeasurement();
+    using _cleanup = { [Symbol.dispose]: () => scope.finish() };
+    scope.enter({ phase: 'decode' });
+    for (const message of Object.values(nativeWindowPhaseLines)) {
+      captureGpuNativePhaseLine({ message });
+    }
+    const observation = scope.finish();
+    const source = snapshot();
+    source.trials[0]!.summary!.performance!.gpuProfile = observation;
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    const archived = JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string'));
+    expect(archived.observation).toMatchObject({
+      status: 'unavailable',
+      schedule: 'production',
+      qwen4WindowPhases: {
+        source: 'webgpu_window_phase_v1',
+        records: [
+          { scope: 'provider', ticket: '18446744073709551615', mapWaitUs: 60 },
+          { scope: 'registry', ticket: '18446744073709551615', submitWaitUs: 300 },
+          { scope: 'context', ticket: '18446744073709551615', baseUs: 450 },
+          { scope: 'context', ticket: '0', baseUs: -1 },
+        ],
+      },
+    });
+    expect(gpuProfileSchema.parse(archived.observation).qwen4WindowPhases).toEqual(observation.qwen4WindowPhases);
+    const trialRecord = JSON.parse(await zip.file('trials.jsonl')!.async('string'));
+    expect(trialRecord.gpuProfileCoverage).not.toHaveProperty('qwen4WindowPhases');
+    expect(await zip.file('gpu-profile-summary.json')!.async('string')).not.toContain('qwen4WindowPhases');
+  });
+
+  it('exports the planned Qwen4 arm and observed model reuse when a partial run has finished profiling', async () => {
+    const source = snapshot();
+    const { plan } = source;
+    source.plan = createPerformancePlan({
+      ...plan,
+      models: [{ ...plan.models[0]!, modelId: 'host/ggml-org/Qwen4-35B-A3B-GGUF/Q4_K_M' }],
+      settings: { ...plan.settings, mode: 'both', chatSamplingProbe: true, gpuProductionProbe: true, qwen4DecodeProbe: true },
+    });
+    const step = source.plan.steps.find(step => step.qwen4DecodeMode === 'pair-only')!;
+    const trial = source.trials[0]!;
+    trial.stepId = step.id;
+    trial.lane = step.lane;
+    trial.runtimeSegment = 0;
+    source.status = 'running';
+    Object.assign(trial.summary!.performance!, {
+      preparationEvents: [{ event: 'model-reused', observedMs: 1 }, { event: 'context-ready', observedMs: 8 }],
+      qwen4DecodeProbe: {
+        pairContext: true,
+        firstDecodeCalls: [
+          { entry: 't1', sampleOrdinal: 1, elapsedMs: 4, nativeStatus: 0 },
+          { entry: 'pair', sampleOrdinal: 2, elapsedMs: 24, nativeStatus: 0 },
+        ],
+      },
+    });
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    const record = JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string'));
+    expect(record).toMatchObject({
+      stepId: step.id,
+      runtimeSegment: 0,
+      requestedSchedule: 'production',
+      qwen4DecodeComparison: {
+        mode: 'pair-only',
+        order: 2,
+        modelWeights: 'reused',
+        pairContext: true,
+        firstDecodeCalls: [
+          { entry: 't1', sampleOrdinal: 1, elapsedMs: 4, nativeStatus: 0 },
+          { entry: 'pair', sampleOrdinal: 2, elapsedMs: 24, nativeStatus: 0 },
+        ],
+      },
+    });
+    expect(JSON.parse(await zip.file('plan.json')!.async('string')).settings.gpuProfileFirst).toBe(true);
+  });
+
   it('preserves aggregate distributions already observed when a diagnostic is interrupted', async () => {
     using measurement = createMeasurementFixture();
     measurement.enter({ phase: 'prefill' });
@@ -316,16 +391,30 @@ describe('GPU profiling archive attribution and quality', () => {
     expect(gpuProfileSchema.parse({ ...profile(), distributions }).distributions).toEqual(distributions);
   });
 
-  it('ranks only retained rows and preserves partial coverage rather than pretending all GPU time was attributed', () => {
+  it('retains raw GPU timings and rankings with the ZIP overlap exclusion in both profiling entries', async () => {
     const source = snapshot();
     const result = profile();
     result.status = 'partial';
     result.ungroupedPasses = 1;
     result.totalGpuMs = 20;
     source.trials[0]!.summary!.performance!.gpuProfile = result;
-    const summary = summarizeGpuProfiles({ snapshot: source })[0]!;
-    expect(summary.observationStatus).toBe('partial');
-    expect(summary.phases.map(phase => phase.retainedGpuMs)).toEqual([8, 8, 0, 0]);
+    source.trials[0]!.exclusion.push('archive-export-overlap');
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    expect(JSON.parse(await zip.file('gpu-profile.jsonl')!.async('string'))).toMatchObject({
+      observation: { totalGpuMs: 20, rows: result.rows },
+      exclusion: ['archive-export-overlap'],
+    });
+    const [summary] = JSON.parse(await zip.file('gpu-profile-summary.json')!.async('string'));
+    expect(summary).toMatchObject({
+      observationStatus: 'partial',
+      exclusion: ['archive-export-overlap'],
+      phases: [
+        { phase: 'prefill', retainedGpuMs: 8 },
+        { phase: 'decode', retainedGpuMs: 8, rows: [{ totalGpuMs: 6 }, { totalGpuMs: 2 }] },
+        { retainedGpuMs: 0 },
+        { retainedGpuMs: 0 },
+      ],
+    });
   });
 
   it('rejects unbounded or non-finite GPU reports at the schema boundary', () => {

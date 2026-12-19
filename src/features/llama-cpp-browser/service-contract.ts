@@ -12,6 +12,17 @@ import type { ModelDirectoryInput, EngineState, GenerateInput, GenerationResult,
 import type { ModelImportReceipt } from './model-files';
 import type { PromptLookupMode } from './prompt-lookup-mode';
 import type { DiagnosticMicrobatchWidth } from './performance/prefill-batch-schema';
+import type { Qwen4DecodeMode } from './performance/qwen4-decode-mode';
+
+/** A subsequent measurement cannot safely start without runtime release. */
+export class MeasurementWorkerReleaseError extends Error {
+  constructor({ cause, previous }: { cause: unknown, previous?: true }) {
+    super(previous
+      ? 'A previous diagnostics SharedWorker has not confirmed release'
+      : 'Could not confirm release of the diagnostics SharedWorker runtime', { cause });
+    this.name = 'MeasurementWorkerReleaseError';
+  }
+}
 
 export interface LlamaCppBrowserService {
   runLiveSession({ modelId, instructions, tools, signal, onProgress, operation }: {
@@ -19,11 +30,11 @@ export interface LlamaCppBrowserService {
     signal: LiveOperation['signal'], onProgress: LiveOperation['onProgress'], operation: LiveOperation['operation'],
   }): Promise<void>;
   /** Best-effort preparation: never queues behind an existing operation. */
-  prepareModel({ modelId, signal, onProgress }: { modelId: string, signal: AbortSignal | undefined, onProgress?: ({ progress }: { progress: Progress }) => void }): Promise<'ready' | 'skipped-busy'>;
+  prepareModel({ modelId, signal, onProgress, imageInput }: { modelId: string, imageInput?: GenerateInput['imageInput'], signal: AbortSignal | undefined, onProgress?: ({ progress }: { progress: Progress }) => void }): Promise<'ready' | 'skipped-busy'>;
   generateAudio({ input, cancellationSignal, completionSignal, preview }: { input: Omit<AudioGenerationInput, 'options'>, cancellationSignal: AbortSignal | undefined, completionSignal?: AbortSignal, preview?: AudioPreviewDelivery }): Promise<AudioGenerationResult>;
   getProfileState(): ProfileState;
   subscribeProfiles({ listener }: { listener: ({ state }: { state: ProfileState }) => void }): () => void;
-  probeProfiles({ signal, purpose }: { signal: AbortSignal | undefined, purpose?: 'measurement' }): Promise<ProfileCapabilities>;
+  probeProfiles({ signal, purpose, workerMode }: { signal: AbortSignal | undefined, purpose?: 'measurement', workerMode?: BrowserInferenceWorkerMode }): Promise<ProfileCapabilities>;
   getState(): EngineState;
   getOptions(): RuntimeOptions;
   subscribeOptions({ listener }: { listener: ({ options }: { options: RuntimeOptions }) => void }): () => void;
@@ -44,8 +55,9 @@ export interface LlamaCppBrowserService {
     onProgress?: ({ progress }: { progress: Progress }) => void,
     operation: ({ scope }: { scope: LlamaCppGenerationScope }) => Promise<void>,
   }): Promise<void>;
-  runPerformanceOperation({ options, signal, operation }: {
+  runPerformanceOperation({ options, signal, operation, workerMode }: {
     options: RuntimeOptions,
+    workerMode?: BrowserInferenceWorkerMode,
     signal: AbortSignal | undefined,
     operation: ({ scope }: { scope: LlamaCppPerformanceScope }) => Promise<void>,
   }): Promise<void>;
@@ -65,7 +77,7 @@ export interface LlamaCppPerformanceScope {
   readonly workerMode: BrowserInferenceWorkerMode;
   /** Optional observation after the timed call. A control timeout requires a new Worker. */
   readTrialResidentMemory?({ output }: { output: GenerationResult }): Promise<TrialResidentMemory | undefined>;
-  generate({ input, sequence, observation, q2Placement, swaCacheMode, promptLookup, samplingSeed, prefillMicrobatchWidth, gpuProfileProduction, onVisionAdmission, onEvent, onSummary, onMemoryDiagnostics, onQwen4Optimization, onProgress, signal }: {
+  generate({ input, sequence, observation, q2Placement, swaCacheMode, promptLookup, samplingSeed, prefillMicrobatchWidth, gpuProfileProduction, qwen4DecodeMode, onVisionAdmission, onEvent, onSummary, onMemoryDiagnostics, onQwen4Optimization, onProgress, signal }: {
     input: Omit<GenerateInput, 'options'>,
     sequence: 'fresh' | 'continue',
     observation?: 'placement' | 'vision',
@@ -75,6 +87,7 @@ export interface LlamaCppPerformanceScope {
     samplingSeed?: number,
     prefillMicrobatchWidth?: DiagnosticMicrobatchWidth,
     gpuProfileProduction?: true,
+    qwen4DecodeMode?: Qwen4DecodeMode,
     onVisionAdmission?: ({ admission }: { admission: VisionAdmission }) => void,
     onEvent: GenerationCallback,
     onSummary: ({ diagnostic }: { diagnostic: Diagnostic }) => void,

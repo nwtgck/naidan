@@ -1,1 +1,0 @@
-export const BrowserInferenceWorkerSettings__keep_loaded_models_or_use_them_together = (): string => 'Switching lets you reuse loaded models while memory allows and runs one request at a time. Using different models at the same time can use more memory.';

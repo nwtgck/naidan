@@ -1,1 +1,0 @@
-export const ModelSupportInvestigationModal__multimodal_failed = ({ strategy, name, message }: { strategy: string, name: string, message: string }): string => `Production multimodal probe failed (${strategy}): ${name}: ${message}`;

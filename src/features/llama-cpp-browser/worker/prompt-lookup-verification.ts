@@ -38,12 +38,33 @@ export function lookupPromptContinuation({ tokens, seed, limit, requireCorrobora
 }
 
 export function createPromptLookupVerification({ core, context, memory, checkCancelled }: {
+  core: Parameters<typeof createTokenVerification>[0]['core'],
+  context: LlamaContext,
+  memory: LlamaMemory,
+  checkCancelled: () => void,
+}) {
+  // History already contains target tokens. No vocabulary query is needed.
+  return createTokenVerification({
+    core,
+    context,
+    memory,
+    checkCancelled,
+    vocabularySize: 0x8000_0000,
+    propose: ({ tokens, seed, limit, afterRollback }) => lookupPromptContinuation({ tokens, seed, limit, requireCorroboration: afterRollback }),
+  });
+}
+
+export function createTokenVerification({ core, context, memory, checkCancelled, vocabularySize, propose }: {
   core: Pick<Core, 'alloc' | 'bytes' | 'constant' | 'free'> & { api: Pick<Core['api'],
     'llama_batch_ext_init' | 'llama_batch_ext_free' | 'llama_batch_ext_clear' | 'llama_batch_ext_add_token'
     | 'llama_batch_ext_set_pos' | 'llama_batch_ext_set_output_logits' | 'llama_process' | 'llama_memory_seq_rm'> },
   context: LlamaContext,
   memory: LlamaMemory,
   checkCancelled: () => void,
+  vocabularySize: number,
+  propose: ({ tokens, seed, nextPosition, limit, afterRollback }: {
+    tokens: readonly number[], seed: number, nextPosition: number, limit: number, afterRollback: boolean,
+  }) => readonly number[] | Promise<readonly number[]>,
 }) {
   const api = core.api;
   const verificationByRows: { rows: number, calls: number, prepareMs: number, decodeMs: number }[] = [];
@@ -97,11 +118,19 @@ export function createPromptLookupVerification({ core, context, memory, checkCan
         return false;
       }
       const lookupStarted = performance.now();
-      const candidates = lookupPromptContinuation({ tokens, seed: token, limit, requireCorroboration: afterRollback });
+      const proposal = propose({ tokens, seed: token, nextPosition, limit, afterRollback });
+      const proposed = proposal instanceof Promise ? await proposal : proposal;
       const lookupFinished = performance.now();
       timing.lookup.calls++;
       timing.lookup.totalMs += lookupFinished - lookupStarted;
-      if (!candidates.length) {
+      checkCancelled();
+      if (!proposed.length || proposed.length > limit) {
+        return false;
+      }
+      // An asynchronous draft can reuse its result buffer after this call.
+      // Own the IDs before staging rows or comparing future target samples.
+      const candidates = [...proposed];
+      if (candidates.some(id => !Number.isInteger(id) || id < 0 || id >= vocabularySize)) {
         return false;
       }
       if (batch === 0n) {

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { compileScript, compileTemplate, parse } from '@vue/compiler-sfc';
 import { describe, expect, it } from 'vitest';
 import { compactBoundaryStringsModule, createBoundaryStringsCompactionState } from './boundary-strings/compaction';
+import { createBoundaryStringProjectPaths, readBoundaryStringMessageCatalog } from './boundary-strings/message-catalog';
 
 describe('image-generation monitor production strings', () => {
   it.each(['inline', 'separate'] as const)('compacts request progress in the real %s template', (templateMode) => {
@@ -27,10 +28,12 @@ describe('image-generation monitor production strings', () => {
       expect(template.errors).toEqual([]);
       code = template.code;
     }
-    const state = createBoundaryStringsCompactionState({
-      root,
-      messages: [{ key: 'ImageGenerationMonitor__request_position' }],
-    });
+    const catalog = readBoundaryStringMessageCatalog({ root, paths: createBoundaryStringProjectPaths({ root }) });
+    const message = catalog.messagesByKey.get('ImageGenerationMonitor__request_position');
+    if (message === undefined) {
+      throw new Error('Missing request position message.');
+    }
+    const state = createBoundaryStringsCompactionState({ root, messages: [message] });
     const result = compactBoundaryStringsModule({
       allowedBindingNames: ['lazyStrings'],
       code,

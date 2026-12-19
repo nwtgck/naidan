@@ -1,1 +1,0 @@
-export const ChatGroupSettingsPanel__group_settings_take_precedence_over_global_settings_but_can_be_overridden_by_individual_chats = (): string => 'グループ設定はグローバル設定より優先されますが、個別のチャットで上書きできます。';

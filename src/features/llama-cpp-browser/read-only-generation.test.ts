@@ -13,7 +13,7 @@ const fixture = vi.hoisted(() => ({
   canReuse: vi.fn(() => true),
   resolve: vi.fn(async () => 'cpu-wasm32'),
 }));
-vi.mock('@/features/llama-cpp-browser/worker/client', () => ({ createLlamaCppWorkerClient: () => ({ ...fixture }) }));
+vi.mock('@/features/llama-cpp-browser/worker/client', () => ({ confirmMeasurementWorkerRelease: async () => {}, createLlamaCppWorkerClient: () => ({ ...fixture }) }));
 vi.mock('@/features/llama-cpp-browser/runtime/detect-profile', () => ({ resolveRuntimeProfile: fixture.resolve }));
 vi.mock('@/features/llama-cpp-browser/runtime/model-store', () => ({ listStoredModels: vi.fn(async () => []), removeStoredModel: vi.fn(), withModelMutationLock: vi.fn() }));
 vi.mock('./runtime/model-resolution', () => ({ resolveModel: vi.fn() }));

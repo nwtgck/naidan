@@ -91,6 +91,7 @@ export function useChatPaneState({
       titleGeneration: undefined,
       systemPrompt: undefined,
       lmParameters: undefined,
+      llamaCppBrowser: undefined,
     };
 
     return resolveChatSettings({

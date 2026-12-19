@@ -1,1 +1,0 @@
-export const ModelSupportInvestigationModal__template_behavior_summary = ({ tokenizerClass, passedCount, failedCount }: { tokenizerClass: string; passedCount: number; failedCount: number }): string => `${tokenizerClass}: ${passedCount} gerendert, ${failedCount} nicht unterstützt oder fehlgeschlagen`;

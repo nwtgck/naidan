@@ -26,7 +26,7 @@ import {
 import { readSystemJsLicenseDependency } from './build/file-protocol-standalone/systemjs.ts';
 import { createLicenseModulePlugins } from './build/license-module.ts';
 import { createBoundaryStringsPlugin } from './build/boundary-strings/index.ts';
-import { createLocaleAssetReport } from './build/boundary-strings/locale-assets.ts';
+import { boundaryStringChunkFileName, createLocaleAssetReport } from './build/boundary-strings/locale-assets.ts';
 import { createTwClassNodeTransform } from './build/static-tailwind/tw-class-core.ts';
 import { createTwClassVitePlugin } from './build/static-tailwind/tw-class-vite-plugin.ts';
 import { createInitialThemeHtmlPlugin } from './build/initial-theme-html.ts';
@@ -37,6 +37,7 @@ import { createModelPageDevPlugin } from './build/model-page-dev.ts';
 import { isPrivacyFetchBrokerChunk } from './build/privacy-fetch-broker-assets.ts';
 import { createPrivacyFetchBrokerDevPlugin } from './build/privacy-fetch-broker-dev.ts';
 import { createDevServerIsolationPlugin, DEV_SERVER_ISOLATION_HEADERS } from './build/dev-server-isolation.ts';
+import { createDevLiveUpdatesPlugin } from './build/dev-live-updates.ts';
 import { createZipPackages } from './build/zip-packages.ts';
 import { standaloneZipDefinitions } from './build/standalone-zip-packages.ts';
 import { copyStandalonePackagesToHosted } from './build/hosted-standalone-packages.ts';
@@ -136,6 +137,7 @@ export default defineConfig(({ mode, command }) => {
   const imageBuild = createStableDiffusionCppBrowserBuild({ rootDir: import.meta.dirname, mode: llamaCppBuildMode });
   const speechBuild = createSpeechCppBrowserBuild({ rootDir: import.meta.dirname, mode: llamaCppBuildMode });
   const localeAssets = createLocaleAssetReport();
+  const messagesDirectoryPath = path.resolve(import.meta.dirname, 'src/strings/messages');
   const pwaBuild = createPWABuild({
     getLocaleAssets: localeAssets.read,
     getRuntimeArtifacts: () => ({
@@ -251,6 +253,7 @@ export default defineConfig(({ mode, command }) => {
       createInitialThemeHtmlPlugin(),
       createBoundaryStringsPlugin({
         onLocaleAssets: isStandalone ? undefined : localeAssets.publish,
+        generateTypeCatalogs: mode === 'test' ? undefined : true,
       }),
       VueRouter({
         /* options */
@@ -271,6 +274,7 @@ export default defineConfig(({ mode, command }) => {
         maxSplitCssGroups: 256,
       }),
       VueDevTools(),
+      createDevLiveUpdatesPlugin(),
       vue({
         template: {
           compilerOptions: {
@@ -386,6 +390,10 @@ export default defineConfig(({ mode, command }) => {
           chunkFileNames: (chunkInfo) => {
             if (!isStandalone && isPrivacyFetchBrokerChunk({ chunkInfo })) {
               return `${PRIVACY_FETCH_BROKER_ASSET_DIR}/[name]-[hash].js`;
+            }
+            const localeFileName = boundaryStringChunkFileName({ chunkInfo, messagesDirectoryPath, standalone: isStandalone });
+            if (localeFileName !== undefined) {
+              return localeFileName;
             }
             // Keep the same SystemJS marker on lazy chunks so output format
             // and CSS ownership remain explicit across every split boundary.

@@ -16,6 +16,7 @@ import type { Q8DiagnosticFunctions } from 'llama-cpp-browser-core/llama-cpp/api
 import { attachVisionBf16Diagnostics } from './vision-bf16-diagnostics';
 import { attachWebGpuMemoryReader } from './webgpu-memory';
 import { attachModelMemoryPlacementReader } from './model-memory-placement';
+import { attachModelOutputColumnPlacementReader } from './model-output-column-placement';
 import type { LlamaCppBrowserMemoryPolicy } from '@/01-models/llama-cpp-browser-memory-policy';
 
 // Direct access is limited to metadata, allocation and fixed optional extensions.
@@ -490,6 +491,7 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     contextInitializationAbortSupported,
     setModelMemoryPolicy,
     readModelMemoryPlacement: attachModelMemoryPlacementReader({ schema, module, call: calls.call, tryAlloc, bytes, free }),
+    readModelOutputColumnPlacement: attachModelOutputColumnPlacementReader({ schema, module, callSync: calls.callSync, tryAlloc, bytes, free }),
     visionBf16Diagnostics: attachVisionBf16Diagnostics({ schema, module, invoker: calls.invoker, assertIdle, alloc, bytes, free }),
     readWebGpuMemory: attachWebGpuMemoryReader({ schema, module, callSync: calls.callSync, assertIdle, tryAlloc, bytes, free }),
     hasFunction({ name }: { name: string }): boolean {

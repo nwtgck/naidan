@@ -1,6 +1,6 @@
 import type { Secret } from '@/utils/secret';
 import type { LmProvider } from '@/01-models/lm';
-import type { Endpoint, EndpointType, LlamaCppServerTimingsMode } from '@/01-models/types';
+import type { Endpoint, EndpointType, LlamaCppBrowserSettings, LlamaCppServerTimingsMode } from '@/01-models/types';
 import type { FakeLmDebugModeStatus } from '@/features/fake-lm/runtime/fakeLmDebugMode';
 import { createLmFetch } from '@/features/lm/fetchFactory';
 import { createModuleLoader } from '@/utils/module-loader';
@@ -45,9 +45,10 @@ const naidanRpcProviderModuleLoader = createModuleLoader({
   onPrefetchError: () => console.warn('[naidan-rpc] provider-prefetch-failed'),
 });
 
-export async function loadLmProvider({ endpoint, fakeLmDebugModeStatus, llamaCppServerTimings }: {
+export async function loadLmProvider({ endpoint, fakeLmDebugModeStatus, llamaCppServerTimings, llamaCppBrowserImageInput }: {
   endpoint: Endpoint,
   llamaCppServerTimings?: LlamaCppServerTimingsMode,
+  llamaCppBrowserImageInput?: NonNullable<LlamaCppBrowserSettings['multimodalInput']>['image'],
   fakeLmDebugModeStatus: FakeLmDebugModeStatus,
 }): Promise<LmProvider> {
   switch (endpoint.type) {
@@ -78,7 +79,7 @@ export async function loadLmProvider({ endpoint, fakeLmDebugModeStatus, llamaCpp
   }
   case 'llama_cpp_browser': {
     const { LlamaCppBrowserProvider } = await llamaCppProviderModuleLoader.load();
-    return new LlamaCppBrowserProvider();
+    return new LlamaCppBrowserProvider({ imageInput: llamaCppBrowserImageInput });
   }
   case 'browser_provided_lm': {
     const { PromptApiProvider } = await promptApiProviderModuleLoader.load();

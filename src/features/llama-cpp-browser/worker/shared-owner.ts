@@ -6,6 +6,7 @@ import { subscribeMemoryDiagnostics } from '@/features/llama-cpp-browser/runtime
 import { probeRuntimeProfilesWithStorage } from '@/features/llama-cpp-browser/runtime/detect-profile';
 import type { ProfileCapabilities } from '@/features/llama-cpp-browser/runtime/profile-capabilities';
 import { postWorkerNotification, type WorkerServerApi } from '@/utils/worker-transport';
+import { diagnosticSchema, type Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import type { SharedWorkerServerConnection } from '@/utils/shared-worker-connection';
 import { liveRequestSchema } from './live-protocol';
 import { canReportModelId, type WorkerResolvedModel } from './model-transport-schema';
@@ -717,7 +718,15 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
     };
   }
 
-  return { forConnection };
+  return {
+    forConnection,
+    postMeasurementDiagnostic({ generationId, diagnostic }: { generationId: number, diagnostic: Diagnostic }): void {
+      const work = active;
+      if (work?.generationId === generationId && !work.connection.signal.aborted) {
+        postWorkerNotification({ endpoint: work.connection.endpoint, schema: diagnosticSchema, value: diagnostic });
+      }
+    },
+  };
 }
 
 export const TEST_ONLY = {

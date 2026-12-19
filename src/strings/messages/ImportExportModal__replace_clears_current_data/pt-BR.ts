@@ -1,1 +1,0 @@
-export const ImportExportModal__replace_clears_current_data = (): string => "Apaga as conversas, configurações, fluxos de trabalho, dados de geração de imagens, pastas do navegador, vínculos para pastas, definições de grafos de modelos e conexões RPC atuais. Em seguida, restaura os dados do ZIP. Os itens atuais ausentes do ZIP são removidos.";

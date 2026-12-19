@@ -65,6 +65,33 @@ describe('generateChatShareURL', () => {
     expect(url).toContain('data-zip=');
   });
 
+  it('shares explicit browser model input settings without filling inherited keys', async () => {
+    const chat: Chat = {
+      id: toChatId({ raw: 'shared-browser-model' }),
+      title: 'Browser model',
+      createdAt: 1,
+      updatedAt: 1,
+      debugEnabled: false,
+      root: { items: [] },
+      llamaCppBrowser: { multimodalInput: { image: 'disabled' }, mtp: undefined },
+    };
+    vi.mocked(storageService.loadChat).mockResolvedValue(chat);
+    vi.mocked(storageService.loadSettings).mockResolvedValue({
+      ...validSettings,
+      titleGeneration: { endpoint: 'same_scope', model: 'same_scope', lmParameters: EMPTY_LM_PARAMETERS },
+      experimental: { llamaCppBrowser: { mtp: { mode: 'disabled' } } },
+    });
+    const url = new URL(await generateChatShareURL({ chatId: chat.id }));
+    const encoded = new URLSearchParams(url.hash.slice(url.hash.indexOf('?') + 1)).get('data-zip');
+    const zip = await JSZip.loadAsync(encoded!, { base64: true });
+    const settings = Object.values(zip.files).find(entry => entry.name.endsWith('/settings.json'));
+    const metas = Object.values(zip.files).find(entry => entry.name.endsWith('/chat-metas.json'));
+    expect(JSON.parse(await settings!.async('string'))).toMatchObject({ experimental: { llamaCppBrowser: { mtp: { mode: 'disabled' } } } });
+    const rawMetas: { entries: { experimental?: object }[] } = JSON.parse(await metas!.async('string'));
+    expect(rawMetas.entries).toHaveLength(1);
+    expect(rawMetas.entries[0]?.experimental).toEqual({ llamaCppBrowser: { multimodalInput: { image: 'disabled' } } });
+  });
+
   it('should include attachments in the export', async () => {
     const mockChat = {
       id: 'chat-1',

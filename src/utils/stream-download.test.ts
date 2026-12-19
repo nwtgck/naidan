@@ -4,7 +4,7 @@ import JSZip from 'jszip';
 import { serveByteStream, receiveByteStream } from './byte-stream-port';
 import { StreamingZipWriter, createWebZipCompressionCodec } from './zip-stream';
 import { createMemoryZipCentralDirectoryStore, createReadableZipOutput } from './zip-stream/memory';
-import { downloadStream, downloadReadableStream, downloadBlob, downloadFile, TEST_ONLY } from './stream-download';
+import { canDownloadDirectly, downloadStream, downloadStreamDirectly, downloadReadableStream, downloadBlob, downloadFile, TEST_ONLY } from './stream-download';
 import { DOWNLOAD_HEARTBEAT_MS, DOWNLOAD_CLAIM_TIMEOUT_MS, DOWNLOAD_VERSION, DOWNLOAD_FRAGMENT_PATH, downloadPrepareSchema } from './download/protocol';
 import { installStreamDownloadWorker, type DownloadMessageEvent, type DownloadFetchEvent, type DownloadWorkerScope } from './download/service-worker';
 
@@ -956,6 +956,124 @@ describe('native File snapshots and exact output lengths', () => {
     abort.abort();
     await rejected;
     expect(stream).not.toHaveBeenCalled();
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+});
+
+describe('streaming-only saves', () => {
+  it('waits for the worker to consume the stream before resolving', async () => {
+    const control = new AbortController();
+    const release = Promise.withResolvers<void>();
+    const openStream = vi.fn(async () => new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await release.promise;
+        controller.enqueue(new Uint8Array([1, 2, 3]));
+        controller.close();
+      },
+    }, { highWaterMark: 0 }));
+    using _cleanup = {
+      [Symbol.dispose]() {
+        control.abort();
+        release.resolve();
+      },
+    };
+    const completed = vi.fn();
+    const pending = downloadStreamDirectly({ openStream, filename: 'report.zip', signal: control.signal }).then(completed);
+    expect(await canDownloadDirectly({ signal: control.signal })).toBe(true);
+    await vi.waitFor(() => expect(openStream).toHaveBeenCalledOnce());
+    expect(completed).not.toHaveBeenCalled();
+    release.resolve();
+    await pending;
+    expect(completed).toHaveBeenCalledWith('saved');
+    expect(consumed).toEqual([[1, 2, 3]]);
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it('does not call the producer or buffer the result if no streaming destination exists', async () => {
+    getRegistration.mockResolvedValue(undefined);
+    const signal = new AbortController().signal;
+    const openStream = vi.fn(async () => smallStream());
+    expect(await canDownloadDirectly({ signal })).toBe(false);
+    await expect(downloadStreamDirectly({ openStream, filename: 'report.zip', signal })).rejects.toThrow('streaming download destination');
+    expect(openStream).not.toHaveBeenCalled();
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it('opens the file picker synchronously and streams to a backpressured file without a worker', async () => {
+    getRegistration.mockResolvedValue(undefined);
+    const release = Promise.withResolvers<void>();
+    const control = new AbortController();
+    const write = vi.fn(() => release.promise);
+    const createWritable = vi.fn(async () => new WritableStream<Uint8Array>({ write }));
+    const showSaveFilePicker = vi.fn(async () => ({ createWritable }));
+    Object.assign(page, { showSaveFilePicker, top: page });
+    using _cleanup = {
+      [Symbol.dispose]() {
+        control.abort();
+        release.resolve();
+      },
+    };
+    let produced = 0;
+    const openStream = vi.fn(async () => new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (produced === 30) {
+          controller.close();
+          return;
+        }
+        controller.enqueue(new Uint8Array([produced++]));
+      },
+    }, { highWaterMark: 0 }));
+    const pending = downloadStreamDirectly({ openStream, filename: 'report.zip', signal: control.signal });
+    expect(showSaveFilePicker).toHaveBeenCalledWith({ suggestedName: 'report.zip' });
+    expect(openStream).not.toHaveBeenCalled();
+    expect(await canDownloadDirectly({ signal: control.signal })).toBe(true);
+    await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+    expect(produced).toBeLessThan(30);
+    release.resolve();
+    await expect(pending).resolves.toBe('saved');
+    expect(write.mock.calls).toHaveLength(30);
+    expect(getRegistration).not.toHaveBeenCalled();
+    expect(createObjectURL).not.toHaveBeenCalled();
+  });
+
+  it('aborts the native destination and source on pagehide instead of completing the save', async () => {
+    const control = new AbortController();
+    const release = Promise.withResolvers<void>();
+    using _cleanup = {
+      [Symbol.dispose]() {
+        control.abort();
+        release.resolve();
+      },
+    };
+    const write = vi.fn(() => release.promise);
+    const abort = vi.fn(), close = vi.fn(), cancel = vi.fn();
+    const createWritable = vi.fn(async () => new WritableStream<Uint8Array>({ write, abort, close }));
+    Object.assign(page, { showSaveFilePicker: vi.fn(async () => ({ createWritable })), top: page });
+    const openStream = vi.fn(async () => new ReadableStream<Uint8Array>({
+      pull(controller) {
+        controller.enqueue(new Uint8Array([1]));
+      },
+      cancel,
+    }, { highWaterMark: 0 }));
+    const saved = downloadStreamDirectly({ openStream, filename: 'report.zip', signal: control.signal });
+    const rejected = expect(saved).rejects.toMatchObject({ name: 'AbortError', message: 'Download page closed' });
+    await vi.waitFor(() => expect(write).toHaveBeenCalledOnce());
+    page.dispatchEvent(new Event('pagehide'));
+    release.resolve();
+    await rejected;
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(abort).toHaveBeenCalledOnce();
+    expect(close).not.toHaveBeenCalled();
+  });
+
+  it('does not open the stream when the user dismisses the native save picker', async () => {
+    const showSaveFilePicker = vi.fn().mockRejectedValue(new DOMException('User cancelled', 'AbortError'));
+    Object.assign(page, { showSaveFilePicker, top: page });
+    const openStream = vi.fn(async () => smallStream());
+    await expect(downloadStreamDirectly({ openStream, filename: 'report.zip', signal: new AbortController().signal })).resolves.toBe('cancelled');
+    expect(showSaveFilePicker).toHaveBeenCalledOnce();
+    expect(openStream).not.toHaveBeenCalled();
+    expect(getRegistration).not.toHaveBeenCalled();
     expect(createObjectURL).not.toHaveBeenCalled();
   });
 });

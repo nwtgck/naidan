@@ -1,29 +1,24 @@
 // @vitest-environment node
 import { describe, expect, it } from 'vitest';
-import { ESLint, Linter } from 'eslint';
+import { Linter } from 'eslint';
 import * as tsParser from '@typescript-eslint/parser';
 import { rule as resourceRule } from './test-resource-management.js';
 import { rule as importsRule } from './no-test-support-imports.js';
 import { isTestFile, isTestSupportFile } from './test-resource-ast.js';
-import path from 'node:path';
+import { prepareRepositoryEslint } from '../build/repository-eslint.test-support';
 
-// Resolve filesystem paths directly; Vite treats new URL(..., import.meta.url)
-// as a browser asset in the jsdom transform pipeline.
-const repoRoot = path.resolve(import.meta.dirname, '..');
 const ruleId = 'local-rules-test-resource/test-resource-management';
 
-function createEslint() {
-  return new ESLint({ cwd: repoRoot, overrideConfigFile: path.join(repoRoot, 'eslint.config.js') });
-}
-
 describe('test-resource policy integration', () => {
+  const eslint = prepareRepositoryEslint();
+
   it.each(['scripts/example.ts', 'eslint-local-rules/example.test.ts', 'src/runtime.ts', 'pwa/runtime.ts', 'src/View.vue', 'scripts/View.vue', 'src/runtime.mts', 'src/runtime.cts', 'src/runtime.tsx', 'src/runtime.mjs', 'src/runtime.cjs'])('checks owned file %s even when type-aware lint excludes it', async filePath => {
-    const config = await createEslint().calculateConfigForFile(filePath);
+    const config = await eslint.calculateConfigForFile(filePath);
     expect(config?.rules?.[ruleId]?.[0]).toBe(2);
   });
 
   it('does not enable unrelated type-aware rules or reject their inline directives', async () => {
-    const results = await createEslint().lintText(`\
+    const results = await eslint.lintText(`\
 // eslint-disable-next-line local-rules-named-args/require-named-args
 function f(value) {
   return value;
@@ -33,7 +28,7 @@ function f(value) {
   });
 
   it('enforces the declaration restriction through the actual main config', async () => {
-    const results = await createEslint().lintText('using value = create();', { filePath: 'scripts/example.ts' });
+    const results = await eslint.lintText('using value = create();', { filePath: 'scripts/example.ts' });
     expect(results[0]?.messages.map(message => message.messageId)).toContain('usingOnlyInTest');
   });
 

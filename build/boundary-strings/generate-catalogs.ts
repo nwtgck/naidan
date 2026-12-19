@@ -1,73 +1,30 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { isBoundaryStringDiagnosticError } from './diagnostics.ts';
 import {
   BOUNDARY_STRING_LOCALES,
   createBoundaryStringProjectPaths,
-  isBoundaryStringMessageKey,
+  readBoundaryStringMessageCatalog,
+  type BoundaryStringMessageDefinition,
+  type IndependentMessageCache,
   type BoundaryStringLocale,
-} from './message-catalog';
+} from './message-catalog.ts';
+import { withStringSourceWriteLock } from './string-source-lock.ts';
 
 function displayPath({ root, filePath }: { root: string; filePath: string }): string {
   return path.relative(root, filePath).replaceAll('\\', '/');
 }
 
-function readMessageKeys({ root, messagesDirectoryPath }: {
+function renderCatalog({ root, messages, locale }: {
   root: string;
-  messagesDirectoryPath: string;
-}): string[] {
-  if (!fs.lstatSync(messagesDirectoryPath, { throwIfNoEntry: false })?.isDirectory()) {
-    throw new Error(`Expected a messages directory: ${displayPath({ root, filePath: messagesDirectoryPath })}`);
-  }
-
-  const keys: string[] = [];
-  const errors: string[] = [];
-  const entries = fs.readdirSync(messagesDirectoryPath, { withFileTypes: true })
-    .sort((left, right) => left.name < right.name ? -1 : left.name > right.name ? 1 : 0);
-  for (const entry of entries) {
-    // Files such as AGENTS.md are documentation, not message definitions.
-    if (entry.isFile()) {
-      continue;
-    }
-    const directory = path.join(messagesDirectoryPath, entry.name);
-    if (!entry.isDirectory()) {
-      errors.push(`Expected a regular message directory, not a link: ${displayPath({ root, filePath: directory })}`);
-      continue;
-    }
-    if (!isBoundaryStringMessageKey({ key: entry.name })) {
-      errors.push(`Invalid message key "${entry.name}"; expected <scope>__<natural_english_like_message>.`);
-      continue;
-    }
-    keys.push(entry.name);
-    for (const locale of BOUNDARY_STRING_LOCALES) {
-      const filePath = path.join(directory, `${locale}.ts`);
-      if (!fs.lstatSync(filePath, { throwIfNoEntry: false })?.isFile()) {
-        errors.push(`Missing or non-regular locale file: ${displayPath({ root, filePath })}`);
-      }
-    }
-  }
-  if (errors.length > 0) {
-    throw new Error(['Cannot generate string catalogs:', ...errors.map(error => `  ${error}`)].join('\n'));
-  }
-  if (keys.length === 0) {
-    throw new Error('No message directories found; existing catalogs have not been changed.');
-  }
-
-  // The directory enumeration was sorted without a locale-sensitive comparator.
-  // Keep each group in that order and preserve the shared-copy ownership warning.
-  return [
-    ...keys.filter(key => key.startsWith('SHARED__')),
-    ...keys.filter(key => !key.startsWith('SHARED__')),
-  ];
-}
-
-function renderCatalog({ keys, locale }: {
-  keys: readonly string[];
+  messages: readonly BoundaryStringMessageDefinition[];
   locale: BoundaryStringLocale;
 }): string {
+  const keys = messages.map(({ key }) => key);
   const lines = [
     '// Generated from src/strings/messages/ and src/01-models/ui-locale.ts.',
-    '// Run `npm run strings:catalogs` to regenerate; `npm run strings:catalogs:check` to compare.',
+    '// Run `npm run strings:catalogs` to regenerate; `npm run strings:catalogs:check` to validate the sources.',
     '',
   ];
   if (keys.some(key => key.startsWith('SHARED__'))) {
@@ -76,7 +33,19 @@ function renderCatalog({ keys, locale }: {
       '// Do not use this scope for deduplication or unclear ownership; follow messages/AGENTS.md.',
     );
   }
-  lines.push(...keys.map(key => `import { ${key} } from '@/strings/messages/${key}/${locale}';`));
+  const sharedImports = new Map<string, string[]>();
+  const ownerImports = new Map<string, string[]>();
+  for (const { key, modulesByLocale } of messages) {
+    const specifier = '@/' + displayPath({ root: path.join(root, 'src'), filePath: modulesByLocale[locale].filePath }).slice(0, -3);
+    const imports = key.startsWith('SHARED__') ? sharedImports : ownerImports;
+    const names = imports.get(specifier);
+    if (names === undefined) {
+      imports.set(specifier, [key]);
+    } else {
+      names.push(key);
+    }
+  }
+  lines.push(...[...sharedImports, ...ownerImports].map(([specifier, names]) => `import { ${names.join(', ')} } from '${specifier}';`));
   lines.push('');
   const contract = (() => {
     // eslint-disable-next-line local-rules-switch/force-switch-for-union -- English defines the types; all other registered locales share one contract without a second locale list.
@@ -117,12 +86,54 @@ function replaceCatalog({ filePath, content }: { filePath: string; content: stri
   }
 }
 
-export function synchronizeStringCatalogs({ root, mode }: {
+type StringCatalogUpdate = { changedFiles: string[]; messageCount: number; localeCount: number };
+
+export function synchronizeStringCatalogs({ root, mode, cache }: {
   root: string;
-  mode: 'write' | 'check';
-}): { changedFiles: string[]; messageCount: number; localeCount: number } {
+  mode: 'write' | 'check' | 'validate';
+  cache?: IndependentMessageCache;
+}): StringCatalogUpdate {
   const paths = createBoundaryStringProjectPaths({ root });
-  const keys = readMessageKeys({ root, messagesDirectoryPath: paths.messagesDirectoryPath });
+  switch (mode) {
+  case 'write': {
+    const options = { root, paths, cache: cache ?? new Map() };
+    try {
+      const current = synchronizeGeneratedCatalogs({ ...options, write: false });
+      if (current.changedFiles.length === 0) {
+        return current;
+      }
+    } catch (error) {
+      if (!isBoundaryStringDiagnosticError(error)) {
+        throw error;
+      }
+      // A concurrent repack can temporarily move input files out of the catalog.
+    }
+    // A writer can change the inputs or publish catalogs after the first read.
+    return withStringSourceWriteLock({
+      root,
+      run: () => synchronizeGeneratedCatalogs({ ...options, write: true }),
+    });
+  }
+  case 'check':
+    return synchronizeGeneratedCatalogs({ root, paths, cache, write: false });
+  case 'validate': {
+    const { messages } = readBoundaryStringMessageCatalog({ root, paths, cache });
+    return { changedFiles: [], messageCount: messages.length, localeCount: BOUNDARY_STRING_LOCALES.length };
+  }
+  default: {
+    const exhaustive: never = mode;
+    throw new Error('Unsupported string catalog mode: ' + exhaustive);
+  }
+  }
+}
+
+function synchronizeGeneratedCatalogs({ root, paths, cache, write }: {
+  root: string;
+  paths: ReturnType<typeof createBoundaryStringProjectPaths>;
+  cache: IndependentMessageCache | undefined;
+  write: boolean;
+}): StringCatalogUpdate {
+  const { messages } = readBoundaryStringMessageCatalog({ root, paths, cache });
   const catalogDirectory = path.dirname(paths.catalogFilePathsByLocale.en);
   const directoryStat = fs.lstatSync(catalogDirectory, { throwIfNoEntry: false });
   if (directoryStat !== undefined) {
@@ -138,10 +149,7 @@ export function synchronizeStringCatalogs({ root, mode }: {
     }
   }
 
-  // Validate every input and read every destination before the first write.
-  // No message implementation is imported, executed, or rewritten here. The
-  // generated imports and satisfies contracts leave export/signature checking
-  // to TypeScript rather than imposing a second message-function grammar.
+  // Check every destination before publishing any of the generated types.
   const changed = BOUNDARY_STRING_LOCALES.flatMap(locale => {
     const filePath = paths.catalogFilePathsByLocale[locale];
     const stat = fs.lstatSync(filePath, { throwIfNoEntry: false });
@@ -149,31 +157,21 @@ export function synchronizeStringCatalogs({ root, mode }: {
       throw new Error(`Expected a regular catalog file: ${displayPath({ root, filePath })}`);
     }
     const existing = stat === undefined ? undefined : fs.readFileSync(filePath, 'utf8');
-    const content = renderCatalog({ keys, locale });
+    const content = renderCatalog({ root, messages, locale });
     // Accept CRLF checkouts without changing otherwise identical files.
     return existing?.replaceAll('\r\n', '\n') === content ? [] : [{ filePath, content }];
   });
 
-  switch (mode) {
-  case 'write':
-    if (changed.length > 0) {
-      fs.mkdirSync(catalogDirectory, { recursive: true });
-      for (const entry of changed) {
-        replaceCatalog(entry);
-      }
+  if (write && changed.length > 0) {
+    fs.mkdirSync(catalogDirectory, { recursive: true });
+    for (const entry of changed) {
+      replaceCatalog(entry);
     }
-    break;
-  case 'check':
-    break;
-  default: {
-    const exhaustive: never = mode;
-    throw new Error(`Unsupported string catalog mode: ${exhaustive}`);
-  }
   }
 
   return {
     changedFiles: changed.map(({ filePath }) => displayPath({ root, filePath })),
-    messageCount: keys.length,
+    messageCount: messages.length,
     localeCount: BOUNDARY_STRING_LOCALES.length,
   };
 }

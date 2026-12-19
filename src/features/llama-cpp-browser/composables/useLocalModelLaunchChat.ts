@@ -2,7 +2,7 @@ import { sameLocalModelBinding } from '@/storage/service/local-model-references'
 import { computed, onScopeDispose, watch, type ComputedRef } from 'vue';
 import type { Chat, Endpoint } from '@/01-models/types';
 import { useAppEntry } from '@/composables/useAppEntry';
-import { errorCode, type ErrorCode, type Progress } from '@/features/llama-cpp-browser/types';
+import { errorCode, type ErrorCode, type GenerateInput, type Progress } from '@/features/llama-cpp-browser/types';
 import { errorDetails } from '@/features/llama-cpp-browser/error-details';
 import { attachLocalModelLaunchView, localModelLaunchSession, retireLocalModelLaunchSession, updateLocalModelLaunchSession, type LocalModelLaunchSession } from './local-model-launch-session';
 import { hasChatLocalModelPreparation } from '@/composables/chat/chat-scoped/chat-model-binding-operations';
@@ -22,7 +22,7 @@ export async function suspendLocalModelLaunchPreparation({ chatId }: { chatId: C
   await preparations.get(session);
 }
 
-async function runSessionPreparation({ session }: { session: LocalModelLaunchSession }): Promise<void> {
+async function runSessionPreparation({ session, imageInput }: { session: LocalModelLaunchSession, imageInput: GenerateInput['imageInput'] }): Promise<void> {
   if (session.controller !== undefined || !session.isCurrent()) {
     return;
   }
@@ -41,6 +41,7 @@ async function runSessionPreparation({ session }: { session: LocalModelLaunchSes
     }
     const outcome = await llamaCppBrowserService.prepareModel({
       modelId: session.model.modelId,
+      ...(imageInput === undefined ? {} : { imageInput }),
       signal: controller.signal,
       onProgress: ({ progress }: { progress: Progress }) => {
         if (!current()) {
@@ -77,8 +78,8 @@ async function runSessionPreparation({ session }: { session: LocalModelLaunchSes
   }
 }
 
-function prepareSession({ session }: { session: LocalModelLaunchSession }): Promise<void> {
-  const pending = runSessionPreparation({ session });
+function prepareSession({ session, imageInput }: { session: LocalModelLaunchSession, imageInput: GenerateInput['imageInput'] }): Promise<void> {
+  const pending = runSessionPreparation({ session, imageInput });
   preparations.set(session, pending);
   void pending.finally(() => {
     if (preparations.get(session) === pending) {
@@ -90,7 +91,7 @@ function prepareSession({ session }: { session: LocalModelLaunchSession }): Prom
 
 export function useLocalModelLaunchChat({ chat, resolved }: {
   chat: ComputedRef<Chat | null>,
-  resolved: ComputedRef<{ endpoint: Endpoint, modelId: string | undefined } | undefined>,
+  resolved: ComputedRef<{ endpoint: Endpoint, modelId: string | undefined, llamaCppBrowser?: { multimodalInput: { image: GenerateInput['imageInput'] } } } | undefined>,
 }) {
   const entry = useAppEntry();
   const session = computed(() => chat.value === null ? undefined : localModelLaunchSession({ chatId: chat.value.id }));
@@ -102,6 +103,7 @@ export function useLocalModelLaunchChat({ chat, resolved }: {
       && current.groupId === selected.chatGroupId && binding?.endpoint.type === 'llama_cpp_browser'
       && binding.modelId !== undefined && sameLocalModelBinding({ left: binding, right: { endpoint: { type: 'llama_cpp_browser' }, modelId: selected.model.modelId } });
   });
+  const imageInput = computed(() => resolved.value?.llamaCppBrowser?.multimodalInput.image);
   let observedSession: LocalModelLaunchSession | undefined;
   let recheckPending = false;
   let view: ReturnType<typeof attachLocalModelLaunchView> | undefined;
@@ -133,10 +135,10 @@ export function useLocalModelLaunchChat({ chat, resolved }: {
     } else if (selected.status === 'ready' && recheckPending) {
       recheckPending = false;
       selected.controller = undefined;
-      void prepareSession({ session: selected });
+      void prepareSession({ session: selected, imageInput: imageInput.value });
     } else if (selected.status === 'loading' && selected.controller === undefined) {
       recheckPending = false;
-      void prepareSession({ session: selected });
+      void prepareSession({ session: selected, imageInput: imageInput.value });
     }
   }, { immediate: true, flush: 'post' });
 
@@ -146,7 +148,7 @@ export function useLocalModelLaunchChat({ chat, resolved }: {
       return;
     }
     selected.controller = undefined;
-    await prepareSession({ session: selected });
+    await prepareSession({ session: selected, imageInput: imageInput.value });
   }
 
   async function back(): Promise<void> {

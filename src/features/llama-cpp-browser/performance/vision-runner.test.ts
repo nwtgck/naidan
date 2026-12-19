@@ -37,6 +37,7 @@ function setup({ mode, models, workload, longContext, contextTokens }: {
   };
   const kernel = vi.fn();
   let hidden = false;
+  const scopeFinished = vi.fn<NonNullable<Parameters<typeof createPerformanceRunner>[0]['scopeFinished']>>();
   const runner = createPerformanceRunner({
     service,
     now: () => 100,
@@ -47,9 +48,11 @@ function setup({ mode, models, workload, longContext, contextTokens }: {
     },
     publish: () => {},
     runKernelDiagnostic: kernel,
+    scopeFinished,
   });
   return {
     plan,
+    scopeFinished,
     generate,
     service,
     kernel,
@@ -256,10 +259,14 @@ describe('combined text and image workload', () => {
       if (args.input.tools) {
         throw new LlamaCppBrowserError({ code: 'template-unsupported' });
       }
+      expect(test.scopeFinished).not.toHaveBeenCalled();
       return ordinary(args);
     });
     await test.start();
     expect(test.service.runPerformanceOperation).toHaveBeenCalledTimes(2);
+    expect(test.scopeFinished).toHaveBeenCalledExactlyOnceWith({
+      scope: { modelIndex: 0, lane: 'standard', finishedSteps: test.plan.steps.length, hasEvidence: true },
+    });
     expect(test.generate.mock.calls.filter(([args]) => args.input.tools)).toHaveLength(1);
     const snapshot = snapshotSchema.parse(test.runner.snapshot());
     expect(snapshot.modelErrors).toEqual([]);

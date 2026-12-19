@@ -1,1 +1,0 @@
-export const ModelSupportInvestigationModal__multimodal_unavailable = ({ strategy, reason }: { strategy: string, reason: string }): string => `Production multimodal probe unavailable (${strategy}): ${reason}`;

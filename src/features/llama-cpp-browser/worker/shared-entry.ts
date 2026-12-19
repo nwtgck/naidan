@@ -14,8 +14,12 @@ const discoverable = isDiscoverableLlamaCppSharedWorkerName(Reflect.get(globalTh
 let selectedRole: string | undefined;
 let announce: (() => void) | undefined;
 const idleModelRelease = createIdleModelRelease();
-const owner = createSharedLlamaOwner({
-  api: createWorkerApi({ coordinatedReads: true, idleModelRelease }),
+const owner: ReturnType<typeof createSharedLlamaOwner> = createSharedLlamaOwner({
+  api: createWorkerApi({
+    coordinatedReads: true,
+    idleModelRelease,
+    postMeasurementDiagnostic: ({ generationId, diagnostic }) => owner.postMeasurementDiagnostic({ generationId, diagnostic }),
+  }),
   idleModelRelease,
   releaseTemporarySourceScope,
   onActivity({ busy, resident }) {

@@ -4,6 +4,7 @@ import { ESLint, type Linter } from 'eslint';
 import * as parser from '@typescript-eslint/parser';
 import path from 'node:path';
 import testLayout, { rule } from './test-structure-spacing.js';
+import { prepareRepositoryEslint } from '../build/repository-eslint.test-support';
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
 const ruleId = 'local-rules-test-layout/test-structure-spacing';
@@ -712,6 +713,8 @@ it('b', () => {});
 });
 
 describe('test layout configuration', () => {
+  const repositoryEslint = prepareRepositoryEslint();
+
   it('declares a whitespace-only layout rule', () => {
     expect(rule.meta).toMatchObject({ type: 'layout', fixable: 'whitespace', schema: [] });
   });
@@ -873,13 +876,12 @@ it('b', () => {});`);
   });
 
   it('is enabled by the repository configuration only for test files', async () => {
-    const linter = new ESLint({ cwd: repoRoot });
-    const testConfig = await linter.calculateConfigForFile(path.join(repoRoot, 'src/utils/promise.test.ts'));
+    const testConfig = await repositoryEslint.calculateConfigForFile(path.join(repoRoot, 'src/utils/promise.test.ts'));
     expect(testConfig.rules[ruleId]).toEqual([2]);
     expect(testConfig.rules['comma-spacing']).toEqual([2, { before: false, after: true }]);
     expect(testConfig.rules['arrow-spacing']).toEqual([2, { before: true, after: true }]);
     expect(testConfig.rules['space-before-function-paren']).toEqual([2, { anonymous: 'ignore', named: 'ignore', asyncArrow: 'always' }]);
-    const productionConfig = await linter.calculateConfigForFile(path.join(repoRoot, 'src/utils/promise.ts'));
+    const productionConfig = await repositoryEslint.calculateConfigForFile(path.join(repoRoot, 'src/utils/promise.ts'));
     expect(productionConfig.rules[ruleId]).toBeUndefined();
     expect(productionConfig.rules['comma-spacing']).toBeUndefined();
     expect(productionConfig.rules['arrow-spacing']).toBeUndefined();
@@ -887,8 +889,8 @@ it('b', () => {});`);
     // Rule implementations' tests now receive boundary checks, but not the
     // layout and type-aware rules whose snippets they exercise as data.
     const ruleTestPath = path.join(repoRoot, 'eslint-local-rules/test-structure-spacing.test.ts');
-    expect(await linter.isPathIgnored(ruleTestPath)).toBe(false);
-    const ruleTestConfig = await linter.calculateConfigForFile(ruleTestPath);
+    expect(await repositoryEslint.isPathIgnored(ruleTestPath)).toBe(false);
+    const ruleTestConfig = await repositoryEslint.calculateConfigForFile(ruleTestPath);
     expect(ruleTestConfig.rules[ruleId]).toBeUndefined();
     expect(ruleTestConfig.rules['comma-spacing']).toBeUndefined();
     expect(ruleTestConfig.rules['arrow-spacing']).toBeUndefined();
@@ -896,7 +898,7 @@ it('b', () => {});`);
     expect(ruleTestConfig.rules['local-rules-test-resource/test-resource-management']).toEqual([2]);
     expect(ruleTestConfig.rules['local-rules-test-imports/no-test-support-imports']).toEqual([2]);
     // Deliberately invalid fixture files remain globally ignored.
-    expect(await linter.isPathIgnored(path.join(repoRoot, 'eslint-local-rules/fixtures/example.test.ts'))).toBe(true);
+    expect(await repositoryEslint.isPathIgnored(path.join(repoRoot, 'eslint-local-rules/fixtures/example.test.ts'))).toBe(true);
   });
 
   it.each([

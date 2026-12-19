@@ -1,1 +1,0 @@
-export const BrowserModelDialog__close = (): string => "Cerrar";

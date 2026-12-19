@@ -96,6 +96,7 @@ export function createChatDerivedState({
       titleGeneration: undefined,
       systemPrompt: undefined,
       lmParameters: undefined,
+      llamaCppBrowser: undefined,
     };
     return resolveChatSettings({
       chat: virtualChat,
