@@ -22,7 +22,7 @@ runs:
         NODE_IMAGE: ${{ inputs.node-image }}
       run: |
         mkdir -p "$HOME/.npm"
-        if [ ! -d "$HOME/.npm/_cacache" ]; then
+        if [ ! -d "$HOME/.npm/_cacache" ] || [ -e "$GITHUB_WORKSPACE/node_modules" ]; then
           exit 0
         fi
 
@@ -32,17 +32,14 @@ runs:
         if docker run --rm --pull=never --network none --read-only \
           --cap-drop=ALL --security-opt=no-new-privileges:true \
           -u "$(id -u):$(id -g)" --tmpfs /tmp:rw,nosuid,nodev \
-          -v "$GITHUB_WORKSPACE:/work:ro" \
+          -v "$GITHUB_WORKSPACE/package.json:/work/package.json:ro" \
+          -v "$GITHUB_WORKSPACE/package-lock.json:/work/package-lock.json:ro" \
+          -v "$stage:/work/node_modules" \
           -v "$HOME/.npm:/npm-cache:ro" \
-          -v "$stage:/install" -w /install \
-          -e HOME=/tmp -e CI=true -e npm_config_cache=/npm-cache \
+          -w /work -e HOME=/tmp -e CI=true -e npm_config_cache=/npm-cache \
           -e npm_config_logs_dir=/tmp/npm-logs \
-          "$NODE_IMAGE" bash -euc '
-            node /work/scripts/ci-npm-cache.mjs prepare
-            npm ci --offline --ignore-scripts
-            node /work/scripts/ci-npm-cache.mjs verify
-          '; then
-          mv -T "$stage/node_modules" "$GITHUB_WORKSPACE/node_modules"
+          "$NODE_IMAGE" npm ci --offline --ignore-scripts; then
+          mv -T "$stage" "$GITHUB_WORKSPACE/node_modules"
           echo 'installed=true' >> "$GITHUB_OUTPUT"
         fi
 

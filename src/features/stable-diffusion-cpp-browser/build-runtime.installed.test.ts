@@ -19,26 +19,32 @@ it('connects each runtime consumer to its own installed bicore dependency', asyn
   const pkg = z.object({ dependencies: z.record(z.string(), z.string()) }).parse(JSON.parse(readFileSync(path.join(rootDir, 'package.json'), 'utf8')));
   const lock = z.object({
     packages: z.record(z.string(), z.object({
+      name: z.string().optional(),
       dependencies: z.record(z.string(), z.string()).optional(),
       resolved: z.string().optional(),
       integrity: z.string().optional(),
     })),
   }).parse(JSON.parse(readFileSync(path.join(rootDir, 'package-lock.json'), 'utf8')));
-  const rootManifestSchema = z.object({ formatVersion: z.union([z.literal(5), z.literal(6)]), sourceCommit: z.string() });
-  for (const name of ['llama-cpp-browser-core', 'stable-diffusion-cpp-browser-core', 'speech-cpp-browser-core']) {
+  const rootManifestSchema = z.object({ formatVersion: z.union([z.literal(5), z.literal(6)]), sourceCommit: z.string().regex(/^[0-9a-f]{40}$/) });
+  const readPinnedManifest = ({ name }: { name: string }) => {
     const specifier = pkg.dependencies[name];
-    expect(specifier).toMatch(/^github:nwtgck\/browser-inference-core#[0-9a-f]{40}$/);
+    const release = /^https:\/\/github\.com\/nwtgck\/browser-inference-core\/releases\/download\/s-([0-9a-f]{12})-a-[0-9a-f]{12}\/browser-inference-core\.tgz$/;
+    expect(specifier).toMatch(release);
     expect(lock.packages['']?.dependencies?.[name]).toBe(specifier);
-    expect(lock.packages['node_modules/' + name]?.resolved?.split('#')[1]).toBe(specifier?.split('#')[1]);
+    const entry = lock.packages['node_modules/' + name];
+    expect(entry?.resolved).toBe(specifier);
+    expect(entry?.integrity).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/);
     // The producer's package name is independent of the consumer dependency key.
     const installed = z.object({ name: z.literal('browser-inference-core') })
       .parse(JSON.parse(readFileSync(path.join(rootDir, 'node_modules', name, 'package.json'), 'utf8')));
-    expect(installed.name).toBe('browser-inference-core');
-  }
-  // Preserve npm's optional integrity as received for each Git pin.
+    expect(entry?.name).toBe(installed.name);
+    const root = rootManifestSchema.parse(JSON.parse(readFileSync(path.join(rootDir, 'node_modules', name, 'manifest.json'), 'utf8')));
+    expect(root.sourceCommit.slice(0, 12)).toBe(specifier?.match(release)?.[1]);
+    return root;
+  };
   expect(pkg.dependencies['browser-inference-core']).toBeUndefined();
   const llama = readLlamaArtifactPackage({ rootDir });
-  const llamaRoot = rootManifestSchema.parse(JSON.parse(readFileSync(path.join(rootDir, 'node_modules/llama-cpp-browser-core/manifest.json'), 'utf8')));
+  const llamaRoot = readPinnedManifest({ name: 'llama-cpp-browser-core' });
   expect(llama.sourceCommit).toBe(llamaRoot.sourceCommit);
 
   const name = 'stable-diffusion-cpp-browser-core';
@@ -50,7 +56,7 @@ it('connects each runtime consumer to its own installed bicore dependency', asyn
   if (result.configuration.kind !== 'available') {
     throw new Error('Install the pinned bicore image dependency with npm ci');
   }
-  const imageRoot = rootManifestSchema.parse(JSON.parse(readFileSync(path.join(rootDir, 'node_modules', name, 'manifest.json'), 'utf8')));
+  const imageRoot = readPinnedManifest({ name });
   expect(result.configuration.sourceCommit).toBe(imageRoot.sourceCommit);
   expect(result.configuration.artifacts.map(artifact => artifact.profile)).toEqual(['webgpu-wasm32-asyncify', 'webgpu-wasm32-jspi', 'webgpu-wasm64-jspi']);
   const prefix = 'stable-diffusion-cpp-runtime/' + result.configuration.sourceCommit + '/';
@@ -93,7 +99,7 @@ it('connects each runtime consumer to its own installed bicore dependency', asyn
   if (speech.configuration.kind !== 'available' || speech.nativeLicenseSource === undefined) {
     throw new Error('Install the pinned bicore speech dependency with npm ci');
   }
-  const speechRoot = rootManifestSchema.parse(JSON.parse(readFileSync(path.join(rootDir, 'node_modules/speech-cpp-browser-core/manifest.json'), 'utf8')));
+  const speechRoot = readPinnedManifest({ name: 'speech-cpp-browser-core' });
   expect(speech.configuration.sourceCommit).toBe(speechRoot.sourceCommit);
   const speechPrefix = 'speech-cpp-runtime/' + speech.configuration.sourceCommit + '/';
   const speechArtifact = speech.configuration.artifact;

@@ -468,16 +468,23 @@ it('keeps checkout code and lifecycle hooks out of the network-enabled install',
   const [offline, download, rebuild] = containers;
   for (const block of [offline, rebuild]) {
     assert.match(block, /--pull=never --network none --read-only/);
-    assert.ok(block.includes('-v "$GITHUB_WORKSPACE:/work:ro"'));
   }
+  assert.ok(rebuild.includes('-v "$GITHUB_WORKSPACE:/work:ro"'));
   assert.ok(rebuild.includes('-e ONNXRUNTIME_NODE_INSTALL=skip'));
-  assert.ok(offline.includes('-v "$HOME/.npm:/npm-cache:ro"'));
-  assert.match(offline, /ci-npm-cache\.mjs prepare\s+npm ci --offline --ignore-scripts\s+node \/work\/scripts\/ci-npm-cache\.mjs verify/);
-  assert.match(download, /"\$NODE_IMAGE" npm ci --ignore-scripts; then/);
-  assert.doesNotMatch(download, /ci-npm-cache|\$stage|\/scripts|bash -/);
-  assert.deepEqual([...download.matchAll(/-v "([^"]+)"/g)].map(match => match[1]), [
+  const manifests = [
     '$GITHUB_WORKSPACE/package.json:/work/package.json:ro',
     '$GITHUB_WORKSPACE/package-lock.json:/work/package-lock.json:ro',
+  ];
+  assert.deepEqual([...offline.matchAll(/-v "([^"]+)"/g)].map(match => match[1]), [
+    ...manifests,
+    '$stage:/work/node_modules',
+    '$HOME/.npm:/npm-cache:ro',
+  ]);
+  assert.match(offline, /"\$NODE_IMAGE" npm ci --offline --ignore-scripts; then\s+mv -T "\$stage" "\$GITHUB_WORKSPACE\/node_modules"\s+echo 'installed=true'/);
+  assert.match(download, /"\$NODE_IMAGE" npm ci --ignore-scripts; then/);
+  assert.doesNotMatch(download, /\$stage|\/scripts|bash -/);
+  assert.deepEqual([...download.matchAll(/-v "([^"]+)"/g)].map(match => match[1]), [
+    ...manifests,
     '$GITHUB_WORKSPACE/node_modules:/work/node_modules',
     '$HOME/.npm:/npm-cache',
   ]);

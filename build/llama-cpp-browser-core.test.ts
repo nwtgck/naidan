@@ -177,23 +177,6 @@ export const openDiagnostics = () => import('fixture:diagnostics');
     }
   });
 
-  it('keeps the committed dependency and lock entry on the same immutable artifact', () => {
-    const dependencyName = 'llama-cpp-browser-core';
-    const packageFile = z.object({ dependencies: z.record(z.string(), z.string()) }).parse(JSON.parse(readFileSync(path.join(repo, 'package.json'), 'utf8')));
-    const lockFile = z.object({
-      packages: z.object({
-        '': z.object({ dependencies: z.record(z.string(), z.string()) }),
-        'node_modules/llama-cpp-browser-core': z.object({ resolved: z.string(), integrity: z.string() }),
-      }),
-    }).parse(JSON.parse(readFileSync(path.join(repo, 'package-lock.json'), 'utf8')));
-    const specifier = packageFile.dependencies[dependencyName];
-    expect(specifier).toMatch(/^github:nwtgck\/browser-inference-core#[0-9a-f]{40}$/);
-    expect(lockFile.packages[''].dependencies[dependencyName]).toBe(specifier);
-    const entry = lockFile.packages['node_modules/llama-cpp-browser-core'];
-    expect(entry.resolved).toBe(`git+ssh://git@github.com/nwtgck/browser-inference-core.git#${specifier?.split('#')[1]}`);
-    expect(entry.integrity).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/);
-  });
-
   it('ships the versioned callback metadata exports declared by the pinned package', () => {
     const base = path.join(repo, 'node_modules/llama-cpp-browser-core/runtimes/llama-cpp-browser-core/api');
     const schema = z.object({
