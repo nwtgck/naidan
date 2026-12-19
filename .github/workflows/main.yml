@@ -58,7 +58,8 @@ jobs:
             -u "$(id -u):$(id -g)" \
             -v "$PWD:/work" -w /work \
             -e HOME=/tmp -e CI=true -e NODE_OPTIONS \
-            node:22-bookworm npm run lint:ci:${{ matrix.scope }}
+            node:22-bookworm npm run lint:ci:${{ matrix.scope }} \
+            -- --stats --format ./scripts/ci-eslint-timing.mjs
 
   test:
     runs-on: ubuntu-latest
@@ -106,6 +107,7 @@ jobs:
             -e HOME=/tmp -e CI=true -e FORCE_COLOR -e npm_config_color \
             node:22-bookworm \
             npm run test -- --shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }} \
+            --reporter=default --reporter=./scripts/ci-vitest-timing.mjs \
             2>&1 | tee "$RUNNER_TEMP/test-logs/npm-test-shard-${{ matrix.shardIndex }}-of-${{ matrix.shardTotal }}.log"
 
       - name: Upload test shard log
@@ -385,7 +387,7 @@ jobs:
             -u "$(id -u):$(id -g)" \
             -v "$PWD:/work" -w /work \
             -e HOME=/tmp -e CI=true \
-            node:22-bookworm npm run test:docs
+            node:22-bookworm npm run test:docs -- --reporter=default --reporter=./scripts/ci-vitest-timing.mjs
 
       - name: Build Docs independently
         run: |

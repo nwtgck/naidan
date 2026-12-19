@@ -64,6 +64,7 @@ export function createFileProtocolStandaloneReleasePackagingPlugin({
     writeBundle: {
       sequential: true,
       async handler(_outputOptions, bundle) {
+        const start = performance.now();
         const chunks = toPackageChunks(bundle);
         const moduleGraph = collectPackageModuleGraph({
           chunks,
@@ -74,21 +75,31 @@ export function createFileProtocolStandaloneReleasePackagingPlugin({
           moduleGraph,
           workerEntryModuleIds,
         });
+        const graphReady = performance.now();
         const plans = new Map(BOUNDARY_STRING_LOCALES.map((locale) => {
+          const planStart = performance.now();
           const plan = createLocalePackagePlan({
             chunks,
             moduleGraph,
             targetLocale: locale,
             supportedLocales: BOUNDARY_STRING_LOCALES,
           });
+          const edgesStart = performance.now();
           assertLocalePackageModuleEdgeSafety({
             chunks,
             plan,
             moduleGraph,
             supportedLocales: BOUNDARY_STRING_LOCALES,
           });
+          console.log('[ci-timing]', JSON.stringify({
+            kind: 'locale',
+            locale,
+            planMs: Math.round(edgesStart - planStart),
+            edgesMs: Math.round(performance.now() - edgesStart),
+          }));
           return [locale, plan] as const;
         }));
+        const plansReady = performance.now();
 
         const canonicalIndexHtml = await fs.readFile(path.join(resolvedOutput, 'index.html'), 'utf8');
         assertPackageLocaleMetadata({ html: canonicalIndexHtml, expectedLocale: undefined });
@@ -121,10 +132,20 @@ export function createFileProtocolStandaloneReleasePackagingPlugin({
           });
         }
 
+        const zipStart = performance.now();
         await packageRelease({
           outputDirectory: resolvedOutput,
           variants,
         });
+        console.log('[ci-timing]', JSON.stringify({
+          kind: 'packages',
+          graphMs: Math.round(graphReady - start),
+          plansMs: Math.round(plansReady - graphReady),
+          htmlMs: Math.round(zipStart - plansReady),
+          zipMs: Math.round(performance.now() - zipStart),
+          chunks: chunks.length,
+          peakRssKiB: process.resourceUsage().maxRSS,
+        }));
       },
     },
   };

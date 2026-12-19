@@ -61,6 +61,7 @@ export function createEmbeddedBinaryPlugin({ binaries, diagnostics }: {
       // Intentionally Brotli-only: standalone distribution size takes priority over
       // decoder window memory. Hosted runtime assets remain gzip. Do not include a
       // second gzip payload or a decoder polyfill; the actual Worker probes Brotli.
+      const started = performance.now();
       const compressed = brotliCompressSync(bytes, {
         params: {
           [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_GENERIC,
@@ -71,6 +72,12 @@ export function createEmbeddedBinaryPlugin({ binaries, diagnostics }: {
           [constants.BROTLI_PARAM_SIZE_HINT]: bytes.byteLength,
         },
       });
+      console.log('[ci-timing]', JSON.stringify({
+        kind: 'brotli',
+        bytes: bytes.length,
+        compressed: compressed.length,
+        ms: Math.round(performance.now() - started),
+      }));
       const base64 = compressed.toString('base64');
       records.set(id, {
         virtualId: input.virtualId,

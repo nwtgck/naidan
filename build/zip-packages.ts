@@ -138,6 +138,7 @@ async function stageZipPackage({
   if (standaloneLayout && fs.existsSync(path.join(sourceDirectory, 'VERSION.txt'))) {
     throw new Error('Standalone VERSION.txt must be supplied by the ZIP packager');
   }
+  const zipStart = performance.now();
   const zip = new JSZip();
   const folder = zip.folder(definition.folderName);
   if (folder === null) {
@@ -162,11 +163,21 @@ async function stageZipPackage({
 
   // Standalone bundling is already memory-heavy. Compress package variants one
   // at a time so adding locales does not multiply live DEFLATE buffers.
+  const compressionStart = performance.now();
   const content = await zip.generateAsync({
     type: 'nodebuffer',
     compression: 'DEFLATE',
     compressionOptions: { level: 9 },
   });
+  console.log('[ci-timing]', JSON.stringify({
+    kind: 'zip',
+    ordinal,
+    standaloneLayout,
+    bytes: content.length,
+    stageMs: Math.round(compressionStart - zipStart),
+    deflateMs: Math.round(performance.now() - compressionStart),
+    peakRssKiB: process.resourceUsage().maxRSS,
+  }));
 
   if (!fs.existsSync(archiveDirectory)) {
     fs.mkdirSync(archiveDirectory, { recursive: true });

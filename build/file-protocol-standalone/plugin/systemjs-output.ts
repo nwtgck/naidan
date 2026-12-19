@@ -113,9 +113,19 @@ export function createSystemJsOutputPlugin({
         );
         const outputByFileName = new Map(outputs.map(output => [output.fileName, output]));
         const chunkByFileName = new Map(chunkOutputs.map(output => [output.fileName, output]));
+        const transformStart = performance.now();
+        let longestMs = 0;
         for (const output of chunkOutputs) {
+          const chunkStart = performance.now();
           await transformOutputChunkToSystemJsInPlace({ output, diagnostics });
+          longestMs = Math.max(longestMs, performance.now() - chunkStart);
         }
+        console.log('[ci-timing]', JSON.stringify({
+          kind: 'systemjs',
+          chunks: chunkOutputs.length,
+          longestMs: Math.round(longestMs),
+          ms: Math.round(performance.now() - transformStart),
+        }));
 
         const htmlOutputs = Object.values(bundle).filter(
           (output): output is OutputAsset => output.type === 'asset' && output.fileName.endsWith('.html'),

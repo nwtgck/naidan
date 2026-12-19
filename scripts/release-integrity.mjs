@@ -83,8 +83,10 @@ export async function captureSource({root, repository, commit, runId, buildAttem
   assert.equal(await git({args: ['status', '--porcelain=v1', '--untracked-files=no', '--ignore-submodules=none']}), '',
     'Tracked source must be clean before the build');
   const script = fileURLToPath(new URL('./treefingerprint.sh', import.meta.url));
+  const fingerprintStart = performance.now();
   const result = runCommandSync({argv: ['bash', '--noprofile', '--norc', script],
     options: {...options, maxBuffer: 1024 * 1024}});
+  console.error('[ci-timing]', JSON.stringify({kind: 'fingerprint', ms: Math.round(performance.now() - fingerprintStart)}));
   assert.equal(result.status, 0, result.stderr || result.error?.message || 'Source fingerprint failed');
   const context = {
     repository: `https://github.com/${repository}`, commit: head, run_id: runId, build_attempt: buildAttempt,
@@ -158,7 +160,9 @@ export async function verifyBuild({root, receipt, source}) {
   const {build_attempt: currentAttempt, ...current} = source;
   assert.ok(originalAttempt && currentAttempt);
   assert.deepEqual(original, current, 'Build artifact belongs to another run or source tree');
+  const verifyStart = performance.now();
   assert.deepEqual(await collectBuildInputs({root}), receipt.files, 'Downloaded build input changed');
+  console.error('[ci-timing]', JSON.stringify({kind: 'verify', files: receipt.files.length, ms: Math.round(performance.now() - verifyStart)}));
 }
 
 export async function stageReleaseAssets({root, receipt, version, sourceRef, output}) {

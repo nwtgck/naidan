@@ -377,8 +377,11 @@ export function createLocalePackagePlan({
 
   // Validate loader ownership at module level. Chunk-level incoming edges are not
   // authoritative once unrelated modules have been coalesced into one file.
+  const incomingStart = performance.now();
+  let rootsChecked = 0;
   for (const [locale, roots] of rootModulesByLocale) {
     for (const root of roots) {
+      rootsChecked++;
       let registrationDynamicIncoming = 0;
       for (const [sourceModuleId, sourceInfo] of moduleGraph) {
         if (sourceInfo.importedIds.includes(root)) {
@@ -402,6 +405,13 @@ export function createLocalePackagePlan({
     }
   }
 
+  console.log('[ci-timing]', JSON.stringify({
+    kind: 'incoming',
+    targetLocale,
+    modules: moduleGraph.size,
+    rootsChecked,
+    ms: Math.round(performance.now() - incomingStart),
+  }));
   const targetRootChunks = rootChunksByLocale.get(targetLocale) ?? new Set<string>();
   const foreignRootChunks = new Set<string>();
   for (const [locale] of rootModulesByLocale) {
