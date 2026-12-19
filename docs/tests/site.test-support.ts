@@ -3,6 +3,7 @@ import { IncomingMessage, ServerResponse } from 'node:http';
 import type { Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { Duplex } from 'node:stream';
 import { createServer } from 'vite';
@@ -12,6 +13,7 @@ import { createDocsDevBridge } from '../../build/docs-dev-bridge';
 const repository = fileURLToPath(new URL('../..', import.meta.url));
 
 export async function createSiteFixture() {
+  const started = performance.now();
   const root = await mkdtemp(path.join(tmpdir(), 'naidan-docs-'));
   try {
     await cp(path.join(repository, 'docs'), path.join(root, 'docs'), {
@@ -26,10 +28,19 @@ export async function createSiteFixture() {
     await mkdir(path.join(root, 'build'));
     await cp(path.join(repository, 'build/docs-dev-bridge.ts'), path.join(root, 'build/docs-dev-bridge.ts'));
     await cp(path.join(repository, 'build/node-env-boundary.ts'), path.join(root, 'build/node-env-boundary.ts'));
+    const ready = performance.now();
     return {
       root,
       docs: path.join(root, 'docs'),
-      [Symbol.asyncDispose]: () => rm(root, { recursive: true, force: true }),
+      async [Symbol.asyncDispose]() {
+        const disposing = performance.now();
+        await rm(root, { recursive: true, force: true });
+        console.log('[ci-timing]', JSON.stringify({
+          kind: 'docs-fixture',
+          setupMs: Math.round(ready - started),
+          cleanupMs: Math.round(performance.now() - disposing),
+        }));
+      },
     };
   } catch (error) {
     await rm(root, { recursive: true, force: true });
@@ -83,6 +94,7 @@ function responseBody({ wire }: { wire: Buffer }): Buffer {
 }
 
 export async function startSiteDev({ root }: { root: string }) {
+  const started = performance.now();
   const server = await createServer({
     configFile: false,
     root,
@@ -92,9 +104,14 @@ export async function startSiteDev({ root }: { root: string }) {
     optimizeDeps: { noDiscovery: true, include: [] },
     css: { postcss: { plugins: [] } },
   });
+  const ready = performance.now();
+  let requests = 0;
+  let requestMs = 0;
+  let firstRequestMs = 0;
   return {
     server,
     async request({ url, method = 'GET' }: { url: string; method?: string }): Promise<Response> {
+      const requestStarted = performance.now();
       const socket = new MemorySocket();
       const incoming = new IncomingMessage(socket as unknown as Socket);
       incoming.url = url;
@@ -113,9 +130,27 @@ export async function startSiteDev({ root }: { root: string }) {
           headers.set(name, String(value));
         }
       }
-      return new Response(responseBody({ wire: Buffer.concat(socket.chunks) }).toString('utf8'), { status: outgoing.statusCode, headers });
+      const response = new Response(responseBody({ wire: Buffer.concat(socket.chunks) }).toString('utf8'), { status: outgoing.statusCode, headers });
+      const elapsed = performance.now() - requestStarted;
+      if (requests === 0) {
+        firstRequestMs = Math.round(elapsed);
+      }
+      requests++;
+      requestMs += elapsed;
+      return response;
     },
-    [Symbol.asyncDispose]: () => server.close(),
+    async [Symbol.asyncDispose]() {
+      const disposing = performance.now();
+      await server.close();
+      console.log('[ci-timing]', JSON.stringify({
+        kind: 'docs-dev',
+        startupMs: Math.round(ready - started),
+        requests,
+        requestMs: Math.round(requestMs),
+        firstRequestMs,
+        closeMs: Math.round(performance.now() - disposing),
+      }));
+    },
   };
 }
 

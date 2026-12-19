@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -45,10 +46,13 @@ function assertPackageDefinitions({ packages }: {
   }
 }
 
-function addDirectoryToZip(zip: JSZip, basePath: string, relativePath = '', options: Readonly<{
-  excludedFileNames?: ReadonlySet<string>;
-  fileOverrides?: ReadonlyMap<string, string | Buffer>;
-}> = {}): void {
+function addDirectoryToZip({ zip, basePath, relativePath, definition, observeFile }: Readonly<{
+  zip: JSZip;
+  basePath: string;
+  relativePath: string;
+  definition: ZipPackageDefinition;
+  observeFile: (file: { fileName: string; bytes: number }) => void;
+}>): void {
   const fullPath = path.join(basePath, relativePath);
   const items = fs.readdirSync(fullPath).sort();
 
@@ -62,14 +66,15 @@ function addDirectoryToZip(zip: JSZip, basePath: string, relativePath = '', opti
     }
 
     if (stat.isDirectory()) {
-      addDirectoryToZip(zip, basePath, itemRelativePath, options);
+      addDirectoryToZip({ zip, basePath, relativePath: itemRelativePath, definition, observeFile });
       continue;
     }
-    if (options.excludedFileNames?.has(zipFileName) === true) {
+    if (definition.excludedFileNames?.has(zipFileName) === true) {
       continue;
     }
 
-    const content = options.fileOverrides?.get(zipFileName) ?? fs.readFileSync(itemPath);
+    const content = definition.fileOverrides?.get(zipFileName) ?? fs.readFileSync(itemPath);
+    observeFile({ fileName: zipFileName, bytes: Buffer.byteLength(content) });
     zip.file(zipFileName, content);
   }
 }
@@ -116,12 +121,14 @@ async function stageZipPackage({
   version,
   definition,
   ordinal,
+  previousSourceSizes,
 }: Readonly<{
   sourceDirectory: string;
   archiveDirectory: string;
   version: string;
   definition: ZipPackageDefinition;
   ordinal: number;
+  previousSourceSizes: Map<string, number>;
 }>): Promise<StagedZipPackage> {
   console.log(`  \u231B Creating ${definition.zipFileName} package...`);
   const finalPath = path.resolve(archiveDirectory, definition.zipFileName);
@@ -144,9 +151,40 @@ async function stageZipPackage({
   if (folder === null) {
     throw new Error(`Could not create ZIP folder: ${definition.folderName}`);
   }
-  addDirectoryToZip(folder, sourceDirectory, '', {
-    excludedFileNames: definition.excludedFileNames,
-    fileOverrides: definition.fileOverrides,
+  // Disjoint classes of source files. Reuse is an estimate based on path and
+  // size within one immutable build tree. Never treat an override as shared.
+  const input = {
+    fresh: { entries: 0, bytes: 0, estimatedMs: 0 },
+    repeated: { entries: 0, bytes: 0, estimatedMs: 0 },
+    precompressed: { entries: 0, bytes: 0, estimatedMs: 0 },
+    repeatedPrecompressed: { entries: 0, bytes: 0, estimatedMs: 0 },
+    nestedZip: { entries: 0, bytes: 0, estimatedMs: 0 },
+  };
+  const categoryByPath = new Map<string, keyof typeof input>();
+  addDirectoryToZip({
+    zip: folder,
+    basePath: sourceDirectory,
+    relativePath: '',
+    definition,
+    observeFile({ fileName, bytes }) {
+      const source = !definition.fileOverrides?.has(fileName);
+      const repeated = source && previousSourceSizes.get(fileName) === bytes;
+      if (source) {
+        previousSourceSizes.set(fileName, bytes);
+      }
+      const precompressed = /\.(?:gz|br|zip|woff2?|png|jpe?g|webp|avif)$/iu.test(fileName);
+      let category: keyof typeof input;
+      if (repeated) {
+        category = precompressed ? 'repeatedPrecompressed' : 'repeated';
+      } else if (/\.zip$/iu.test(fileName)) {
+        category = 'nestedZip';
+      } else {
+        category = precompressed ? 'precompressed' : 'fresh';
+      }
+      categoryByPath.set(fileName, category);
+      input[category].entries++;
+      input[category].bytes += bytes;
+    },
   });
   folder.file('VERSION.txt', version);
   if (standaloneLayout) {
@@ -163,19 +201,40 @@ async function stageZipPackage({
 
   // Standalone bundling is already memory-heavy. Compress package variants one
   // at a time so adding locales does not multiply live DEFLATE buffers.
+  // With streamFiles disabled JSZip emits a file's first progress event after
+  // compressing it. Attribute the gap from the previous event, excluding
+  // directories, generated VERSION.txt, central directory and final buffer copy.
+  let previousFile: string | undefined;
+  const prefixLength = definition.folderName.length + 1;
   const compressionStart = performance.now();
+  let previousUpdate = compressionStart;
   const content = await zip.generateAsync({
     type: 'nodebuffer',
     compression: 'DEFLATE',
     compressionOptions: { level: 9 },
+  }, ({ currentFile }) => {
+    const now = performance.now();
+    if (currentFile && currentFile !== previousFile) {
+      const category = categoryByPath.get(currentFile.slice(prefixLength));
+      if (category !== undefined) {
+        input[category].estimatedMs += now - previousUpdate;
+      }
+    }
+    previousFile = currentFile ?? undefined;
+    previousUpdate = now;
   });
+  const deflateMs = Math.round(performance.now() - compressionStart);
+  for (const category of Object.values(input)) {
+    category.estimatedMs = Math.round(category.estimatedMs);
+  }
   console.log('[ci-timing]', JSON.stringify({
     kind: 'zip',
     ordinal,
     standaloneLayout,
     bytes: content.length,
     stageMs: Math.round(compressionStart - zipStart),
-    deflateMs: Math.round(performance.now() - compressionStart),
+    deflateMs,
+    input,
     peakRssKiB: process.resourceUsage().maxRSS,
   }));
 
@@ -262,6 +321,7 @@ export async function createZipPackages({
   }
 
   const staged: StagedZipPackage[] = [];
+  const previousSourceSizes = new Map<string, number>();
   try {
     for (const [ordinal, definition] of packages.entries()) {
       staged.push(await stageZipPackage({
@@ -270,6 +330,7 @@ export async function createZipPackages({
         version,
         definition,
         ordinal,
+        previousSourceSizes,
       }));
     }
   } catch (error) {

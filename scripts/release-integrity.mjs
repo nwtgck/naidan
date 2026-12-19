@@ -130,7 +130,23 @@ export async function collectBuildInputs({root}) {
 
 export async function sealBuild({root, source}) {
   checkContext({context: source});
-  return {schema_version: 1, source, files: await collectBuildInputs({root})};
+  const start = performance.now();
+  const files = await collectBuildInputs({root});
+  const ms = Math.round(performance.now() - start);
+  const bytes = {topLevelZips: 0, hostedZips: 0, hostedMaps: 0, hostedOther: 0};
+  for (const file of files) {
+    if (!file.path.startsWith('hosted/')) {
+      bytes.topLevelZips += file.size;
+    } else if (file.path.endsWith('.zip')) {
+      bytes.hostedZips += file.size;
+    } else if (file.path.endsWith('.map')) {
+      bytes.hostedMaps += file.size;
+    } else {
+      bytes.hostedOther += file.size;
+    }
+  }
+  console.error('[ci-timing]', JSON.stringify({kind: 'seal', files: files.length, ms, bytes}));
+  return {schema_version: 1, source, files};
 }
 
 function checkReceipt({receipt}) {

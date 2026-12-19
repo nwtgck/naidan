@@ -1,5 +1,6 @@
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { performance } from 'node:perf_hooks';
 import { pathToFileURL } from 'node:url';
 import { build, mergeConfig } from 'vite';
 import type { Plugin, UserConfig } from 'vite';
@@ -36,15 +37,30 @@ export function docsBuildConfig({ root }: { root: string }): UserConfig {
 }
 
 function createDocsOutputPlugin({ root }: { root: string }): Plugin {
+  let started = 0;
+  let phaseStarted = 0;
+  let phase = 'client';
+  let durations: Record<string, number> = {};
+  function advance({ next }: { next: string }) {
+    const now = performance.now();
+    durations[`${phase}Ms`] = Math.round(now - phaseStarted);
+    phase = next;
+    phaseStarted = now;
+  }
   return {
     name: 'naidan-docs-output',
     apply: 'build',
     async buildStart() {
+      started = performance.now();
+      phaseStarted = started;
+      phase = 'client';
+      durations = {};
       this.emitFile({ type: 'asset', fileName: undefined, name: 'locale.js', source: await compileLocaleBootstrap({ root }) });
       this.emitFile({ type: 'asset', name: 'favicon.svg', source: await readFile(path.resolve(root, 'assets/favicon.svg')) });
     },
     // writeBundle runs only after a successful client build, including manifest.
     async writeBundle(_options, bundle) {
+      advance({ next: 'manifest' });
       for (const fileName of Object.keys(bundle)) {
         if (fileName.startsWith('assets/') && !/-[A-Za-z0-9_-]{8}\.[^/]+$/u.test(fileName)) {
           throw new Error(`Docs asset cannot use immutable caching without a content hash: ${fileName}`);
@@ -56,6 +72,7 @@ function createDocsOutputPlugin({ root }: { root: string }): Plugin {
       const temporary = await mkdtemp(path.join(cache, 'render-'));
       try {
         const manifest = parseManifest({ text: await readFile(path.join(output, '.vite/manifest.json'), 'utf8') });
+        advance({ next: 'ssr' });
         await build(mergeConfig(docsCompilerConfig({ root }), {
           configFile: false,
           logLevel: 'error',
@@ -69,6 +86,7 @@ function createDocsOutputPlugin({ root }: { root: string }): Plugin {
           },
         }));
         // A unique output directory prevents stale ESM instances on repeated builds.
+        advance({ next: 'loadRenderer' });
         const renderer = await import(pathToFileURL(path.join(temporary, 'renderer.js')).href) as DocsRenderer;
         if (typeof renderer.renderPage !== 'function') {
           throw new Error('Invalid Docs renderer module');
@@ -97,11 +115,16 @@ function createDocsOutputPlugin({ root }: { root: string }): Plugin {
         if (!homeBrandAssets.script) {
           throw new Error('Missing Docs home brand client');
         }
+        advance({ next: 'render' });
         const renderedPages = new Map<string, RenderedPage>();
+        let componentMs = 0, inspectionMs = 0, documentMs = 0;
+        const pageTimes: { page: string; locale: string; ms: number }[] = [];
         files.set('404.html', renderNotFound({ assets: { styles: homeAssets.styles, scripts: [], favicon }, bootstrap }));
         for (const locale of DOCS_LOCALES) {
           for (const page of DOCS_PAGES) {
+            const pageStart = performance.now();
             const rendered = await renderer.renderPage({ locale, page: page.id });
+            const inspectedFrom = performance.now();
             renderedPages.set(docsHref({ locale, page: page.id }), rendered);
             const assets = manifestEntry({ manifest, name: styleEntryName({ page: page.id }) });
             const scripts: string[] = [];
@@ -125,9 +148,23 @@ function createDocsOutputPlugin({ root }: { root: string }): Plugin {
               throw new Error(`Missing styles for ${page.id}`);
             }
             const relative = `${docsHref({ locale, page: page.id }).slice(DOCS_BASE.length)}index.html`;
+            const documentStart = performance.now();
             files.set(relative, renderProductionDocument({ page: rendered, assets: { styles: assets.styles, scripts, favicon }, bootstrap }));
+            const end = performance.now();
+            componentMs += inspectedFrom - pageStart;
+            inspectionMs += documentStart - inspectedFrom;
+            documentMs += end - documentStart;
+            pageTimes.push({ page: page.id, locale, ms: Math.round(end - pageStart) });
           }
         }
+        console.log('[ci-timing]', JSON.stringify({
+          kind: 'docs-pages',
+          pages: pageTimes.length,
+          componentMs: Math.round(componentMs),
+          inspectionMs: Math.round(inspectionMs),
+          documentMs: Math.round(documentMs),
+          slowest: pageTimes.sort((left, right) => right.ms - left.ms).slice(0, 5),
+        }));
         const home = ({ locale }: { locale: DocsLocale }): RenderedPage => {
           const result = renderedPages.get(docsHref({ locale, page: 'index' }));
           if (!result) {
@@ -138,10 +175,12 @@ function createDocsOutputPlugin({ root }: { root: string }): Plugin {
         const homes = { en: home({ locale: 'en' }), ja: home({ locale: 'ja' }) } satisfies Record<DocsLocale, RenderedPage>;
         files.set('index.html', renderProductionLocaleRoot({ pages: homes, bootstrap, assets: { styles: [...homeAssets.styles, ...searchAssets.styles, ...homeBrandAssets.styles, ...appEntryAssets.styles], scripts: [searchAssets.script, homeBrandAssets.script, appEntryAssets.script], favicon } }));
         files.set('sitemap.xml', createDocsSitemap());
+        advance({ next: 'search' });
         for (const locale of DOCS_LOCALES) {
           files.set(`search-${locale}.json`, JSON.stringify(createSearchIndex({ locale, pages: renderedPages })));
         }
         // Render/validate every page before publishing any HTML.
+        advance({ next: 'publish' });
         for (const [file, html] of files) {
           const target = path.resolve(output, file);
           await mkdir(path.dirname(target), { recursive: true });
@@ -152,6 +191,22 @@ function createDocsOutputPlugin({ root }: { root: string }): Plugin {
       } finally {
         await rm(temporary, { recursive: true, force: true });
       }
+      advance({ next: 'finish' });
+    },
+    // Negative test fixtures can stop before writeBundle, or during SSR.
+    closeBundle() {
+      if (!started) {
+        return;
+      }
+      const lastPhase = phase;
+      advance({ next: 'closed' });
+      console.log('[ci-timing]', JSON.stringify({
+        kind: 'docs-build',
+        lastPhase,
+        totalMs: Math.round(phaseStarted - started),
+        ...durations,
+      }));
+      started = 0;
     },
   };
 }

@@ -49,7 +49,7 @@ jobs:
 
       - name: Run lint
         env:
-          NODE_OPTIONS: --max-old-space-size=6144
+          NODE_OPTIONS: --max-old-space-size=6144 --import=file:///work/scripts/ci-node-timing.mjs
         run: |
           docker run --rm \
             --network none \
@@ -58,6 +58,7 @@ jobs:
             -u "$(id -u):$(id -g)" \
             -v "$PWD:/work" -w /work \
             -e HOME=/tmp -e CI=true -e NODE_OPTIONS \
+            --entrypoint /work/scripts/ci-resources.sh \
             node:22-bookworm npm run lint:ci:${{ matrix.scope }} \
             -- --stats --format ./scripts/ci-eslint-timing.mjs
 
@@ -105,8 +106,10 @@ jobs:
             -u "$(id -u):$(id -g)" \
             -v "$PWD:/work" -w /work \
             -e HOME=/tmp -e CI=true -e FORCE_COLOR -e npm_config_color \
+            --entrypoint /work/scripts/ci-resources.sh \
             node:22-bookworm \
             npm run test -- --shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }} \
+            --logHeapUsage --experimental.importDurations.limit=12 \
             --reporter=default --reporter=./scripts/ci-vitest-timing.mjs \
             2>&1 | tee "$RUNNER_TEMP/test-logs/npm-test-shard-${{ matrix.shardIndex }}-of-${{ matrix.shardTotal }}.log"
 
@@ -174,6 +177,7 @@ jobs:
           NODE_OPTIONS: >-
             --max-old-space-size=8192 --report-on-fatalerror
             --report-exclude-env --report-exclude-network --report-directory=/typecheck-reports
+            --import=file:///work/scripts/ci-node-timing.mjs
         run: |
           mkdir -p "$RUNNER_TEMP/typecheck-reports"
           docker run --rm \
@@ -187,6 +191,7 @@ jobs:
             -v "$RUNNER_TEMP/typecheck-reports:/typecheck-reports" \
             -w /work \
             -e HOME=/tmp -e CI=true -e NODE_OPTIONS \
+            --entrypoint /work/scripts/ci-resources.sh \
             node:22-bookworm \
             npm run typecheck
 
@@ -202,6 +207,33 @@ jobs:
               max_rss_bytes: .resourceUsage.maxRss
             }' "$report"
           done
+
+      # Benchmark local packing and extraction once, after the real checks.
+      # No cache entry is saved or restored by this probe.
+      - name: Measure dependency archive costs
+        continue-on-error: true
+        timeout-minutes: 2
+        shell: bash
+        run: |
+          test -d node_modules && test ! -L node_modules || exit 1
+          date_ms() { date +%s%3N; }
+          start=$(date_ms)
+          bytes=$(du -sb node_modules | cut -f1)
+          scratch=$(mktemp -d "$RUNNER_TEMP/node-modules.XXXXXXXX")
+          available=$(df -B1 --output=avail "$scratch" | tail -1)
+          if (( available < 2 * bytes + 1073741824 )); then
+            echo "::warning::Skipping archive probe due to free space"
+            exit 0
+          fi
+          mkdir "$scratch/restore"
+          pack=$(date_ms)
+          tar --exclude=node_modules/.tmp --exclude='node_modules/.vite*' -cf - node_modules |
+            zstd -q -1 -T2 -o "$scratch/modules.tar.zst"
+          unpack=$(date_ms)
+          zstd -qdc "$scratch/modules.tar.zst" | tar -xf - -C "$scratch/restore"
+          finish=$(date_ms)
+          printf '[ci-timing] {"kind":"dependency-archive","treeBytes":%d,"archiveBytes":%d,"setupMs":%d,"packMs":%d,"unpackMs":%d}\n' \
+            "$bytes" "$(stat -c %s "$scratch/modules.tar.zst")" "$((pack-start))" "$((unpack-pack))" "$((finish-unpack))"
 
   build:
     runs-on: ubuntu-latest
@@ -252,7 +284,7 @@ jobs:
       - name: Run build
         # Keep headroom for memory-intensive standalone and hosted bundles.
         env:
-          NODE_OPTIONS: --max-old-space-size=6144
+          NODE_OPTIONS: --max-old-space-size=6144 --import=file:///work/scripts/ci-node-timing.mjs
         run: |
           # The build may generate TypeScript/router files in the checkout.
           # Keep committed release inputs and tools read-only.
@@ -269,6 +301,7 @@ jobs:
             -v "$PWD/.git:/work/.git:ro" \
             -w /work \
             -e HOME=/tmp -e CI=true -e NODE_OPTIONS \
+            --entrypoint /work/scripts/ci-resources.sh \
             node:22-bookworm npm run build:all
 
       - name: Verify individual artifact inputs
@@ -376,6 +409,7 @@ jobs:
             -u "$(id -u):$(id -g)" \
             -v "$PWD:/work" -w /work \
             -e HOME=/tmp -e CI=true \
+            --entrypoint /work/scripts/ci-resources.sh \
             node:22-bookworm npm run typecheck:docs
 
       - name: Test Docs independently
@@ -387,7 +421,9 @@ jobs:
             -u "$(id -u):$(id -g)" \
             -v "$PWD:/work" -w /work \
             -e HOME=/tmp -e CI=true \
-            node:22-bookworm npm run test:docs -- --reporter=default --reporter=./scripts/ci-vitest-timing.mjs
+            --entrypoint /work/scripts/ci-resources.sh \
+            node:22-bookworm npm run test:docs -- --logHeapUsage --experimental.importDurations.limit=12 \
+            --reporter=default --reporter=./scripts/ci-vitest-timing.mjs
 
       - name: Build Docs independently
         run: |
@@ -398,6 +434,7 @@ jobs:
             -u "$(id -u):$(id -g)" \
             -v "$PWD:/work" -w /work \
             -e HOME=/tmp -e CI=true \
+            --entrypoint /work/scripts/ci-resources.sh \
             node:22-bookworm npm run build:docs
 
       - name: Upload Docs-only artifact
@@ -810,7 +847,7 @@ jobs:
             -w /work/naidan-server -e HOME=/tmp -e GOROOT=/goroot -e GOTOOLCHAIN=local \
             -e GOMODCACHE=/gomod -e GOPROXY=off \
             -e GOCACHE=/scratch/cache -e GOTMPDIR=/scratch \
-            node:22-bookworm bash -euc 'export PATH="/goroot/bin:$PATH"; go run build.go'
+            node:22-bookworm bash /work/scripts/ci-resources.sh go bash -euc 'export PATH="/goroot/bin:$PATH"; go run build.go'
       - name: Package server targets for this tag
         if: github.ref_type == 'tag'
         run: |
@@ -1043,6 +1080,114 @@ jobs:
           path: ${{ runner.temp }}/distribution/
           if-no-files-found: error
           compression-level: 0
+
+  # Keep the upload off the measured jobs. Only read this run's timings.
+  collect_ci_timings:
+    if: ${{ !cancelled() && github.ref == 'refs/heads/test-feature/ci-timing' }}
+    needs:
+      - lint
+      - merge_test_logs
+      - test_python_server
+      - typecheck
+      - publish_to_cloudflare
+      - publish_to_cloudflare_local_only
+      - publish_to_cloudflare_curated
+      - prepare_release
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+    timeout-minutes: 3
+    continue-on-error: true
+    steps:
+      - name: Collect timing records and step durations
+        uses: actions/github-script@v9.0.0
+        with:
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const { stripVTControlCharacters } = require('node:util');
+            const dir = path.join(process.env.RUNNER_TEMP, 'ci-timing');
+            fs.mkdirSync(dir);
+            const params = { ...context.repo, run_id: context.runId, attempt_number: Number(process.env.GITHUB_RUN_ATTEMPT) };
+            const { data: run } = await github.request('GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}', params);
+            const { data } = await github.request('GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs', { ...params, per_page: 100 });
+            if (data.jobs.length !== data.total_count) core.warning('Job list is incomplete');
+            const measured = new Set(['Run lint', 'Run tests', 'Run typecheck', 'Run build', 'Test Docs independently',
+              'Build the branch server binary', 'Verify the web build from this run']);
+            const times = ({ name, started_at, completed_at, conclusion }) => ({ name, started_at, completed_at, conclusion });
+            const jobs = data.jobs.filter(job => job.name !== 'collect_ci_timings').map(job => ({
+              id: job.id, ...times(job), steps: (job.steps ?? []).map(times),
+            }));
+            const report = { run: run.id, attempt: run.run_attempt, sha: run.head_sha, created_at: run.created_at, jobs };
+            const save = () => fs.writeFileSync(path.join(dir, 'run.json'), JSON.stringify(report, undefined, 2));
+            save();
+
+            // Retain only structured measurements and numeric compiler counters.
+            function extract({ text }) {
+              const rows = [];
+              for (const raw of text.split('\n')) {
+                const line = stripVTControlCharacters(raw).trim();
+                const stamp = line.match(/^\d{4}-\d\d-\d\dT[\d:.]+Z /)?.[0] ?? '';
+                const message = line.slice(stamp.length);
+                const metric = message.match(/^\[ci-timing\] (\{.*\})$/);
+                if (metric) {
+                  try {
+                    const row = JSON.parse(metric[1]);
+                    if (/^[a-z-]+$/.test(row.kind)) rows.push(stamp + '[ci-timing] ' + JSON.stringify(row));
+                  } catch { core.warning('Invalid timing record'); }
+                  continue;
+                }
+                const received = message.match(/^Received (\d+) of (\d+) /);
+                const uploaded = message.match(/^Artifact [\w.-]+ has been successfully uploaded! Final size is (\d+) bytes/);
+                let transfer;
+                if (received) transfer = { event: 'received', bytes: Number(received[1]), totalBytes: Number(received[2]) };
+                if (uploaded) transfer = { event: 'uploaded', bytes: Number(uploaded[1]) };
+                if (message.startsWith('Cache restored successfully')) transfer = { event: 'cache-hit' };
+                if (message.includes('npm cache is not found')) transfer = { event: 'cache-miss' };
+                if (message === '22-bookworm: Pulling from library/node') transfer = { event: 'pull-start' };
+                if (message.startsWith('Status: Downloaded newer image for node:22-bookworm')) transfer = { event: 'pull-end' };
+                if (transfer) rows.push(stamp + '[ci-timing] ' + JSON.stringify({ kind: 'transfer', ...transfer }));
+                const stat = message.match(/^((?:Aggregate )?(?:Files|Types|Instantiations|Memory used|[A-Za-z/ -]+ time)):\s+([\d.]+)(K|s)?$/);
+                if (stat) {
+                  rows.push(stamp + '[ci-timing] ' + JSON.stringify({
+                    kind: 'tsc', counter: stat[1], value: Number(stat[2]), unit: stat[3],
+                  }));
+                }
+              }
+              return rows;
+            }
+
+            const targets = jobs.filter(job => job.conclusion !== 'skipped' && job.steps.some(step => measured.has(step.name)));
+            async function collect({ job }) {
+              for (let attempt = 0; attempt < 3; attempt++) {
+                if (attempt) await new Promise(resolve => setTimeout(resolve, 2000 * attempt));
+                try {
+                  const { data } = await github.request('GET /repos/{owner}/{repo}/actions/jobs/{job_id}/logs',
+                    { ...context.repo, job_id: job.id, request: { timeout: 15000 } });
+                  const rows = extract({ text: Buffer.from(data).toString('utf8') });
+                  if (!rows.some(line => /"kind":"(resources|fingerprint|npm-ci|eslint|vitest|verify)"/.test(line))) continue;
+                  fs.writeFileSync(path.join(dir, job.id + '.log'), rows.join('\n') + '\n');
+                  job.records = rows.length;
+                  return;
+                } catch {
+                  // Logs may not be available immediately after a job ends.
+                }
+              }
+              job.records = 0;
+              core.warning('Missing timing data for job ' + job.id);
+            }
+            for (let i = 0; i < targets.length; i += 4) {
+              await Promise.all(targets.slice(i, i + 4).map(job => collect({ job })));
+              save();
+            }
+            core.info('Collected timing logs for ' + targets.filter(job => job.records).length + '/' + targets.length + ' jobs');
+      - name: Upload CI measurements
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: ci-timing-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/ci-timing/
+          if-no-files-found: warn
 
   release_to_github:
     needs: prepare_release

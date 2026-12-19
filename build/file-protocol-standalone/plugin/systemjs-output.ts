@@ -10,13 +10,23 @@ import {
 } from '../file-protocol-startup-support.ts';
 import { babelTransformDynamicImportPlugin, babelTransformModulesSystemjsPlugin } from '../babel-runtime.ts';
 
+type ChunkTiming = {
+  fileName: string;
+  beforeBytes: number;
+  afterBytes: number;
+  modules: number;
+  embeddedBinary: boolean;
+  ms: number;
+};
+
 async function transformOutputChunkToSystemJsInPlace({
   output,
   diagnostics,
 }: Readonly<{
   output: OutputChunk;
   diagnostics: StandaloneBuildDiagnostics;
-}>): Promise<void> {
+}>): Promise<ChunkTiming> {
+  const start = performance.now();
   const chunkRecord: ChunkDiagnostic = {
     fileName: output.fileName,
     name: output.name,
@@ -50,6 +60,14 @@ async function transformOutputChunkToSystemJsInPlace({
   output.map = null;
   chunkRecord.afterBytes = Buffer.byteLength(output.code);
   diagnostics.chunks.push(chunkRecord);
+  return {
+    fileName: chunkRecord.fileName,
+    beforeBytes: chunkRecord.beforeBytes,
+    afterBytes: chunkRecord.afterBytes,
+    modules: chunkRecord.moduleIds.length,
+    embeddedBinary: chunkRecord.moduleIds.some(id => id.startsWith('\0virtual:file-protocol-standalone/binary/')),
+    ms: performance.now() - start,
+  };
 }
 
 export function createSystemJsOutputPlugin({
@@ -114,17 +132,43 @@ export function createSystemJsOutputPlugin({
         const outputByFileName = new Map(outputs.map(output => [output.fileName, output]));
         const chunkByFileName = new Map(chunkOutputs.map(output => [output.fileName, output]));
         const transformStart = performance.now();
-        let longestMs = 0;
+        const timings: ChunkTiming[] = [];
         for (const output of chunkOutputs) {
-          const chunkStart = performance.now();
-          await transformOutputChunkToSystemJsInPlace({ output, diagnostics });
-          longestMs = Math.max(longestMs, performance.now() - chunkStart);
+          timings.push(await transformOutputChunkToSystemJsInPlace({ output, diagnostics }));
         }
+        const ms = Math.round(performance.now() - transformStart);
+        const bands = {
+          under10ms: { chunks: 0, ms: 0, beforeBytes: 0, afterBytes: 0 },
+          from10toUnder100ms: { chunks: 0, ms: 0, beforeBytes: 0, afterBytes: 0 },
+          atLeast100ms: { chunks: 0, ms: 0, beforeBytes: 0, afterBytes: 0 },
+        };
+        for (const timing of timings) {
+          const band = timing.ms < 10 ? bands.under10ms : timing.ms < 100 ? bands.from10toUnder100ms : bands.atLeast100ms;
+          band.chunks++;
+          band.ms += timing.ms;
+          band.beforeBytes += timing.beforeBytes;
+          band.afterBytes += timing.afterBytes;
+        }
+        for (const band of Object.values(bands)) {
+          band.ms = Math.round(band.ms);
+        }
+        // Keep timings out of the reproducible build diagnostics. Only include
+        // generated file names and numeric summaries, never code or module IDs.
+        timings.sort((left, right) => left.ms - right.ms);
+        const slowest = timings.slice(-5).reverse().map(item => ({ ...item, ms: Math.round(item.ms) }));
+        const p50Ms = Math.round(timings[Math.ceil(timings.length * 0.50) - 1]?.ms ?? 0);
+        const p95Ms = Math.round(timings[Math.ceil(timings.length * 0.95) - 1]?.ms ?? 0);
+        timings.sort((left, right) => right.afterBytes - left.afterBytes);
         console.log('[ci-timing]', JSON.stringify({
           kind: 'systemjs',
           chunks: chunkOutputs.length,
-          longestMs: Math.round(longestMs),
-          ms: Math.round(performance.now() - transformStart),
+          longestMs: slowest[0]?.ms ?? 0,
+          ms,
+          p50Ms,
+          p95Ms,
+          bands,
+          slowest,
+          largest: timings.slice(0, 5).map(item => ({ ...item, ms: Math.round(item.ms) })),
         }));
 
         const htmlOutputs = Object.values(bundle).filter(

@@ -72,6 +72,46 @@ const standaloneBuildBudgets = {
 
 const PRIVACY_FETCH_BROKER_ASSET_DIR = 'assets/privacy-fetch-broker';
 
+// Milestones only. Parallel hooks may overlap, so do not serialize them to
+// obtain timings. Process CPU includes the bundler's native worker threads.
+function createBuildTimingPlugin({ mode }: { mode: string }): Plugin {
+  function mark({ hook }: { hook: string }) {
+    const cpu = process.cpuUsage();
+    console.log('[ci-timing]', JSON.stringify({
+      kind: 'vite',
+      mode,
+      hook,
+      atMs: Date.now(),
+      uptimeMs: Math.round(process.uptime() * 1000),
+      userUs: cpu.user,
+      systemUs: cpu.system,
+      peakRssKiB: process.resourceUsage().maxRSS,
+    }));
+  }
+  return {
+    name: 'naidan-build-timing',
+    apply: 'build',
+    buildStart() {
+      mark({ hook: 'buildStart' });
+    },
+    buildEnd() {
+      mark({ hook: 'buildEnd' });
+    },
+    renderStart() {
+      mark({ hook: 'renderStart' });
+    },
+    generateBundle() {
+      mark({ hook: 'generateBundle' });
+    },
+    writeBundle() {
+      mark({ hook: 'writeBundle' });
+    },
+    closeBundle() {
+      mark({ hook: 'closeBundle' });
+    },
+  };
+}
+
 function ensureExistingPath(relativePath: string): string {
   const absolutePath = path.resolve(import.meta.dirname, relativePath);
   if (!fs.existsSync(absolutePath)) {
@@ -103,6 +143,7 @@ const manualGzipWasmPlugin = ({ outDir }: { outDir: string }): Plugin => ({
           await processDirectory(fullPath);
         } else if (entry.isFile() && entry.name.endsWith('.wasm')) {
           const gzPath = `${fullPath}.gz`;
+          const start = performance.now();
           console.log(`  \u21A9 Compressing: ${entry.name}`);
 
           const source = fs.createReadStream(fullPath);
@@ -111,6 +152,13 @@ const manualGzipWasmPlugin = ({ outDir }: { outDir: string }): Plugin => ({
 
           try {
             await promisify(pipeline)(source, gzip, destination);
+            console.log('[ci-timing]', JSON.stringify({
+              kind: 'wasm-gzip',
+              bytes: source.bytesRead,
+              compressed: destination.bytesWritten,
+              atMs: Date.now(),
+              ms: Math.round(performance.now() - start),
+            }));
             // Verify source exists before unlink (sanity check)
             if (fs.existsSync(fullPath)) {
               await fs.promises.unlink(fullPath);
@@ -240,6 +288,7 @@ export default defineConfig(({ mode, command }) => {
       },
     },
     plugins: [
+      (isStandalone || isHosted) && createBuildTimingPlugin({ mode }),
       mode !== 'test' && createDocsDevBridge(),
       (mode !== 'test' || command === 'build') && createTestOnlyBoundaryPlugin(),
       (mode !== 'test' || command === 'build') && createNodeEnvBoundaryPlugin({ rootDir: import.meta.dirname }),
@@ -436,12 +485,19 @@ const copyZipPlugin = (): Plugin => ({
   name: 'copy-zip-plugin',
   apply: 'build',
   async closeBundle() {
+    const start = performance.now();
     const hostedDistDir = path.resolve(import.meta.dirname, 'dist/hosted');
     const copiedFileNames = copyStandalonePackagesToHosted({
       sourceDirectory: path.resolve(import.meta.dirname, 'dist'),
       hostedDirectory: hostedDistDir,
       locales: UI_LOCALES,
     });
+    console.log('[ci-timing]', JSON.stringify({
+      kind: 'copy-zips',
+      files: copiedFileNames.length,
+      atMs: Date.now(),
+      ms: Math.round(performance.now() - start),
+    }));
     if (copiedFileNames.length === 0) {
       console.warn('  ! Standalone zips not found. Run the standalone build first if you want to include the offline version.');
       return;
