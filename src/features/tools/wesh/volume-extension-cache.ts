@@ -1,5 +1,5 @@
 import type { VolumeId } from '@/01-models/ids';
-import type { VolumeAccess } from '@/01-models/volume-access';
+import type { VolumeAccess } from '@/storage/service/volume-access';
 
 const _extensionsByVolume = new Map<VolumeId, Set<string>>();
 const _controllers = new Map<VolumeId, AbortController>();

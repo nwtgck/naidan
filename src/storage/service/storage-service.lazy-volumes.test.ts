@@ -7,7 +7,7 @@ import { StorageService } from './index';
 import { createLazyVolumeTestHarness, type MemoryFile } from './lazy-volumes.test-support';
 import { createRemoteDirectoryHandle } from '@/utils/remote-directory-handle';
 import type { IStorageProvider } from './interface';
-import type { StoredVolumeAccess } from '@/01-models/volume-access';
+import type { StoredVolumeAccess } from './volume-access';
 import type { ChangeListener, StorageChangeEvent } from './synchronizer';
 import type { VolumeId } from '@/01-models/ids';
 import { DEFAULT_SETTINGS, type Volume } from '@/01-models/types';

@@ -9,14 +9,6 @@ export const managedVolumeReferenceSchema = z.object({
   volumeId: z.string().min(1).transform(raw => toVolumeId({ raw })),
 });
 
-export type StoredVolumeAccess =
-  | { kind: 'native', volume: Volume, handle: FileSystemDirectoryHandle }
-  | { kind: 'incomplete', volumeId: VolumeId, handle: FileSystemDirectoryHandle }
-  | { kind: 'missing', volumeId: VolumeId };
-
-export type VolumeAccess = StoredVolumeAccess
-  | { kind: 'managed', volume: Volume, reference: ManagedVolumeReference };
-
 export type LazyVolumeState = Readonly<{
   volume: Volume,
   phase: 'copying' | 'paused' | 'saved' | 'failed',

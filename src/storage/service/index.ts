@@ -47,7 +47,8 @@ import type { ImageGenerationRecord } from '@/01-models/image-generation-history
 import type { NaidanRpcRegistration } from '@/01-models/naidan-rpc';
 import { readNaidanRpcRegistry, writeNaidanRpcRegistry, sameNaidanRpcRegistry } from './naidan-rpc-registry';
 import type { NaidanRpcRegistryAccess, NaidanRpcRegistrySnapshot } from './naidan-rpc-registry';
-import type { LazyVolumeState, ManagedVolumeReference, VolumeAccess } from '@/01-models/volume-access';
+import type { LazyVolumeState, ManagedVolumeReference } from '@/01-models/volume-access';
+import type { VolumeAccess } from './volume-access';
 import type { LazyVolumeManager, ManagedVolumeConnection } from './lazy-volumes';
 import { readLazyVolumeState, subscribeLazyVolumeState } from './lazy-volume-state';
 import { BinaryObjectReads, type BinaryObjectRead, type BinaryObjectReadInvalidation } from './binary-object-reads';

@@ -7,7 +7,7 @@ import type { StoredChatMeta, StoredChatGroup } from '@/00-format/core-records';
 import type { BinaryObjectId, ChatGroupId, ChatId, VolumeId } from '@/01-models/ids';
 import { idToRaw } from '@/01-models/ids';
 import type { ExperimentalNaidanRpcRegistryDto } from '@/00-format/00-dto/experimental-naidan-rpc.dto';
-import type { StoredVolumeAccess } from '@/01-models/volume-access';
+import type { StoredVolumeAccess } from './volume-access';
 import type { VolumeSettings, WeshToolSettings } from '@/01-models/experimental-settings';
 
 export type { ChatSummary };

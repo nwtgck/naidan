@@ -24,7 +24,7 @@ import type { VolumeSettings, WeshToolSettings } from '@/01-models/experimental-
 import { toBinaryObjectId } from '@/01-models/ids';
 import { promiseAllKeyed } from '@/utils/promise';
 import { type ExperimentalNaidanRpcRegistryDto } from '@/00-format/00-dto/experimental-naidan-rpc.dto';
-import type { StoredVolumeAccess } from '@/01-models/volume-access';
+import type { StoredVolumeAccess } from '@/storage/service/volume-access';
 import { getVolumeSynchronizer, withVolumeFilesLock } from '@/storage/service/volume-files-lock';
 
 interface FileSystemFileHandleWithWritable extends FileSystemFileHandle {

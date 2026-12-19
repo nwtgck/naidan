@@ -1,7 +1,7 @@
 import { storageService } from '@/storage/service';
 import type { ChatGroupId, ChatId, VolumeId } from '@/01-models/ids';
 import type { Mount, Settings } from '@/01-models/types';
-import type { VolumeAccess } from '@/01-models/volume-access';
+import type { VolumeAccess } from '@/storage/service/volume-access';
 import { getEffectiveWeshMounts, shouldIncludeWritableTmpMount } from './mount-policy';
 import { createNaidanSysfsMount } from './naidan-sysfs/mount';
 import { normalizePath } from './path';
