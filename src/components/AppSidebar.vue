@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, defineComponent, h, ref, shallowReactive, watch, type Component } from 'vue';
 import { RouterLink } from 'vue-router';
-import { ArrowLeftIcon, GhostIcon, LibraryBigIcon, RotateCcwIcon, SettingsIcon } from 'lucide-vue-next';
+import { SquarePenIcon, ArrowLeftIcon, GhostIcon, LibraryBigIcon, RotateCcwIcon, SettingsIcon } from 'lucide-vue-next';
 import SidebarHeader from '@/components/SidebarHeader.vue';
 import SidebarDebugControls from '@/components/SidebarDebugControls.vue';
 import LauncherButton from '@/components/LauncherButton.vue';
@@ -11,6 +11,7 @@ import { requestAppSettings, useAppEntry } from '@/composables/useAppEntry';
 import { useChatReturn } from '@/composables/useChatReturn';
 import { useLayout } from '@/composables/useLayout';
 import { useSettings } from '@/composables/useSettings';
+import { mediaNavigation } from '@/features/audio-studio/navigation';
 import { useImageGenerationWorkspaceNavigation } from '@/features/image-generation/session/navigation';
 import { useLiveConversationNavigation } from '@/features/live-conversation/navigation';
 import { useTranslationNavigation } from '@/features/translation/navigation';
@@ -31,14 +32,23 @@ const chatGroupCreation = ref<'open' | 'closed'>('closed');
 const contentReady = ref(false);
 const modelControlsReady = ref(false);
 const failures = shallowReactive<Partial<Record<SidebarTarget, { error: unknown, retry: () => void }[]>>>({});
-const failure = computed(() => failures[target.value]?.[0]);
+// The frame paints before the startup navigation gate opens. Starting an async
+// component during that first render would evaluate the feature graph too early.
+const featuresActive = computed(() => props.postStartupFeatures === 'active');
+const media = computed(() => {
+  if (!featuresActive.value || (target.value !== 'audio_generation' && target.value !== 'audio_studio')) {
+    return undefined;
+  }
+  const navigation = mediaNavigation.value;
+  return navigation?.path === entry.effectiveRoute.value?.path.replace(/\/+$/, '') ? navigation : undefined;
+});
+// Narration and the other studio routes load the same sessions chunk.
+const failureOwner = computed(() => media.value ? 'audio_studio' : target.value);
+const failure = computed(() => failures[failureOwner.value]?.[0]);
 const failureDetails = computed(() => {
   const error = failure.value?.error;
   return error instanceof Error ? error.message : error === undefined ? undefined : String(error);
 });
-// The frame paints before the startup navigation gate opens. Starting an async
-// component during that first render would evaluate the feature graph too early.
-const featuresActive = computed(() => props.postStartupFeatures === 'active');
 
 function sidebarComponent<T extends Component>({ loader, owner }: { loader: () => Promise<{ default: T }>, owner: SidebarTarget }) {
   return defineAsyncComponent<T>({
@@ -77,6 +87,7 @@ const WorkflowSidebar = sidebarComponent({ loader: () => import('@/features/work
 const WorkflowSidebarActions = sidebarComponent({ loader: () => import('@/features/workflow/components/WorkflowSidebarActions.vue'), owner: 'workflow' });
 const AudioTranscriptionSidebar = sidebarComponent({ loader: () => import('@/features/audio-transcription/components/AudioTranscriptionSidebar.vue'), owner: 'audio_transcription' });
 const DeveloperSidebar = sidebarComponent({ loader: () => import('@/components/DeveloperToolsSidebar.vue'), owner: 'developer_tools' });
+const MediaSessions = sidebarComponent({ loader: () => import('@/features/audio-studio/MediaSessions.vue'), owner: 'audio_studio' });
 
 const label = computed(() => {
   const value = target.value;
@@ -86,6 +97,7 @@ const label = computed(() => {
   case 'live_conversation': return lazyStrings.launcher__live_conversation();
   case 'translation': return lazyStrings.launcher__translation();
   case 'workflow': return lazyStrings.launcher__workflows();
+  case 'audio_studio': return media.value?.title;
   case 'audio_generation': return lazyStrings.launcher__audio_generation();
   case 'audio_transcription': return lazyStrings.launcher__audio_transcription();
   case 'developer_tools': return lazyStrings.launcher__developer_tools();
@@ -109,7 +121,8 @@ const contentAvailable = computed(() => {
   case 'image_generation': return generationNavigation.value !== undefined;
   case 'live_conversation': return liveNavigation.value !== undefined;
   case 'translation': return translationNavigation.value !== undefined;
-  case 'audio_generation': case 'settings': case 'model_preview': case 'recovery': case 'pending': return false;
+  case 'audio_studio': case 'audio_generation': return media.value !== undefined;
+  case 'settings': case 'model_preview': case 'recovery': case 'pending': return false;
   default: {
     const exhaustive: never = value;
     return exhaustive;
@@ -119,7 +132,8 @@ const contentAvailable = computed(() => {
 const waitingForContent = computed(() => {
   const value = target.value;
   switch (value) {
-  case 'audio_generation': case 'settings': case 'model_preview': case 'recovery': return false;
+  case 'audio_studio': case 'audio_generation': return media.value !== undefined && !contentReady.value;
+  case 'settings': case 'model_preview': case 'recovery': return false;
   case 'chat': case 'image_generation': case 'live_conversation': case 'translation': case 'workflow': case 'audio_transcription': case 'developer_tools': case 'pending': return !contentAvailable.value || !contentReady.value;
   default: {
     const exhaustive: never = value;
@@ -135,8 +149,8 @@ watch(target, () => {
 });
 
 function retrySidebar(): void {
-  const pending = failures[target.value];
-  delete failures[target.value];
+  const pending = failures[failureOwner.value];
+  delete failures[failureOwner.value];
   for (const item of pending ?? []) {
     item.retry();
   }
@@ -156,7 +170,12 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
     </SidebarHeader>
     <PWAUpdateNotification />
 
-    <div v-if="target !== 'audio_transcription' && target !== 'audio_generation'" :tw-class="['shrink-0 space-y-2 py-2', isSidebarOpen ? 'px-4' : 'px-1']" data-testid="sidebar-primary">
+    <div v-if="media" :tw-class="['shrink-0 py-2', isSidebarOpen ? 'px-4' : 'px-1']">
+      <button type="button" :title="lazyStrings.AppSidebar__new_studio_session()" :aria-label="lazyStrings.AppSidebar__new_studio_session()" data-testid="studio-new-session" @click="media.create()" :tw-class="['flex min-h-9 items-center justify-center gap-2 rounded-xl border border-gray-200 bg-gray-50/70 text-xs font-medium text-gray-700 hover:bg-blue-50 dark:border-gray-700/70 dark:bg-gray-800/50 dark:text-gray-200 dark:hover:bg-blue-500/10', isSidebarOpen ? 'w-full px-3 py-2.5' : 'h-9 w-9']">
+        <SquarePenIcon aria-hidden="true" tw-class="h-4 w-4 shrink-0 text-blue-500 dark:text-blue-400" /><span v-if="isSidebarOpen">{{ lazyStrings.AppSidebar__new_studio_session() }}</span>
+      </button>
+    </div>
+    <div v-else-if="target !== 'audio_transcription' && target !== 'audio_generation' && target !== 'audio_studio'" :tw-class="['shrink-0 space-y-2 py-2', isSidebarOpen ? 'px-4' : 'px-1']" data-testid="sidebar-primary">
       <template v-if="featuresActive">
         <ChatSidebarActions v-if="target === 'chat'" :expanded="isSidebarOpen" :content-ready="contentReady" @create-chat-group="chatGroupCreation = 'open'" />
         <ImageSidebarActions v-else-if="target === 'image_generation' && generationNavigation" :navigation="generationNavigation" :expanded="isSidebarOpen" />
@@ -178,6 +197,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
         <TranslationSidebar v-else-if="target === 'translation' && translationNavigation" :navigation="translationNavigation" @vue:mounted="contentReady = true" />
         <WorkflowSidebar v-else-if="target === 'workflow'" @vue:mounted="contentReady = true" />
         <AudioTranscriptionSidebar v-else-if="target === 'audio_transcription'" :expanded="isSidebarOpen" @vue:mounted="contentReady = true" />
+        <MediaSessions v-else-if="media" :key="media.path" :navigation="media" :expanded="isSidebarOpen" @vue:mounted="contentReady = true" />
         <DeveloperSidebar v-else-if="target === 'developer_tools'" :expanded="isSidebarOpen" @vue:mounted="contentReady = true" @open-model-support-investigation="emit('openModelSupportInvestigation', $event)" />
       </template>
       <div v-if="failure" role="alert" :tw-class="['space-y-2 py-4 text-xs text-red-600 dark:text-red-400', isSidebarOpen ? 'px-4' : 'px-1']" data-testid="sidebar-load-error">

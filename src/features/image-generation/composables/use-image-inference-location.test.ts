@@ -1,3 +1,4 @@
+import { unexpectedAudioMethods } from '@/features/naidan-rpc-integration/audio.test-support';
 import { afterEach, expect, it, vi } from 'vitest';
 import { effectScope } from 'vue';
 import { toBinaryObjectId, toNaidanRpcRegistrationId, toNaidanRpcPeerPublicKey } from '@/01-models/ids';
@@ -31,7 +32,7 @@ function setup() {
   const unexpected = vi.fn((): never => {
     throw new Error('No automatic generation or connection');
   });
-  const client: NaidanPeerClient = { getProvidedMethods: unexpected, listImageModels, generateImage: unexpected, listChatModels: unexpected, generateChat: unexpected };
+  const client: NaidanPeerClient = { ...unexpectedAudioMethods, getProvidedMethods: unexpected, listImageModels, generateImage: unexpected, listChatModels: unexpected, generateChat: unexpected };
   const stop = new AbortController();
   const bindClient = vi.fn(() => ({ client, signal: stop.signal, registration }));
   const reload = vi.fn(async () => {}), list = vi.fn(() => [registration, second].map(registration => ({ registration, phase: 'connected', persistence: 'saved', registryPersistence: 'durable' } as RpcRegistrationView)));

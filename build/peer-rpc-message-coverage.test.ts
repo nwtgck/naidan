@@ -7,7 +7,7 @@ import { readTestMessageSource } from './boundary-strings/message-source.test-su
 
 it('keeps peer management and image RPC copy translated and independently registered in all supported locales', () => {
   const root = path.resolve(import.meta.dirname, '..');
-  const scopes = ['naidanRpc__', 'NaidanRpcTab__', 'ImageExecutionTarget__', 'ImageRecoveredOutputs__', 'ImagePendingRuns__'];
+  const scopes = ['naidanRpc__', 'NaidanRpcTab__', 'RpcPeerProvision__', 'ImageExecutionTarget__', 'ImageRecoveredOutputs__', 'ImagePendingRuns__'];
   const catalog = readBoundaryStringMessageCatalog({ root, paths: createBoundaryStringProjectPaths({ root }) });
   const messages = catalog.messages.filter(({ key }) => scopes.some(scope => key.startsWith(scope)));
   expect(messages.length).toBeGreaterThan(69);

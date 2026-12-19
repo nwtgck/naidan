@@ -19,6 +19,9 @@ describe('sidebar target', () => {
     ['/workflows', 'workflow'],
     ['/workflows/runs/current', 'workflow'],
     ['/audio-generation', 'audio_generation'],
+    ['/audio-drama', 'audio_studio'],
+    ['/recording-enhancement', 'audio_studio'],
+    ['/video-subtitle-editing/', 'audio_studio'],
     ['/audio-transcription', 'audio_transcription'],
     ['/audio-transcription/files', 'audio_transcription'],
     ['/audio-transcription/files/', 'audio_transcription'],
@@ -42,6 +45,7 @@ describe('sidebar target', () => {
   it.each([
     '/image-generation-other', '/live-conversation-old', '/translation-tools',
     '/workflows-backup', '/audio-generation-other', '/audio-transcription-other', '/chatroom', '/chat-groups',
+    '/audio-drama-draft', '/recording-enhancement-tools', '/video-subtitle-editing-legacy',
     '/debugging', '/llama-cpp-browser/diagnostics-other', '/settings-old', '/unknown',
   ])('does not claim the unrelated route %s by its prefix', path => {
     expect(resolveSidebarTarget({ route: { path, params: {}, query: {} }, entryKind: 'ordinary' })).toBe('recovery');

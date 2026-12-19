@@ -11,9 +11,9 @@ describe('standalone facades', () => {
     expect(alias?.replacement).toBe('/repo/src/features/stable-diffusion-cpp-browser/inference/engine-standalone.ts');
   });
 
-  it('keeps speech on its Worker-free standalone client', () => {
-    const facadePath = '@/features/speech-cpp-browser/worker/client';
-    const standalonePath = 'src/features/speech-cpp-browser/worker/client-standalone.ts';
+  it.each(['', 'recognition/', 'production/'])('keeps speech %s on its Worker-free standalone client', prefix => {
+    const facadePath = `@/features/speech-cpp-browser/${prefix}worker/client`;
+    const standalonePath = `src/features/speech-cpp-browser/${prefix}worker/client-standalone.ts`;
     const aliases = createStandaloneFacadeAliases({ resolvePath: path => `/repo/${path}` });
     const alias = aliases.find(({ find }) => find instanceof RegExp && find.test(facadePath));
     expect(alias?.replacement).toBe(`/repo/${standalonePath}`);

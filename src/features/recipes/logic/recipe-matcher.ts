@@ -1,4 +1,5 @@
 import type { RecipeModel } from '@/features/recipes/logic/recipe';
+import { matchModelIdPatterns } from '@/01-models/model-id-pattern';
 
 export interface MatchResult {
   modelId?: string,
@@ -12,26 +13,13 @@ export interface MatchResult {
 export function matchRecipeModels(
   { recipeModels, availableModelIds }: { recipeModels: RecipeModel[], availableModelIds: readonly string[] },
 ): MatchResult {
-  for (const recipeModel of recipeModels) {
-    switch (recipeModel.type) {
-    case 'regex':
-      try {
-        const regex = new RegExp(recipeModel.pattern, recipeModel.flags.join(''));
-        const match = availableModelIds.find((id) => regex.test(id));
-        if (match) {
-          return { modelId: match };
-        }
-      } catch (e) {
-        return { error: `Invalid regex: ${recipeModel.pattern}. ${e instanceof Error ? e.message : String(e)}` };
-      }
-      break;
-    default: {
-      const _ex: never = recipeModel.type;
-      return { error: `Unknown model type: ${String(_ex)}` };
-    }
-    }
+  const result = matchModelIdPatterns({ patterns: recipeModels, availableModelIds });
+  switch (result.kind) {
+  case 'matched': return { modelId: result.modelId };
+  case 'invalid': return { error: result.error };
+  case 'unmatched': return {};
+  default: throw new Error(String(result satisfies never));
   }
-  return {};
 }
 
 export interface MultiMatchResult {

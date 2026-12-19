@@ -1,3 +1,4 @@
+import { bindAudioInference } from './resources';
 import type { OwnedInferenceResources } from './resources';
 import type { HostModelDirectoryId } from '@/01-models/ids';
 
@@ -8,7 +9,14 @@ export function createReadOnlyResources({ directories }: { directories(): readon
   const unavailable = async (): Promise<never> => {
     throw new Error('Local inference provision is not included in this build');
   };
-  return { listChatModels: unavailable, listImageModels: unavailable, generateChat: unavailable, generateImage: unavailable, dispose() {} };
+  return {
+    audio: bindAudioInference({ dispatch: unavailable }),
+    listChatModels: unavailable,
+    listImageModels: unavailable,
+    generateChat: unavailable,
+    generateImage: unavailable,
+    dispose() {},
+  };
 }
 
 export const TEST_ONLY = {

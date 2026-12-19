@@ -1,3 +1,4 @@
+import { unexpectedAudioMethods } from '@/features/naidan-rpc-integration/audio.test-support';
 import { createInferenceBudget } from '@/features/naidan-rpc-integration/handlers/inference/budget';
 import { expect, it, vi } from 'vitest';
 import { createInferenceLifetime } from './inference-lifetime';
@@ -5,6 +6,7 @@ import type { OwnedInferenceResources } from '@/features/naidan-rpc-integration/
 
 function resource(): OwnedInferenceResources {
   return {
+    audio: unexpectedAudioMethods,
     listChatModels: vi.fn(async () => []),
     listImageModels: vi.fn(async () => []),
     generateChat: vi.fn<OwnedInferenceResources['generateChat']>(async () => ({ content: '', reasoningContent: '', toolCalls: [], finishReason: 'stop' })),
@@ -42,6 +44,23 @@ it('a cancelled call cannot enter a native method after its import completes', a
   await rejected;
   expect(native.listImageModels).not.toHaveBeenCalled();
   await owner.retire();
+  expect(native.dispose).toHaveBeenCalledOnce();
+});
+
+it('shares audio acquisition with chat and fences audio work during retirement', async () => {
+  const list = vi.fn(async () => [{ modelId: 'user/clean', kind: 're-use' as const }]);
+  const native = { ...resource(), audio: { ...unexpectedAudioMethods, listAudioEnhancementModels: list } };
+  const load = vi.fn(async () => native);
+  const owner = createInferenceLifetime({ load, budgets: [] });
+  const signal = new AbortController().signal;
+  await owner.resources.listChatModels({ signal });
+  await expect(owner.resources.audio.listAudioEnhancementModels({ signal })).resolves.toEqual([{ modelId: 'user/clean', kind: 're-use' }]);
+  expect(load).toHaveBeenCalledOnce();
+  const pending = owner.resources.audio.listAudioEnhancementModels({ signal });
+  const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  await owner.retire();
+  await rejected;
+  expect(list).toHaveBeenCalledOnce();
   expect(native.dispose).toHaveBeenCalledOnce();
 });
 

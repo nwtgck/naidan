@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { unexpectedAudioMethods } from '@/features/naidan-rpc-integration/audio.test-support';
 import type { NaidanRpcRegistryAccess } from '@/storage/service/naidan-rpc';
 import { expect, it, vi } from 'vitest';
 import { preparePeerImageExecution } from './image-execution';
@@ -62,7 +63,7 @@ async function setup() {
     onProgress({ value: { phase: 'computing', completed: 2, total: 4 } });
     return { png: image(), width: 256, height: 256, modelVersion: 'test', resolvedParameters: { steps: 4, guidance: 7, vaeTileSize: 32 } };
   });
-  const resources: ReadOnlyInferenceResources = { generateImage, generateChat: unexpected, listChatModels: unexpected, listImageModels: unexpected };
+  const resources: ReadOnlyInferenceResources = { audio: unexpectedAudioMethods, generateImage, generateChat: unexpected, listChatModels: unexpected, listImageModels: unexpected };
   const inference = { resources, inputBudget: createInferenceBudget({ capacity: 64 * 1024 * 1024 }), deliveryBudget: createInferenceBudget({ capacity: 64 * 1024 * 1024 }) };
   const provider = new NaidanRpcPeer({
     transport: pair.b,

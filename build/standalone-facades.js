@@ -11,6 +11,7 @@ export const STANDALONE_FACADES = [
   { facadePath: '@/features/stable-diffusion-cpp-browser/worker/client', standalonePath: 'src/features/stable-diffusion-cpp-browser/worker/client-standalone.ts' },
   { facadePath: '@/features/speech-cpp-browser/worker/client', standalonePath: 'src/features/speech-cpp-browser/worker/client-standalone.ts' },
   { facadePath: '@/features/speech-cpp-browser/recognition/worker/client', standalonePath: 'src/features/speech-cpp-browser/recognition/worker/client-standalone.ts' },
+  { facadePath: '@/features/speech-cpp-browser/production/worker/client', standalonePath: 'src/features/speech-cpp-browser/production/worker/client-standalone.ts' },
   { facadePath: '@/features/speech-cpp-browser/resources', standalonePath: 'src/features/speech-cpp-browser/resources-standalone.ts' },
   { facadePath: '@/features/llama-cpp-browser/runtime/artifacts', standalonePath: 'src/features/llama-cpp-browser/runtime/artifacts-standalone.ts' },
   { facadePath: '@/features/llama-cpp-browser/runtime/profile-policy', standalonePath: 'src/features/llama-cpp-browser/runtime/profile-policy-standalone.ts' },
@@ -83,6 +84,7 @@ export const STANDALONE_FACADES = [
 ];
 
 export const STANDALONE_WORKER_CLIENT_FACADES = [
+  '@/features/speech-cpp-browser/production/worker/client',
   '@/features/llama-cpp-browser/worker/client',
   '@/features/advanced-text-editor-v3/worker/client',
   '@/features/editor-v4/worker/client',

@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { unexpectedAudioMethods } from '@/features/naidan-rpc-integration/audio.test-support';
 import { afterEach, expect, it, vi } from 'vitest';
 import { startPeerImage } from './image-provider';
 import type { PeerImageInput } from '@/features/naidan-rpc-integration/handlers/inference/resources';
@@ -62,7 +63,7 @@ function mockClient({ image = stream({ values: [png()] }), events = stream({ val
   const unsupported = (): never => {
     throw new Error('Unexpected method');
   };
-  const client: NaidanPeerClient = { getProvidedMethods: unsupported, generateImage, listChatModels: unsupported, generateChat: unsupported, listImageModels: unsupported };
+  const client: NaidanPeerClient = { ...unexpectedAudioMethods, getProvidedMethods: unsupported, generateImage, listChatModels: unsupported, generateChat: unsupported, listImageModels: unsupported };
   return { client, cancel, generateImage };
 }
 
@@ -234,7 +235,7 @@ it('uses the real typed RPC transport and invokes provider computation exactly o
   const implementation = createNaidanPeerImplementation({
     providedMethods: () => ({ status: 'ready', methods: [] }),
     inference: {
-      resources: { generateImage, listChatModels: unexpected, generateChat: unexpected, listImageModels: unexpected },
+      resources: { audio: unexpectedAudioMethods, generateImage, listChatModels: unexpected, generateChat: unexpected, listImageModels: unexpected },
       inputBudget: createInferenceBudget({ capacity: 64 * 1024 * 1024 }),
       deliveryBudget: createInferenceBudget({ capacity: 64 * 1024 * 1024 }),
     },
@@ -265,7 +266,7 @@ wasm-function[42]:0xab`;
   const implementation = createNaidanPeerImplementation({
     providedMethods: () => ({ status: 'ready', methods: [] }),
     inference: {
-      resources: { generateImage, listChatModels: unexpected, generateChat: unexpected, listImageModels: unexpected },
+      resources: { audio: unexpectedAudioMethods, generateImage, listChatModels: unexpected, generateChat: unexpected, listImageModels: unexpected },
       inputBudget: createInferenceBudget({ capacity: 64 * 1024 * 1024 }),
       deliveryBudget: createInferenceBudget({ capacity: 64 * 1024 * 1024 }),
     },
@@ -320,7 +321,7 @@ it('delivers a preview larger than one RPC item without aborting the native job'
   const implementation = createNaidanPeerImplementation({
     providedMethods: () => ({ status: 'ready', methods: [] }),
     inference: {
-      resources: { generateImage, listChatModels: unexpected, generateChat: unexpected, listImageModels: unexpected },
+      resources: { audio: unexpectedAudioMethods, generateImage, listChatModels: unexpected, generateChat: unexpected, listImageModels: unexpected },
       inputBudget: createInferenceBudget({ capacity: 64 * 1024 * 1024 }),
       deliveryBudget: createInferenceBudget({ capacity: 64 * 1024 * 1024 }),
     },

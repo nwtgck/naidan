@@ -14,6 +14,7 @@ import type { NaidanRpcRegistration } from '@/01-models/naidan-rpc';
 import type { NaidanRpcStorage } from '@/storage/service/naidan-rpc';
 import { toNaidanRpcRegistrationId, toNaidanRpcPeerPublicKey, toNaidanRpcRegistryId } from '@/01-models/ids';
 import { createInferenceBudget } from '@/features/naidan-rpc-integration/handlers/inference/budget';
+import { unexpectedAudioMethods } from '@/features/naidan-rpc-integration/audio.test-support';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 
 const bridge = vi.hoisted(() => ({ manager: undefined as NaidanPeerManager | undefined, listeners: new Set<() => void>() }));
@@ -71,6 +72,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.unstubAllGlobals();
   for (const wrapper of wrappers.splice(0)) {
     wrapper.unmount();
   }
@@ -86,7 +88,13 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-async function peer({ identity, other, startup, connectOnStartup }: { identity: NaidanPipingIdentity, other: NaidanPipingIdentity, startup: 'run' | 'defer', connectOnStartup: NaidanRpcRegistration['connectOnStartup'] }) {
+async function peer({ identity, other, startup, connectOnStartup, inboundAllowedMethods = [] }: {
+  identity: NaidanPipingIdentity,
+  other: NaidanPipingIdentity,
+  startup: 'run' | 'defer',
+  connectOnStartup: NaidanRpcRegistration['connectOnStartup'],
+  inboundAllowedMethods?: NaidanRpcRegistration['inboundAllowedMethods'],
+}) {
   const id = toNaidanRpcRegistrationId({ raw: encodePeerKey({ bytes: other.publicKey }) });
   let registration: NaidanRpcRegistration = {
     id,
@@ -95,7 +103,7 @@ async function peer({ identity, other, startup, connectOnStartup }: { identity: 
     label: 'Other device',
     connectOnStartup,
     revision: 0,
-    inboundAllowedMethods: [],
+    inboundAllowedMethods,
     transport: { type: 'naidan_piping_duplex', serverUrl: 'https://relay.invalid', headers: [] },
   };
   const access = { providerGeneration: 1, registryId: toNaidanRpcRegistryId({ raw: 'test-registry' }), persistence: 'durable' as const };
@@ -118,6 +126,7 @@ async function peer({ identity, other, startup, connectOnStartup }: { identity: 
       open,
       inference: {
         resources: {
+          audio: unexpectedAudioMethods,
           listChatModels: async () => [],
           listImageModels: async () => [],
           generateChat: async () => {
@@ -167,6 +176,33 @@ async function setup({ localRole }: { localRole?: 'initiator' | 'responder' } = 
   await flushPromises();
   return { local, remote, wrapper, identities: { a, b } };
 }
+
+it('preserves an existing chat and image grant and saves only the audio method explicitly enabled', async () => {
+  vi.stubGlobal('__BUILD_MODE_IS_HOSTED__', true);
+  const previous = ['listChatModels', 'generateChat', 'listImageModels', 'generateImage'];
+  const local = await peer({
+    identity: await createNaidanPipingIdentity(),
+    other: await createNaidanPipingIdentity(),
+    startup: 'run',
+    connectOnStartup: 'disabled',
+    inboundAllowedMethods: previous,
+  });
+  bridge.manager = local.manager;
+  const wrapper = mount(NaidanRpcTab);
+  wrappers.push(wrapper);
+  await flushPromises();
+  expect(local.manager.list()[0]?.access.effective).toEqual(previous);
+  expect(wrapper.get('[data-testid="rpc-provide-speech-synthesis"]').element).toHaveProperty('checked', false);
+  expect(local.storage.update).not.toHaveBeenCalled();
+  await wrapper.get('[data-testid="rpc-method-listSpeechSynthesisModels"]').setValue(true);
+  expect(wrapper.find('[data-testid="rpc-partial-speech-synthesis"]').exists()).toBe(true);
+  await wrapper.get('[data-testid="rpc-apply-methods"]').trigger('click');
+  await flushPromises();
+  const stored = await local.storage.list();
+  expect(stored.registrations[0]?.inboundAllowedMethods).toEqual([...previous, 'listSpeechSynthesisModels']);
+  await local.manager.reload();
+  expect(local.manager.list()[0]?.access.effective).toEqual([...previous, 'listSpeechSynthesisModels']);
+});
 
 it('enables a live panel, completes a real encrypted memory-relay connection, and does not duplicate the session', async () => {
   const { local, remote, wrapper } = await setup();

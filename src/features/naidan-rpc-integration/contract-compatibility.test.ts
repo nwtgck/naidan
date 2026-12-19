@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { unexpectedAudioMethods } from '@/features/naidan-rpc-integration/audio.test-support';
 import { afterEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { contract, expose, NaidanRpcPeer, procedure, rpc } from '@/features/naidan-rpc';
@@ -251,6 +252,49 @@ it.each([undefined, 42])('rejects a missing or wrongly typed required catalog mo
   await expect(call.closed).rejects.toMatchObject({ code: 'PROTOCOL_ERROR' });
 });
 
+it('keeps speech generation private when only the catalog is granted', async () => {
+  const unexpected = (): never => {
+    throw new Error('Unexpected peer method');
+  };
+  const synthesizeSpeech = vi.fn(unexpected);
+  const { caller, signal } = peers({
+    exposure: expose({
+      contract: naidanPeerContract,
+      allowedMethods: ['listChatModels', 'generateChat', 'listImageModels', 'generateImage', 'listSpeechSynthesisModels'],
+      implementation: {
+        ...unexpectedAudioMethods,
+        getProvidedMethods: unexpected,
+        listChatModels: unexpected,
+        generateChat: unexpected,
+        listImageModels: unexpected,
+        generateImage: unexpected,
+        listSpeechSynthesisModels: () => source({ items: [] }),
+        synthesizeSpeech,
+      },
+    }),
+  });
+  const client = caller.client({ contract: naidanPeerContract });
+  const listing = client.listSpeechSynthesisModels({ input: {}, on: {}, signal, timeoutMs: undefined });
+  expect(await collect({ stream: await listing.result })).toEqual([]);
+  await listing.closed;
+  const denied = client.synthesizeSpeech({
+    input: {
+      modelId: 'user/voice',
+      text: 'private',
+      options: { kind: 'drama3', seed: undefined },
+      reference: undefined,
+      voiceFile: undefined,
+      continuation: undefined,
+    },
+    on: { progress: undefined },
+    signal,
+    timeoutMs: undefined,
+  });
+  await expect(denied.result).rejects.toMatchObject({ code: 'METHOD_NOT_ALLOWED' });
+  await expect(denied.closed).rejects.toMatchObject({ code: 'METHOD_NOT_ALLOWED' });
+  expect(synthesizeSpeech).not.toHaveBeenCalled();
+});
+
 it.each([
   'user/MyModel',
   'user/My:Model',
@@ -275,6 +319,7 @@ it.each([
       contract: naidanPeerContract,
       allowedMethods: ['listChatModels', 'generateChat'],
       implementation: {
+        ...unexpectedAudioMethods,
         getProvidedMethods: unexpected,
         listChatModels: () => source({ items: [{ modelId }] }),
         generateChat,
@@ -321,6 +366,7 @@ it.each([
       contract: providerContract,
       allowedMethods: ['getProvidedMethods', 'generateChat', 'generateImage'],
       implementation: {
+        ...unexpectedAudioMethods,
         getProvidedMethods: invoked,
         listChatModels: invoked,
         generateChat: invoked,

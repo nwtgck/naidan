@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { unexpectedAudioMethods } from '@/features/naidan-rpc-integration/audio.test-support';
 import { afterEach, expect, it, vi } from 'vitest';
 import { generateChat } from './handlers';
 import { createInferenceBudget } from './budget';
@@ -45,7 +46,7 @@ function resources() {
   const unavailable = (): never => {
     throw new Error('Unexpected resource access');
   };
-  return { value: { generateChat: generate, listChatModels: unavailable, listImageModels: unavailable, generateImage: unavailable } satisfies ReadOnlyInferenceResources, generate };
+  return { value: { audio: unexpectedAudioMethods, generateChat: generate, listChatModels: unavailable, listImageModels: unavailable, generateImage: unavailable } satisfies ReadOnlyInferenceResources, generate };
 }
 
 afterEach(() => vi.restoreAllMocks());

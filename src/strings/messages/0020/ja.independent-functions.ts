@@ -395,7 +395,7 @@ export const naidanRpc__disabled = (): string => "Naidan RPCは無効です";
 
 export const naidanRpc__disconnect = (): string => "切断する";
 
-export const naidanRpc__disconnect_confirm = (): string => "この接続を利用するチャットと画像生成も停止します。切断しますか？";
+export const naidanRpc__disconnect_confirm = (): string => "この接続を利用中の処理もすべて停止します。切断しますか？";
 
 export const naidanRpc__disconnected = (): string => "未接続";
 

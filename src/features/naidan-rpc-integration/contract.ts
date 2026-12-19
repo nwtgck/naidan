@@ -4,10 +4,11 @@ import { imageGenerationSamplingSchema } from '@/01-models/image-generation-hist
 import { modelIdSchema } from '@/features/llama-cpp-browser/types';
 import { contract, describeMethods, methodDescriptorSchema, methodNames, procedure, rpc } from '@/features/naidan-rpc';
 import type { NaidanRpcClient, NaidanRpcImplementation } from '@/features/naidan-rpc';
+import { audioMethods } from './audio-contract';
 
-/** This file is the complete peer-facing surface, including documents carried
- * by byte streams. The public modelId string schema is intentionally shared
- * with local inference; native request/object schemas must not expand the wire.
+/** This file and audio-contract define the peer-facing surface, including
+ * documents carried by byte streams. Public model identifiers are shared with
+ * local inference. Native request/object schemas must not expand the wire.
  * Object schemas strip unknown fields while validating required fields and
  * bounds. RPC checks raw resource references before projecting known fields. */
 export const peerDocumentLimits = Object.freeze({ depth: 32, nodes: 65536 });
@@ -326,6 +327,7 @@ const controlledMethods = {
     }),
     notifications: { progress: peerProgressSchema },
   }),
+  ...audioMethods,
 };
 
 export type NaidanPeerControlledMethodName = Extract<keyof typeof controlledMethods, string>;

@@ -45,6 +45,13 @@ declare module 'vue-router/auto-routes' {
       { path: ParamValue<false> },
       | never
     >,
+    '/audio-drama': RouteRecordInfo<
+      '/audio-drama',
+      '/audio-drama',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/audio-generation': RouteRecordInfo<
       '/audio-generation',
       '/audio-generation',
@@ -153,6 +160,13 @@ declare module 'vue-router/auto-routes' {
       Record<never, never>,
       | never
     >,
+    '/recording-enhancement': RouteRecordInfo<
+      '/recording-enhancement',
+      '/recording-enhancement',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
     '/settings/': RouteRecordInfo<
       '/settings/',
       '/settings',
@@ -170,6 +184,13 @@ declare module 'vue-router/auto-routes' {
     '/translation': RouteRecordInfo<
       '/translation',
       '/translation',
+      Record<never, never>,
+      Record<never, never>,
+      | never
+    >,
+    '/video-subtitle-editing': RouteRecordInfo<
+      '/video-subtitle-editing',
+      '/video-subtitle-editing',
       Record<never, never>,
       Record<never, never>,
       | never
@@ -232,6 +253,14 @@ declare module 'vue-router/auto-routes' {
         | never
       pathParamNames:
         | 'path'
+    }
+    'src/pages/audio-drama.vue': {
+      routes:
+        | '/audio-drama'
+      views:
+        | never
+      pathParamNames:
+        | never
     }
     'src/pages/audio-generation.vue': {
       routes:
@@ -360,6 +389,14 @@ declare module 'vue-router/auto-routes' {
       pathParamNames:
         | never
     }
+    'src/pages/recording-enhancement.vue': {
+      routes:
+        | '/recording-enhancement'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
     'src/pages/settings/index.vue': {
       routes:
         | '/settings/'
@@ -379,6 +416,14 @@ declare module 'vue-router/auto-routes' {
     'src/pages/translation.vue': {
       routes:
         | '/translation'
+      views:
+        | never
+      pathParamNames:
+        | never
+    }
+    'src/pages/video-subtitle-editing.vue': {
+      routes:
+        | '/video-subtitle-editing'
       views:
         | never
       pathParamNames:

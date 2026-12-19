@@ -12,7 +12,7 @@ export const launcher__create = (): string => "만들기";
 
 export const launcher__create_images_from_text = (): string => "텍스트로 이미지 만들기";
 
-export const launcher__create_subtitles_and_edit_video = (): string => "자막을 만들고 동영상 편집";
+export const launcher__create_subtitles_and_edit_video = (): string => "오디오와 동영상에 맞춰 자막 만들기 및 편집";
 
 export const launcher__developer_tools = (): string => "개발자 도구";
 
@@ -52,7 +52,7 @@ export const launcher__translation = (): string => "번역";
 
 export const launcher__turn_recordings_and_videos_into_text = (): string => "녹음과 동영상을 텍스트로 변환";
 
-export const launcher__video_and_subtitle_editing = (): string => "동영상·자막 편집";
+export const launcher__video_and_subtitle_editing = (): string => "자막 만들기 및 편집";
 
 export const launcher__workflows = (): string => "워크플로";
 

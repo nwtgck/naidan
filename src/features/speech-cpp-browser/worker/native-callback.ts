@@ -2,6 +2,7 @@ import type { CDouble, CFunction, CInt, CPointer, CSizeT, CSpeechLogLevel, CVoid
 import type { Core } from 'speech-cpp-browser-core/speech-cpp/host';
 
 type Callbacks = {
+  audio: Parameters<Core['api']['speech_synthesize']>[1],
   dialogue: Parameters<Core['api']['speech_dialogue_start']>[2],
   progress: Parameters<Core['api']['speech_request_set_progress']>[1],
   log: Parameters<Core['api']['speech_log_set']>[0],
@@ -25,6 +26,7 @@ type WasmSignature<Pointer, Width> = NativeSignature<Pointer> extends CFunction<
   ? `${WasmScalar<Result, Width>}${WasmArguments<Args, Width>}` : never;
 
 const signatures = {
+  audio: { 4: 'iiii', 8: 'ijjj' },
   dialogue: { 4: 'iiiii', 8: 'ijjjj' },
   progress: { 4: 'idi', 8: 'idj' },
   log: { 4: 'viii', 8: 'vijj' },

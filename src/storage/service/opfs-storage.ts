@@ -777,22 +777,44 @@ export class OPFSStorageProvider extends IStorageProvider {
   }
 
   async clearAll(): Promise<void> {
-    await this.clearStorageRoot({ except: undefined });
+    await this.clearStorageRoot({ mode: 'all' });
   }
 
   override async clearForReplaceBackup(): Promise<void> {
-    // Backup replaces the volume tree under its own continuous lock.
-    await this.clearStorageRoot({ except: opfsFormat.storage.volumes.name });
+    await this.clearStorageRoot({ mode: 'replace-backup' });
   }
 
-  private async clearStorageRoot({ except }: { except: string | undefined }): Promise<void> {
+  private async clearStorageRoot({ mode }: { mode: 'all' | 'replace-backup' }): Promise<void> {
     await withVolumeFilesLock({
       operation: async () => {
         await this.ensureRoot();
+        const { volumes, experimental } = opfsFormat.storage;
         for await (const key of this.root!.keys()) {
-          if (key !== except) {
-            await this.root!.removeEntry(key, { recursive: true });
+          switch (mode) {
+          case 'all': break;
+          case 'replace-backup': {
+            // Backup replaces the volume tree under its own continuous lock.
+            if (key === volumes.name) {
+              continue;
+            }
+            // The current ZIP format cannot replace local audio workspaces.
+            if (key === experimental.name && await this.findStorageDirectory({ path: experimental.audioGeneration.path, create: false })) {
+              const directory = await this.root!.getDirectoryHandle(key);
+              for await (const name of directory.keys()) {
+                if (name !== experimental.audioGeneration.name) {
+                  await directory.removeEntry(name, { recursive: true });
+                }
+              }
+              continue;
+            }
+            break;
           }
+          default: {
+            const exhaustive: never = mode;
+            throw new Error(String(exhaustive));
+          }
+          }
+          await this.root!.removeEntry(key, { recursive: true });
         }
       },
     });
