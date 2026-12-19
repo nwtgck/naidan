@@ -2651,11 +2651,43 @@ ${prefix ? `{%- if add_generation_prompt -%}${header}{%- endif -%}` : ''}`;
 });
 
 describe('compact SWA checkpoint reuse through the native generation runtime', () => {
-  async function prepareWrappedPrefix() {
+  it('reevaluates a wrapped long prefix without transferring a partial state', async () => {
     await releaseSession({ releaseRuntime: false });
     host.bytes = Uint8Array.from(createTinyMuseGguf({ chatTemplate: '{% for message in messages %}{{ message.content }}{% endfor %}' }));
     const prefix = 'aabba'.repeat(60);
     const first = request({ messages: [{ role: 'user', content: prefix + 'X' }] });
+    first.measurement = { sequence: 'fresh', swaCacheMode: 'compact' };
+    const session = await sessionModule.prepareGenerationSession({ request: first, signal: undefined, onProgress: () => {} });
+    const { core, memory, cache } = session;
+    using write = vi.spyOn(core.api, 'llama_state_seq_get_data_ext');
+    using restore = vi.spyOn(core.api, 'llama_state_seq_set_data_ext');
+    await generate({ request: first, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+    expect(await core.api.llama_memory_seq_pos_min(memory, 0)).toBeGreaterThan(0);
+    expect(cache.checkpoint).toBeUndefined();
+    const next = request({ messages: [{ role: 'user', content: prefix + 'Y' }] });
+    next.measurement = { sequence: 'continue', swaCacheMode: 'compact' };
+    next.stop = ['A', 'B'];
+    using clear = vi.spyOn(core.api, 'llama_memory_clear');
+    const warm = await generate({ request: next, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+    expect(warm.contextUsage?.reusedInputTokens).toBe(0);
+    expect(clear).toHaveBeenCalledExactlyOnceWith(memory, 1);
+    expect(write).not.toHaveBeenCalled();
+    expect(restore).not.toHaveBeenCalled();
+    const logits = await readNativeLogits();
+    await releaseSession({ releaseRuntime: false });
+    next.measurement = { sequence: 'fresh', swaCacheMode: 'compact' };
+    const cold = await generate({ request: next, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+    expectSameGenerationResult({ actual: warm, expected: cold });
+    expect(logits).toEqual(await readNativeLogits());
+  }, 30000);
+
+  async function prepareWrappedPrefix() {
+    await releaseSession({ releaseRuntime: false });
+    host.bytes = Uint8Array.from(createTinyMuseGguf({ chatTemplate: '{% for message in messages %}{{ message.content }}{% endfor %}' }));
+    // Save a complete eight-token prefix, then wrap the cache during generation.
+    const prefix = 'aabbaab';
+    const first = request({ messages: [{ role: 'user', content: prefix + 'X' }] });
+    first.maxTokens = 300;
     first.measurement = { sequence: 'fresh', swaCacheMode: 'compact' };
     const session = await sessionModule.prepareGenerationSession({ request: first, signal: undefined, onProgress: () => {} });
     expect(session.standardSwaCheckpointWindow).toBe(8);
@@ -2666,10 +2698,9 @@ describe('compact SWA checkpoint reuse through the native generation runtime', (
       throw new Error('Expected a compact SWA checkpoint');
     }
     expect(checkpoint.tokens).toHaveLength(prefix.length + 1);
-    expect(checkpoint.positionMin).toBe(prefix.length + 1 - 8);
+    expect(checkpoint.positionMin).toBe(0);
     const minimum = await core.api.llama_memory_seq_pos_min(memory, 0);
     expect(minimum).toBeGreaterThan(0);
-    expect(minimum).toBeLessThan(checkpoint.positionMin);
     const next = request({ messages: [{ role: 'user', content: prefix + 'Y' }] });
     next.measurement = { sequence: 'continue', swaCacheMode: 'compact' };
     next.stop = ['A', 'B'];
