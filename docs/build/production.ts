@@ -5,14 +5,15 @@ import { build, mergeConfig } from 'vite';
 import type { Plugin, UserConfig } from 'vite';
 import { DOCS_BASE, DOCS_PAGES, DOCS_LOCALES, docsHref } from '../navigation/routes';
 import { docsCompilerConfig } from './compiler';
-import { findIslands, hasAppEntryLinks, hasHomeBrand, renderProductionDocument, renderProductionLocaleRoot, renderNotFound } from './html';
+import { inspectBody, renderProductionDocument, renderProductionLocaleRoot, renderNotFound } from './html';
 import { APP_ENTRY_CLIENT, HOME_BRAND_CLIENT, ISLAND_ENTRIES, styleEntryId, styleEntryName } from './ids';
 import { manifestEntry, parseManifest, publicAssetHref } from './assets';
 import type { DocsRenderer, RenderedPage } from './contracts';
 import type { DocsLocale } from '../navigation/routes';
 import { compileLocaleBootstrap } from './locale-bootstrap';
 import { createDocsSitemap } from './seo';
-import { createSearchIndex } from './search';
+import { createSearchIndex, searchEntry } from './search';
+import type { SearchEntry } from '../search/search';
 
 export function docsBuildConfig({ root }: { root: string }): UserConfig {
   const inputs: Record<string, string> = {};
@@ -97,15 +98,25 @@ function createDocsOutputPlugin({ root }: { root: string }): Plugin {
         if (!homeBrandAssets.script) {
           throw new Error('Missing Docs home brand client');
         }
-        const renderedPages = new Map<string, RenderedPage>();
+        const homePages = new Map<DocsLocale, RenderedPage>();
         files.set('404.html', renderNotFound({ assets: { styles: homeAssets.styles, scripts: [], favicon }, bootstrap }));
         for (const locale of DOCS_LOCALES) {
+          const byHref = new Map<string, SearchEntry>();
+          const homeHref = docsHref({ locale, page: 'index' });
           for (const page of DOCS_PAGES) {
             const rendered = await renderer.renderPage({ locale, page: page.id });
-            renderedPages.set(docsHref({ locale, page: page.id }), rendered);
+            const href = docsHref({ locale, page: page.id });
+            if (rendered.locale !== locale || rendered.page !== page.id) {
+              throw new Error(`Unexpected rendered page for ${href}`);
+            }
+            if (href === homeHref) {
+              homePages.set(locale, rendered);
+            }
+            const inspection = inspectBody({ body: rendered.body });
+            const parsed = { ...rendered, body: inspection.fragment };
             const assets = manifestEntry({ manifest, name: styleEntryName({ page: page.id }) });
             const scripts: string[] = [];
-            for (const island of findIslands({ body: rendered.body })) {
+            for (const island of inspection.islands) {
               const entry = manifestEntry({ manifest, name: `island-${island}` });
               if (!entry.script) {
                 throw new Error(`Missing client entry for ${island}`);
@@ -113,23 +124,25 @@ function createDocsOutputPlugin({ root }: { root: string }): Plugin {
               scripts.push(entry.script);
               assets.styles.push(...entry.styles);
             }
-            if (hasAppEntryLinks({ body: rendered.body })) {
+            if (inspection.hasAppEntryLinks) {
               scripts.push(appEntryAssets.script);
               assets.styles.push(...appEntryAssets.styles);
             }
-            if (hasHomeBrand({ body: rendered.body })) {
+            if (inspection.hasHomeBrand) {
               scripts.push(homeBrandAssets.script);
               assets.styles.push(...homeBrandAssets.styles);
             }
             if (!assets.styles.length) {
               throw new Error(`Missing styles for ${page.id}`);
             }
-            const relative = `${docsHref({ locale, page: page.id }).slice(DOCS_BASE.length)}index.html`;
-            files.set(relative, renderProductionDocument({ page: rendered, assets: { styles: assets.styles, scripts, favicon }, bootstrap }));
+            const relative = `${href.slice(DOCS_BASE.length)}index.html`;
+            files.set(relative, renderProductionDocument({ page: parsed, assets: { styles: assets.styles, scripts, favicon }, bootstrap }));
+            byHref.set(href, searchEntry({ page: parsed }));
           }
+          files.set(`search-${locale}.json`, JSON.stringify(createSearchIndex({ locale, byHref })));
         }
         const home = ({ locale }: { locale: DocsLocale }): RenderedPage => {
-          const result = renderedPages.get(docsHref({ locale, page: 'index' }));
+          const result = homePages.get(locale);
           if (!result) {
             throw new Error(`Missing home for ${locale}`);
           }
@@ -138,9 +151,6 @@ function createDocsOutputPlugin({ root }: { root: string }): Plugin {
         const homes = { en: home({ locale: 'en' }), ja: home({ locale: 'ja' }) } satisfies Record<DocsLocale, RenderedPage>;
         files.set('index.html', renderProductionLocaleRoot({ pages: homes, bootstrap, assets: { styles: [...homeAssets.styles, ...searchAssets.styles, ...homeBrandAssets.styles, ...appEntryAssets.styles], scripts: [searchAssets.script, homeBrandAssets.script, appEntryAssets.script], favicon } }));
         files.set('sitemap.xml', createDocsSitemap());
-        for (const locale of DOCS_LOCALES) {
-          files.set(`search-${locale}.json`, JSON.stringify(createSearchIndex({ locale, pages: renderedPages })));
-        }
         // Render/validate every page before publishing any HTML.
         for (const [file, html] of files) {
           const target = path.resolve(output, file);

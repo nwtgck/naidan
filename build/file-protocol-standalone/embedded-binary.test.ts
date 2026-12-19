@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, writeFileSync, rmSync, mkdirSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { brotliDecompressSync, gzipSync } from 'node:zlib';
+import { brotliCompressSync, brotliDecompressSync, constants, gzipSync } from 'node:zlib';
 import { build, type Plugin } from 'vite';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createEmbeddedBinaryPlugin } from './plugin/embedded-binary';
@@ -45,6 +45,37 @@ async function buildBinary({ root, binary, diagnostics }: { root: string, binary
 }
 
 describe('standalone binary embedding', () => {
+  it('verifies every path even for a shared in-flight payload and preserves Brotli bytes and registration order', async () => {
+    const { root, bytes, binary } = fixture();
+    const duplicate = { ...binary, virtualId: binary.virtualId + '-copy', filePath: path.join(root, 'copy.wasm') };
+    const diagnostics: Record<string, unknown> = {};
+    const { load } = createEmbeddedBinaryPlugin({ binaries: [binary, duplicate], diagnostics });
+    if (typeof load !== 'function') {
+      throw new Error('Missing embedded binary load hook');
+    }
+    const context = { addWatchFile() {} } as never;
+    writeFileSync(duplicate.filePath, bytes);
+    const copy = load.call(context, `\0${duplicate.virtualId}`);
+    writeFileSync(binary.filePath, new Uint8Array(bytes.length));
+    expect(() => load.call(context, `\0${binary.virtualId}`)).toThrow('integrity mismatch');
+    writeFileSync(binary.filePath, bytes);
+    const original = load.call(context, `\0${binary.virtualId}`);
+    const expected = brotliCompressSync(bytes, {
+      params: {
+        [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_GENERIC,
+        [constants.BROTLI_PARAM_QUALITY]: 11,
+        [constants.BROTLI_PARAM_LGWIN]: 23,
+        [constants.BROTLI_PARAM_SIZE_HINT]: bytes.byteLength,
+      },
+    }).toString('base64');
+    await expect(copy).resolves.toContain(expected);
+    await expect(original).resolves.toEqual(await copy);
+    expect(diagnostics.embeddedBinaries).toEqual([
+      expect.objectContaining({ virtualId: binary.virtualId }),
+      expect.objectContaining({ virtualId: duplicate.virtualId }),
+    ]);
+  });
+
   it('creates one lazy compressed module with verified source provenance and no WASM sidecar', async () => {
     const { root, bytes, binary } = fixture();
     const diagnostics: Record<string, unknown> = {};

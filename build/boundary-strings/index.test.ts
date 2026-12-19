@@ -943,10 +943,22 @@ import { lazyStrings } from "@/strings";
 export const message = () => lazyStrings.Example__included({ count: 42 });
 `,
     });
-    const chunks = await buildFixture({ root, plugins: createBoundaryStringsPlugin() });
+    const plugins = createBoundaryStringsPlugin();
+    const transforms = plugins.map(({ transform }) => {
+      if (typeof transform !== 'object') {
+        throw new Error('Expected a filtered source transform.');
+      }
+      return vi.spyOn(transform, 'handler');
+    });
+    const chunks = await buildFixture({ root, plugins });
     expect(chunks.some(chunk => chunk.code.includes('included-payload'))).toBe(true);
     expect(chunks.every(chunk => !chunk.code.includes('unused-sibling-payload'))).toBe(true);
     const id = independentMessageModuleId({ key: 'Example__included', locale: 'en' });
     expect(chunks.flatMap(chunk => Object.keys(chunk.modules))).toContain('\0' + id);
+    for (const transform of transforms) {
+      const inputs = transform.mock.calls.map(([, moduleId]) => moduleId.replaceAll('\\', '/'));
+      expect(inputs.some(input => input.endsWith('/src/main.ts'))).toBe(true);
+      expect(inputs.some(input => input.startsWith('\0virtual:naidan-boundary-strings/'))).toBe(false);
+    }
   });
 });

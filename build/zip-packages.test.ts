@@ -18,7 +18,7 @@ function createTemporaryDirectory(): string {
 async function readZipEntries({ zipPath }: {
   zipPath: string;
 }): Promise<Map<string, string>> {
-  const zip = await JSZip.loadAsync(fs.readFileSync(zipPath));
+  const zip = await JSZip.loadAsync(fs.readFileSync(zipPath), { checkCRC32: true });
   const result = new Map<string, string>();
   for (const [fileName, entry] of Object.entries(zip.files)) {
     if (entry.dir) {
@@ -36,6 +36,47 @@ afterEach(() => {
 });
 
 describe('createZipPackages', () => {
+  it('prepares shared source bytes once and keeps overrides, excluded files and binary content separate', async () => {
+    const root = createTemporaryDirectory();
+    const sourceDirectory = path.join(root, 'source');
+    const archiveDirectory = path.join(root, 'archives');
+    fs.mkdirSync(path.join(sourceDirectory, 'assets'), { recursive: true });
+    const binary = Buffer.from(Array.from({ length: 65_537 }, (_, index) => index % 256));
+    const original = path.join(sourceDirectory, 'assets', 'データ.bin');
+    const excluded = path.join(sourceDirectory, 'excluded.js');
+    const overridden = path.join(sourceDirectory, 'index.html');
+    fs.writeFileSync(original, binary);
+    fs.writeFileSync(excluded, 'never shipped');
+    fs.writeFileSync(overridden, 'not used');
+    fs.writeFileSync(path.join(sourceDirectory, 'empty.txt'), '');
+    const packages = ['first', 'second', 'third'].map((folderName, index) => {
+      const fileOverrides = new Map<string, string | Buffer>([['index.html', folderName]]);
+      if (index === 0) {
+        fileOverrides.set('assets/データ.bin', Buffer.from([255, 0]));
+      }
+      return {
+        zipFileName: `${folderName}.zip`,
+        folderName,
+        fileOverrides,
+        excludedFileNames: new Set(['excluded.js']),
+      };
+    });
+    using reads = vi.spyOn(fs, 'readFileSync');
+    await createZipPackages({ sourceDirectory, archiveDirectory, version: '1.0', packages });
+    expect(reads.mock.calls.filter(([name]) => name === original)).toHaveLength(1);
+    expect(reads.mock.calls.some(([name]) => name === excluded || name === overridden)).toBe(false);
+    for (const [index, { folderName, zipFileName }] of packages.entries()) {
+      const archive = fs.readFileSync(path.join(archiveDirectory, zipFileName));
+      const zip = await JSZip.loadAsync(archive, { checkCRC32: true });
+      const prefix = `${folderName}/`;
+      expect(Object.keys(zip.files)).toEqual(['', 'assets/', 'assets/データ.bin', 'empty.txt', 'index.html', 'VERSION.txt'].map(name => prefix + name));
+      const stored = await zip.file(prefix + 'assets/データ.bin')?.async('nodebuffer');
+      expect(stored?.equals(index === 0 ? Buffer.from([255, 0]) : binary)).toBe(true);
+      expect(await zip.file(prefix + 'index.html')?.async('string')).toBe(folderName);
+      expect(await zip.file(prefix + 'empty.txt')?.async('string')).toBe('');
+    }
+  });
+
   it('creates filtered variants with in-memory file overrides', async () => {
     const root = createTemporaryDirectory();
     const sourceDirectory = path.join(root, 'source');

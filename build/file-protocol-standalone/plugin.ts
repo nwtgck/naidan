@@ -119,6 +119,7 @@ export function createNaidanStandalonePlugin({
     : path.resolve(systemRuntimeSourceMapPath);
   const systemRuntimeFileName = 'assets/file-protocol-standalone/system.min.js';
   const effectFreeEmptyCssFileNames = new Set<string>();
+  const chunkNodeCounts = new Map<string, number>();
   const workerRealmGlobalGuardPlugins = (() => {
     switch (sourceAudit.mode) {
     case 'inline':
@@ -171,6 +172,7 @@ export function createNaidanStandalonePlugin({
     // Worker-realm global graph audit; cheap source guards above stay active.
     createRawWorkerConstructorPolicyPlugin({
       diagnostics: buildDiagnostics,
+      chunkNodeCounts,
       allowRawWorkerConstructor: policies.allowRawWorkerConstructor,
       inspectSource: sourceAudit.mode === 'inline',
     }),
@@ -188,6 +190,7 @@ export function createNaidanStandalonePlugin({
     createEffectFreeEmptyCssPruningPlugin({ effectFreeEmptyCssFileNames }),
     createSystemJsOutputPlugin({
       diagnostics: buildDiagnostics,
+      chunkNodeCounts,
       systemRuntimeFileName,
       systemJsFileScriptLoaderPatchFileName: 'assets/file-protocol-standalone/systemjs-file-protocol-patch.js',
       systemJsRetryHookFileName: 'assets/file-protocol-standalone/systemjs-physical-load-retry.js',

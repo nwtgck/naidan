@@ -8,10 +8,9 @@ import {
 } from '../../boundary-strings/message-catalog.ts';
 import { assertFileProtocolStandaloneHtmlAfterRewrite } from '../html-validation.ts';
 import {
-  assertLocalePackageModuleEdgeSafety,
   assertLocalePackageWorkerEntryProvenance,
   collectPackageModuleGraph,
-  createLocalePackagePlan,
+  createValidatedLocalePackagePlans,
   toPackageChunks,
 } from './locale-package-plan.ts';
 import {
@@ -74,21 +73,11 @@ export function createFileProtocolStandaloneReleasePackagingPlugin({
           moduleGraph,
           workerEntryModuleIds,
         });
-        const plans = new Map(BOUNDARY_STRING_LOCALES.map((locale) => {
-          const plan = createLocalePackagePlan({
-            chunks,
-            moduleGraph,
-            targetLocale: locale,
-            supportedLocales: BOUNDARY_STRING_LOCALES,
-          });
-          assertLocalePackageModuleEdgeSafety({
-            chunks,
-            plan,
-            moduleGraph,
-            supportedLocales: BOUNDARY_STRING_LOCALES,
-          });
-          return [locale, plan] as const;
-        }));
+        const plans = createValidatedLocalePackagePlans({
+          chunks,
+          moduleGraph,
+          supportedLocales: BOUNDARY_STRING_LOCALES,
+        });
 
         const canonicalIndexHtml = await fs.readFile(path.join(resolvedOutput, 'index.html'), 'utf8');
         assertPackageLocaleMetadata({ html: canonicalIndexHtml, expectedLocale: undefined });

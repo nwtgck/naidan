@@ -28,7 +28,7 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        # Move the component subtree off the slower non-translation check.
+        # Keep check names stable. The package scripts balance the two scopes by measured lint time.
         scope: [strings-components, other]
     steps:
       - name: Checkout
@@ -51,7 +51,7 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=6144
         run: |
-          docker run --rm \
+          docker run --rm --pull=never \
             --network none \
             --cap-drop=ALL \
             --security-opt=no-new-privileges:true \
@@ -97,7 +97,7 @@ jobs:
 
           # Docker allocates the pseudo-TTY formerly provided by script;
           # keep the colored reporter output and the failing exit status.
-          docker run --rm -t \
+          docker run --rm --pull=never -t \
             --network none \
             --cap-drop=ALL \
             --security-opt=no-new-privileges:true \
@@ -105,7 +105,7 @@ jobs:
             -v "$PWD:/work" -w /work \
             -e HOME=/tmp -e CI=true -e FORCE_COLOR -e npm_config_color \
             node:22-bookworm \
-            npm run test -- --shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }} \
+            npm run test -- --run --config build/vitest.ci.config.ts --shard=${{ matrix.shardIndex }}/${{ matrix.shardTotal }} \
             2>&1 | tee "$RUNNER_TEMP/test-logs/npm-test-shard-${{ matrix.shardIndex }}-of-${{ matrix.shardTotal }}.log"
 
       - name: Upload test shard log
@@ -174,7 +174,7 @@ jobs:
             --report-exclude-env --report-exclude-network --report-directory=/typecheck-reports
         run: |
           mkdir -p "$RUNNER_TEMP/typecheck-reports"
-          docker run --rm \
+          docker run --rm --pull=never \
             --network none \
             --cap-drop=ALL \
             --security-opt=no-new-privileges:true \
@@ -203,7 +203,11 @@ jobs:
 
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
     outputs:
+      hosted-artifact-id: ${{ steps.hosted.outputs.artifact-id }}
       artifact-id: ${{ steps.full_dist_build.outputs.artifact-id }}
       artifact-digests: >-
         {
@@ -213,22 +217,26 @@ jobs:
           "naidan-hosted": "${{ steps.hosted.outputs.artifact-digest }}"
         }
     steps:
-      - name: Checkout
+      - &web-checkout
+        name: Checkout
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           submodules: recursive
 
-      - name: Setup Node.js
+      - &web-node
+        name: Setup Node.js
         uses: actions/setup-node@v7.2.0
         with:
           node-version: 22.x
           cache: 'npm'
 
-      - name: Pull the build tooling image
+      - &web-image
+        name: Pull the build tooling image
         run: docker pull node:22-bookworm
 
-      - name: Capture committed source before dependency installation
+      - &web-source
+        name: Capture committed source before dependency installation
         run: |
           docker run --rm --pull=never --network none --read-only --cap-drop=ALL \
             --security-opt=no-new-privileges:true --user "$(id -u):$(id -g)" \
@@ -236,25 +244,33 @@ jobs:
             -e GITHUB_REPOSITORY -e GITHUB_SHA -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT \
             node:22-bookworm node scripts/release-integrity.mjs capture-source - > "$RUNNER_TEMP/naidan-build-source.json"
 
-      - name: Install dependencies
+      - &web-install
+        name: Install dependencies
         id: npm_install
         uses: $/.github/actions/retry-npm-ci
         with:
           node-image: node:22-bookworm
 
-      - name: Require unchanged tracked source after installation
+      - &web-check
+        name: Require unchanged tracked source after installation
         run: |
           test "$(git --no-replace-objects rev-parse HEAD)" = "$GITHUB_SHA"
           git --no-replace-objects diff --quiet --no-ext-diff "$GITHUB_SHA" --
 
       - name: Run build
-        # Keep headroom for memory-intensive standalone and hosted bundles.
         env:
           NODE_OPTIONS: --max-old-space-size=6144
         run: |
-          # The build may generate TypeScript/router files in the checkout.
-          # Keep committed release inputs and tools read-only.
-          docker run --rm \
+          # Run Hosted while Standalone builds on its own runner. With no
+          # sibling on a rerun, keep the existing single-runner build.
+          options=(--rm)
+          args=()
+          if [ "$GITHUB_RUN_ATTEMPT" = 1 ]; then
+            mkdir "$RUNNER_TEMP/handoff"
+            options=(--detach --name naidan-hosted -v "$RUNNER_TEMP/handoff:/handoff:ro")
+            args=(hosted)
+          fi
+          docker run --pull=never "${options[@]}" \
             --network none \
             --cap-drop=ALL \
             --security-opt=no-new-privileges:true \
@@ -267,7 +283,72 @@ jobs:
             -v "$PWD/.git:/work/.git:ro" \
             -w /work \
             -e HOME=/tmp -e CI=true -e NODE_OPTIONS \
-            node:22-bookworm npm run build:all
+            node:22-bookworm node scripts/ci-web-build.mjs "${args[@]}"
+
+      - name: Wait for this attempt's Standalone build
+        if: github.run_attempt == '1'
+        timeout-minutes: 25
+        working-directory: ${{ runner.temp }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Only query job status here. Both build containers stay offline.
+          failures=0
+          while [ "$(docker inspect -f '{{.State.Running}}' naidan-hosted)" = true ]; do
+            if ! state=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+              --jq '.jobs[] | select(.name == "build_standalone") | .conclusion // .status'); then
+              failures=$((failures + 1))
+              if [ "$failures" -ge 3 ]; then exit 1; fi
+              sleep 8
+              continue
+            fi
+            failures=0
+            case "$state" in
+              success) exit 0 ;;
+              failure|cancelled|skipped|timed_out|action_required|stale|startup_failure|neutral)
+                echo "::error::Standalone build ended with $state. Use Re-run failed jobs to retry both builds."
+                exit 1 ;;
+            esac
+            sleep 8
+          done
+          echo "::error::Hosted exited before receiving Standalone"
+          exit 1
+
+      - name: Download Standalone from this attempt
+        if: github.run_attempt == '1'
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: standalone-input-${{ github.run_attempt }}
+          digest-mismatch: error
+          path: ${{ runner.temp }}/standalone
+
+      - name: Complete Hosted with verified Standalone inputs
+        if: github.run_attempt == '1'
+        timeout-minutes: 15
+        run: |
+          input="$RUNNER_TEMP/standalone"
+          cmp "$RUNNER_TEMP/naidan-build-source.json" "$input/naidan-standalone-source.json"
+          # Signal only after download, digest and source checks. The
+          # downloaded archive cannot supply the marker itself.
+          mv "$input"/naidan-standalone*.zip "$RUNNER_TEMP/handoff/"
+          touch "$RUNNER_TEMP/handoff/ready"
+          status=$(docker wait naidan-hosted)
+          test "$status" = 0
+          for archive in "$RUNNER_TEMP"/handoff/naidan-standalone*.zip; do
+            cmp "$archive" "dist/${archive##*/}"
+          done
+          for path in "$input"/standalone "$input"/debug-*; do
+            test ! -e "dist/${path##*/}"
+            mv "$path" dist/
+          done
+
+      - name: Collect Hosted logs and remove the build container
+        if: always() && github.run_attempt == '1'
+        run: |
+          if docker container inspect naidan-hosted > /dev/null 2>&1; then
+            docker logs naidan-hosted
+            docker rm --force naidan-hosted
+          fi
 
       - name: Verify individual artifact inputs
         run: |
@@ -275,7 +356,7 @@ jobs:
           # Capture the command status as well as its output; process
           # substitution alone would hide a failed Docker invocation.
           STANDALONE_LOCALES_OUTPUT="$(
-            docker run --rm \
+            docker run --rm --pull=never \
               --network none \
               --cap-drop=ALL \
               --security-opt=no-new-privileges:true \
@@ -310,7 +391,12 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: full-dist-build
-          path: dist/
+          # Hosted contains the exact Standalone ZIPs. The Hosted ZIP
+          # travels in naidan-hosted, which Pages never needs to fetch.
+          compression-level: 1
+          path: |
+            dist/
+            !dist/*.zip
           if-no-files-found: error
 
       - name: Upload universal standalone package artifact
@@ -318,6 +404,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: standalone-universal-package
+          compression-level: 1
           path: |
             dist/naidan-standalone.zip
             dist/debug-file-protocol-standalone-build-report.json
@@ -329,6 +416,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: standalone-all-locale-packages
+          compression-level: 1
           path: |
             dist/naidan-standalone.zip
             dist/naidan-standalone-*.zip
@@ -341,10 +429,61 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: naidan-hosted
+          compression-level: 1
           path: |
             dist/naidan-hosted.zip
             dist/debug-tailwind-hosted/
           if-no-files-found: error
+
+  # Only the first attempt has a sibling to wait for. A failed-job rerun
+  # can select just one job, so build then runs both modes on its own.
+  build_standalone:
+    if: github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - *web-checkout
+      - *web-node
+      - *web-image
+      - *web-source
+      - *web-install
+      - *web-check
+      - name: Build Standalone
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
+        run: |
+          docker run --rm --pull=never \
+            --network none \
+            --cap-drop=ALL \
+            --security-opt=no-new-privileges:true \
+            -u "$(id -u):$(id -g)" \
+            -v "$PWD:/work" \
+            -v "$PWD/naidan-server:/work/naidan-server:ro" \
+            -v "$PWD/package.json:/work/package.json:ro" \
+            -v "$PWD/scripts:/work/scripts:ro" \
+            -v "$PWD/build:/work/build:ro" \
+            -v "$PWD/.git:/work/.git:ro" \
+            -w /work \
+            -e HOME=/tmp -e CI=true -e NODE_OPTIONS \
+            node:22-bookworm npm run build:standalone
+          test -s dist/naidan-standalone.zip
+          cp --no-clobber "$RUNNER_TEMP/naidan-build-source.json" dist/naidan-standalone-source.json
+          cmp "$RUNNER_TEMP/naidan-build-source.json" dist/naidan-standalone-source.json
+
+      - name: Pass Standalone to the Hosted build
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: standalone-input-${{ github.run_attempt }}
+          retention-days: 1
+          compression-level: 1
+          path: dist/
+          if-no-files-found: error
+
+      - name: Explain how to retry both builds
+        if: failure()
+        run: |
+          echo 'Choose **Re-run failed jobs**. The `build` job runs both builds on retries. Retrying only `build_standalone` skips it.' >> "$GITHUB_STEP_SUMMARY"
 
   build_docs:
     runs-on: ubuntu-latest
@@ -365,31 +504,20 @@ jobs:
         with:
           node-image: node:22-bookworm
 
-      - name: Check Docs types
-        run: |
-          docker run --rm \
-            --network none \
-            --cap-drop=ALL \
-            --security-opt=no-new-privileges:true \
-            -u "$(id -u):$(id -g)" \
-            -v "$PWD:/work" -w /work \
-            -e HOME=/tmp -e CI=true \
-            node:22-bookworm npm run typecheck:docs
-
       - name: Test Docs independently
         run: |
-          docker run --rm \
+          docker run --rm --pull=never \
             --network none \
             --cap-drop=ALL \
             --security-opt=no-new-privileges:true \
             -u "$(id -u):$(id -g)" \
             -v "$PWD:/work" -w /work \
             -e HOME=/tmp -e CI=true \
-            node:22-bookworm npm run test:docs
+            node:22-bookworm npm run test:docs -- --maxWorkers=2
 
-      - name: Build Docs independently
+      - name: Typecheck and build Docs independently
         run: |
-          docker run --rm \
+          docker run --rm --pull=never \
             --network none \
             --cap-drop=ALL \
             --security-opt=no-new-privileges:true \
@@ -421,12 +549,14 @@ jobs:
         uses: actions/setup-node@v7.2.0
         with:
           node-version: 22.x
-          cache: 'npm'
+          # Wrangler is installed separately. This job consumes only built files.
+          package-manager-cache: false
 
       - name: Download full dist build artifact
         uses: actions/download-artifact@v8.0.2
         with:
-          name: full-dist-build
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          digest-mismatch: error
           path: dist
 
       - name: Download Docs-only artifact
@@ -498,37 +628,45 @@ jobs:
               target_url: "${{ steps.cloudflare_pages_deploy.outputs.deployment-url }}",
             });
 
-  publish_to_cloudflare_local_only:
+  publish_local_primary:
     needs: [build, build_docs]
     if: ${{ github.event_name == 'push' && !cancelled() && needs.build.result == 'success' && needs.build_docs.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
       deployments: write
-      statuses: write
+    outputs:
+      url: ${{ steps.cloudflare_pages_deploy_local.outputs.deployment-url }}
     steps:
-      - name: Checkout
+      - &local-checkout
+        name: Checkout
         uses: actions/checkout@v7.0.1
 
-      - name: Setup Node.js
+      - &local-node
+        name: Setup Node.js
         uses: actions/setup-node@v7.2.0
         with:
           node-version: 22.x
-          cache: 'npm'
+          # Wrangler is installed separately. This job consumes only built files.
+          package-manager-cache: false
 
-      - name: Download full dist build artifact
+      - &local-web
+        name: Download full dist build artifact
         uses: actions/download-artifact@v8.0.2
         with:
-          name: full-dist-build
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          digest-mismatch: error
           path: dist
 
-      - name: Download Docs-only artifact
+      - &local-docs
+        name: Download Docs-only artifact
         uses: actions/download-artifact@v8.0.2
         with:
           name: docs-dist
           path: docs-dist
 
-      - name: Add Docs to this deployment only
+      - &local-site
+        name: Add Docs to this deployment only
         # Model pages are already in Hosted. Docs remain deployment-only; do not repack the ZIP.
         run: |
           test -f dist/hosted/index.html
@@ -543,7 +681,8 @@ jobs:
           mkdir -p dist/hosted/docs
           cp -a docs-dist/. dist/hosted/docs/
 
-      - name: Create _headers for local-only
+      - &local-headers
+        name: Create _headers for local-only
         run: |
           VERSION=$(node -p "require('./package.json').version")
           cat << EOF > dist/hosted/_headers
@@ -566,7 +705,8 @@ jobs:
           EOF
           done
 
-      - name: Install Wrangler with retry
+      - &local-wrangler
+        name: Install Wrangler with retry
         uses: $/.github/actions/install-wrangler-with-retry
 
       - name: Publish to Cloudflare Pages (local-only)
@@ -579,6 +719,21 @@ jobs:
           gitHubToken: ${{ secrets.GITHUB_TOKEN }}
           packageManager: npm
 
+  publish_local_legacy:
+    needs: [build, build_docs]
+    if: ${{ github.event_name == 'push' && !cancelled() && needs.build.result == 'success' && needs.build_docs.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      deployments: write
+    steps:
+      - *local-checkout
+      - *local-node
+      - *local-web
+      - *local-docs
+      - *local-site
+      - *local-headers
+      - *local-wrangler
       - name: Publish legacy compatibility deployment (only-local)
         id: cloudflare_pages_deploy_local_legacy
         uses: cloudflare/wrangler-action@v4.1.3
@@ -589,8 +744,26 @@ jobs:
           gitHubToken: ${{ secrets.GITHUB_TOKEN }}
           packageManager: npm
 
+  # Keep the original check and its primary URL. Neither deployment
+  # can mark the pair successful on its own.
+  publish_to_cloudflare_local_only:
+    needs: [build, build_docs, publish_local_primary, publish_local_legacy]
+    if: ${{ github.event_name == 'push' && !cancelled() && needs.build.result == 'success' && needs.build_docs.result == 'success' }}
+    runs-on: ubuntu-latest
+    permissions:
+      statuses: write
+    steps:
+      - name: Require both deployments
+        env:
+          PRIMARY: ${{ needs.publish_local_primary.result }}
+          LEGACY: ${{ needs.publish_local_legacy.result }}
+          URL: ${{ needs.publish_local_primary.outputs.url }}
+        run: test "$PRIMARY" = success && test "$LEGACY" = success && test -n "$URL"
+
       - name: Add publish URL as commit status
         uses: actions/github-script@v9.0.0
+        env:
+          DEPLOYMENT_URL: ${{ needs.publish_local_primary.outputs.url }}
         with:
           script: |
             const sha = context.payload.pull_request?.head.sha ?? context.sha;
@@ -601,7 +774,7 @@ jobs:
               description: 'Primary local-only version deployment',
               state: 'success',
               sha,
-              target_url: "${{ steps.cloudflare_pages_deploy_local.outputs.deployment-url }}",
+              target_url: process.env.DEPLOYMENT_URL,
             });
 
   publish_to_cloudflare_curated:
@@ -620,12 +793,14 @@ jobs:
         uses: actions/setup-node@v7.2.0
         with:
           node-version: 22.x
-          cache: 'npm'
+          # Wrangler is installed separately. This job consumes only built files.
+          package-manager-cache: false
 
       - name: Download full dist build artifact
         uses: actions/download-artifact@v8.0.2
         with:
-          name: full-dist-build
+          artifact-ids: ${{ needs.build.outputs.artifact-id }}
+          digest-mismatch: error
           path: dist
 
       - name: Download Docs-only artifact
@@ -752,13 +927,22 @@ jobs:
       packages-artifact-digest: ${{ steps.server_packages.outputs.artifact-digest }}
       packages-artifact-name: naidan-server-packages-${{ github.run_attempt }}
     steps:
+      - &pull-node-image
+        name: Start pulling the tooling image
+        run: |
+          # Lock before forking so the next shell can wait even if the pull hasn't started.
+          exec 9>"$RUNNER_TEMP/node-pull.status"
+          flock 9
+          (
+            status=0
+            timeout 5m docker pull node:22-bookworm || status=$?
+            echo "$status" >&9
+          ) </dev/null >"$RUNNER_TEMP/node-pull.log" 2>&1 &
       - name: Checkout
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
           submodules: recursive
-      - name: Pull the server build image
-        run: docker pull node:22-bookworm
       - name: Set up Go
         uses: actions/setup-go@v7.1.0
         with:
@@ -780,12 +964,51 @@ jobs:
           distribution: goreleaser
           version: v2.7.0
           install-only: true
+      - &check-node-image
+        name: Check the tooling image pull
+        run: |
+          flock -w 310 "$RUNNER_TEMP/node-pull.status" cat "$RUNNER_TEMP/node-pull.log"
+          exit "$(cat "$RUNNER_TEMP/node-pull.status")"
+      - name: Compile Go dependencies offline during the web download
+        id: go_dependencies
+        run: |
+          mkdir "$RUNNER_TEMP/naidan-go"
+          # Only the packaging tool and server dependencies are independent of the verified assets.
+          docker run --detach --name naidan-go-dependencies --pull=never --network none --read-only --cap-drop=ALL \
+            --security-opt=no-new-privileges:true --user "$(id -u):$(id -g)" --tmpfs /tmp:rw,nosuid,nodev \
+            --mount "type=bind,source=$PWD/naidan-server,target=/work/naidan-server,readonly" \
+            --mount "type=bind,source=$(go env GOROOT),target=/goroot,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/naidan-go-mod,target=/gomod,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/naidan-go,target=/scratch" \
+            -w /work/naidan-server -e HOME=/tmp -e GOROOT=/goroot -e GOTOOLCHAIN=local \
+            -e GOMODCACHE=/gomod -e GOPROXY=off -e GITHUB_REF_TYPE \
+            -e GOCACHE=/scratch/cache -e GOTMPDIR=/scratch \
+            node:22-bookworm bash -euc '
+              export PATH="/goroot/bin:$PATH"
+              go build ./internal/packbuild
+              # Match the server flags in build.go and .goreleaser.yaml.
+              if [[ "$GITHUB_REF_TYPE" == tag ]]; then export CGO_ENABLED=0; fi
+              go build -trimpath ./internal/packedfs
+            '
       - name: Download the web build
         uses: actions/download-artifact@v8.0.2
         with:
           artifact-ids: ${{ needs.build.outputs.artifact-id }}
           digest-mismatch: error
           path: dist
+      - &download-hosted-zip
+        name: Download the Hosted ZIP from this build
+        uses: actions/download-artifact@v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.hosted-artifact-id }}
+          digest-mismatch: error
+          path: ${{ runner.temp }}/hosted-archive
+      - &restore-release-zips
+        name: Restore the distribution ZIPs before verifying every input
+        run: |
+          test -z "$(find dist -maxdepth 1 -name '*.zip' -print -quit)"
+          cp "$RUNNER_TEMP/hosted-archive/naidan-hosted.zip" dist/
+          cp dist/hosted/naidan-standalone*.zip dist/
       - name: Verify the web build from this run
         run: |
           docker run --rm --pull=never --network none --read-only --cap-drop=ALL \
@@ -793,8 +1016,14 @@ jobs:
             --mount "type=bind,source=$PWD,target=/work,readonly" -w /work \
             -e GITHUB_REPOSITORY -e GITHUB_SHA -e GITHUB_RUN_ID -e GITHUB_RUN_ATTEMPT \
             node:22-bookworm node scripts/release-integrity.mjs verify-build dist/naidan-build-receipt.json
-      - name: Prepare Go build scratch space
-        run: mkdir "$RUNNER_TEMP/naidan-go"
+      - name: Check the Go dependency build
+        run: |
+          status="$(timeout 5m docker wait naidan-go-dependencies)"
+          docker logs naidan-go-dependencies
+          test "$status" = 0
+      - name: Remove the Go dependency container
+        if: ${{ always() && steps.go_dependencies.outcome == 'success' }}
+        run: docker rm --force naidan-go-dependencies
       - name: Build the branch server binary
         if: github.ref_type == 'branch'
         run: |
@@ -910,6 +1139,7 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+          submodules: recursive
 
       - name: Pull test runtimes (explicit network access)
         run: |
@@ -944,6 +1174,7 @@ jobs:
       artifact-id: ${{ steps.distribution.outputs.artifact-id }}
       attestation-url: ${{ steps.attest.outputs.attestation-url }}
     steps:
+      - *pull-node-image
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
@@ -954,6 +1185,8 @@ jobs:
           artifact-ids: ${{ needs.build.outputs.artifact-id }}
           digest-mismatch: error
           path: dist
+      - *download-hosted-zip
+      - *restore-release-zips
       - name: Download the CI server binary
         if: github.ref_type == 'branch'
         uses: actions/download-artifact@v8.0.2
@@ -968,8 +1201,7 @@ jobs:
           artifact-ids: ${{ needs.build_naidan_server.outputs.packages-artifact-id }}
           digest-mismatch: error
           path: dist/goreleaser-dist
-      - name: Pull the release tooling image
-        run: docker pull node:22-bookworm
+      - *check-node-image
       - name: Verify the web build from this run
         run: |
           docker run --rm --pull=never --network none --read-only --cap-drop=ALL \

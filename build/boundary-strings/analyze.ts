@@ -172,11 +172,10 @@ function messageCallFromBindingReference({ identifier }: {
   };
 }
 
-function importedBoundaryStringSymbols({ checker, sourceFile }: {
-  checker: ts.TypeChecker;
+function importedBoundaryStringBindings({ sourceFile }: {
   sourceFile: ts.SourceFile;
-}): ReadonlyMap<ts.Symbol, string> {
-  const symbols = new Map<ts.Symbol, string>();
+}): readonly ts.Identifier[] {
+  const bindings: ts.Identifier[] = [];
   for (const statement of sourceFile.statements) {
     if (
       !ts.isImportDeclaration(statement)
@@ -195,19 +194,12 @@ function importedBoundaryStringSymbols({ checker, sourceFile }: {
         continue;
       }
       const importedName = specifier.propertyName?.text ?? specifier.name.text;
-      if (!supportedBindings.has(importedName)) {
-        continue;
+      if (supportedBindings.has(importedName)) {
+        bindings.push(specifier.name);
       }
-      const symbol = checker.getSymbolAtLocation(specifier.name);
-      if (symbol === undefined) {
-        throw new Error(
-          `[naidan-boundary-strings] Failed to resolve imported binding "${specifier.name.text}".`,
-        );
-      }
-      symbols.set(symbol, specifier.name.text);
     }
   }
-  return symbols;
+  return bindings;
 }
 
 function isBoundaryStringsInternalModule({ moduleId }: {
@@ -303,23 +295,38 @@ function analyzeScript({ lang, moduleId, sourceCode }: {
     sourceCode,
   });
   validateNoDirectLocaleImports({ moduleId, sourceFile });
-  const checker = createTypeChecker({ moduleId, sourceCode, sourceFile });
-  const importedSymbols = importedBoundaryStringSymbols({ checker, sourceFile });
-  const importedBindingNames = new Set(importedSymbols.values());
+  // Parsing and direct locale import checks apply to every module. Only
+  // accessor imports need a TypeScript program to distinguish shadowed names.
+  const bindings = importedBoundaryStringBindings({ sourceFile });
+  const importedBindingNames = new Set(bindings.map(binding => binding.text));
   const keys = new Set<string>();
+  if (bindings.length === 0) {
+    return { importedBindingNames, keys };
+  }
+  const checker = createTypeChecker({ moduleId, sourceCode, sourceFile });
+  const importedSymbols = new Set<ts.Symbol>();
+  for (const binding of bindings) {
+    const symbol = checker.getSymbolAtLocation(binding);
+    if (symbol === undefined) {
+      throw new Error(
+        `[naidan-boundary-strings] Failed to resolve imported binding "${binding.text}".`,
+      );
+    }
+    importedSymbols.add(symbol);
+  }
 
   function visit(node: ts.Node): void {
     if (
       ts.isIdentifier(node)
+      && importedBindingNames.has(node.text)
       && !ts.isImportSpecifier(node.parent)
     ) {
       const symbol = checker.getSymbolAtLocation(node);
-      const bindingName = symbol === undefined ? undefined : importedSymbols.get(symbol);
-      if (bindingName !== undefined) {
+      if (symbol !== undefined && importedSymbols.has(symbol)) {
         const access = messageCallFromBindingReference({ identifier: node });
         if (access === undefined) {
           throw new Error(
-            `[naidan-boundary-strings] ${bindingName} must be used as ${bindingName}.<message_key>(...).`,
+            `[naidan-boundary-strings] ${node.text} must be used as ${node.text}.<message_key>(...).`,
           );
         }
         keys.add(access.key);

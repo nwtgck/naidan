@@ -3,7 +3,7 @@ import { isAppEntryPath } from '../navigation/app-entry';
 import { EXTERNAL_LINK_PATH, EXTERNAL_LINK_LABEL, isGitHubUrl } from '../navigation/external-link';
 import { DOCS_BASE, DOCS_LOCALES, DOCS_LOCALE_NAMES, docsHref } from '../navigation/routes';
 import { DOCS_ARTICLE_PREFETCH_ATTRIBUTE, isDocsArticleHref } from '../navigation/navigation-prefetch';
-import type { PageAssets, RenderedPage } from './contracts';
+import type { HtmlPage, PageAssets, RenderedPage } from './contracts';
 import { islandSpecs } from '../islands/registry';
 import type { DocsIslandId } from '../islands/registry';
 import { messages as entryEn } from '../messages/entry/en';
@@ -61,8 +61,17 @@ function isIslandName(name: string): name is DocsIslandId {
   return Object.hasOwn(islandSpecs, name);
 }
 
-export function findIslands({ body }: { body: string }): DocsIslandId[] {
+export function inspectBody({ body }: { body: string }) {
   const fragment = JSDOM.fragment(body);
+  return {
+    fragment,
+    islands: findIslands({ fragment }),
+    hasAppEntryLinks: fragment.querySelector('a[data-docs-app-entry-path]') !== null,
+    hasHomeBrand: fragment.querySelector('[data-docs-hero-brand]') !== null,
+  };
+}
+
+function findIslands({ fragment }: { fragment: DocumentFragment }): DocsIslandId[] {
   const ids = new Set<string>();
   for (const element of fragment.querySelectorAll('[id]')) {
     const id = element.id;
@@ -90,14 +99,6 @@ export function findIslands({ body }: { body: string }): DocsIslandId[] {
   return [...result];
 }
 
-export function hasAppEntryLinks({ body }: { body: string }): boolean {
-  return JSDOM.fragment(body).querySelector('a[data-docs-app-entry-path]') !== null;
-}
-
-export function hasHomeBrand({ body }: { body: string }): boolean {
-  return JSDOM.fragment(body).querySelector('[data-docs-hero-brand]') !== null;
-}
-
 function appendGuidePrefetchRules({ document }: { document: Document }): void {
   const rules = {
     prefetch: [{
@@ -113,7 +114,7 @@ function appendGuidePrefetchRules({ document }: { document: Document }): void {
 }
 
 function renderDocumentInternal({ page, assets, bootstrap, guidePrefetch }: {
-  page: RenderedPage;
+  page: HtmlPage;
   assets: PageAssets;
   bootstrap: string | undefined;
   guidePrefetch: 'enabled' | 'disabled';
@@ -134,7 +135,8 @@ function renderDocumentInternal({ page, assets, bootstrap, guidePrefetch }: {
     color.content = 'dark light';
     document.head.append(color);
     appendSeoLinks({ document, route: { kind: 'page', locale, page: pageId } });
-    document.body.append(document.importNode(JSDOM.fragment(body), true));
+    // Import a copy so link decoration never changes the source used for search.
+    document.body.append(document.importNode(typeof body === 'string' ? JSDOM.fragment(body) : body, true));
     // Vue owns escaping. jsdom owns parsing/serialization; no HTML regex rewrites.
     validateBody({ document, locale, page: pageId });
     appendAssets({ document, assets });
@@ -154,11 +156,11 @@ function renderDocumentInternal({ page, assets, bootstrap, guidePrefetch }: {
   }
 }
 
-export function renderDocument({ page, assets, bootstrap }: { page: RenderedPage; assets: PageAssets; bootstrap: string | undefined }): string {
+export function renderDocument({ page, assets, bootstrap }: { page: HtmlPage; assets: PageAssets; bootstrap: string | undefined }): string {
   return renderDocumentInternal({ page, assets, bootstrap, guidePrefetch: 'disabled' });
 }
 
-export function renderProductionDocument({ page, assets, bootstrap }: { page: RenderedPage; assets: PageAssets; bootstrap: string | undefined }): string {
+export function renderProductionDocument({ page, assets, bootstrap }: { page: HtmlPage; assets: PageAssets; bootstrap: string | undefined }): string {
   return renderDocumentInternal({ page, assets, bootstrap, guidePrefetch: 'enabled' });
 }
 
@@ -323,10 +325,11 @@ function renderLocaleRootInternal({ assets, pages, bootstrap, guidePrefetch }: {
       if (page.page !== 'index' || page.locale !== locale) {
         throw new Error('Invalid localized Docs home');
       }
-      if (findIslands({ body: page.body }).some(name => name !== 'search')) {
+      const fragment = JSDOM.fragment(page.body);
+      if (findIslands({ fragment }).some(name => name !== 'search')) {
         throw new Error('The language-neutral home permits only the Docs search island');
       }
-      const localized = new JSDOM(renderDocument({ page, assets: { styles: [], scripts: [], favicon: assets.favicon }, bootstrap: undefined }));
+      const localized = new JSDOM(renderDocument({ page: { ...page, body: fragment }, assets: { styles: [], scripts: [], favicon: assets.favicon }, bootstrap: undefined }));
       try {
         const template = document.createElement('template');
         template.dataset.docsLocale = locale;

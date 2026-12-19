@@ -751,6 +751,34 @@ function deferredAccess() {
     })).rejects.toThrow('Raw Worker constructors survive tree-shaking');
   });
 
+  it.each([
+    { code: String.raw`const C = \u0057orker; new C('a.js');`, kind: 'Worker' },
+    { code: String.raw`const { ['Shared\x57orker']: C } = self; Reflect.construct(C, ['b.js']);`, kind: 'SharedWorker' },
+    { code: String.raw`new window['Wo\u0072ker']('c.js');`, kind: 'Worker' },
+  ])('follows escaped $kind names in final output for $code', async ({ code, kind }) => {
+    const rawWorkerPolicy = findPlugin(
+      createNaidanStandalonePlugin(createOptions()),
+      'naidan-file-protocol-standalone-raw-worker-constructor-policy',
+    );
+
+    expect(code).not.toContain('Worker');
+    await expect(runGenerateBundle(rawWorkerPolicy, {
+      'assets/escaped.js': { type: 'chunk', fileName: 'assets/escaped.js', code, modules: {} },
+    })).rejects.toThrow(`Raw ${kind} constructors survive tree-shaking`);
+  });
+
+  it('still parses every output chunk even without Worker candidates', async () => {
+    const rawWorkerPolicy = findPlugin(
+      createNaidanStandalonePlugin(createOptions()),
+      'naidan-file-protocol-standalone-raw-worker-constructor-policy',
+    );
+
+    await expect(runGenerateBundle(rawWorkerPolicy, {
+      'assets/data.js': { type: 'chunk', fileName: 'assets/data.js', code: 'export const value = 42;' },
+      'assets/broken.js': { type: 'chunk', fileName: 'assets/broken.js', code: 'const value = ;' },
+    })).rejects.toThrow('Unexpected token');
+  });
+
   it('rejects Worker-only stylesheet side effects before packaging', async () => {
     await expect(runWorkerCssGenerateBundle({
       moduleInfoEntries: [

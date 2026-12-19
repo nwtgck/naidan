@@ -4,6 +4,7 @@ import { Linter } from 'eslint';
 import tsParser from '@typescript-eslint/parser';
 import vueParser from 'vue-eslint-parser';
 import path from 'node:path';
+import { createEnvResolver } from './node-env-ast.js';
 import policy from './node-env-policy.js';
 import { repoRoot } from './external-command-ast.js';
 
@@ -82,6 +83,25 @@ describe('node environment registry declaration', () => {
 });
 
 describe('Node environment access and mutation', () => {
+  it('bounds scope lookups when a long property chain has no Node origin', () => {
+    const depth = 12;
+    const [statement] = tsParser.parse(`app${'.child'.repeat(depth)}.env;`).body;
+    if (statement?.type !== 'ExpressionStatement') {
+      throw new Error('Expected a property access');
+    }
+    let lookups = 0;
+    const resolver = createEnvResolver({
+      sourceCode: {
+        getScope() {
+          lookups++;
+          return undefined;
+        },
+      },
+    });
+    expect(resolver.resolve(statement.expression)).toBeUndefined();
+    expect(lookups).toBeLessThanOrEqual(depth);
+  });
+
   it.each([
     'process.env.FOO;',
     'process.env;',
@@ -121,6 +141,7 @@ describe('Node environment access and mutation', () => {
     'const { env: e = {} } = process;',
     'let e; ({env: e} = process);',
     'const holder = { p: process }; holder.p.env.FOO;',
+    'const base = { p: globalThis.process }; const holder = { ...base }; holder.p.env.FOO;',
     'const holder = { p: process }; const { p } = holder; p.env.FOO;',
     'const p = condition ? process : {}; p.env.FOO;',
     'const p = condition ? {} : process; p.env.FOO;',

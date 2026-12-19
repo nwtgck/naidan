@@ -177,21 +177,26 @@ export const openDiagnostics = () => import('fixture:diagnostics');
     }
   });
 
-  it('keeps the committed dependency and lock entry on the same immutable artifact', () => {
-    const dependencyName = 'llama-cpp-browser-core';
-    const packageFile = z.object({ dependencies: z.record(z.string(), z.string()) }).parse(JSON.parse(readFileSync(path.join(repo, 'package.json'), 'utf8')));
-    const lockFile = z.object({
-      packages: z.object({
-        '': z.object({ dependencies: z.record(z.string(), z.string()) }),
-        'node_modules/llama-cpp-browser-core': z.object({ resolved: z.string(), integrity: z.string() }),
-      }),
-    }).parse(JSON.parse(readFileSync(path.join(repo, 'package-lock.json'), 'utf8')));
-    const specifier = packageFile.dependencies[dependencyName];
-    expect(specifier).toMatch(/^github:nwtgck\/browser-inference-core#[0-9a-f]{40}$/);
-    expect(lockFile.packages[''].dependencies[dependencyName]).toBe(specifier);
-    const entry = lockFile.packages['node_modules/llama-cpp-browser-core'];
-    expect(entry.resolved).toBe(`git+ssh://git@github.com/nwtgck/browser-inference-core.git#${specifier?.split('#')[1]}`);
-    expect(entry.integrity).toMatch(/^sha512-[A-Za-z0-9+/]{86}==$/);
+  it('keeps the committed dependencies and lock entries on one integrity value per release URL', () => {
+    const { dependencies } = z.object({ dependencies: z.record(z.string(), z.string()) })
+      .parse(JSON.parse(readFileSync(path.join(repo, 'package.json'), 'utf8')));
+    const { packages } = z.object({ packages: z.record(z.string(), z.unknown()) })
+      .parse(JSON.parse(readFileSync(path.join(repo, 'package-lock.json'), 'utf8')));
+    const root = z.object({ dependencies: z.record(z.string(), z.string()) }).parse(packages['']);
+    const release = z.object({
+      name: z.literal('browser-inference-core'),
+      resolved: z.string().regex(/^https:\/\/github\.com\/nwtgck\/browser-inference-core\/releases\/download\/s-[0-9a-f]{12}-a-[0-9a-f]{12}\/browser-inference-core\.tgz$/),
+      integrity: z.string().regex(/^sha512-[A-Za-z0-9+/]{86}==$/),
+    });
+    const pins = new Map<string, string>();
+    for (const name of ['llama-cpp-browser-core', 'stable-diffusion-cpp-browser-core', 'speech-cpp-browser-core']) {
+      const { resolved, integrity } = release.parse(packages[`node_modules/${name}`]);
+      expect(dependencies[name]).toBe(resolved);
+      expect(root.dependencies[name]).toBe(resolved);
+      // Aliases may pin different releases. A shared URL must resolve to the same bytes.
+      expect(pins.get(resolved) ?? integrity).toBe(integrity);
+      pins.set(resolved, integrity);
+    }
   });
 
   it('ships the versioned callback metadata exports declared by the pinned package', () => {

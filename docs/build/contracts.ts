@@ -14,6 +14,8 @@ export type RenderedPage = {
   locale: DocsLocale;
   page: DocsPageId;
 };
+// Keep the SSR boundary string-only. Build steps can reuse a parsed body.
+export type HtmlPage = Omit<RenderedPage, 'body'> & { body: string | DocumentFragment };
 export type DocsRenderer = {
   renderPage: ({ locale, page }: { locale: DocsLocale; page: DocsPageId }) => Promise<RenderedPage>;
 };

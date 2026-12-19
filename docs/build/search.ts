@@ -1,15 +1,15 @@
 import { JSDOM } from 'jsdom';
 import { DOCS_PAGES, docsHref } from '../navigation/routes';
 import type { DocsLocale } from '../navigation/routes';
-import type { RenderedPage } from './contracts';
+import type { HtmlPage } from './contracts';
 import type { SearchEntry, SearchIndex } from '../search/search';
 
 function cleanText({ element }: { element: Element }): string {
   return (element.textContent ?? '').replace(/\s+/gu, ' ').trim();
 }
 
-export function searchEntry({ page }: { page: RenderedPage }): SearchEntry {
-  const fragment = JSDOM.fragment(page.body);
+export function searchEntry({ page }: { page: HtmlPage }): SearchEntry {
+  const fragment = typeof page.body === 'string' ? JSDOM.fragment(page.body) : page.body;
   const main = fragment.querySelector('#docs-main');
   if (!main) {
     throw new Error(`Missing search content for ${page.locale}/${page.page}`);
@@ -31,14 +31,14 @@ export function searchEntry({ page }: { page: RenderedPage }): SearchEntry {
   return { href: docsHref({ locale: page.locale, page: page.page }), title: page.title, description: page.description, headings, paragraphs };
 }
 
-export function createSearchIndex({ locale, pages }: { locale: DocsLocale; pages: Map<string, RenderedPage> }): SearchIndex {
+export function createSearchIndex({ locale, byHref }: { locale: DocsLocale; byHref: Map<string, SearchEntry> }): SearchIndex {
   const entries = DOCS_PAGES.map(page => {
     const href = docsHref({ locale, page: page.id });
-    const rendered = pages.get(href);
-    if (!rendered || rendered.locale !== locale || rendered.page !== page.id) {
+    const entry = byHref.get(href);
+    if (entry?.href !== href) {
       throw new Error(`Missing search page ${href}`);
     }
-    return searchEntry({ page: rendered });
+    return entry;
   });
   return { locale, entries };
 }
