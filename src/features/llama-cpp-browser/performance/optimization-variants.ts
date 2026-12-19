@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { architectureOptimizationPreferenceSchema, type LocalModel } from '@/features/llama-cpp-browser/types';
-import { isQwen4DiagnosticModel } from './production-profile-probe';
+import { isQwen4DiagnosticModel, type Qwen4NameMatching } from './production-profile-probe';
 
 export const optimizationVariantSchema = z.enum(['global', ...architectureOptimizationPreferenceSchema.options]);
 export type OptimizationVariant = z.infer<typeof optimizationVariantSchema>;
@@ -29,7 +29,7 @@ function effectiveOptimizationChoices({ selection }: { selection: Selection }) {
   return [...new Set(selection.variants.map(variant => optimizationValue({ variant, global: selection.global })))];
 }
 
-export function resolveQwen4Selection({ selection, models }: { selection: Selection, models: readonly LocalModel[] }) {
+export function resolveQwen4Selection({ selection, models, matching }: { selection: Selection, models: readonly LocalModel[], matching: Qwen4NameMatching }) {
   const choices = effectiveOptimizationChoices({ selection });
   if (choices.length === 1) {
     return { preference: choices[0]!, order: undefined };
@@ -37,7 +37,7 @@ export function resolveQwen4Selection({ selection, models }: { selection: Select
   // The inventory is a scheduling hint only. A comparison still needs the
   // loaded model's requested and selected path to match in both arms.
   const first = { enabled: 'ba', disabled: 'ab' } as const;
-  const order = models.some(model => isQwen4DiagnosticModel({ model })) ? first[choices[0]!] : undefined;
+  const order = models.some(model => isQwen4DiagnosticModel({ model, matching })) ? first[choices[0]!] : undefined;
   return { preference: selection.global, order };
 }
 

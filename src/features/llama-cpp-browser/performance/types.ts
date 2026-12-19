@@ -13,7 +13,7 @@ import { promptLookupTrial } from './prompt-lookup';
 import { promptLookupCandidateLimits, promptLookupModes } from '@/features/llama-cpp-browser/prompt-lookup-mode';
 import { LLAMA_CPP_BROWSER_MEMORY_POLICIES } from '@/01-models/llama-cpp-browser-memory-policy';
 import { prefillMicrobatchProbeSchema, prefillMicrobatchSteps } from './prefill-microbatch-probe';
-import { isQwen4DiagnosticModel, longChatSamplingWorkload, productionProfileProbeSteps } from './production-profile-probe';
+import { currentQwen4NameMatching, isQwen4DiagnosticModel, longChatSamplingWorkload, productionProfileProbeSteps } from './production-profile-probe';
 import { optimizationSelectionSchema, qwen4ComparisonValues, resolveQwen4Selection } from './optimization-variants';
 import { qwen4DecodeModeSchema } from './qwen4-decode-mode';
 
@@ -26,15 +26,14 @@ export const longContextModeSchema = z.enum(['16k']);
 export const qwen4ComparisonSchema = z.enum(['ab', 'ba']);
 export const memoryPolicyVariantSchema = z.enum(['global', ...LLAMA_CPP_BROWSER_MEMORY_POLICIES]);
 export type MemoryPolicyVariant = z.infer<typeof memoryPolicyVariantSchema>;
-type Qwen4Comparison = z.infer<typeof qwen4ComparisonSchema>;
 export type Qwen4Preference = z.infer<typeof architectureOptimizationPreferenceSchema>;
 export const measurementLaneSchema = z.enum(['standard', 'gpu-profile', 'q2-baseline', 'q2-gpu', ...swaCacheLanes]);
 export type MeasurementMode = z.infer<typeof measurementModeSchema>;
 export type MeasurementLane = z.infer<typeof measurementLaneSchema>;
 
-export function qwen4OptimizationArms({ settings, model }: { settings: { qwen4Comparison?: Qwen4Comparison, qwen4Selection?: z.infer<typeof optimizationSelectionSchema> }, model: LocalModel }): (Qwen4Preference | undefined)[] {
+export function qwen4OptimizationArms({ settings, model }: { settings: Pick<z.infer<typeof protocolSchema>, 'qwen4Comparison' | 'qwen4Selection' | 'qwen4NameMatching'>, model: LocalModel }): (Qwen4Preference | undefined)[] {
   // Earlier A/B archives scheduled both arms for every model.
-  const order = settings.qwen4Selection && !isQwen4DiagnosticModel({ model }) ? undefined : settings.qwen4Comparison;
+  const order = settings.qwen4Selection && !isQwen4DiagnosticModel({ model, matching: settings.qwen4NameMatching }) ? undefined : settings.qwen4Comparison;
   return order === undefined ? [undefined] : qwen4ComparisonValues[order];
 }
 
@@ -70,6 +69,7 @@ export const protocolSchema = z.object({
   swaCache: z.literal('ab').optional(),
   qwen4Comparison: qwen4ComparisonSchema.optional(),
   qwen4Selection: optimizationSelectionSchema.optional(),
+  qwen4NameMatching: z.literal(currentQwen4NameMatching).optional(),
   memoryPolicyVariants: z.array(memoryPolicyVariantSchema).min(1).refine(values => new Set(values).size === values.length).optional(),
   chatSamplingProbe: z.literal(true).optional(),
   standardLongChatProbe: z.literal(true).optional(),
@@ -176,7 +176,7 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
   const qwen4Comparison = plan.settings.qwen4Comparison;
   const selection = plan.settings.qwen4Selection;
   if (selection) {
-    const resolved = resolveQwen4Selection({ selection, models: plan.models });
+    const resolved = resolveQwen4Selection({ selection, models: plan.models, matching: plan.settings.qwen4NameMatching });
     if (q2Placement || swaCache || resolved.order !== qwen4Comparison || resolved.preference !== plan.options.architectureOptimizations?.qwen4) {
       context.addIssue({ code: 'custom', message: 'Qwen4 settings must resolve to the recorded preference and execution order' });
     }
@@ -236,7 +236,7 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
     context.addIssue({ code: 'custom', message: 'GPU Profile first requires both measurement lanes' });
   }
   if (standardLongChatProbe && (!chatSamplingProbe || plan.settings.longContext !== '16k' || !allowed.includes('standard')
-    || !plan.models.some(model => isQwen4DiagnosticModel({ model })))) {
+    || !plan.models.some(model => isQwen4DiagnosticModel({ model, matching: plan.settings.qwen4NameMatching })))) {
     context.addIssue({ code: 'custom', message: 'Long chat sampling requires standard 16K Qwen4 workloads' });
   }
   validatePrefillMicrobatchProbe({ plan, allowed, context });
@@ -319,7 +319,7 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
       const scope = { modelIndex, lane, qwen4Optimization };
       const probeOrder = [
         { scenario: 'short', position: 'diagnostic', repetition: 0 },
-        ...(standardLongChatProbe && lane === 'standard' && isQwen4DiagnosticModel({ model }) ? [{ scenario: 'long', position: 'diagnostic', repetition: 0 }] : []),
+        ...(standardLongChatProbe && lane === 'standard' && isQwen4DiagnosticModel({ model, matching: plan.settings.qwen4NameMatching }) ? [{ scenario: 'long', position: 'diagnostic', repetition: 0 }] : []),
         ...toolOrder,
       ];
       return [
@@ -349,7 +349,7 @@ function validatePlan({ plan: input, steps, context }: { plan: z.infer<typeof ba
   const longChat = standardLongChatProbe ? longChatSamplingWorkload({ maxTokens: plan.settings.maxTokens }) : undefined;
   for (const step of plan.steps) {
     const model = plan.models[step.modelIndex];
-    const paired = qwen4Comparison !== undefined && (!selection || model !== undefined && isQwen4DiagnosticModel({ model }));
+    const paired = qwen4Comparison !== undefined && (!selection || model !== undefined && isQwen4DiagnosticModel({ model, matching: plan.settings.qwen4NameMatching }));
     if (step.chatSamplingProbe === true) {
       if (!chatSamplingProbe || step.vision !== undefined || step.promptLookup !== undefined || !step.sampling
         || step.sampling.temperature !== toolChatSampling.temperature || step.sampling.topP !== toolChatSampling.topP
@@ -517,7 +517,7 @@ function validateProductionProfileProbe({ plan, allowed, hasToolRoundTrip, conte
     context.addIssue({ code: 'custom', message: 'The production GPU Profile probe requires chat sampling and the GPU Profile lane' });
     return 0;
   }
-  const expected = plan.models.flatMap((model, modelIndex) => isQwen4DiagnosticModel({ model })
+  const expected = plan.models.flatMap((model, modelIndex) => isQwen4DiagnosticModel({ model, matching: plan.settings.qwen4NameMatching })
     ? productionProfileProbeSteps({ modelIndex, maxTokens: plan.settings.maxTokens, longContext: plan.settings.longContext !== undefined, compareDecode }) : []);
   if (marked.length !== expected.length || expected.some((value, index) => {
     const step = marked[index];
@@ -532,7 +532,7 @@ function validateProductionProfileProbe({ plan, allowed, hasToolRoundTrip, conte
   })) {
     context.addIssue({ code: 'custom', message: 'Expected matching production GPU Profile chat and tool workloads' });
   }
-  return plan.models.filter(model => isQwen4DiagnosticModel({ model })).length;
+  return plan.models.filter(model => isQwen4DiagnosticModel({ model, matching: plan.settings.qwen4NameMatching })).length;
 }
 
 function isExtraMicrobatchStep({ step }: { step: PerformanceStep }): boolean {

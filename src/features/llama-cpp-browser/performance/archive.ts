@@ -241,6 +241,9 @@ single effective preference is recorded in plan.options.architectureOptimization
 For qwen4Comparison each Qwen4 model runs both settings in the recorded order
 for each selected profile and memory policy. Other models run once per scope.
 Older comparison plans without qwen4Selection ran both arms for every model.
+With qwen4NameMatching 2, scheduling recognizes Qwen4 and qwen4exp between
+non-alphanumeric separators, including underscores. Earlier plans used
+word boundaries around Qwen4. Runtime evidence confirms model selection.
 summary.csv records qwen4_optimization_planned from the trial options even
 when model loading fails. The requested and selected columns require runtime
 evidence. execution.json labels the model and visibility intervals for each arm.

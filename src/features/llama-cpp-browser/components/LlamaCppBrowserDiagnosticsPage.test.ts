@@ -261,7 +261,7 @@ describe('in-app llama Diagnostics page', () => {
   });
 
   it('pairs distinct Qwen4 preferences in selection order without locking placement', async () => {
-    mocks.listModelEntries.mockResolvedValue([{ modelId: 'user/Qwen4-35B', size: 4096, importedAt: 1 }]);
+    mocks.listModelEntries.mockResolvedValue([{ modelId: 'user/custom_Qwen4exp_35B', size: 4096, importedAt: 1 }]);
     mocks.runPerformanceOperation.mockImplementation(async ({ options, signal, operation }) => operation({
       scope: {
         options,
@@ -284,7 +284,7 @@ describe('in-app llama Diagnostics page', () => {
       ],
     });
     await router.replace('/llama-cpp-browser/diagnostics?image=0&notes=experiment');
-    wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/Qwen4-35B' } });
+    wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/custom_Qwen4exp_35B' } });
     await flushPromises();
     const global = wrapper.get<HTMLInputElement>('[data-testid="llama-diagnostics-qwen4-global"]');
     const enabled = wrapper.get<HTMLInputElement>('[data-testid="llama-diagnostics-qwen4-enabled"]');
@@ -323,6 +323,7 @@ describe('in-app llama Diagnostics page', () => {
     ])).toEqual([['webgpu-wasm64-jspi', 'disabled'], ['webgpu-wasm64-jspi', 'enabled']]);
 
     const snapshot: PerformanceSnapshot = mocks.archive.mock.calls[0]![0].snapshot;
+    expect(snapshot.plan.settings.qwen4NameMatching).toBe(2);
     expect(snapshot.plan.settings.qwen4Selection).toEqual({ global: 'enabled', variants: ['disabled', 'enabled'] });
     expect(snapshot.plan.steps.filter(step => step.scenario === 'placement')).toHaveLength(2);
     const results = wrapper.findAll('[data-testid="llama-performance-qwen4-result"]').map(row => row.text());

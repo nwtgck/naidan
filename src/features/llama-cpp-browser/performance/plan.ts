@@ -8,7 +8,7 @@ import { promptLookupTrial } from './prompt-lookup';
 import { promptLookupCandidateLimits, promptLookupModes } from '@/features/llama-cpp-browser/prompt-lookup-mode';
 import { prefillMicrobatchSteps } from './prefill-microbatch-probe';
 import { resolveQwen4Selection } from './optimization-variants';
-import { isQwen4DiagnosticModel, longChatSamplingWorkload, productionProfileProbeSteps } from './production-profile-probe';
+import { currentQwen4NameMatching, isQwen4DiagnosticModel, longChatSamplingWorkload, productionProfileProbeSteps } from './production-profile-probe';
 
 const longPrompt = libraryPrompt({ weeks: 12 });
 const followUp = 'Choose the most important limitation from your previous explanation and describe a concrete way to reduce its impact. Answer in English.';
@@ -29,9 +29,10 @@ export const createCombinedPerformancePlan: typeof createPerformancePlan = ({ id
   withMemoryPolicyVariants({ input: { id, createdAt, models, settings, options, notes }, create: ({ input }) => createTextPlan({ input, protocol: combinedProtocol }) });
 
 function withMemoryPolicyVariants({ input, create }: { input: Parameters<typeof createPerformancePlan>[0], create: ({ input }: { input: Parameters<typeof createPerformancePlan>[0] }) => PerformancePlan }): PerformancePlan {
-  const { memoryPolicyVariants, gpuProfileFirst: _gpuProfileFirst, ...settings } = input.settings;
+  const { memoryPolicyVariants, gpuProfileFirst: _gpuProfileFirst, ...requested } = input.settings;
+  const settings = { ...requested, qwen4NameMatching: currentQwen4NameMatching };
   const orderedSettings = settings.mode === 'both' && !settings.q2Placement && !settings.swaCache ? { ...settings, gpuProfileFirst: true as const } : settings;
-  const resolved = settings.qwen4Selection && resolveQwen4Selection({ selection: settings.qwen4Selection, models: input.models });
+  const resolved = settings.qwen4Selection && resolveQwen4Selection({ selection: settings.qwen4Selection, models: input.models, matching: settings.qwen4NameMatching });
   const base = create({
     input: {
       ...input,
@@ -72,7 +73,7 @@ function createTextPlan({ input, protocol }: {
     && options.architectureOptimizations?.qwen4 !== 'disabled';
   const standardLongChatProbe = longContext === '16k' && baseSettings.chatSamplingProbe === true
     && baseSettings.qwen4Comparison === undefined && performanceLanes({ mode: baseSettings.mode }).includes('standard')
-    && models.some(model => isQwen4DiagnosticModel({ model }));
+    && models.some(model => isQwen4DiagnosticModel({ model, matching: baseSettings.qwen4NameMatching }));
   const settings = {
     ...baseSettings,
     ...(longContext === undefined ? {} : { longContext }),
@@ -112,7 +113,7 @@ function createTextPlan({ input, protocol }: {
   let baselineIndex = 0;
   for (const { modelIndex, lane, qwen4Optimization } of models.flatMap((model, modelIndex) =>
     lanes.flatMap(lane => qwen4OptimizationArms({ settings, model }).map(qwen4Optimization => ({ modelIndex, lane, qwen4Optimization }))))) {
-    const qwen4 = isQwen4DiagnosticModel({ model: models[modelIndex]! });
+    const qwen4 = isQwen4DiagnosticModel({ model: models[modelIndex]!, matching: settings.qwen4NameMatching });
     const scope = { modelIndex, lane, ...(qwen4Optimization === undefined ? {} : { qwen4Optimization }) };
     const add = ({ scenario, position, repetition, dependsOn, prompt, maxTokens }: { scenario: PerformanceStep['scenario'], position: PerformanceStep['position'], repetition: PerformanceStep['repetition'], dependsOn?: PerformanceStep['dependsOn'], prompt: PerformanceStep['prompt'], maxTokens: PerformanceStep['maxTokens'] }): string => {
       const id = `m${modelIndex}-${baselineIndex++}`;

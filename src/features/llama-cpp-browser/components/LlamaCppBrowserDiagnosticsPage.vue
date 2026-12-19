@@ -194,7 +194,8 @@ function qwen4OptimizationText({ trial }: { trial: PerformanceTrial }) {
 function trialQwen4Request({ trial }: { trial: PerformanceTrial }): string | undefined {
   const model = plan.value?.models[trial.modelIndex];
   const preference = trial.options.architectureOptimizations?.qwen4;
-  if (!preference || !(trial.qwen4Optimization || model && isQwen4DiagnosticModel({ model }))) {
+  const actual = observedQwen4Optimization({ summary: trial.summary }) ?? trial.qwen4Optimization;
+  if (!preference || (!actual && !(model && isQwen4DiagnosticModel({ model, matching: plan.value?.settings.qwen4NameMatching })))) {
     return undefined;
   }
   const selection = plan.value?.settings.qwen4Selection;

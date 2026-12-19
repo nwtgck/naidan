@@ -20,6 +20,7 @@ import { createPerformanceRunner } from '@/features/llama-cpp-browser/performanc
 import { captureScopedArchive, createScopedExportTracker, type ScopedExport, type ScopedExportProgress } from '@/features/llama-cpp-browser/performance/scoped-export';
 import { canDownloadDirectly, downloadReadableStream, downloadStreamDirectly } from '@/utils/stream-download';
 import { runQ8Diagnostic } from '@/features/llama-cpp-browser/performance/run-q8-diagnostic';
+import { currentQwen4NameMatching } from '@/features/llama-cpp-browser/performance/production-profile-probe';
 import { qwen4ComparisonValues, resolveQwen4Selection, type OptimizationVariant } from '@/features/llama-cpp-browser/performance/optimization-variants';
 import { protocolSchema, type MeasurementMode, type MemoryPolicyVariant, type PerformanceSnapshot, type PerformanceTrial } from '@/features/llama-cpp-browser/performance/types';
 
@@ -80,7 +81,7 @@ export function useLlamaCppDiagnostics() {
     const global = globalQwen4.value, variants = explicitQwen4Variants.value;
     return global && variants ? { global, variants } : undefined;
   });
-  const qwen4Run = computed(() => qwen4Selection.value && resolveQwen4Selection({ selection: qwen4Selection.value, models: selectedModels.value }));
+  const qwen4Run = computed(() => qwen4Selection.value && resolveQwen4Selection({ selection: qwen4Selection.value, models: selectedModels.value, matching: currentQwen4NameMatching }));
   const qwen4Comparison = computed(() => qwen4Run.value?.order);
   const requestedQwen4 = computed(() => qwen4Run.value?.preference ?? globalQwen4.value);
   const qwen4ProfileSupported = computed(() => {

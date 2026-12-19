@@ -317,7 +317,7 @@ it.each([createPerformancePlan, createCombinedPerformancePlan, createVisionPerfo
       index === 0 && step.sampling ? { ...step, sampling: { ...step.sampling, seed: 1 } } : step),
   };
   expect(planSchema.safeParse(changedSeed).success).toBe(plan.steps[0]?.sampling === undefined);
-  const previousArchive = { ...plan, steps: plan.steps.map(({ sampling: _sampling, ...step }) => step) };
+  const previousArchive = { ...plan, settings: { ...plan.settings, qwen4NameMatching: undefined }, steps: plan.steps.map(({ sampling: _sampling, ...step }) => step) };
   expect(planSchema.safeParse(previousArchive).success).toBe(true);
 });
 
@@ -348,6 +348,56 @@ it.each([createPerformancePlan, createCombinedPerformancePlan, createVisionPerfo
   }
   expect(planSchema.safeParse({ ...plan, settings: { ...plan.settings, qwen4Comparison: 'ba' } }).success).toBe(false);
   expect(planSchema.safeParse({ ...plan, steps: plan.steps.filter(step => step.qwen4Optimization !== 'disabled') }).success).toBe(false);
+});
+
+it('recognizes separated Qwen4 and qwen4exp names in each inventory field without matching other names', () => {
+  const source = performancePlan({ mode: 'standard' });
+  const model = source.models[0]!;
+  const host = { kind: 'host' as const, directoryId: 'd', directoryName: 'models', repository: 'user/r', primaryRelativePath: 'weights.gguf' };
+  const models = [
+    { ...model, modelId: 'qwen4exp' },
+    { ...model, modelId: 'user/a_QwEn4_35B' },
+    { ...model, modelId: 'folder/1', source: { ...host, repository: 'user/Qwen4Exp-GGUF' } },
+    { ...model, modelId: 'folder/2', source: { ...host, primaryRelativePath: 'model_QWEN4EXP_Q4.gguf' } },
+    ...['otherqwen4', 'Qwen40', 'qwen4extra', 'qwen4exp2', 'Qwen3.8'].map(modelId => ({ ...model, modelId })),
+  ];
+  const plan = createPerformancePlan({
+    ...source,
+    models,
+    settings: { ...source.settings, qwen4Selection: { global: 'disabled', variants: ['enabled', 'disabled'] } },
+  });
+  expect(plan.settings.qwen4NameMatching).toBe(2);
+  expect(plan.settings.qwen4Comparison).toBe('ba');
+  expect(models.map((_, index) => plan.steps.filter(step => step.modelIndex === index && step.scenario === 'initial')
+    .map(step => step.qwen4Optimization))).toEqual([
+    ['enabled', 'disabled'], ['enabled', 'disabled'], ['enabled', 'disabled'], ['enabled', 'disabled'],
+    [undefined], [undefined], [undefined], [undefined], [undefined],
+  ]);
+  expect(planSchema.safeParse({ ...plan, settings: { ...plan.settings, qwen4NameMatching: undefined } }).success).toBe(false);
+  expect(planSchema.safeParse({ ...plan, settings: { ...plan.settings, qwen4NameMatching: 3 } }).success).toBe(false);
+});
+
+it('validates unversioned comparison and profiling archives using their original word boundaries', () => {
+  const source = performancePlan({ models: 2, mode: 'both' });
+  const [first, second] = source.models;
+  const models = [{ ...first!, modelId: 'user/Qwen4-35B' }, second!];
+  for (const plan of [
+    createPerformancePlan({
+      ...source,
+      models,
+      settings: { ...source.settings, qwen4Selection: { global: 'enabled', variants: ['disabled', 'enabled'] } },
+    }),
+    createCombinedPerformancePlan({
+      ...source,
+      models,
+      settings: { ...source.settings, chatSamplingProbe: true, gpuProductionProbe: true, longContext: '16k' },
+    }),
+  ]) {
+    const { qwen4NameMatching: _version, ...settings } = plan.settings;
+    const archived = { ...plan, settings, models: [models[0]!, { ...second!, modelId: 'custom_qwen4exp_Q4' }] };
+    expect(planSchema.safeParse(archived).success).toBe(true);
+    expect(planSchema.safeParse({ ...archived, settings: plan.settings }).success).toBe(false);
+  }
 });
 
 it('keeps the ordinary workload and the selected preference when explicit and global agree', () => {
