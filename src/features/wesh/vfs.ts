@@ -2,6 +2,7 @@ import { ReadonlyDirectoryHandle } from './readonly-directory-handle';
 import { optionalFile } from '@/utils/file-system-publication';
 import { canCompareFileSystemEntryIdentity } from '@/utils/remote-directory-handle-identity';
 import { OPEN_FILE_DESCRIPTION } from './utils/file-input';
+import { computeStableInode } from './utils/fs';
 import { WeshFileOutput } from './file-output';
 import type {
   WeshDirEntry,
@@ -143,23 +144,6 @@ function isFileSystemTypeMismatchError({ error }: { error: unknown }): boolean {
     return error.message.includes('TypeMismatchError');
   }
   return false;
-}
-
-function computeStableInode({
-  kind,
-  path,
-}: {
-  kind: 'handle' | 'registry' | 'synthetic_directory' | 'special',
-  path: string,
-}): number {
-  let hash = 2166136261;
-  const input = `${kind}:${path}`;
-  for (let index = 0; index < input.length; index += 1) {
-    hash ^= input.charCodeAt(index);
-    hash = Math.imul(hash, 16777619);
-  }
-
-  return (hash >>> 0) || 1;
 }
 
 // --- File Handles ---

@@ -6,6 +6,23 @@ import type {
   WeshEfficientBlobReadResult,
 } from '@/features/wesh/types';
 
+export function computeStableInode({
+  kind,
+  path,
+}: {
+  kind: 'handle' | 'registry' | 'synthetic_directory' | 'special',
+  path: string,
+}): number {
+  let hash = 2166136261;
+  const input = `${kind}:${path}`;
+  for (let index = 0; index < input.length; index += 1) {
+    hash ^= input.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+
+  return (hash >>> 0) || 1;
+}
+
 export async function closeFileHandleReferences({ handles }: {
   handles: Iterable<WeshFileHandle>,
 }): Promise<{ error: unknown } | undefined> {
