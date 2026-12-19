@@ -475,6 +475,7 @@ describe('in-app llama Diagnostics page', () => {
   });
 
   it('shows actual model-loading progress without treating an output limit as a completion estimate', async () => {
+    let reportContext: (() => void) | undefined;
     mocks.runPerformanceOperation.mockImplementationOnce(async ({ options, signal, operation }) => operation({
       scope: {
         options,
@@ -482,6 +483,7 @@ describe('in-app llama Diagnostics page', () => {
         signal: signal ?? new AbortController().signal,
         generate: ({ onProgress, signal: requestSignal }) => new Promise((_, reject) => {
           onProgress?.({ progress: { phase: 'loading', completed: 0.5, total: 1 } });
+          reportContext = () => onProgress?.({ progress: { phase: 'initializing', stage: 'context-check', completed: 0, total: 0 } });
           requestSignal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
         }),
       },
@@ -491,6 +493,10 @@ describe('in-app llama Diagnostics page', () => {
     await flushPromises();
     await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
     await vi.waitFor(() => expect(wrapper!.find('[data-testid="model-load-percentage"]').text()).toBe('50%'));
+    reportContext!();
+    await vi.waitFor(() => expect(wrapper!.get('[data-testid="model-launch-loading"]').text()).toContain('Checking the context cache…'));
+    expect(wrapper.find('[data-testid="model-load-percentage"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="llama-performance-phase"]').exists()).toBe(false);
     await wrapper.get('[data-testid="llama-performance-stop"]').trigger('click');
     await flushPromises();
     expect(wrapper.find('[data-testid="model-load-percentage"]').exists()).toBe(false);

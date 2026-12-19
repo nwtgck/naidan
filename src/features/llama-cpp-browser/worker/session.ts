@@ -765,7 +765,10 @@ export async function prepareRuntime({ request, onProgress, signal }: {
   const gpuProfileProduction = request.measurement?.gpuProfileProduction;
   if (!runtime || runtime.profile !== profile || runtime.assetBaseURL !== request.assetBaseURL || runtime.gpuProfileProduction !== gpuProfileProduction) {
     await releaseSession({ releaseRuntime: true });
-    onProgress({ progress: { phase: "initializing", completed: 0, total: 0 } });
+    onProgress({ progress: { phase: 'initializing', stage: 'runtime', completed: 0, total: 0 } });
+    if (signal?.aborted) {
+      throw new LlamaCppBrowserError({ code: 'aborted', cause: signal.reason });
+    }
     const schedule = gpuProfileProduction === undefined ? {} : { gpuProfileProduction };
     runtime = { profile, requestedProfile: request.options.profile, assetBaseURL: request.assetBaseURL, ...schedule, core: await loadRuntime({ profile, assetBaseURL: request.assetBaseURL, ...schedule }) };
     beginMemoryDiagnostics({ core: runtime.core, profile });
@@ -916,19 +919,6 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     default: return purpose satisfies never;
     }
   })();
-  function reportInitialization({ step }: { step: 'projector' | 'context' | 'checking' }) {
-    if (chatProgress) {
-      chatProgress.initializing({ step });
-      return;
-    }
-    switch (step) {
-    case 'projector': case 'context':
-      onProgress({ progress: { phase: 'initializing', completed: 0, total: 0 } });
-      break;
-    case 'checking': break;
-    default: return step satisfies never;
-    }
-  }
   const checkCancelled = (): void => {
     if (signal?.aborted) {
       const { resident } = slot;
@@ -1043,6 +1033,8 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   }
   checkCancelled();
   if (!slot.resident) {
+    onProgress({ progress: { phase: 'initializing', stage: 'model-files', completed: 0, total: 0 } });
+    checkCancelled();
     setWorkerModelActivity({ model: request.resolvedModel, phase: 'loading' });
     sampleMemoryDiagnostics({ core, checkpoint: 'before-model-load' });
     const fileRows = fileBackedRowsCapability({ core });
@@ -1462,7 +1454,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     }
   })();
   if (useProjector && directory.projectorFile && (!current.projector || current.projector.debug !== debug || storageChanged)) {
-    reportInitialization({ step: 'projector' });
+    onProgress({ progress: { phase: 'initializing', stage: 'projector', completed: 0, total: 0 } });
     checkCancelled();
     if (!current.projector && current.context !== 0n && current.contextProjector === 'absent') {
       await releaseResidentContext({ core, current });
@@ -1491,13 +1483,15 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   checkCancelled();
   if (current.context === 0n) {
     const started = performance.now();
-    reportInitialization({ step: 'context' });
-    checkCancelled();
     switch (storage) {
     case 'automatic':
+      onProgress({ progress: { phase: 'initializing', stage: 'context', completed: 0, total: 0 } });
+      checkCancelled();
       logDiagnostic({ diagnostic: { event: "context-start", profile } });
       break;
     case 'fallback':
+      onProgress({ progress: { phase: 'initializing', stage: 'context-retry', completed: 0, total: 0 } });
+      checkCancelled();
       logDiagnostic({ diagnostic: { event: 'context-retry', profile, reason: 'optional-expert-storage-allocation' } });
       break;
     default: {
@@ -1623,7 +1617,8 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
       let firstAttempt = true;
       while (true) {
         if (!firstAttempt) {
-          chatProgress?.retryContext();
+          onProgress({ progress: { phase: 'initializing', stage: 'context-retry', completed: 0, total: 0 } });
+          checkCancelled();
         }
         firstAttempt = false;
         core.setField({ name: "llama_context_params", pointer: cp, field: "n_batch", value: configuredPrefillBatchTokens });
@@ -1728,7 +1723,6 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         }
         if (current.context !== 0n) {
           sampleMemoryDiagnostics({ core, checkpoint: 'context-ready' });
-          reportInitialization({ step: 'checking' });
           current.contextProjector = current.projector ? 'present' : 'absent';
           current.contextSwaCacheMode = swaCacheMode;
           current.contextPromptLookup = promptLookupMode;
@@ -1756,7 +1750,10 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         switch (purpose.kind) {
         // Keep this inside new-context creation, before any warmup, state
         // restore or decode. Only initialization, callbacks and reads precede it.
-        case 'chat': current.sequenceRemoval = await probeNewContextSequenceRemoval({ core, context: current.context });
+        case 'chat':
+          onProgress({ progress: { phase: 'initializing', stage: 'context-check', completed: 0, total: 0 } });
+          checkCancelled();
+          current.sequenceRemoval = await probeNewContextSequenceRemoval({ core, context: current.context });
           break;
         case 'audio': case 'live': break;
         default: {

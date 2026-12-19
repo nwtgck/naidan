@@ -736,7 +736,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
                 });
                 break;
               default: {
-                const exhaustive: never = acceptedProgress.phase;
+                const exhaustive: never = acceptedProgress;
                 throw new Error(String(exhaustive));
               }
               }

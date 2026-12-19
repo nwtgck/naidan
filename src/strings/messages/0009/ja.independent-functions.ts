@@ -226,7 +226,17 @@ export const LlamaCppBrowserModelLaunch__could_not_prepare_model = (): string =>
 
 export const LlamaCppBrowserModelLaunch__global_defaults_not_saved = (): string => "このチャットグループで会話できますが、グローバルのデフォルト設定を保存できませんでした。";
 
-export const LlamaCppBrowserModelLaunch__initializing_runtime_and_context = (): string => "実行環境・モデルのコンテキストを初期化中…";
+export const LlamaCppBrowserModelLaunch__initializing_runtime_and_context = ({ stage }: { stage: 'runtime' | 'model-files' | 'projector' | 'context' | 'context-retry' | 'context-check' | undefined }): string => {
+  switch (stage) {
+  case 'runtime': return "実行環境を準備中…";
+  case 'model-files': return "モデルファイルを開いています…";
+  case 'projector': return "補助モデルを読み込み中…";
+  case 'context': return "推論コンテキストを初期化中…";
+  case 'context-retry': return "コンテキストの初期化を再試行中…";
+  case 'context-check': return "コンテキストのキャッシュを確認中…";
+  case undefined: return "実行環境・モデルのコンテキストを初期化中…";
+  }
+};
 
 export const LlamaCppBrowserModelLaunch__loading_model = (): string => "モデルをロード中…";
 

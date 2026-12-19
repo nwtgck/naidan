@@ -196,6 +196,7 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
     const definition = parseModelGraphDefinitions({ input: selected.source })[0]!.definition;
     const { directory } = request.resolvedModel;
     const files = [directory.primaryFile, ...directory.files.filter(file => file.relativePath !== directory.primaryFile.relativePath && file.relativePath !== directory.projectorFile?.relativePath)];
+    preparation.report({ progress: { phase: 'initializing', stage: 'model-files', completed: 0, total: 0 } });
     const ggufs = [];
     for (const file of files) {
       signal?.throwIfAborted();
@@ -230,7 +231,8 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
       threads: 1,
       maximumScratchBytes: usesWebGpu({ profile: request.options.profile }) ? 16 * 1024 ** 3 : 1024 ** 3,
       signal,
-      onWeightProgress: ({ loadedBytes, totalBytes }) => preparation.report({ progress: { phase: 'loading', completed: loadedBytes, total: totalBytes } }),
+      onWeightProgress: ({ loadedBytes, totalBytes }) => preparation.report({ progress: { phase: 'loading', unit: 'bytes', completed: loadedBytes, total: totalBytes } }),
+      onStateAllocation: () => preparation.report({ progress: { phase: 'initializing', stage: 'context', completed: 0, total: 0 } }),
     });
     signal?.throwIfAborted();
     const execution: RegisteredGraphSession['execution'] = { kind: 'registeredModelGraph', registrationId: selected.id, label: selected.label, architecture, format: definition.format, definitionSha256: selected.sourceSha256, nativeExtensionSha256: boundary.schemaSha256 };

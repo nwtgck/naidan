@@ -1088,7 +1088,17 @@ describe('single-output context reservation for WebGPU text generation', () => {
     const reload = vi.fn(async () => secondModel);
     core.expertStorageRecovery = { initialize, reload, loadWithOutputLimit: undefined };
 
-    const result = await prepareGenerationSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
+    const stages: string[] = [];
+    const result = await prepareGenerationSession({
+      request: { ...request({ debug: 'off' }), measurement: { sequence: 'fresh' as const } },
+      signal: undefined,
+      onProgress: ({ progress }) => {
+        if (progress.phase === 'initializing' && progress.stage) {
+          stages.push(progress.stage);
+        }
+      },
+    });
+    expect(stages).toEqual(['runtime', 'model-files', 'context', 'model-files', 'context-retry', 'context-check']);
     expect(result.model).toBe(secondModel);
     expect(initialize).toHaveBeenCalledOnce();
     expect(reload).toHaveBeenCalledOnce();
@@ -1480,6 +1490,44 @@ describe('dedicated audio context configuration', () => {
 });
 
 describe('preparing a conversation without generating one', () => {
+  it('reports only real stages for a cold text model, a hot request and a deferred companion', async () => {
+    const events: Progress[] = [];
+    const options = { request: { ...request({ debug: 'off' }), measurement: { sequence: 'fresh' as const } }, signal: undefined, onProgress: ({ progress }: { progress: Progress }) => events.push(progress) };
+    await prepareGenerationSession(options);
+    expect(events).toEqual([
+      { phase: 'initializing', stage: 'runtime', completed: 0, total: 0 },
+      { phase: 'initializing', stage: 'model-files', completed: 0, total: 0 },
+      { phase: 'loading', completed: 0, total: 1 },
+      { phase: 'loading', completed: 1, total: 1 },
+      { phase: 'initializing', stage: 'context', completed: 0, total: 0 },
+      { phase: 'initializing', stage: 'context-check', completed: 0, total: 0 },
+    ]);
+    events.length = 0;
+    await prepareGenerationSession(options);
+    expect(events).toEqual([]);
+    await prepareSession(options);
+    expect(events.map(progress => progress.phase === 'initializing' ? progress.stage : progress.phase)).toEqual(['projector', 'context', 'context-check']);
+  });
+
+  it.each(['runtime', 'model-files', 'context-check'])('respects cancellation while reporting %s', async stage => {
+    const controller = new AbortController();
+    await expect(prepareGenerationSession({
+      request: { ...request({ debug: 'off' }), measurement: { sequence: 'fresh' as const } },
+      signal: controller.signal,
+      onProgress: ({ progress }) => {
+        if (progress.phase === 'initializing' && progress.stage === stage) {
+          controller.abort();
+        }
+      },
+    })).rejects.toThrow('aborted');
+    expect(host.core!.api.llama_decode).not.toHaveBeenCalled();
+    if (stage === 'context-check') {
+      expect(host.core!.api.llama_free).toHaveBeenCalledExactlyOnceWith(firstContext);
+    } else {
+      expect(host.core!.api.llama_model_load_from_file).not.toHaveBeenCalled();
+    }
+  });
+
   it('loads the real session from a minimal prepare request and reuses it on the first send', async () => {
     const full = request({ debug: 'off' });
     const prepared = await prepareSession({ request: { modelId: full.modelId, resolvedModel: full.resolvedModel, options: full.options, debug: full.debug, assetBaseURL: full.assetBaseURL }, signal: undefined, onProgress: () => {} });
@@ -1867,7 +1915,17 @@ expect(first.core.api.llama_free).not.toHaveBeenCalled();
     vi.mocked(first.core.api.llama_init_from_model).mockResolvedValueOnce(0n).mockResolvedValueOnce(0n).mockResolvedValueOnce(secondContext);
     const set = vi.mocked(first.core.setField);
     set.mockClear();
-    const next = await prepareSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
+    const stages: string[] = [];
+    const next = await prepareSession({
+      request: request({ debug: 'off' }),
+      signal: undefined,
+      onProgress: ({ progress }) => {
+        if (progress.phase === 'initializing' && progress.stage) {
+          stages.push(progress.stage);
+        }
+      },
+    });
+    expect(stages).toEqual(['projector', 'context', 'context-retry', 'context-retry', 'context-check']);
     expect(next.context).toBe(22n);
     expect(next.preparation.releasedTextContext).toBe(true);
     expect(set.mock.calls.filter(([args]) => args.field === 'n_batch').map(([args]) => args.value)).toEqual([512, 128, 128]);

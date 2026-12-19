@@ -990,6 +990,30 @@ describe('composer scope boundaries', () => {
 });
 
 describe('operation-scoped model loading display', () => {
+  it('drops stage updates once model preparation has failed', async () => {
+    const gate = Promise.withResolvers<'ready'>();
+    prepareModel.mockReturnValueOnce(gate.promise);
+    installed.add(base.target.modelId);
+    const { state, scope } = mountState();
+    await flushPromises();
+    const wrapper = mount(LlamaCppBrowserModelLaunchCard, { props: { state, routePath: '/chat/launch-chat' } });
+    const callback = prepareModel.mock.calls[0]![0].onProgress;
+    callback({ progress: { phase: 'initializing', stage: 'projector', completed: 0, total: 0 } });
+    await flushPromises();
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-label')).toBe('Loading the companion model…');
+    gate.reject(new Error('Companion unavailable'));
+    await flushPromises();
+    expect(state.warmup.value).toBe('failed');
+    const last = state.warmupProgress.value;
+    callback({ progress: { phase: 'initializing', stage: 'context', completed: 0, total: 0 } });
+    await flushPromises();
+    expect(state.warmupProgress.value).toBe(last);
+    expect(wrapper.find('[data-testid="model-launch-loading"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="model-preparation-ready"]').exists()).toBe(false);
+    wrapper.unmount();
+    scope.stop();
+  });
+
   it('renders measured weights progress and indeterminate initialization without advertising readiness early', async () => {
     const gate = Promise.withResolvers<'ready'>();
     prepareModel.mockReturnValueOnce(gate.promise);
