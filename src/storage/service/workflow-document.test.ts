@@ -7,14 +7,19 @@ function store({ directory, wait }: { directory: FileSystemDirectoryHandle, wait
   let tail = Promise.resolve();
   return TEST_ONLY.createStore({
     access: {
-      directory: async () => directory,
-      lock({ operation }) {
-        const next = tail.then(async () => {
-          await wait;
-          return operation();
-        });
-        tail = next.then(() => undefined, () => undefined);
-        return next;
+      withDirectory({ mode, operation }) {
+        switch (mode) {
+        case 'read': return operation({ directory });
+        case 'mutate': {
+          const next = tail.then(async () => {
+            await wait;
+            return operation({ directory });
+          });
+          tail = next.then(() => undefined, () => undefined);
+          return next;
+        }
+        default: return mode satisfies never;
+        }
       },
     },
   });

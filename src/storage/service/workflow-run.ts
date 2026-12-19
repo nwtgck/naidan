@@ -3,8 +3,8 @@ import { generateId } from '@/01-models/id';
 import { idToRaw, type WorkflowRunId, type WorkflowId } from '@/01-models/ids';
 import type { StorageType } from '@/01-models/types';
 import type { WorkflowDefinition, WorkflowRunRecord, WorkflowRunEntry } from '@/01-models/workflow';
-import { SYNC_LOCK_KEY } from '@/constants';
-import { WORKFLOW_LIST_RECORD_LIMIT, workflowFileNotFound, workflowFileReader } from './workflow-files';
+import { createWorkflowRecordDirectory, type WorkflowRecordDirectory } from './workflow-record-directory';
+import { WORKFLOW_LIST_RECORD_LIMIT, workflowFileReader, workflowFileWriter } from './workflow-files';
 import { acquireWorkflowRunLease, type WorkflowRunLease } from './workflow-run-ownership';
 
 export type WorkflowRunSnapshot = { record: WorkflowRunRecord, source: string };
@@ -27,8 +27,7 @@ export type WorkflowRunStore = {
 };
 type Access = {
   acquireRun: ({ id }: { id: WorkflowRunId }) => Promise<WorkflowRunLease | undefined>,
-  directory: ({ create }: { create: boolean }) => Promise<FileSystemDirectoryHandle | undefined>,
-  lock: <T>({ operation }: { operation: () => Promise<T> }) => Promise<T>,
+  withDirectory: WorkflowRecordDirectory,
 };
 const terminalStatuses = { running: false, completed: true, failed: true, cancelled: true, interrupted: true } satisfies Record<WorkflowRunRecord['status'], boolean>;
 
@@ -65,27 +64,17 @@ async function createStore({ access }: { access: Access }): Promise<WorkflowRunS
   const persist = async ({ record, expected, writer }: { record: WorkflowRunRecord, expected: string | undefined, writer: 'owner' | 'exclusive' }): Promise<WorkflowRunSnapshot> => {
     // Encode before waiting for the lock: later edits and progress must not alter this snapshot.
     const prepared = workflowRuns.prepareWrite({ record });
-    const write = () => access.lock({
-      operation: async () => {
-        const directory = await access.directory({ create: true });
+    const write = () => access.withDirectory({
+      mode: 'mutate',
+      create: true,
+      operation: async ({ directory }) => {
         if (!directory) {
           throw new Error('Workflow history storage is unavailable.');
         }
         if (await prepared.target.readSource({ readFile: workflowFileReader({ directory }) }) !== expected) {
           throw new Error('Workflow history changed or was removed. Reload before updating.');
         }
-        return prepared.write({
-          writeText: async ({ file, text }) => {
-            const writer = await (await directory.getFileHandle(file.name, { create: true })).createWritable();
-            try {
-              await writer.write(text);
-              await writer.close();
-            } catch (error) {
-              await writer.abort(error).catch(() => undefined);
-              throw error;
-            }
-          },
-        });
+        return prepared.write({ writeText: workflowFileWriter({ directory }) });
       },
     });
     switch (writer) {
@@ -169,45 +158,51 @@ async function createStore({ access }: { access: Access }): Promise<WorkflowRunS
         writer: 'owner',
       });
     },
-    async list() {
-      const directory = await access.directory({ create: false });
-      const listing: WorkflowRunListing = { items: [], unreadable: [] };
-      if (!directory) {
-        return listing;
-      }
-      let count = 0;
-      const readFile = workflowFileReader({ directory });
-      for await (const [name, entry] of directory.entries()) {
-        const target = workflowRuns.listedFile({ name });
-        if (entry.kind !== 'file' || !target) {
-          continue;
+    list: () => access.withDirectory({
+      mode: 'read',
+      create: false,
+      operation: async ({ directory }) => {
+        const listing: WorkflowRunListing = { items: [], unreadable: [] };
+        if (!directory) {
+          return listing;
         }
-        if (++count > WORKFLOW_LIST_RECORD_LIMIT) {
-          throw new Error('Too many Workflow history records. Remove unused history.');
-        }
-        try {
-          const snapshot = await target.read({ readFile });
-          if (!snapshot) {
+        let count = 0;
+        const readFile = workflowFileReader({ directory });
+        for await (const [name, entry] of directory.entries()) {
+          const target = workflowRuns.listedFile({ name });
+          if (entry.kind !== 'file' || !target) {
             continue;
           }
-          const { record } = snapshot;
-          listing.items.push({ id: record.id, workflowId: record.workflowId, name: record.definition.name, startedAt: record.startedAt, finishedAt: record.finishedAt, status: record.status });
-        } catch (error) {
-          listing.unreadable.push({ fileName: name, message: error instanceof Error ? error.message : String(error) });
+          if (++count > WORKFLOW_LIST_RECORD_LIMIT) {
+            throw new Error('Too many Workflow history records. Remove unused history.');
+          }
+          try {
+            const snapshot = await target.read({ readFile });
+            if (!snapshot) {
+              continue;
+            }
+            const { record } = snapshot;
+            listing.items.push({ id: record.id, workflowId: record.workflowId, name: record.definition.name, startedAt: record.startedAt, finishedAt: record.finishedAt, status: record.status });
+          } catch (error) {
+            listing.unreadable.push({ fileName: name, message: error instanceof Error ? error.message : String(error) });
+          }
         }
-      }
-      listing.items.sort((a, b) => b.startedAt - a.startedAt || idToRaw({ id: a.id }).localeCompare(idToRaw({ id: b.id })));
-      return listing;
-    },
-    async load({ id }) {
-      const directory = await access.directory({ create: false });
-      const target = workflowRuns.file({ id });
-      const snapshot = directory && await target.read({ readFile: workflowFileReader({ directory }) });
-      if (!snapshot) {
-        throw new Error('Workflow history was not found.');
-      }
-      return snapshot;
-    },
+        listing.items.sort((a, b) => b.startedAt - a.startedAt || idToRaw({ id: a.id }).localeCompare(idToRaw({ id: b.id })));
+        return listing;
+      },
+    }),
+    load: ({ id }) => access.withDirectory({
+      mode: 'read',
+      create: false,
+      operation: async ({ directory }) => {
+        const target = workflowRuns.file({ id });
+        const snapshot = directory && await target.read({ readFile: workflowFileReader({ directory }) });
+        if (!snapshot) {
+          throw new Error('Workflow history was not found.');
+        }
+        return snapshot;
+      },
+    }),
     async create({ workflowId, definition }) {
       // Freeze the exact input before awaiting even the ownership lock.
       const captured = structuredClone(definition);
@@ -262,9 +257,10 @@ async function createStore({ access }: { access: Access }): Promise<WorkflowRunS
       }
       const target = workflowRuns.file({ id: previous.record.id });
       const expected = previous.source;
-      await access.lock({
-        operation: async () => {
-          const directory = await access.directory({ create: false });
+      await access.withDirectory({
+        mode: 'mutate',
+        create: false,
+        operation: async ({ directory }) => {
           if (!directory || await target.readSource({ readFile: workflowFileReader({ directory }) }) !== expected) {
             throw new Error('Workflow history changed or was removed. Reload before deleting.');
           }
@@ -283,21 +279,7 @@ export function createWorkflowRunStore({ storageType }: { storageType: StorageTy
   return createStore({
     access: {
       acquireRun: ({ id }) => acquireWorkflowRunLease({ locks: navigator.locks, id }),
-      async directory({ create }) {
-        let directory = await navigator.storage.getDirectory();
-        for (const name of opfsFormat.storage.experimental.workflows.runs.path) {
-          try {
-            directory = await directory.getDirectoryHandle(name, { create });
-          } catch (error) {
-            if (!create && workflowFileNotFound({ error })) {
-              return undefined;
-            }
-            throw error;
-          }
-        }
-        return directory;
-      },
-      lock: ({ operation }) => navigator.locks.request(SYNC_LOCK_KEY, () => navigator.locks.request('naidan-experimental-workflow-runs', operation)),
+      withDirectory: createWorkflowRecordDirectory({ kind: 'runs' }),
     },
   });
 }
