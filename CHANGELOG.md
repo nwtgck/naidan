@@ -27,6 +27,24 @@ See changelog-unreleased/AGENTS.md for instructions.
 Do not add entries directly here during ordinary development.
 -->
 
+## [0.81.0] - 2026-12-19
+
+### Added
+
+- Save llama.cpp inference diagnostics ZIPs by model or measurement mode as each set of results becomes available.
+- Choose a Dedicated Worker or a Shared Worker for llama.cpp inference diagnostics independently of the worker used for chat.
+- Compare three Qwen4 decode modes on the same short prompt during GPU profiling and save the first decode timings in the diagnostics ZIP.
+- Choose whether browser llama.cpp models can accept images in global settings, a chat group, or an individual chat.
+
+### Changed
+
+- When both llama.cpp browser diagnostics modes are selected, run GPU profiling before standard measurements for each model.
+
+### Fixed
+
+- Preserve GPU timing for more passes queued together in llama.cpp browser inference diagnostics when profiling the production schedule.
+- Keep eligible models loaded when browser llama.cpp inference diagnostics switch prefill microbatch sizes.
+
 ## [0.80.0] - 2026-12-06
 
 ### Added
@@ -1478,7 +1496,8 @@ Do not add entries directly here during ordinary development.
 - Concurrent responses in different chats and synchronization between browser tabs.
 - Browser-local conversation storage, data import/export, standalone browser downloads, and a local HTTP-server executable.
 
-[Unreleased]: https://github.com/nwtgck/naidan/compare/v0.80.0...develop
+[Unreleased]: https://github.com/nwtgck/naidan/compare/v0.81.0...develop
+[0.81.0]: https://github.com/nwtgck/naidan/compare/v0.80.0...v0.81.0
 [0.80.0]: https://github.com/nwtgck/naidan/compare/v0.79.0...v0.80.0
 [0.79.0]: https://github.com/nwtgck/naidan/compare/v0.78.0...v0.79.0
 [0.78.0]: https://github.com/nwtgck/naidan/compare/v0.77.0...v0.78.0
