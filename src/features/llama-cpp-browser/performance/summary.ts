@@ -217,7 +217,7 @@ export function summarizeQwen4Comparison({ snapshot }: { snapshot: PerformanceSn
   const optimized = new Map(snapshot.plan.steps.filter(step => step.qwen4Optimization === 'enabled')
     .map(step => [workloadKey({ step }), step]));
   const pairs = snapshot.plan.steps.filter(step => step.lane === 'standard' && step.qwen4Optimization === 'disabled'
-    && step.role === 'measurement' && step.scenario !== 'initial').map(step => {
+    && step.role === 'measurement' && step.scenario !== 'initial' && step.scenario !== 'placement').map(step => {
     const other = optimized.get(workloadKey({ step }));
     const baseline = trials.get(step.id), candidate = other === undefined ? undefined : trials.get(other.id);
     const reasons: string[] = [];

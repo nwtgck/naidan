@@ -75,7 +75,7 @@ export const llamaCppPerformance__checking_profiling_support = (): string => "GP
 
 export const llamaCppPerformance__clear_selection = (): string => "Clear selection";
 
-export const llamaCppPerformance__compare_qwen4_optimization = (): string => 'Qwen4 최적화를 켰을 때와 껐을 때 비교';
+export const llamaCppPerformance__compare_qwen4_optimization = (): string => 'Qwen4 최적화';
 
 export const llamaCppPerformance__completed_trials = (): string => "Completed attempts";
 
@@ -209,8 +209,10 @@ export const llamaCppPerformance__profiling_runtime_not_installed = (): string =
 
 export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "일반 텍스트 비교에서는 두 측정에 기본 채팅 샘플링 설정과 같은 난수 시드를 사용합니다.";
 
-export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'off' | 'fallback' }) {
+export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'off' | 'fallback' }) {
   return {
+    'option-on': '켜기',
+    'option-off': '끄기',
     'checking': 'Qwen4 최적화 설정 확인 중…',
     'planned-on': '호환 모델에서 Qwen4 최적화가 켜져 있습니다',
     'planned-off': '이번 측정에서는 Qwen4 최적화가 꺼져 있습니다',

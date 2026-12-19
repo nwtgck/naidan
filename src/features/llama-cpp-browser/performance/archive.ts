@@ -235,8 +235,17 @@ for the full token embedding table. A positive value confirms that the table is
 resident. Zero means no resident table, and omission means the runtime did not
 report this value. These byte counts cover the named allocations only.
 
-When plan.settings.qwen4Comparison is present, each selected profile runs both
-optimization settings in the recorded order. Text steps with a sampling entry
+plan.settings.qwen4Selection records the original choices and the global
+preference at launch. Choices resolving to the same value share a run. A
+single effective preference is recorded in plan.options.architectureOptimizations.
+For qwen4Comparison each Qwen4 model runs both settings in the recorded order
+for each selected profile and memory policy. Other models run once per scope.
+Older comparison plans without qwen4Selection ran both arms for every model.
+summary.csv records qwen4_optimization_planned from the trial options even
+when model loading fails. The requested and selected columns require runtime
+evidence. execution.json labels the model and visibility intervals for each arm.
+The two-token placement observation is excluded from speed comparisons.
+Text steps with a sampling entry
 in plan.json use default chat temperature and top-p with the same seed in both
 arms. Tool and image steps use greedy sampling. qwen4-comparison.json pairs the
 same ordinary-runtime workload by attempt ID and includes the optimized
@@ -1046,7 +1055,7 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
         'wasm_end_bytes', 'wasm_max_observed_bytes',
         'webgpu_memory_status', 'webgpu_buffer_bytes', 'webgpu_weights_bytes', 'webgpu_state_bytes', 'webgpu_kv_cache_bytes', 'webgpu_compute_bytes', 'webgpu_projector_bytes',
         'qwen4_optimization_requested', 'qwen4_optimization_selected', 'memory_policy_variant', 'memory_policy_requested', 'chat_sampling_probe',
-        'prefill_microbatch_stage', 'prefill_microbatch_requested', 'prefill_microbatch_effective', 'gpu_schedule_requested', 'gpu_schedule_observed',
+        'prefill_microbatch_stage', 'prefill_microbatch_requested', 'prefill_microbatch_effective', 'gpu_schedule_requested', 'gpu_schedule_observed', 'qwen4_optimization_planned',
       ]];
       if (snapshot.plan.visionFixture && (scope === undefined || snapshot.plan.steps.some(step => step.vision))) {
         await add({ name: 'vision-fixture.json', text: json({ value: { ...snapshot.plan.visionFixture, imageBytesIncluded: false, decodedRgbIdentity: 'not-observed', storagePolicy: 'see-trial-vision-storage', storageComparison: 'unavailable', pureLmPrefill: 'unavailable', physicalMemoryPeak: 'unavailable' } }) });
@@ -1097,7 +1106,7 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
           capacity?.trackedBytes, capacity?.weightsBytes, capacity?.stateBytes, capacity?.kvCacheBytes, capacity?.computeBytes, capacity?.projectorBytes,
           qwen4Optimization?.requested, qwen4Optimization?.selected, step?.memoryPolicyVariant, trial.options.memoryPolicy, step?.chatSamplingProbe === true ? 'true' : undefined,
           step?.prefillMicrobatch?.stage, step?.prefillMicrobatch?.width, metrics?.prefillMicrobatch?.effective,
-          step?.gpuProfileProduction ? 'production' : undefined, metrics?.gpuProfile?.schedule]);
+          step?.gpuProfileProduction ? 'production' : undefined, metrics?.gpuProfile?.schedule, trial.options.architectureOptimizations?.qwen4]);
         const output = trial.output === undefined ? undefined : { ...trial.output, contextUsage: usage };
         await add({ name: `outputs/${trial.id}.json`, text: json({ value: { attemptId: trial.id, status: trial.status, interruption: trial.interruption, runtimeSegment: trial.runtimeSegment, input: trial.input, tools: trial.tools, vision: trial.vision, output, partialText: trial.partialText, partialReasoning: trial.partialReasoning } }) });
       }

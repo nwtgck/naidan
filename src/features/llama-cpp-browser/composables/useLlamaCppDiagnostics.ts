@@ -20,8 +20,8 @@ import { createPerformanceRunner } from '@/features/llama-cpp-browser/performanc
 import { captureScopedArchive, createScopedExportTracker, type ScopedExport, type ScopedExportProgress } from '@/features/llama-cpp-browser/performance/scoped-export';
 import { canDownloadDirectly, downloadReadableStream, downloadStreamDirectly } from '@/utils/stream-download';
 import { runQ8Diagnostic } from '@/features/llama-cpp-browser/performance/run-q8-diagnostic';
-import { isQwen4DiagnosticModel } from '@/features/llama-cpp-browser/performance/production-profile-probe';
-import { measurementLanes, protocolSchema, type MeasurementMode, type MemoryPolicyVariant, type PerformanceSnapshot, type PerformanceTrial } from '@/features/llama-cpp-browser/performance/types';
+import { qwen4ComparisonValues, resolveQwen4Selection, type OptimizationVariant } from '@/features/llama-cpp-browser/performance/optimization-variants';
+import { protocolSchema, type MeasurementMode, type MemoryPolicyVariant, type PerformanceSnapshot, type PerformanceTrial } from '@/features/llama-cpp-browser/performance/types';
 
 export function useLlamaCppDiagnostics() {
   const { settings, initialized } = useSettings();
@@ -42,7 +42,10 @@ export function useLlamaCppDiagnostics() {
   const diagnostics = ref(true);
   const q2Placement = ref<DiagnosticsQueryConfig['q2Placement']>();
   const swaCache = ref<DiagnosticsQueryConfig['swaCache']>();
-  const qwen4Comparison = ref<DiagnosticsQueryConfig['qwen4Comparison']>();
+  const explicitQwen4Variants = shallowRef<DiagnosticsQueryConfig['qwen4OptimizationVariants']>();
+  const qwen4Variants = computed<readonly OptimizationVariant[]>(() => explicitQwen4Variants.value ?? ['global']);
+  const legacyQwen4Order = ref<DiagnosticsQueryConfig['qwen4Comparison']>();
+  const explicitMode = ref<DiagnosticsQueryConfig['mode']>();
   const explicitMemoryPolicyVariants = shallowRef<DiagnosticsQueryConfig['memoryPolicyVariants']>();
   const memoryPolicyVariants = computed<readonly MemoryPolicyVariant[]>(() => explicitMemoryPolicyVariants.value ?? ['global']);
   const globalMemoryPolicy = computed(() => settings.value.experimental?.llamaCppBrowser?.memoryPolicy ?? DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY);
@@ -69,12 +72,19 @@ export function useLlamaCppDiagnostics() {
     || capabilities.value?.profiles.some(entry => entry.profile === 'webgpu-wasm64-jspi' && entry.status === 'available') === true);
   const defaultProfile = service.getOptions().profile;
   const profile = ref<RuntimeOptions['profile']>(defaultProfile);
-  const requestedQwen4 = computed(() => initialized.value
+  const globalQwen4 = computed(() => initialized.value
     ? settings.value.experimental?.llamaCppBrowser?.architectureOptimizations?.qwen4
       ?? DEFAULT_LLAMA_CPP_BROWSER_ARCHITECTURE_OPTIMIZATIONS.qwen4
     : undefined);
+  const qwen4Selection = computed(() => {
+    const global = globalQwen4.value, variants = explicitQwen4Variants.value;
+    return global && variants ? { global, variants } : undefined;
+  });
+  const qwen4Run = computed(() => qwen4Selection.value && resolveQwen4Selection({ selection: qwen4Selection.value, models: selectedModels.value }));
+  const qwen4Comparison = computed(() => qwen4Run.value?.order);
+  const requestedQwen4 = computed(() => qwen4Run.value?.preference ?? globalQwen4.value);
   const qwen4ProfileSupported = computed(() => {
-    const preference = mode.value === 'standard' && !comparing.value ? profile.value : 'webgpu-wasm64-jspi';
+    const preference = mode.value === 'standard' && !comparing.value && qwen4Comparison.value === undefined ? profile.value : 'webgpu-wasm64-jspi';
     const plannedProfile = resolveProfilePreference({ preference, capabilities: capabilities.value }) ?? preference;
     return mayUseQwen4Optimization({ profile: plannedProfile });
   });
@@ -106,21 +116,27 @@ export function useLlamaCppDiagnostics() {
     maxTokens: 64,
     timeoutMinutes: 15,
     longContext: undefined,
-    placement: true,
+    placement: legacyQwen4Order.value === undefined,
     modelFilter: '',
     profile: defaultProfile,
     contextTokens: undefined,
     visionBf16Storage: undefined,
     notes: '',
   }));
-  function applyMeasurementConfiguration({ qwen4Comparison: optimizationComparison, mode: measurementMode, placement }: { qwen4Comparison: DiagnosticsQueryConfig['qwen4Comparison']; mode: DiagnosticsQueryConfig['mode']; placement: boolean | undefined }): void {
-    qwen4Comparison.value = comparing.value ? undefined : optimizationComparison;
+  function applyMeasurementConfiguration({ variants, order, measurementMode, placement }: {
+    variants: DiagnosticsQueryConfig['qwen4OptimizationVariants'], order: DiagnosticsQueryConfig['qwen4Comparison'],
+    measurementMode: DiagnosticsQueryConfig['mode'], placement: boolean | undefined,
+  }): void {
+    legacyQwen4Order.value = comparing.value ? undefined : order;
+    explicitQwen4Variants.value = comparing.value ? undefined : variants
+      ?? (order === undefined ? undefined : qwen4ComparisonValues[order]);
+    explicitMode.value = measurementMode;
     mode.value = swaCache.value !== undefined ? 'standard' : (measurementMode ?? defaults.value.mode);
-    diagnostics.value = swaCache.value === undefined && qwen4Comparison.value === undefined && (placement ?? defaults.value.placement);
+    diagnostics.value = swaCache.value === undefined && (placement ?? defaults.value.placement);
   }
   function applyConfiguration({ config }: { config: DiagnosticsQueryConfig }): void {
     const { modelIds: _modelIds, allModels: _allModels, modelFilter, includeText: text, includeImages: images, mode: measurementMode, workerMode: workerSelection, repeats: count, maxTokens: limit,
-      timeoutMinutes: timeout, longContext: contextWorkload, placement, q2Placement: placementComparison, swaCache: cacheComparison, qwen4Comparison: optimizationComparison, memoryPolicyVariants: variants, profile: preference, contextTokens: context, visionBf16Storage: storage, notes: memo, ...unhandled } = config;
+      timeoutMinutes: timeout, longContext: contextWorkload, placement, q2Placement: placementComparison, swaCache: cacheComparison, qwen4Comparison: optimizationComparison, qwen4OptimizationVariants, memoryPolicyVariants: variants, profile: preference, contextTokens: context, visionBf16Storage: storage, notes: memo, ...unhandled } = config;
     unhandled satisfies Record<PropertyKey, never>;
     workerMode.value = workerSelection ?? defaults.value.workerMode;
     modelSelection.value = diagnosticsModelSelection({ config });
@@ -130,7 +146,7 @@ export function useLlamaCppDiagnostics() {
     swaCacheConflicts.value = conflictingSwaCacheSettings({ config });
     includeText.value = comparing.value || (text ?? defaults.value.includeText);
     includeImages.value = !comparing.value && (images ?? defaults.value.includeImages);
-    applyMeasurementConfiguration({ qwen4Comparison: optimizationComparison, mode: measurementMode, placement });
+    applyMeasurementConfiguration({ variants: qwen4OptimizationVariants, order: optimizationComparison, measurementMode, placement });
     explicitMemoryPolicyVariants.value = variants;
     modeInitialized = cacheComparison !== undefined || measurementMode !== undefined;
     repeats.value = count ?? defaults.value.repeats;
@@ -146,8 +162,11 @@ export function useLlamaCppDiagnostics() {
   function configurationEdited({ config }: { config: DiagnosticsQueryConfig }): void {
     workerMode.value = config.workerMode ?? defaults.value.workerMode;
     explicitMemoryPolicyVariants.value = config.memoryPolicyVariants;
-    if (!comparing.value && config.qwen4Comparison !== qwen4Comparison.value) {
-      applyMeasurementConfiguration({ qwen4Comparison: config.qwen4Comparison, mode: config.mode, placement: config.placement });
+    explicitMode.value = config.mode;
+    if (!comparing.value && (config.qwen4Comparison !== legacyQwen4Order.value
+      || config.qwen4OptimizationVariants && config.qwen4OptimizationVariants !== explicitQwen4Variants.value
+      || !config.qwen4Comparison && !config.qwen4OptimizationVariants && explicitQwen4Variants.value)) {
+      applyMeasurementConfiguration({ variants: config.qwen4OptimizationVariants, order: config.qwen4Comparison, measurementMode: config.mode, placement: config.placement });
     }
     // Only explicit actions, not probes or inventory updates, establish intent.
     modeInitialized = swaCache.value !== undefined || config.mode !== undefined;
@@ -189,21 +208,49 @@ export function useLlamaCppDiagnostics() {
     && initialized.value && !probingWorkerProfiles.value && availableWorkerModes.value[workerMode.value]
     && qwen4ComparisonSupported.value
     && (comparing.value || mode.value === 'standard' || profilingSupported.value));
-  const callCount = computed(() => {
-    const measurementModes = measurementLanes({ mode: mode.value, q2Placement: q2Placement.value, swaCache: swaCache.value });
-    const lanes = measurementModes.length;
-    if (q2Placement.value !== undefined) {
-      return selectedModels.value.length * lanes * (2 + repeats.value * 3) * memoryPolicyVariants.value.length;
+  // Resolve a newly selected model or a changed global preference without
+  // rewriting the URL or overriding an explicitly selected measurement mode.
+  watch(qwen4Comparison, () => {
+    if (!running.value && !comparing.value && explicitMode.value === undefined) {
+      mode.value = defaults.value.mode;
     }
-    const text = includeText.value ? 1 + repeats.value * 4 + Number(diagnostics.value) : 0;
-    const images = includeImages.value ? 1 + repeats.value : 0;
-    const toolCalls = includeText.value && !comparing.value ? 2 : 0;
-    const chatSamples = chatSamplingProbe.value ? 3 : 0;
-    const longChatSamples = chatSamplingProbe.value && longContext.value === '16k' && measurementModes.includes('standard')
-      ? selectedModels.value.filter(model => isQwen4DiagnosticModel({ model })).length : 0;
-    const decodeSamples = qwen4DecodeProbe.value ? selectedModels.value.filter(model => isQwen4DiagnosticModel({ model })).length * 2 : 0;
-    return (selectedModels.value.length * lanes * (text + images + toolCalls + chatSamples) + longChatSamples + decodeSamples) * (qwen4Comparison.value === undefined ? 1 : 2) * memoryPolicyVariants.value.length;
   });
+  // Preview and execute the same steps. This includes model-specific probes,
+  // continuations, and placement observations outside the timed comparisons.
+  const plannedWorkload = computed(() => {
+    if (!valid.value || !initialized.value || !(includeText.value || includeImages.value)) {
+      return undefined;
+    }
+    const createPlan = includeText.value
+      ? (includeImages.value ? createCombinedPerformancePlan : createPerformancePlan)
+      : createVisionPerformancePlan;
+    const qwen4 = globalQwen4.value;
+    const memoryPolicy = globalMemoryPolicy.value;
+    return createPlan({
+      id: 'preview',
+      createdAt: '',
+      models: selectedModels.value,
+      settings: {
+        mode: mode.value,
+        workerMode: workerMode.value,
+        repeats: repeats.value,
+        maxTokens: maxTokens.value,
+        timeoutMs: timeoutMinutes.value * 60000,
+        diagnostics: diagnostics.value ? 'placement' : 'none',
+        ...(!includeText.value || comparing.value || longContext.value === undefined ? {} : { longContext: longContext.value, prefillMicrobatchProbe: true }),
+        ...(q2Placement.value === undefined ? {} : { q2Placement: q2Placement.value }),
+        ...(swaCache.value === undefined ? {} : { swaCache: swaCache.value }),
+        ...(qwen4Selection.value === undefined ? {} : { qwen4Selection: qwen4Selection.value }),
+        ...(explicitMemoryPolicyVariants.value === undefined ? {} : { memoryPolicyVariants: explicitMemoryPolicyVariants.value }),
+        ...(chatSamplingProbe.value ? { chatSamplingProbe: true } : {}),
+        ...(includeText.value && chatSamplingProbe.value ? { gpuProductionProbe: true } : {}),
+        ...(qwen4DecodeProbe.value ? { qwen4DecodeProbe: true } : {}),
+      },
+      options: { profile: profile.value, memoryPolicy, ...(contextTokens.value !== undefined ? { contextTokens: contextTokens.value } : {}), ...(visionBf16Storage.value !== undefined ? { visionBf16Storage: visionBf16Storage.value } : {}), ...(qwen4 === undefined ? {} : { architectureOptimizations: { qwen4 } }) },
+      notes: '',
+    });
+  });
+  const callCount = computed(() => plannedWorkload.value?.steps.length ?? 0);
   const runner = createPerformanceRunner({
     service,
     runKernelDiagnostic: runQ8Diagnostic,
@@ -523,34 +570,11 @@ export function useLlamaCppDiagnostics() {
       return;
     }
     // Capture the form before any await, including capability detection.
-    const createPlan = includeText.value
-      ? (includeImages.value ? createCombinedPerformancePlan : createPerformancePlan)
-      : createVisionPerformancePlan;
-    const qwen4 = qwen4Comparison.value === undefined ? requestedQwen4.value : undefined;
-    const memoryPolicy = globalMemoryPolicy.value;
-    let plan = createPlan({
-      id: nanoid(),
-      createdAt: new Date().toISOString(),
-      models: selectedModels.value,
-      settings: {
-        mode: mode.value,
-        workerMode: workerMode.value,
-        repeats: repeats.value,
-        maxTokens: maxTokens.value,
-        timeoutMs: timeoutMinutes.value * 60000,
-        diagnostics: diagnostics.value ? 'placement' : 'none',
-        ...(!includeText.value || comparing.value || longContext.value === undefined ? {} : { longContext: longContext.value, prefillMicrobatchProbe: true }),
-        ...(q2Placement.value === undefined ? {} : { q2Placement: q2Placement.value }),
-        ...(swaCache.value === undefined ? {} : { swaCache: swaCache.value }),
-        ...(qwen4Comparison.value === undefined ? {} : { qwen4Comparison: qwen4Comparison.value }),
-        ...(explicitMemoryPolicyVariants.value === undefined ? {} : { memoryPolicyVariants: explicitMemoryPolicyVariants.value }),
-        ...(chatSamplingProbe.value ? { chatSamplingProbe: true } : {}),
-        ...(includeText.value && chatSamplingProbe.value ? { gpuProductionProbe: true } : {}),
-        ...(qwen4DecodeProbe.value ? { qwen4DecodeProbe: true } : {}),
-      },
-      options: { profile: profile.value, memoryPolicy, ...(contextTokens.value !== undefined ? { contextTokens: contextTokens.value } : {}), ...(visionBf16Storage.value !== undefined ? { visionBf16Storage: visionBf16Storage.value } : {}), ...(qwen4 === undefined ? {} : { architectureOptimizations: { qwen4 } }) },
-      notes: notes.value,
-    });
+    const prepared = plannedWorkload.value;
+    if (!prepared) {
+      return;
+    }
+    let plan = { ...prepared, id: nanoid(), createdAt: new Date().toISOString(), notes: notes.value };
     const environment: PerformanceSnapshot['environment'] = {
       appVersion: __APP_VERSION__,
       appSource: { ...__APP_SOURCE__ },
@@ -691,6 +715,8 @@ export function useLlamaCppDiagnostics() {
     q2Placement,
     qwen4Comparison,
     qwen4ComparisonSupported,
+    qwen4Variants,
+    globalQwen4,
     memoryPolicyVariants,
     globalMemoryPolicy,
     plannedQwen4,

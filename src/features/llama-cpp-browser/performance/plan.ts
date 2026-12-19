@@ -7,6 +7,7 @@ import { libraryPrompt, longContextFixture, longContextPrompt, shortPrompt } fro
 import { promptLookupTrial } from './prompt-lookup';
 import { promptLookupCandidateLimits, promptLookupModes } from '@/features/llama-cpp-browser/prompt-lookup-mode';
 import { prefillMicrobatchSteps } from './prefill-microbatch-probe';
+import { resolveQwen4Selection } from './optimization-variants';
 import { isQwen4DiagnosticModel, longChatSamplingWorkload, productionProfileProbeSteps } from './production-profile-probe';
 
 const longPrompt = libraryPrompt({ weeks: 12 });
@@ -30,7 +31,14 @@ export const createCombinedPerformancePlan: typeof createPerformancePlan = ({ id
 function withMemoryPolicyVariants({ input, create }: { input: Parameters<typeof createPerformancePlan>[0], create: ({ input }: { input: Parameters<typeof createPerformancePlan>[0] }) => PerformancePlan }): PerformancePlan {
   const { memoryPolicyVariants, gpuProfileFirst: _gpuProfileFirst, ...settings } = input.settings;
   const orderedSettings = settings.mode === 'both' && !settings.q2Placement && !settings.swaCache ? { ...settings, gpuProfileFirst: true as const } : settings;
-  const base = create({ input: { ...input, settings: orderedSettings } });
+  const resolved = settings.qwen4Selection && resolveQwen4Selection({ selection: settings.qwen4Selection, models: input.models });
+  const base = create({
+    input: {
+      ...input,
+      settings: resolved ? { ...orderedSettings, qwen4Comparison: resolved.order } : orderedSettings,
+      options: resolved ? { ...input.options, architectureOptimizations: { ...input.options.architectureOptimizations, qwen4: resolved.preference } } : input.options,
+    },
+  });
   if (memoryPolicyVariants === undefined) {
     return base;
   }
@@ -99,19 +107,18 @@ function createTextPlan({ input, protocol }: {
   if (combined && q2Placement) {
     throw new Error('Q2 placement comparison requires a text-only plan');
   }
-  const diagnostics = q2Placement ? 'placement' : settings.qwen4Comparison === undefined ? settings.diagnostics : 'none';
+  const diagnostics = q2Placement ? 'placement' : settings.diagnostics;
   const lanes = performanceLanes({ mode: settings.mode, q2Placement: settings.q2Placement });
-  const arms = qwen4OptimizationArms({ order: settings.qwen4Comparison });
   let baselineIndex = 0;
-  for (const { modelIndex, lane, qwen4Optimization } of models.flatMap((_, modelIndex) =>
-    lanes.flatMap(lane => arms.map(qwen4Optimization => ({ modelIndex, lane, qwen4Optimization }))))) {
+  for (const { modelIndex, lane, qwen4Optimization } of models.flatMap((model, modelIndex) =>
+    lanes.flatMap(lane => qwen4OptimizationArms({ settings, model }).map(qwen4Optimization => ({ modelIndex, lane, qwen4Optimization }))))) {
     const qwen4 = isQwen4DiagnosticModel({ model: models[modelIndex]! });
     const scope = { modelIndex, lane, ...(qwen4Optimization === undefined ? {} : { qwen4Optimization }) };
     const add = ({ scenario, position, repetition, dependsOn, prompt, maxTokens }: { scenario: PerformanceStep['scenario'], position: PerformanceStep['position'], repetition: PerformanceStep['repetition'], dependsOn?: PerformanceStep['dependsOn'], prompt: PerformanceStep['prompt'], maxTokens: PerformanceStep['maxTokens'] }): string => {
       const id = `m${modelIndex}-${baselineIndex++}`;
       // Use the same draw sequence across arms and before/after runs. Vary it
       // between repetitions so the benchmark does not measure one answer only.
-      const sampling = qwen4Optimization === undefined ? undefined : { ...defaultLlamaCppSampling, seed: 8 + repetition };
+      const sampling = qwen4Optimization === undefined || scenario === 'placement' ? undefined : { ...defaultLlamaCppSampling, seed: 8 + repetition };
       steps.push({
         id,
         ...scope,
@@ -298,9 +305,8 @@ const createVisionPlan: typeof createPerformancePlan = ({ id, createdAt, models,
     qwen4DecodeProbe: _qwen4DecodeProbe, standardLongChatProbe: _standardLongChatProbe, ...imageSettings } = settings;
   const steps: PerformanceStep[] = [];
   const lanes = performanceLanes({ mode: settings.mode });
-  const arms = qwen4OptimizationArms({ order: settings.qwen4Comparison });
-  for (const { modelIndex, lane, qwen4Optimization } of models.flatMap((_, modelIndex) =>
-    lanes.flatMap(lane => arms.map(qwen4Optimization => ({ modelIndex, lane, qwen4Optimization }))))) {
+  for (const { modelIndex, lane, qwen4Optimization } of models.flatMap((model, modelIndex) =>
+    lanes.flatMap(lane => qwen4OptimizationArms({ settings, model }).map(qwen4Optimization => ({ modelIndex, lane, qwen4Optimization }))))) {
     appendVisionSteps({ steps, modelIndex, lane, settings, idPrefix: `m${modelIndex}`, qwen4Optimization });
   }
   if (new Set(models.map(model => model.modelId)).size !== models.length) {

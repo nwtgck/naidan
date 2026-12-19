@@ -75,7 +75,7 @@ export const llamaCppPerformance__checking_profiling_support = (): string => "Ch
 
 export const llamaCppPerformance__clear_selection = (): string => "Clear selection";
 
-export const llamaCppPerformance__compare_qwen4_optimization = (): string => 'Compare Qwen4 optimization on and off';
+export const llamaCppPerformance__compare_qwen4_optimization = (): string => 'Qwen4 optimization';
 
 export const llamaCppPerformance__completed_trials = (): string => "Completed attempts";
 
@@ -209,8 +209,10 @@ export const llamaCppPerformance__profiling_runtime_not_installed = (): string =
 
 export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "Regular text comparisons use the default chat sampling settings and the same random seed in both runs.";
 
-export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'off' | 'fallback' }) {
+export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'off' | 'fallback' }) {
   return {
+    'option-on': 'On',
+    'option-off': 'Off',
     'checking': 'Checking the Qwen4 optimization setting…',
     'planned-on': 'Qwen4 optimization is on for compatible models',
     'planned-off': 'Qwen4 optimization is off for this run',

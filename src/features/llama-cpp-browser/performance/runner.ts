@@ -135,18 +135,18 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
       const elapsed = () => Math.max(0, now() - started);
       // Orchestration intervals are not GPU timings. All clocks here are outside
       // token callbacks and keep hidden-page waiting separate from native work.
-      const interval = ({ kind, modelIndex, stepId, lane, runtimeSegment, memoryPolicyVariant }: { kind: typeof execution.intervals[number]['kind'], modelIndex: number, stepId?: string, lane?: PerformanceStep['lane'], runtimeSegment?: number, memoryPolicyVariant?: PerformanceStep['memoryPolicyVariant'] }) => {
+      const interval = ({ kind, modelIndex, stepId, lane, runtimeSegment, memoryPolicyVariant, qwen4Optimization }: { kind: typeof execution.intervals[number]['kind'], modelIndex: number, stepId?: string, lane?: PerformanceStep['lane'], runtimeSegment?: number, memoryPolicyVariant?: PerformanceStep['memoryPolicyVariant'], qwen4Optimization?: PerformanceStep['qwen4Optimization'] }) => {
         const start = elapsed(), hiddenAtStart = hidden();
         return ({ outcome }: { outcome: typeof execution.intervals[number]['outcome'] }) => {
           if (execution.intervals.length < maximumExecutionIntervals) {
-            execution.intervals.push({ kind, modelIndex, stepId, lane, runtimeSegment, ...(memoryPolicyVariant === undefined ? {} : { memoryPolicyVariant }), startedMs: start, elapsedMs: Math.max(0, elapsed() - start), hiddenAtStart, outcome });
+            execution.intervals.push({ kind, modelIndex, stepId, lane, runtimeSegment, ...(memoryPolicyVariant === undefined ? {} : { memoryPolicyVariant }), ...(qwen4Optimization === undefined ? {} : { qwen4Optimization }), startedMs: start, elapsedMs: Math.max(0, elapsed() - start), hiddenAtStart, outcome });
           } else {
             execution.droppedIntervals = (execution.droppedIntervals ?? 0) + 1;
           }
         };
       };
-      const visible = async ({ modelIndex, stepId, lane, runtimeSegment, memoryPolicyVariant }: { modelIndex: number, stepId?: string, lane?: PerformanceStep['lane'], runtimeSegment?: number, memoryPolicyVariant?: PerformanceStep['memoryPolicyVariant'] }) => {
-        const finish = interval({ kind: 'visibility-wait', modelIndex, stepId, lane, runtimeSegment, memoryPolicyVariant });
+      const visible = async ({ modelIndex, stepId, lane, runtimeSegment, memoryPolicyVariant, qwen4Optimization }: { modelIndex: number, stepId?: string, lane?: PerformanceStep['lane'], runtimeSegment?: number, memoryPolicyVariant?: PerformanceStep['memoryPolicyVariant'], qwen4Optimization?: PerformanceStep['qwen4Optimization'] }) => {
+        const finish = interval({ kind: 'visibility-wait', modelIndex, stepId, lane, runtimeSegment, memoryPolicyVariant, qwen4Optimization });
         let outcome: typeof execution.intervals[number]['outcome'] = 'completed';
         try {
           await waitUntilVisible({ signal: control.signal });
@@ -198,9 +198,9 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
             let restartAfterMemoryFailure = false;
             let restartAfterMicrobatchFailure = false;
             try {
-              await visible({ modelIndex, lane, runtimeSegment, memoryPolicyVariant });
+              await visible({ modelIndex, lane, runtimeSegment, memoryPolicyVariant, qwen4Optimization });
               control.signal.throwIfAborted();
-              const inventory = interval({ kind: 'model-inventory', modelIndex, lane, runtimeSegment, memoryPolicyVariant });
+              const inventory = interval({ kind: 'model-inventory', modelIndex, lane, runtimeSegment, memoryPolicyVariant, qwen4Optimization });
               const stored = await service.listModelEntries({ signal: control.signal }).then(value => {
                 inventory({ outcome: 'completed' });
                 return value;
@@ -213,7 +213,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
               if (matching.length !== 1 || matching[0]?.size !== model.size || matching[0]?.importedAt !== model.importedAt) {
                 throw new Error('Selected model inventory changed');
               }
-              const acquired = interval({ kind: 'model-acquire', modelIndex, lane, runtimeSegment, memoryPolicyVariant });
+              const acquired = interval({ kind: 'model-acquire', modelIndex, lane, runtimeSegment, memoryPolicyVariant, qwen4Optimization });
               let entered = false;
               let release: ReturnType<typeof interval> | undefined;
               let operationOutcome: typeof execution.intervals[number]['outcome'] = 'completed';
@@ -243,7 +243,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                         if (control.signal.aborted) {
                           break;
                         }
-                        await visible({ modelIndex, stepId: step.id, lane, runtimeSegment, memoryPolicyVariant });
+                        await visible({ modelIndex, stepId: step.id, lane, runtimeSegment, memoryPolicyVariant, qwen4Optimization });
                         control.signal.throwIfAborted();
                         const probe = step.prefillMicrobatch;
                         if (probe) {
@@ -650,7 +650,7 @@ export function createPerformanceRunner({ service, now, date, hidden, waitUntilV
                       }
                     } finally {
                       scope.signal.removeEventListener('abort', abortOperation);
-                      release = interval({ kind: 'model-release', modelIndex, lane, runtimeSegment, memoryPolicyVariant });
+                      release = interval({ kind: 'model-release', modelIndex, lane, runtimeSegment, memoryPolicyVariant, qwen4Optimization });
                     }
                   },
                 });

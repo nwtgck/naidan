@@ -185,6 +185,25 @@ ordinary chat tok/s`);
     expect(zip.file('q8-kernel-diagnostic.json')).toBeNull();
   });
 
+  it('records the optimization choice even if the runtime falls back or leaves the actual path unobserved', async () => {
+    const source = snapshot();
+    source.plan = createPerformancePlan({
+      ...source.plan,
+      models: [{ ...source.plan.models[0]!, modelId: 'user/Qwen4-35B' }],
+      settings: { ...source.plan.settings, qwen4Selection: { global: 'disabled', variants: ['enabled'] } },
+    });
+    const trial = source.trials[0]!;
+    trial.options = source.plan.options;
+    trial.stepId = source.plan.steps[0]!.id;
+    trial.summary!.modelExecution = { kind: 'nativeArchitecture', qwen4Optimization: { requested: 'enabled', selected: 'disabled' } };
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    expect(JSON.parse(await zip.file('plan.json')!.async('string')).settings.qwen4Selection).toEqual({ global: 'disabled', variants: ['enabled'] });
+    const [header, record] = (await zip.file('summary.csv')!.async('string')).trim().split(/\r?\n/);
+    expect(header).toContain('"qwen4_optimization_planned"');
+    expect(record).toContain('"enabled","disabled",');
+    expect(record?.endsWith(',"enabled"')).toBe(true);
+  });
+
   it('exports the observed Worker kind for model trials and the separate Q8 diagnostic', async () => {
     const source = snapshot();
     source.trials[0]!.workerMode = 'dedicated';

@@ -75,7 +75,7 @@ export const llamaCppPerformance__checking_profiling_support = (): string => "�
 
 export const llamaCppPerformance__clear_selection = (): string => "Clear selection";
 
-export const llamaCppPerformance__compare_qwen4_optimization = (): string => '比较 Qwen4 开启和关闭优化时的表现';
+export const llamaCppPerformance__compare_qwen4_optimization = (): string => 'Qwen4 优化';
 
 export const llamaCppPerformance__completed_trials = (): string => "Completed attempts";
 
@@ -209,8 +209,10 @@ export const llamaCppPerformance__profiling_runtime_not_installed = (): string =
 
 export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "常规文本比较的两次测量使用默认的聊天采样设置和相同的随机种子。";
 
-export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'off' | 'fallback' }) {
+export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'off' | 'fallback' }) {
   return {
+    'option-on': '开启',
+    'option-off': '关闭',
     'checking': '正在检查 Qwen4 优化设置…',
     'planned-on': '兼容模型将启用 Qwen4 优化',
     'planned-off': '本次测量已关闭 Qwen4 优化',
