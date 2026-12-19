@@ -171,7 +171,7 @@ export const llamaCppPerformance__open_speed_investigation = (): string => "Open
 
 export const llamaCppPerformance__operation_diagnostic = (): string => "Collect operation placement metadata";
 
-export const llamaCppPerformance__operation_diagnostic_help = (): string => "Adds a separate two-token diagnostic. Records operation types and shapes; buffer location and WebGPU support require compatible bicore bindings. It does not measure kernel duration or exact CPU/GPU utilization. Instrumented runs are excluded from speed summaries.";
+export const llamaCppPerformance__operation_diagnostic_help = (): string => "Adds a separate diagnostic of up to two tokens. It records operation types and shapes, plus buffer locations and WebGPU support when available. Qwen4 lookahead is off for this diagnostic. It is excluded from speed summaries and does not measure kernel times or exact CPU/GPU utilization.";
 
 export const llamaCppPerformance__output_preview = (): string => "Output preview (latest excerpt)";
 
@@ -209,7 +209,7 @@ export const llamaCppPerformance__profiling_runtime_not_installed = (): string =
 
 export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "Regular text comparisons use the default chat sampling settings and the same random seed in both runs.";
 
-export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'off' | 'fallback' }) {
+export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'using-placement' | 'off' | 'fallback' }) {
   return {
     'option-on': 'On',
     'option-off': 'Off',
@@ -220,6 +220,7 @@ export function llamaCppPerformance__qwen4_optimization_status({ state }: { stat
     'compare-off-first': 'Compare Qwen4 optimization (off → on)',
     'compare-on-first': 'Compare Qwen4 optimization (on → off)',
     'using': 'Qwen4 optimization is enabled for this model',
+    'using-placement': 'Qwen4 model optimization is on. This diagnostic runs without lookahead.',
     'off': 'Qwen4 optimization is off',
     'fallback': 'Standard Qwen4 path',
   }[state];

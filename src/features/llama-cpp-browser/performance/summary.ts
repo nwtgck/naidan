@@ -186,6 +186,9 @@ export function performanceFindings({ snapshot }: { snapshot: PerformanceSnapsho
     return {
       modelIndex: beforeStep.modelIndex,
       ...(beforeStep.memoryPolicyVariant === undefined ? {} : { memoryPolicyVariant: beforeStep.memoryPolicyVariant }),
+      qwen4OptimizationPlanned: beforeStep.qwen4Optimization ?? snapshot.plan.options.architectureOptimizations?.qwen4,
+      beforeQwen4Optimization: observedQwen4Optimization({ summary: before?.summary }),
+      afterQwen4Optimization: observedQwen4Optimization({ summary: after?.summary }),
       ...(q2Placement === undefined ? {} : { q2Placement }),
       ...(swaCacheMode === undefined ? {} : { swaCacheMode }),
       repetition: beforeStep.repetition,

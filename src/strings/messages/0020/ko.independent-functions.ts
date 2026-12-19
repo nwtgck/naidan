@@ -171,7 +171,7 @@ export const llamaCppPerformance__open_speed_investigation = (): string => "Open
 
 export const llamaCppPerformance__operation_diagnostic = (): string => "Collect operation placement metadata";
 
-export const llamaCppPerformance__operation_diagnostic_help = (): string => "Adds a separate two-token diagnostic. Records operation types and shapes; buffer location and WebGPU support require compatible bicore bindings. It does not measure kernel duration or exact CPU/GPU utilization. Instrumented runs are excluded from speed summaries.";
+export const llamaCppPerformance__operation_diagnostic_help = (): string => "최대 두 토큰으로 별도 진단을 수행합니다. 연산 유형과 형태를 기록하고, 가능한 경우 버퍼 위치와 WebGPU 지원 여부도 기록합니다. 이 진단에서는 Qwen4의 다음 토큰을 미리 계산하지 않습니다. 속도 집계에서 제외되며 커널 실행 시간이나 정확한 CPU 및 GPU 사용률은 측정하지 않습니다.";
 
 export const llamaCppPerformance__output_preview = (): string => "Output preview (latest excerpt)";
 
@@ -209,7 +209,7 @@ export const llamaCppPerformance__profiling_runtime_not_installed = (): string =
 
 export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "일반 텍스트 비교에서는 두 측정에 기본 채팅 샘플링 설정과 같은 난수 시드를 사용합니다.";
 
-export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'off' | 'fallback' }) {
+export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'using-placement' | 'off' | 'fallback' }) {
   return {
     'option-on': '켜기',
     'option-off': '끄기',
@@ -220,6 +220,7 @@ export function llamaCppPerformance__qwen4_optimization_status({ state }: { stat
     'compare-off-first': 'Qwen4 최적화 비교 (끔 → 켬)',
     'compare-on-first': 'Qwen4 최적화 비교 (켬 → 끔)',
     'using': '이 모델에 Qwen4 최적화가 활성화됨',
+    'using-placement': 'Qwen4 모델 최적화가 켜져 있습니다. 이 진단에서는 다음 토큰을 미리 계산하지 않습니다.',
     'off': 'Qwen4 최적화 꺼짐',
     'fallback': 'Qwen4 기본 경로',
   }[state];

@@ -244,7 +244,14 @@ Older comparison plans without qwen4Selection ran both arms for every model.
 summary.csv records qwen4_optimization_planned from the trial options even
 when model loading fails. The requested and selected columns require runtime
 evidence. execution.json labels the model and visibility intervals for each arm.
-The two-token placement observation is excluded from speed comparisons.
+findings.json records qwen4OptimizationPlanned alongside beforeQwen4Optimization
+and afterQwen4Optimization when each trial reported the model selection.
+In backend-placement.json, qwen4OptimizationPlanned and memoryPolicyVariant
+identify the planned settings. modelExecution reports the observed model path.
+The two-token placement observation uses a separate context without Qwen4
+paired or window decoding, even when model optimization is enabled. It is
+excluded from speed comparisons. Check qwen4DecodePair and qwen4DecodeWindow
+in the ordinary trials for actual lookahead activity.
 Text steps with a sampling entry
 in plan.json use default chat temperature and top-p with the same seed in both
 arms. Tool and image steps use greedy sampling. qwen4-comparison.json pairs the
@@ -1012,7 +1019,25 @@ export function createPerformanceArchiveStream({ snapshot: input, capturedAt, si
           });
         },
       });
-      await add({ name: 'backend-placement.json', text: json({ value: snapshot.trials.filter(trial => stepsById.get(trial.stepId)?.scenario === 'placement').map(trial => ({ attemptId: trial.id, modelIndex: trial.modelIndex, lane: trial.lane, profile: trial.options.profile, status: trial.status, interruption: trial.interruption, runtimeSegment: trial.runtimeSegment, warnings: trial.warnings, diagnostic: trial.summary?.performance?.backendCensus, failureKind: trial.summary?.failureKind, stage: trial.summary?.stage, error: trial.error })) }) });
+      const placements = snapshot.trials.filter(trial => stepsById.get(trial.stepId)?.scenario === 'placement').map(trial => ({
+        attemptId: trial.id,
+        modelIndex: trial.modelIndex,
+        lane: trial.lane,
+        profile: trial.options.profile,
+        memoryPolicyVariant: stepsById.get(trial.stepId)?.memoryPolicyVariant,
+        memoryPolicy: trial.options.memoryPolicy,
+        qwen4OptimizationPlanned: trial.options.architectureOptimizations?.qwen4,
+        modelExecution: observedModelExecution({ summary: trial.summary }),
+        status: trial.status,
+        interruption: trial.interruption,
+        runtimeSegment: trial.runtimeSegment,
+        warnings: trial.warnings,
+        diagnostic: trial.summary?.performance?.backendCensus,
+        failureKind: trial.summary?.failureKind,
+        stage: trial.summary?.stage,
+        error: trial.error,
+      }));
+      await add({ name: 'backend-placement.json', text: json({ value: placements }) });
       await addLines({
         name: 'trials.jsonl',
         values: snapshot.trials,

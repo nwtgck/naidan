@@ -9,7 +9,7 @@ import { diagnosticSchema } from '@/features/llama-cpp-browser/debug-log';
 import { createBlobZipSource, createWebZipCompressionCodec, StreamingZipReader } from '@/utils/zip-stream';
 import type { PerformanceSnapshot } from './types';
 import { performanceTools } from './tool-continuation';
-import { createCombinedPerformancePlan, createPerformancePlan } from './plan';
+import { createCombinedPerformancePlan, createPerformancePlan, optionsForLane } from './plan';
 import { captureScopedArchive } from './scoped-export';
 import { gpuProfilingProfile } from '@/features/llama-cpp-browser/types';
 import { beginGpuProfileMeasurement } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
@@ -202,6 +202,48 @@ ordinary chat tok/s`);
     expect(header).toContain('"qwen4_optimization_planned"');
     expect(record).toContain('"enabled","disabled",');
     expect(record?.endsWith(',"enabled"')).toBe(true);
+  });
+
+  it('keeps planned Qwen4 settings distinct from observed paths for placement and short trials', async () => {
+    const source = snapshot();
+    const plan = createPerformancePlan({
+      ...source.plan,
+      models: [{ ...source.plan.models[0]!, modelId: 'user/Qwen4-35B' }],
+      settings: { ...source.plan.settings, diagnostics: 'placement', memoryPolicyVariants: ['balanced'], qwen4Selection: { global: 'enabled', variants: ['enabled', 'disabled'] } },
+    });
+    source.plan = plan;
+    const base = source.trials[0]!;
+    source.trials = plan.steps.filter(step => step.position === 'before' || step.position === 'after' || step.scenario === 'placement').map(step => {
+      const summary = performanceReport();
+      const requested = step.qwen4Optimization!;
+      if (step.position !== 'after') {
+        summary.modelExecution = { kind: 'nativeArchitecture', qwen4Optimization: { requested, selected: 'disabled' } };
+      }
+      return {
+        ...base,
+        id: step.id,
+        stepId: step.id,
+        lane: step.lane,
+        summary,
+        options: optionsForLane({ plan, lane: 'standard', memoryPolicyVariant: step.memoryPolicyVariant, qwen4Optimization: requested }),
+        exclusion: step.scenario === 'placement' ? ['instrumented'] : [],
+      };
+    });
+    const zip = await JSZip.loadAsync(await (await performanceArchive({ snapshot: source })).arrayBuffer());
+    const placements = JSON.parse(await zip.file('backend-placement.json')!.async('string'));
+    const findings = JSON.parse(await zip.file('findings.json')!.async('string'));
+    for (const [index, requested] of ['enabled', 'disabled'].entries()) {
+      const observed = { requested, selected: 'disabled' };
+      expect(placements[index]).toMatchObject({
+        qwen4OptimizationPlanned: requested,
+        modelExecution: { qwen4Optimization: observed },
+        memoryPolicyVariant: 'balanced',
+        memoryPolicy: 'balanced',
+      });
+      expect(findings[index]).toMatchObject({ qwen4OptimizationPlanned: requested, beforeQwen4Optimization: observed });
+      expect(findings[index]).not.toHaveProperty('afterQwen4Optimization');
+    }
+    expect(await zip.file('README.md')!.async('string')).toContain('paired or window decoding');
   });
 
   it('exports the observed Worker kind for model trials and the separate Q8 diagnostic', async () => {

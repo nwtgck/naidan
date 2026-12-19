@@ -185,7 +185,10 @@ function qwen4OptimizationText({ trial }: { trial: PerformanceTrial }) {
   if (optimization === undefined) {
     return undefined;
   }
-  return lazyStrings.llamaCppPerformance__qwen4_optimization_status({ state: qwen4StateBySelection[optimization.selected][optimization.requested] });
+  const selected = qwen4StateBySelection[optimization.selected][optimization.requested];
+  // The placement observer uses a separate context without paired decoding.
+  const state = selected === 'using' && stepFor({ trial })?.scenario === 'placement' ? 'using-placement' : selected;
+  return lazyStrings.llamaCppPerformance__qwen4_optimization_status({ state });
 }
 
 function trialQwen4Request({ trial }: { trial: PerformanceTrial }): string | undefined {

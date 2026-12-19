@@ -171,7 +171,7 @@ export const llamaCppPerformance__open_speed_investigation = (): string => "Open
 
 export const llamaCppPerformance__operation_diagnostic = (): string => "Collect operation placement metadata";
 
-export const llamaCppPerformance__operation_diagnostic_help = (): string => "Adds a separate two-token diagnostic. Records operation types and shapes; buffer location and WebGPU support require compatible bicore bindings. It does not measure kernel duration or exact CPU/GPU utilization. Instrumented runs are excluded from speed summaries.";
+export const llamaCppPerformance__operation_diagnostic_help = (): string => "单独运行一次最多生成两个词元的诊断，记录运算类型和形状，并在可获取时记录缓冲区位置和 WebGPU 支持情况。此诊断会关闭 Qwen4 前瞻解码。诊断结果不计入速度统计，也不测量内核耗时或精确的 CPU、GPU 使用率。";
 
 export const llamaCppPerformance__output_preview = (): string => "Output preview (latest excerpt)";
 
@@ -209,7 +209,7 @@ export const llamaCppPerformance__profiling_runtime_not_installed = (): string =
 
 export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "常规文本比较的两次测量使用默认的聊天采样设置和相同的随机种子。";
 
-export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'off' | 'fallback' }) {
+export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'using-placement' | 'off' | 'fallback' }) {
   return {
     'option-on': '开启',
     'option-off': '关闭',
@@ -220,6 +220,7 @@ export function llamaCppPerformance__qwen4_optimization_status({ state }: { stat
     'compare-off-first': '比较 Qwen4 优化（关闭 → 开启）',
     'compare-on-first': '比较 Qwen4 优化（开启 → 关闭）',
     'using': '已为此模型启用 Qwen4 优化',
+    'using-placement': '已启用 Qwen4 模型优化。本次诊断不使用前瞻解码。',
     'off': 'Qwen4 优化已关闭',
     'fallback': 'Qwen4 标准路径',
   }[state];

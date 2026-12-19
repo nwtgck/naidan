@@ -262,6 +262,20 @@ describe('in-app llama Diagnostics page', () => {
 
   it('pairs distinct Qwen4 preferences in selection order without locking placement', async () => {
     mocks.listModelEntries.mockResolvedValue([{ modelId: 'user/Qwen4-35B', size: 4096, importedAt: 1 }]);
+    mocks.runPerformanceOperation.mockImplementation(async ({ options, signal, operation }) => operation({
+      scope: {
+        options,
+        workerMode: 'dedicated',
+        signal: signal ?? new AbortController().signal,
+        generate: async ({ onSummary }) => {
+          const requested = options.architectureOptimizations!.qwen4!;
+          const diagnostic = performanceReport();
+          diagnostic.modelExecution = { kind: 'nativeArchitecture', qwen4Optimization: { requested, selected: requested } };
+          onSummary({ diagnostic });
+          return { content: 'answer', reasoningContent: '', toolCalls: [], finishReason: 'stop' };
+        },
+      },
+    }));
     mocks.probeProfiles.mockResolvedValue({
       recommended: 'webgpu-wasm64-jspi',
       profiles: [
@@ -311,6 +325,10 @@ describe('in-app llama Diagnostics page', () => {
     const snapshot: PerformanceSnapshot = mocks.archive.mock.calls[0]![0].snapshot;
     expect(snapshot.plan.settings.qwen4Selection).toEqual({ global: 'enabled', variants: ['disabled', 'enabled'] });
     expect(snapshot.plan.steps.filter(step => step.scenario === 'placement')).toHaveLength(2);
+    const results = wrapper.findAll('[data-testid="llama-performance-qwen4-result"]').map(row => row.text());
+    expect(results).toContain('Qwen4 optimization is enabled for this model');
+    expect(results).toContain('Qwen4 optimization is off');
+    expect(results.filter(result => result.includes('without lookahead'))).toEqual(['Qwen4 model optimization is on. This diagnostic runs without lookahead.']);
     await global.setValue(true);
     await disabled.setValue(false);
     await enabled.setValue(false);

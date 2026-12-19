@@ -171,7 +171,7 @@ export const llamaCppPerformance__open_speed_investigation = (): string => "Open
 
 export const llamaCppPerformance__operation_diagnostic = (): string => "Collect operation placement metadata";
 
-export const llamaCppPerformance__operation_diagnostic_help = (): string => "Adds a separate two-token diagnostic. Records operation types and shapes; buffer location and WebGPU support require compatible bicore bindings. It does not measure kernel duration or exact CPU/GPU utilization. Instrumented runs are excluded from speed summaries.";
+export const llamaCppPerformance__operation_diagnostic_help = (): string => "Añade un diagnóstico independiente de hasta dos tokens. Registra el tipo y la forma de las operaciones y, cuando es posible, la ubicación de los búferes y la compatibilidad con WebGPU. El diagnóstico se ejecuta sin generación anticipada de Qwen4. Se excluye del resumen de velocidad y no mide los tiempos de los kernels ni el uso exacto de la CPU o la GPU.";
 
 export const llamaCppPerformance__output_preview = (): string => "Output preview (latest excerpt)";
 
@@ -209,7 +209,7 @@ export const llamaCppPerformance__profiling_runtime_not_installed = (): string =
 
 export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "Las comparaciones de texto normal usan el muestreo predeterminado del chat y la misma semilla aleatoria en ambas pruebas.";
 
-export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'off' | 'fallback' }) {
+export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'using-placement' | 'off' | 'fallback' }) {
   return {
     'option-on': 'Activada',
     'option-off': 'Desactivada',
@@ -220,6 +220,7 @@ export function llamaCppPerformance__qwen4_optimization_status({ state }: { stat
     'compare-off-first': 'Comparar la optimización de Qwen4 (desactivada → activada)',
     'compare-on-first': 'Comparar la optimización de Qwen4 (activada → desactivada)',
     'using': 'La optimización de Qwen4 está activada para este modelo',
+    'using-placement': 'La optimización del modelo Qwen4 está activa. Este diagnóstico no usa generación anticipada.',
     'off': 'La optimización de Qwen4 está desactivada',
     'fallback': 'Ruta estándar de Qwen4',
   }[state];
