@@ -1,3 +1,4 @@
+import { supportsSingleTokenDevice, supportsSingleTokenModel, supportsSingleTokenPlacement, preferSingleToken } from './qwen4-single-token';
 import { READ_ENV_LCORE_TEST_PROFILE } from '../../../../build/node-env';
 import * as graphCountersModule from './native-graph-counters';
 // @vitest-environment node
@@ -4794,6 +4795,139 @@ describe('measurement contracts with supplied native Wasm', () => {
     });
     expect(read).toHaveBeenCalledOnce();
     expect(diagnosticSchema.parse(reports[0]).performance?.modelMemoryPlacement).toEqual(mode === 'available' ? placement : undefined);
+  }, 30000);
+
+  it('limits automatic single-token decoding to verified device, model and resident placement', () => {
+    const info = { vendor: 'apple', architecture: 'metal-3', subgroupMinSize: 32, subgroupMaxSize: 32 };
+    expect(supportsSingleTokenDevice({ metadata: { fallbackAdapter: false, adapterInfo: info } })).toBe(true);
+    expect(supportsSingleTokenDevice({ metadata: undefined })).toBe(false);
+    expect(supportsSingleTokenDevice({ metadata: { adapterInfo: info } })).toBe(false);
+    expect(supportsSingleTokenDevice({ metadata: { fallbackAdapter: true, adapterInfo: info } })).toBe(false);
+    for (const diff of [{ vendor: 'arm' }, { architecture: 'metal-2' }, { subgroupMaxSize: 64 },
+      { subgroupMinSize: 16 }, { description: 'SwiftShader' }]) {
+      expect(supportsSingleTokenDevice({ metadata: { adapterInfo: { ...info, ...diff }, fallbackAdapter: false } })).toBe(false);
+    }
+    const descriptor = {
+      source: 'loaded-model-native-api',
+      architecture: 'qwen4exp',
+      fileType: 15,
+      layers: 40,
+      embeddingDimensions: 2048,
+      attentionHeads: 16,
+      keyValueHeads: 2,
+      slidingWindowTokens: 0,
+      parameterCount: '55518065792',
+      tensorBytes: '35996910080',
+    } as const;
+    expect(supportsSingleTokenModel({ descriptor })).toBe(true);
+    for (const diff of [{ architecture: 'qwen35' }, { fileType: 7 }, { layers: 41 }, { embeddingDimensions: 4096 },
+      { attentionHeads: 8 }, { keyValueHeads: 4 }, { slidingWindowTokens: 4096 }, { parameterCount: '0' }, { tensorBytes: '35996910081' }]) {
+      expect(supportsSingleTokenModel({ descriptor: { ...descriptor, ...diff } })).toBe(false);
+    }
+    const placement = {
+      requestedPolicy: 'speed-priority',
+      plePlacement: 'gpu-resident',
+      reason: 'none',
+      pleBytes: '14080315392',
+      residentEmbeddingBytes: '286064640',
+    } as const;
+    expect(supportsSingleTokenPlacement({ placement })).toBe(true);
+    expect(supportsSingleTokenPlacement({ placement: undefined })).toBe(false);
+    const balanced = {
+      requestedPolicy: 'balanced',
+      plePlacement: 'file-backed',
+      reason: 'none',
+      pleBytes: '0',
+      residentEmbeddingBytes: '0',
+    } as const;
+    expect(supportsSingleTokenPlacement({ placement: balanced })).toBe(true);
+    for (const diff of [{ requestedPolicy: 'memory-saving' }, { plePlacement: 'gpu-resident' }, { pleBytes: '1' },
+      { reason: 'allocation-failed' }, { residentEmbeddingBytes: '1' }] as const) {
+      expect(supportsSingleTokenPlacement({ placement: { ...balanced, ...diff } })).toBe(false);
+    }
+    for (const diff of [{ requestedPolicy: 'balanced' }, { plePlacement: 'file-backed' },
+      { reason: 'allocation-failed' }, { pleBytes: '0' }, { residentEmbeddingBytes: '0' }] as const) {
+      expect(supportsSingleTokenPlacement({ placement: { ...placement, ...diff } })).toBe(false);
+    }
+  });
+
+  it('makes the single-token decision once for uncached text without relying on seed or output cap', () => {
+    const input = { ...request({ messages: [{ role: 'user', content: 'A different message' }] }), temperature: 0.7 };
+    const balanced = { request: input, promptTokens: 78, reusedTokens: 0 };
+    expect(preferSingleToken(balanced)).toBe(true);
+    expect(preferSingleToken({ ...balanced, promptTokens: 79 })).toBe(false);
+    expect(preferSingleToken({ ...balanced, request: { ...input, options: { ...input.options, memoryPolicy: 'memory-saving' } } })).toBe(false);
+    input.options.memoryPolicy = 'speed-priority';
+    const args = { request: input, promptTokens: 423, reusedTokens: 0 };
+    expect(preferSingleToken(args)).toBe(true);
+    const { maxTokens: _cap, ...uncapped } = input;
+    expect(preferSingleToken({ ...args, request: uncapped })).toBe(true);
+    expect(preferSingleToken({ ...args, request: { ...input, measurement: { sequence: 'fresh', samplingSeed: 999 } } })).toBe(true);
+    expect(preferSingleToken({ ...args, promptTokens: 424 })).toBe(false);
+    expect(preferSingleToken({ ...args, reusedTokens: 1 })).toBe(false);
+    for (const diff of [{ temperature: 0 }, { topP: 0.3 }, { presencePenalty: 0.5 }, { frequencyPenalty: 0.1 }]) {
+      expect(preferSingleToken({ ...args, request: { ...input, ...diff } })).toBe(false);
+    }
+    for (const measurement of [{ sequence: 'continue' }, { sequence: 'fresh', observation: 'placement' },
+      { sequence: 'fresh', promptLookup: 'verify' }, { sequence: 'fresh', prefillMicrobatchWidth: 64 },
+      { sequence: 'fresh', gpuProfileProduction: true, qwen4DecodeMode: 'window-and-pair' },
+      { sequence: 'fresh', gpuProfileProduction: true, qwen4DecodeMode: 'pair-only' },
+      { sequence: 'fresh', gpuProfileProduction: true, qwen4DecodeMode: 't1-only' }] as const) {
+      expect(preferSingleToken({ ...args, request: { ...input, measurement } })).toBe(false);
+    }
+  });
+
+  it('retains the paired context and borrowed sampler for automatic single-token decoding', async () => {
+    host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
+    const input: WorkerGenerateInput = {
+      ...request({ messages: [{ role: 'user', content: 'new prompt' }] }),
+      temperature: 0.7,
+      maxTokens: 16,
+      measurement: { sequence: 'fresh', samplingSeed: 51 },
+    };
+    const args = { signal: undefined, onProgress: () => {}, onEvent: () => {} };
+    const { core } = await prepareSession({ request: input, ...args });
+    const prepare = sessionModule.prepareGenerationSession;
+    const retireQwen4PairContext = vi.fn(async () => {});
+    using _policy = vi.spyOn(sessionModule, 'prepareGenerationSession').mockImplementation(async requestArgs => ({
+      ...await prepare(requestArgs),
+      qwen4Optimization: { requested: 'enabled', selected: 'enabled' },
+      retireQwen4PairContext,
+      preferQwen4SingleToken: true as const,
+    }));
+    const decode = core.api.llama_decode;
+    const t1 = vi.fn<NonNullable<Core['decodeWithSampler']>>(({ context, batch }) => decode(context, batch));
+    core.decodeWithSampler = t1;
+    const pair = vi.fn<NonNullable<Core['qwen4Pair']>['decode']>(async ({ context, batch }) => decode(context, batch));
+    core.qwen4Pair = { decode: pair, finish: vi.fn() };
+    const capacity = vi.fn(async () => 0);
+    core.qwen4Window = {
+      resultSize: 32,
+      capacity,
+      decode: vi.fn(),
+      ranked: { capacity, decode: vi.fn(), sample: vi.fn() },
+      ticket: vi.fn(() => 0n),
+      finish: vi.fn(),
+      read: vi.fn(),
+    };
+    const reports: Diagnostic[] = [];
+    const result = await generate({ ...args, request: input, onSummary: ({ diagnostic }) => reports.push(diagnostic) });
+    expect(result.content).toBe('A'.repeat(16));
+    expect(t1).toHaveBeenCalledTimes(15);
+    expect(pair).not.toHaveBeenCalled();
+    expect(capacity).not.toHaveBeenCalled();
+    expect(retireQwen4PairContext).not.toHaveBeenCalled();
+    const report = diagnosticSchema.parse(reports[0]);
+    expect(report.performance).toMatchObject({ qwen4DecodePolicy: 'single-token', decodedTokens: 15 });
+    expect(report.performance?.qwen4DecodeWindow).toBeUndefined();
+    expect(report.performance?.qwen4DecodePair).toBeUndefined();
+    const old = structuredClone(report);
+    delete old.performance!.qwen4DecodePolicy;
+    expect(diagnosticSchema.parse(old).performance?.qwen4DecodePolicy).toBeUndefined();
+    await generate({ ...args, request: { ...input, temperature: 0, measurement: { sequence: 'fresh' } } });
+    expect(capacity).toHaveBeenCalledTimes(1);
+    expect(pair).toHaveBeenCalled();
+    expect(retireQwen4PairContext).not.toHaveBeenCalled();
   }, 30000);
 
   it.each(['selected', 'disabled', 'unavailable', 'verification', 'grammar', 'lazy', 'reasoning'] as const)('uses the borrowed sampler only for eligible direct decode: %s', async mode => {

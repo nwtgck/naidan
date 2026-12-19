@@ -259,7 +259,8 @@ Text steps with a sampling entry
 in plan.json use default chat temperature and top-p with the same seed in both
 arms. Tool and image steps use greedy sampling. qwen4-comparison.json pairs the
 same ordinary-runtime workload by attempt ID and includes the optimized
-decode-window counters when measured. Its ratios require confirmed model
+decode-window counters when measured. optimizedDecodePolicy records an
+automatic single-token selection. Its ratios require confirmed model
 admission and matching inputs, sampling, generated output and effective work.
 GPU-profiling durations remain in the independent profiling records.
 
@@ -670,6 +671,10 @@ including sampler preparation. A zero source count can reflect reads served by
 the native or mounted cache. sourceReadMs is present only when the retained
 cache already times source reads. Source bytes count browser API reads,
 including read-ahead.
+In trials.jsonl, summary.performance.qwen4DecodePolicy = single-token means
+this turn retained the optimized model and selected one-token decoding without
+lookahead. decodedTokens counts completed decodes. Older exports and other
+paths omit this field. Absence alone does not establish a decode path.
 In trials.jsonl, summary.performance.qwen4DecodePair counts calls to paired
 decode, successful finish-and-continue requests for a successor, and how many
 of those attempts issued a nonzero ticket. An accepted ticket supplied the

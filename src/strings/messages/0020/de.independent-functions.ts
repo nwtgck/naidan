@@ -207,9 +207,9 @@ export const llamaCppPerformance__profiling_requires_hosted_mode = (): string =>
 
 export const llamaCppPerformance__profiling_runtime_not_installed = (): string => "Das installierte Laufzeitpaket enthält kein GPU-Profiling. Verwenden Sie ein browser-inference-core-Artefakt mit Diagnoseprofil, um es zu aktivieren.";
 
-export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "Für reguläre Textvergleiche verwenden beide Messungen die Standard-Sampling-Einstellungen des Chats und denselben Zufalls-Seed.";
+export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "Für reguläre Textvergleiche verwenden beide Messungen die Standard-Sampling-Einstellungen des Chats und denselben Zufalls-Seed. Auch bei aktiver Qwen4-Optimierung hängt der Einsatz von Lookahead von der Eingabe und den Laufzeiteinstellungen ab.";
 
-export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'using-placement' | 'off' | 'fallback' }) {
+export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'using-placement' | 'using-single-token' | 'using-lookahead' | 'off' | 'fallback' }) {
   return {
     'option-on': 'Ein',
     'option-off': 'Aus',
@@ -221,6 +221,8 @@ export function llamaCppPerformance__qwen4_optimization_status({ state }: { stat
     'compare-on-first': 'Vergleich der Qwen4-Optimierung (an → aus)',
     'using': 'Qwen4-Optimierung ist für dieses Modell aktiviert',
     'using-placement': 'Die Qwen4-Modelloptimierung ist aktiv. Diese Diagnose läuft ohne Lookahead.',
+    'using-single-token': 'Die Qwen4-Optimierung ist aktiv. Die Ausgabe wird Token für Token ohne Lookahead erzeugt.',
+    'using-lookahead': 'Die Qwen4-Optimierung ist aktiv. Lookahead wurde verwendet.',
     'off': 'Qwen4-Optimierung ist deaktiviert',
     'fallback': 'Qwen4-Standardpfad',
   }[state];

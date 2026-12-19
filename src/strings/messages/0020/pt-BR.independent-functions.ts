@@ -207,9 +207,9 @@ export const llamaCppPerformance__profiling_requires_hosted_mode = (): string =>
 
 export const llamaCppPerformance__profiling_runtime_not_installed = (): string => "O pacote de runtime instalado não inclui o perfilamento da GPU. Atualize para um artefato do browser-inference-core que contenha o perfil de diagnóstico para ativá-lo.";
 
-export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "As comparações de texto comum usam a amostragem padrão do chat e a mesma semente aleatória nas duas medições.";
+export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "As comparações de texto comum usam a amostragem padrão do chat e a mesma semente aleatória nas duas medições. Mesmo com a otimização do Qwen4 ativa, o uso da geração antecipada depende da entrada e das condições de execução.";
 
-export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'using-placement' | 'off' | 'fallback' }) {
+export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'using-placement' | 'using-single-token' | 'using-lookahead' | 'off' | 'fallback' }) {
   return {
     'option-on': 'Ativada',
     'option-off': 'Desativada',
@@ -221,6 +221,8 @@ export function llamaCppPerformance__qwen4_optimization_status({ state }: { stat
     'compare-on-first': 'Comparar a otimização do Qwen4 (ativada → desativada)',
     'using': 'A otimização do Qwen4 está ativada para este modelo',
     'using-placement': 'A otimização do modelo Qwen4 está ativa. Este diagnóstico não usa geração antecipada.',
+    'using-single-token': 'A otimização do Qwen4 está ativa. Foi selecionada a geração de um token por vez, sem antecipação.',
+    'using-lookahead': 'A otimização do Qwen4 está ativa. Foi usada a geração antecipada.',
     'off': 'A otimização do Qwen4 está desativada',
     'fallback': 'Caminho padrão do Qwen4',
   }[state];

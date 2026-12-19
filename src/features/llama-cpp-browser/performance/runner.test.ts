@@ -155,6 +155,13 @@ it('pairs the same confirmed Qwen4 workloads and leaves mismatched results witho
   expect(toolCalls.length).toBeGreaterThan(0);
   expect(toolCalls.every(([{ input, samplingSeed }]) => input.temperature === 0 && input.topP === 1 && samplingSeed === undefined)).toBe(true);
   const trial = snapshot.trials.find(value => value.id === row?.optimizedAttempt)!;
+  expect(row?.optimizedDecodePolicy).toBeUndefined();
+  delete trial.summary!.performance!.qwen4DecodeWindow;
+  trial.summary!.performance!.qwen4DecodePolicy = 'single-token';
+  const direct = summarizeQwen4Comparison({ snapshot })?.pairs.find(pair => pair.position === 'before');
+  expect(direct?.optimizedDecodeWindow).toBeUndefined();
+  expect(direct?.optimizedDecodePolicy).toBe('single-token');
+  expect(direct?.optimizedToBaselineRatio).toBe(2);
   trial.summary!.performance!.sampling!.seed = 10;
   const changedSeed = summarizeQwen4Comparison({ snapshot })?.pairs.find(pair => pair.position === 'before');
   expect(changedSeed?.reasons).toContain('different-input-or-sampling');

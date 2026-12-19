@@ -1,3 +1,4 @@
+import { associateGpuRequests } from '@/features/llama-cpp-browser/runtime/webgpu-request-diagnostics';
 import * as runtimeModule from '@/features/llama-cpp-browser/runtime/load-runtime';
 import * as profileModule from '@/features/llama-cpp-browser/runtime/detect-profile';
 import { subscribeDiagnostics } from '@/features/llama-cpp-browser/debug-log';
@@ -938,6 +939,83 @@ describe('single-output context reservation for WebGPU text generation', () => {
       expect((await prepareGenerationSession({ ...args, request: resize })).context).not.toBe(text.context);
       expect(contextParamWrites({ field: 'bicore_qwen4_pair' })).toEqual([1]);
     }
+  });
+
+  it.each(['balanced', 'speed-priority'] as const)('checks automatic single-token placement once per eligible %s context without diagnostics', async policy => {
+    const core = host.core!;
+    using descriptor = vi.spyOn(loadedModelDescriptorModule, 'readLoadedModelDescriptor').mockResolvedValue({
+      source: 'loaded-model-native-api',
+      architecture: 'qwen4exp',
+      fileType: 15,
+      embeddingDimensions: 2048,
+      layers: 40,
+      attentionHeads: 16,
+      keyValueHeads: 2,
+      slidingWindowTokens: 0,
+      parameterCount: '55518065792',
+      tensorBytes: '35996910080',
+    });
+    const placement = vi.fn<NonNullable<Core['readModelMemoryPlacement']>>()
+      .mockResolvedValueOnce(policy === 'speed-priority'
+        ? { requestedPolicy: policy, plePlacement: 'gpu-resident', reason: 'none', pleBytes: '14080315392', residentEmbeddingBytes: '286064640' }
+        : { requestedPolicy: policy, plePlacement: 'file-backed', reason: 'none', pleBytes: '0', residentEmbeddingBytes: '0' })
+      .mockRejectedValueOnce(new Error('No placement available'));
+    core.readModelMemoryPlacement = placement;
+    core.setModelMemoryPolicy = vi.fn();
+    core.qwen4ModelOptimization = { request: vi.fn(), read: vi.fn(() => true) };
+    core.qwen4Pair = { decode: vi.fn(), finish: vi.fn() };
+    core.qwen4Window = {
+      resultSize: 32,
+      capacity: vi.fn(),
+      decode: vi.fn(),
+      ranked: { capacity: vi.fn(), decode: vi.fn(), sample: vi.fn() },
+      ticket: vi.fn(),
+      finish: vi.fn(),
+      read: vi.fn(),
+    };
+    core.newContextSequenceRemoval = async () => 'full-only';
+    core.decodeWithSampler = vi.fn();
+    vi.mocked(core.api.llama_n_ctx).mockResolvedValue(32768);
+    vi.mocked(core.api.llama_model_n_ctx_train).mockResolvedValue(1048576);
+    nativeDefaults.setUint32(20, 1, true);
+    associateGpuRequests({
+      core,
+      snapshot: () => ({
+        bufferCount: 0,
+        bufferBytes: 0,
+        writeCount: 0,
+        writeBytes: 0,
+        largestWriteBytes: 0,
+        writesAtLeast4MiB: 0,
+        metadata: {
+          fallbackAdapter: false,
+          adapterInfo: {
+            vendor: 'apple',
+            architecture: 'metal-3',
+            subgroupMinSize: 32,
+            subgroupMaxSize: 32,
+          },
+        },
+      }),
+    });
+    const input = request({ debug: 'off' });
+    if (policy === 'speed-priority') {
+      input.options.memoryPolicy = policy;
+    }
+    const args = { request: input, signal: undefined, onProgress: () => {} };
+    const first = await prepareGenerationSession(args);
+    expect(first.preferQwen4SingleToken).toBe(true);
+    const reused = await prepareGenerationSession(args);
+    expect(reused.preferQwen4SingleToken).toBe(true);
+    expect(reused.cache).toBe(first.cache);
+    expect(placement).toHaveBeenCalledOnce();
+    await first.retireQwen4PairContext!();
+    const next = await prepareGenerationSession(args);
+    expect(next.retireQwen4PairContext).toBeTypeOf('function');
+    expect(next.preferQwen4SingleToken).toBeUndefined();
+    expect(placement).toHaveBeenCalledTimes(2);
+    expect(descriptor).toHaveBeenCalledOnce();
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledOnce();
   });
 
   it('reserves a Qwen4 decode pair only for compatible text contexts', async () => {

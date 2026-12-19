@@ -207,9 +207,9 @@ export const llamaCppPerformance__profiling_requires_hosted_mode = (): string =>
 
 export const llamaCppPerformance__profiling_runtime_not_installed = (): string => "El paquete de ejecución instalado no incluye el perfilado de GPU. Actualiza a un artefacto de browser-inference-core que contenga el perfil de diagnóstico para habilitarlo.";
 
-export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "Las comparaciones de texto normal usan el muestreo predeterminado del chat y la misma semilla aleatoria en ambas pruebas.";
+export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "Las comparaciones de texto normal usan el muestreo predeterminado del chat y la misma semilla aleatoria en ambas pruebas. Con la optimización de Qwen4 activa, el uso de la generación anticipada depende de la entrada y de la configuración de ejecución.";
 
-export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'using-placement' | 'off' | 'fallback' }) {
+export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'using-placement' | 'using-single-token' | 'using-lookahead' | 'off' | 'fallback' }) {
   return {
     'option-on': 'Activada',
     'option-off': 'Desactivada',
@@ -221,6 +221,8 @@ export function llamaCppPerformance__qwen4_optimization_status({ state }: { stat
     'compare-on-first': 'Comparar la optimización de Qwen4 (activada → desactivada)',
     'using': 'La optimización de Qwen4 está activada para este modelo',
     'using-placement': 'La optimización del modelo Qwen4 está activa. Este diagnóstico no usa generación anticipada.',
+    'using-single-token': 'La optimización de Qwen4 está activa. Se eligió generar un token a la vez sin anticipación.',
+    'using-lookahead': 'La optimización de Qwen4 está activa. Se usó la generación anticipada.',
     'off': 'La optimización de Qwen4 está desactivada',
     'fallback': 'Ruta estándar de Qwen4',
   }[state];

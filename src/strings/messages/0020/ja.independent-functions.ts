@@ -207,9 +207,9 @@ export const llamaCppPerformance__profiling_requires_hosted_mode = (): string =>
 
 export const llamaCppPerformance__profiling_runtime_not_installed = (): string => "現在のランタイムにはGPU診断版が含まれていません。診断用プロファイルを含むbrowser-inference-coreの成果物に更新すると利用できます。";
 
-export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "通常のテキスト比較では、チャットの既定のサンプリング設定を使い、両方の計測で乱数シードをそろえます。";
+export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "通常のテキスト比較では、チャットの既定のサンプリング設定を使い、両方の計測で乱数シードをそろえます。Qwen4 最適化がオンでも、先読みを使うかどうかは入力や実行条件によって変わります。";
 
-export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'using-placement' | 'off' | 'fallback' }) {
+export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'using-placement' | 'using-single-token' | 'using-lookahead' | 'off' | 'fallback' }) {
   return {
     'option-on': 'オン',
     'option-off': 'オフ',
@@ -221,6 +221,8 @@ export function llamaCppPerformance__qwen4_optimization_status({ state }: { stat
     'compare-on-first': 'Qwen4 最適化を比較（オン → オフ）',
     'using': 'このモデルでは Qwen4 最適化が有効です',
     'using-placement': 'Qwen4 のモデル最適化はオンです。この診断では先読みを使いません。',
+    'using-single-token': 'Qwen4 最適化はオンです。先読みせずに1トークンずつ生成する方式を選びました。',
+    'using-lookahead': 'Qwen4 最適化はオンです。先読みを使いました。',
     'off': 'Qwen4 最適化はオフ',
     'fallback': 'Qwen4 の通常経路',
   }[state];

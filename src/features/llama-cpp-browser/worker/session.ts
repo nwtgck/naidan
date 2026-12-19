@@ -1,4 +1,6 @@
 import { createPreparationProgress } from './preparation-progress';
+import { supportsSingleTokenDevice, supportsSingleTokenModel, supportsSingleTokenPlacement } from './qwen4-single-token';
+import { readGpuRequests } from '@/features/llama-cpp-browser/runtime/webgpu-request-diagnostics';
 import { sameModelFile } from './model-file-identity';
 import { fileBackedRowsCapability } from '@/features/llama-cpp-browser/runtime/file-backed-rows';
 import { createModelFileDiagnostics } from '@/features/llama-cpp-browser/runtime/model-file-diagnostics';
@@ -43,7 +45,7 @@ export type PromptCache = { tokens: number[], validity: 'valid' | 'invalid', che
 };
 
 type SwaCacheMode = NonNullable<WorkerGenerateInput['measurement']>['swaCacheMode'];
-type ResidentChatMetadata = { standardSwaCheckpointWindow?: number, requestedContextTokens: number, vocab: LlamaVocabulary, contextTokens: number, memory: LlamaMemory, nativeRollbackTokens: number, prefillBatchTokens: number, prefillMicrobatch?: { requested: DiagnosticMicrobatchWidth, effective: number }, promptLookupCandidates?: PromptLookupCandidateLimit, retireQwen4PairContext?: () => Promise<void> };
+type ResidentChatMetadata = { preferQwen4SingleToken?: true, standardSwaCheckpointWindow?: number, requestedContextTokens: number, vocab: LlamaVocabulary, contextTokens: number, memory: LlamaMemory, nativeRollbackTokens: number, prefillBatchTokens: number, prefillMicrobatch?: { requested: DiagnosticMicrobatchWidth, effective: number }, promptLookupCandidates?: PromptLookupCandidateLimit, retireQwen4PairContext?: () => Promise<void> };
 type RetainedModelReads = {
   shardOrdinal: number,
   counters: Readonly<ReturnType<typeof createModelReadCache>['counters']>,
@@ -1802,6 +1804,24 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
           }
         } : undefined;
         current.chatMetadata = { requestedContextTokens: requestedChatContext!, vocab, contextTokens, memory, nativeRollbackTokens, prefillBatchTokens: Math.min(configuredPrefillBatchTokens, nativeBatchTokens), ...(canVerify && { promptLookupCandidates }), ...(retireQwen4PairContext && { retireQwen4PairContext }) };
+        // The resident placement is known only after the context is ready.
+        // Keep the pair context for PLE residency, later turns and other samplers.
+        if (retireQwen4PairContext && profile === 'webgpu-wasm64-jspi' && (memoryPolicy === 'speed-priority' || memoryPolicy === 'balanced')
+          && current.sequenceRemoval === 'full-only' && contextTokens === 32768 && current.chatMetadata.prefillBatchTokens === 512
+          && core.readModelMemoryPlacement && core.decodeWithSampler && core.qwen4Window?.ranked) {
+          try {
+            if (supportsSingleTokenDevice({ metadata: readGpuRequests({ core })?.metadata })) {
+              current.descriptor ??= await readLoadedModelDescriptor({ core, model: current.model });
+              if (supportsSingleTokenModel({ descriptor: current.descriptor })) {
+                const placement = await core.readModelMemoryPlacement({ model: current.model });
+                if (placement?.requestedPolicy === memoryPolicy && supportsSingleTokenPlacement({ placement })) {
+                  current.chatMetadata.preferQwen4SingleToken = true;
+                }
+              }
+            }
+          } catch { /* Missing placement evidence keeps the standard decode path. */ }
+          checkCancelled();
+        }
         // The native window length alone does not distinguish standard SWA
         // from chunked or symmetric attention. Muse Glimmer declares the
         // standard mask. Use the loaded architecture, never the filename.

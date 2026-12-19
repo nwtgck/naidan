@@ -281,6 +281,7 @@ export function summarizeQwen4Comparison({ snapshot }: { snapshot: PerformanceSn
       optimizedAttempt: candidate?.id,
       baselineTokensPerSecond: baselineRate,
       optimizedTokensPerSecond: optimizedRate,
+      optimizedDecodePolicy: candidate?.summary?.performance?.qwen4DecodePolicy,
       optimizedDecodeWindow: candidate?.summary?.performance?.qwen4DecodeWindow,
       optimizedToBaselineRatio: !reasons.length && baselineRate !== undefined && optimizedRate !== undefined ? optimizedRate / baselineRate : undefined,
       reasons,

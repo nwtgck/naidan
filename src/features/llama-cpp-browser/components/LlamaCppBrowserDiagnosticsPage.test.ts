@@ -261,15 +261,24 @@ describe('in-app llama Diagnostics page', () => {
   });
 
   it('pairs distinct Qwen4 preferences in selection order without locking placement', async () => {
+    let textRuns = 0;
     mocks.listModelEntries.mockResolvedValue([{ modelId: 'user/custom_Qwen4exp_35B', size: 4096, importedAt: 1 }]);
     mocks.runPerformanceOperation.mockImplementation(async ({ options, signal, operation }) => operation({
       scope: {
         options,
         workerMode: 'dedicated',
         signal: signal ?? new AbortController().signal,
-        generate: async ({ onSummary }) => {
+        generate: async ({ onSummary, samplingSeed }) => {
           const requested = options.architectureOptimizations!.qwen4!;
           const diagnostic = performanceReport();
+          if (requested === 'enabled' && samplingSeed !== undefined) {
+            textRuns++;
+            if (textRuns === 1) {
+              diagnostic.performance!.qwen4DecodePolicy = 'single-token';
+            } else if (textRuns === 2) {
+              diagnostic.performance!.qwen4DecodePair = { attempts: 1, tickets: 1, accepted: 0, rejected: 1, discarded: 0 };
+            }
+          }
           diagnostic.modelExecution = { kind: 'nativeArchitecture', qwen4Optimization: { requested, selected: requested } };
           onSummary({ diagnostic });
           return { content: 'answer', reasoningContent: '', toolCalls: [], finishReason: 'stop' };
@@ -312,6 +321,7 @@ describe('in-app llama Diagnostics page', () => {
     expect(router.currentRoute.value.query).toEqual({ qwen4Optimization: ['disabled', 'enabled'], image: '0', notes: 'experiment' });
     expect(runPlan()).toBe('Compare Qwen4 optimization (off → on)');
     expect(wrapper.get('[data-testid="llama-performance-qwen4-sampling"]').text()).toContain('same random seed');
+    expect(wrapper.get('[data-testid="llama-performance-qwen4-sampling"]').text()).toContain('lookahead depends on the input');
     expect(ordinary.element.checked).toBe(true);
     expect(placement.element.disabled).toBe(false);
     expect(placement.element.checked).toBe(true);
@@ -329,6 +339,8 @@ describe('in-app llama Diagnostics page', () => {
     const results = wrapper.findAll('[data-testid="llama-performance-qwen4-result"]').map(row => row.text());
     expect(results).toContain('Qwen4 optimization is enabled for this model');
     expect(results).toContain('Qwen4 optimization is off');
+    expect(results).toContain('Qwen4 optimization is on. Single-token decoding was selected.');
+    expect(results).toContain('Qwen4 optimization is on. Lookahead was used.');
     expect(results.filter(result => result.includes('without lookahead'))).toEqual(['Qwen4 model optimization is on. This diagnostic runs without lookahead.']);
     await global.setValue(true);
     await disabled.setValue(false);

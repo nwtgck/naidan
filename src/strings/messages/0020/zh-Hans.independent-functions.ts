@@ -207,9 +207,9 @@ export const llamaCppPerformance__profiling_requires_hosted_mode = (): string =>
 
 export const llamaCppPerformance__profiling_runtime_not_installed = (): string => "当前安装的运行时包不包含 GPU 诊断版。更新为包含诊断配置的 browser-inference-core 构建产物后即可使用。";
 
-export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "常规文本比较的两次测量使用默认的聊天采样设置和相同的随机种子。";
+export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "常规文本比较的两次测量使用默认的聊天采样设置和相同的随机种子。即使已启用 Qwen4 优化，是否使用前瞻解码也取决于输入和运行条件。";
 
-export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'using-placement' | 'off' | 'fallback' }) {
+export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'using-placement' | 'using-single-token' | 'using-lookahead' | 'off' | 'fallback' }) {
   return {
     'option-on': '开启',
     'option-off': '关闭',
@@ -221,6 +221,8 @@ export function llamaCppPerformance__qwen4_optimization_status({ state }: { stat
     'compare-on-first': '比较 Qwen4 优化（开启 → 关闭）',
     'using': '已为此模型启用 Qwen4 优化',
     'using-placement': '已启用 Qwen4 模型优化。本次诊断不使用前瞻解码。',
+    'using-single-token': '已启用 Qwen4 优化。本次选择逐个生成词元，不使用前瞻解码。',
+    'using-lookahead': '已启用 Qwen4 优化。本次使用了前瞻解码。',
     'off': 'Qwen4 优化已关闭',
     'fallback': 'Qwen4 标准路径',
   }[state];

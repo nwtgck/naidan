@@ -1,3 +1,4 @@
+import { preferSingleToken } from './qwen4-single-token';
 import { captureVisionStorageObservation } from '@/features/llama-cpp-browser/runtime/vision-bf16-storage-schema';
 import { createGenerationSpeedTracker } from './generation-speed';
 import { gpuProfilingProfile } from '@/features/llama-cpp-browser/types';
@@ -958,8 +959,14 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       measurements.counters.promptLookup = verification?.counters ?? { enabled: false, batches: 0, proposed: 0, accepted: 0, discarded: 0 };
     }
     const pairSampler = activeChatSampler.pairSampler;
-    const nativePair = qwen4DecodeMode !== 't1-only' && session.retireQwen4PairContext && !multimodal && !request.tools?.length
+    const eligiblePair = qwen4DecodeMode !== 't1-only' && session.retireQwen4PairContext && !multimodal && !request.tools?.length
       && !verification && pairSampler !== undefined ? core.qwen4Pair : undefined;
+    const singleToken = eligiblePair && optimizedDecode && session.preferQwen4SingleToken && maximum >= 3
+      && preferSingleToken({ request, promptTokens: tokenCount, reusedTokens });
+    const nativePair = singleToken ? undefined : eligiblePair;
+    if (singleToken && measurementsEnabled) {
+      measurements.counters.qwen4DecodePolicy = 'single-token';
+    }
     const nativeWindow = qwen4DecodeMode !== 'pair-only' && nativePair && request.presencePenalty === 0
       && request.frequencyPenalty === 0 && request.measurement?.promptLookup === undefined ? core.qwen4Window : undefined;
     const rankedWindow = request.temperature === 0 ? undefined : nativeWindow?.ranked;

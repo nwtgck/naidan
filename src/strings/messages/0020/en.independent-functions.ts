@@ -207,9 +207,9 @@ export const llamaCppPerformance__profiling_requires_hosted_mode = (): string =>
 
 export const llamaCppPerformance__profiling_runtime_not_installed = (): string => "The installed runtime package does not include GPU profiling. Install a browser-inference-core artifact containing the diagnostic profile to enable it.";
 
-export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "Regular text comparisons use the default chat sampling settings and the same random seed in both runs.";
+export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "Regular text comparisons use the default chat sampling settings and the same random seed in both runs. Even with Qwen4 optimization on, lookahead depends on the input and runtime settings.";
 
-export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'using-placement' | 'off' | 'fallback' }) {
+export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'using-placement' | 'using-single-token' | 'using-lookahead' | 'off' | 'fallback' }) {
   return {
     'option-on': 'On',
     'option-off': 'Off',
@@ -221,6 +221,8 @@ export function llamaCppPerformance__qwen4_optimization_status({ state }: { stat
     'compare-on-first': 'Compare Qwen4 optimization (on → off)',
     'using': 'Qwen4 optimization is enabled for this model',
     'using-placement': 'Qwen4 model optimization is on. This diagnostic runs without lookahead.',
+    'using-single-token': 'Qwen4 optimization is on. Single-token decoding was selected.',
+    'using-lookahead': 'Qwen4 optimization is on. Lookahead was used.',
     'off': 'Qwen4 optimization is off',
     'fallback': 'Standard Qwen4 path',
   }[state];

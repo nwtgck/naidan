@@ -179,6 +179,7 @@ export const diagnosticSchema = z.object({
     }).strict()).max(64).optional(),
     sampledTokens: z.number().int().nonnegative(),
     decodedTokens: z.number().int().nonnegative(),
+    qwen4DecodePolicy: z.literal('single-token').optional(),
     qwen4DecodePair: z.strictObject({
       attempts: z.number().int().nonnegative(),
       tickets: z.number().int().nonnegative(),

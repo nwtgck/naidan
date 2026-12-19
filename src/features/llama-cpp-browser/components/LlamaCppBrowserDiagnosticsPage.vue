@@ -186,8 +186,12 @@ function qwen4OptimizationText({ trial }: { trial: PerformanceTrial }) {
     return undefined;
   }
   const selected = qwen4StateBySelection[optimization.selected][optimization.requested];
-  // The placement observer uses a separate context without paired decoding.
-  const state = selected === 'using' && stepFor({ trial })?.scenario === 'placement' ? 'using-placement' : selected;
+  // Model selection can arrive before the decoder runs. Show its path only
+  // when the trial supplies evidence, including attempts later discarded.
+  const metrics = trial.summary?.performance;
+  const state = selected === 'using' && stepFor({ trial })?.scenario === 'placement' ? 'using-placement'
+    : selected === 'using' && metrics?.qwen4DecodePolicy === 'single-token' ? 'using-single-token'
+      : selected === 'using' && (metrics?.qwen4DecodeWindow?.evaluated || metrics?.qwen4DecodePair?.tickets) ? 'using-lookahead' : selected;
   return lazyStrings.llamaCppPerformance__qwen4_optimization_status({ state });
 }
 
