@@ -148,7 +148,7 @@ export const progressSchema = z.discriminatedUnion('phase', [
   z.strictObject({
     phase: z.literal('initializing'),
     ...progressAmounts,
-    stage: z.enum(['runtime', 'model-files', 'projector', 'context', 'context-retry', 'context-check']).optional(),
+    stage: z.enum(['runtime', 'model-files', 'projector', 'context', 'context-retry', 'context-check', 'lookahead']).optional(),
   }).refine(value => value.stage === undefined || (value.completed === 0 && value.total === 0)),
   z.strictObject({
     phase: z.literal('loading'),

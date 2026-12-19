@@ -45,7 +45,9 @@ export type PromptCache = { tokens: number[], validity: 'valid' | 'invalid', che
 };
 
 type SwaCacheMode = NonNullable<WorkerGenerateInput['measurement']>['swaCacheMode'];
-type ResidentChatMetadata = { preferQwen4SingleToken?: true, standardSwaCheckpointWindow?: number, requestedContextTokens: number, vocab: LlamaVocabulary, contextTokens: number, memory: LlamaMemory, nativeRollbackTokens: number, prefillBatchTokens: number, prefillMicrobatch?: { requested: DiagnosticMicrobatchWidth, effective: number }, promptLookupCandidates?: PromptLookupCandidateLimit, retireQwen4PairContext?: () => Promise<void> };
+type ResidentChatMetadata = {
+  deferredQwen4Rows?: { prepare: NonNullable<Core['prepareQwen4Rows']>, allowSingleToken: boolean },
+  preferQwen4SingleToken?: true, standardSwaCheckpointWindow?: number, requestedContextTokens: number, vocab: LlamaVocabulary, contextTokens: number, memory: LlamaMemory, nativeRollbackTokens: number, prefillBatchTokens: number, prefillMicrobatch?: { requested: DiagnosticMicrobatchWidth, effective: number }, promptLookupCandidates?: PromptLookupCandidateLimit, retireQwen4PairContext?: () => Promise<void> };
 type RetainedModelReads = {
   shardOrdinal: number,
   counters: Readonly<ReturnType<typeof createModelReadCache>['counters']>,
@@ -1401,10 +1403,25 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     && requestedPromptLookup === undefined && request.measurement?.observation === undefined
     && q2Placement === undefined && swaCacheMode === undefined ? optionalContextField({ core, field: 'bicore_qwen4_pair' }) : undefined;
   const wantsQwen4Pair = pairField?.kind === 'boolean' && pairField.size === 1;
-  // Tool-enabled generation does not enter the native pair path. Avoid the
-  // resident PLE upload in a new tool context, while reusing a compatible
-  // pair context and its prompt cache if tools are added to a later turn.
-  const deferPairForTools = memoryPolicy === 'speed-priority' && Boolean(request.tools?.length);
+  // Reserve the recurrent slot from the first turn, including tool turns,
+  // only when the runtime can postpone the separate multi-GB row upload.
+  // Leave explicit probes and all other layouts on their existing path.
+  let deferRows: Core['prepareQwen4Rows'];
+  if (wantsQwen4Pair && core.prepareQwen4Rows && profile === 'webgpu-wasm64-jspi'
+    && memoryPolicy === 'speed-priority' && requestedChatContext === 32768 && requestedMicrobatch === undefined
+    && request.measurement?.qwen4DecodeMode === undefined && !request.measurement?.gpuProfileProduction
+    && core.readModelMemoryPlacement && core.decodeWithSampler && core.qwen4Window?.ranked) {
+    try {
+      if (supportsSingleTokenDevice({ metadata: readGpuRequests({ core })?.metadata })) {
+        current.descriptor ??= await readLoadedModelDescriptor({ core, model: current.model });
+        if (supportsSingleTokenModel({ descriptor: current.descriptor })) {
+          deferRows = core.prepareQwen4Rows;
+        }
+      }
+    } catch { /* Missing evidence keeps the existing tool-context policy. */ }
+    checkCancelled();
+  }
+  const deferPairForTools = !deferRows && memoryPolicy === 'speed-priority' && Boolean(request.tools?.length);
   const initializeQwen4Pair = wantsQwen4Pair && !deferPairForTools;
   const reuseQwen4Pair = wantsQwen4Pair && (!deferPairForTools || current.contextQwen4Pair === true);
   const changedContext = purpose.kind === 'chat' && (current.chatMetadata?.requestedContextTokens !== requestedChatContext
@@ -1609,6 +1626,9 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         && readContextUint32({ core, params: cp, field: 'n_rs_seq' }) === 0;
       if (qwen4PairEnabled) {
         core.setField({ name: 'llama_context_params', pointer: cp, field: 'bicore_qwen4_pair', value: 1 });
+        if (deferRows) {
+          core.setField({ name: 'llama_context_params', pointer: cp, field: 'bicore_qwen4_defer_rows', value: 1 });
+        }
       }
       const wantsInitializationAbort = memoryPolicy === 'speed-priority' && signal !== undefined;
       if (qwen4PairEnabled && wantsInitializationAbort && !core.contextInitializationAbortSupported) {
@@ -1716,6 +1736,9 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
             core.setField({ name: 'llama_context_params', pointer: cp, field: 'n_outputs_max', value: defaultOutputs });
             if (qwen4PairEnabled) {
               core.setField({ name: 'llama_context_params', pointer: cp, field: 'bicore_qwen4_pair', value: 0 });
+              if (deferRows) {
+                core.setField({ name: 'llama_context_params', pointer: cp, field: 'bicore_qwen4_defer_rows', value: 0 });
+              }
               qwen4PairEnabled = false;
             }
             defaultOutputs = undefined;
@@ -1804,10 +1827,11 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
           }
         } : undefined;
         current.chatMetadata = { requestedContextTokens: requestedChatContext!, vocab, contextTokens, memory, nativeRollbackTokens, prefillBatchTokens: Math.min(configuredPrefillBatchTokens, nativeBatchTokens), ...(canVerify && { promptLookupCandidates }), ...(retireQwen4PairContext && { retireQwen4PairContext }) };
-        // The resident placement is known only after the context is ready.
-        // Keep the pair context for PLE residency, later turns and other samplers.
-        if (retireQwen4PairContext && profile === 'webgpu-wasm64-jspi' && (memoryPolicy === 'speed-priority' || memoryPolicy === 'balanced')
-          && current.sequenceRemoval === 'full-only' && contextTokens === 32768 && current.chatMetadata.prefillBatchTokens === 512
+        const allowSingleToken = current.sequenceRemoval === 'full-only' && contextTokens === 32768 && current.chatMetadata.prefillBatchTokens === 512;
+        if (retireQwen4PairContext && deferRows) {
+          // Placement can change during a later request on this same context.
+          current.chatMetadata.deferredQwen4Rows = { prepare: deferRows, allowSingleToken };
+        } else if (retireQwen4PairContext && allowSingleToken && profile === 'webgpu-wasm64-jspi' && (memoryPolicy === 'speed-priority' || memoryPolicy === 'balanced')
           && core.readModelMemoryPlacement && core.decodeWithSampler && core.qwen4Window?.ranked) {
           try {
             if (supportsSingleTokenDevice({ metadata: readGpuRequests({ core })?.metadata })) {

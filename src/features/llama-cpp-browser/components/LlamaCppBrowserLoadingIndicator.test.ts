@@ -152,6 +152,26 @@ describe('scoped inline loading status', () => {
     expect(context.text()).not.toContain('%');
   });
 
+  it('keeps deferred lookahead separate from completed chat setup', async () => {
+    vi.mocked(llamaCppBrowserService.getState).mockReturnValue({ status: 'idle' });
+    const wrapper = mount(LlamaCppBrowserLoadingIndicator, { props: { scope: 'inference', waiting: true } });
+    using _component = { [Symbol.dispose]: () => wrapper.unmount() };
+    const progress = chatPreparation({ withProjector: false });
+    progress.report({ progress: { phase: 'initializing', stage: 'context', completed: 0, total: 0 } });
+    progress.ready();
+    await flushPromises();
+    expect(wrapper.findComponent(AssistantWaitingIndicator).exists()).toBe(true);
+    progress.report({ progress: { phase: 'initializing', stage: 'lookahead', completed: 0, total: 0 } });
+    await flushPromises();
+    expect(wrapper.get('[role="status"]').text()).toBe('Preparing lookahead…');
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBeUndefined();
+    expect(wrapper.find('[data-testid="chat-preparation-toggle"]').exists()).toBe(false);
+    progress.report({ progress: { phase: 'generating', completed: 0, total: 12 } });
+    await flushPromises();
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false);
+    expect(wrapper.findComponent(AssistantWaitingIndicator).exists()).toBe(true);
+  });
+
   it('shows the named context stage only in the inference indicator', () => {
     vi.mocked(llamaCppBrowserService.getState).mockReturnValue({ status: 'working', progress: { phase: 'initializing', stage: 'context-retry', completed: 0, total: 0 } });
     const chat = mount(LlamaCppBrowserLoadingIndicator, { props: { scope: 'inference', waiting: true } });

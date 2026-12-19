@@ -1033,6 +1033,11 @@ describe('operation-scoped model loading display', () => {
     await flushPromises();
     expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBeUndefined();
     expect(wrapper.find('[data-testid="model-load-percentage"]').exists()).toBe(false);
+    callback({ progress: { phase: 'initializing', stage: 'context-check', completed: 0, total: 0 } });
+    callback({ progress: { phase: 'loading', completed: 1, total: 1, allocation: { runtimeId: 'worker', allocationId: 'model' }, gpuBytes: 4096 } });
+    await flushPromises();
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-label')).toBe('Checking the context cache…');
+    expect(wrapper.find('[data-testid="model-load-percentage"]').exists()).toBe(false);
     scope.stop();
     const before = state.warmupProgress.value;
     callback({ progress: { phase: 'loading', completed: 0.99, total: 1 } });

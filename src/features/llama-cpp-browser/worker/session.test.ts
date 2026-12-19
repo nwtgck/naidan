@@ -941,7 +941,8 @@ describe('single-output context reservation for WebGPU text generation', () => {
     }
   });
 
-  it.each(['balanced', 'speed-priority'] as const)('checks automatic single-token placement once per eligible %s context without diagnostics', async policy => {
+  it.each(['balanced', 'speed-priority', 'tool-first', 'text-first', 'resize'] as const)('checks automatic single-token placement and deferred rows for %s', async mode => {
+    const policy = mode === 'balanced' ? 'balanced' : 'speed-priority';
     const core = host.core!;
     using descriptor = vi.spyOn(loadedModelDescriptorModule, 'readLoadedModelDescriptor').mockResolvedValue({
       source: 'loaded-model-native-api',
@@ -1003,7 +1004,44 @@ describe('single-output context reservation for WebGPU text generation', () => {
       input.options.memoryPolicy = policy;
     }
     const args = { request: input, signal: undefined, onProgress: () => {} };
+    if (mode !== 'speed-priority') {
+      core.prepareQwen4Rows = vi.fn<NonNullable<Core['prepareQwen4Rows']>>(async () => 'deferred');
+    }
+    if (mode === 'text-first' || mode === 'tool-first' || mode === 'resize') {
+      const tools: WorkerGenerateInput = {
+        ...input,
+        tools: [{ type: 'function', function: { name: 'lookup', description: 'Lookup', parameters: {} } }],
+      };
+      const first = await prepareGenerationSession({ ...args, request: mode === 'text-first' ? input : tools });
+      expect(first.deferredQwen4Rows).toMatchObject({ prepare: core.prepareQwen4Rows, allowSingleToken: true });
+      expect(contextParamWrites({ field: 'bicore_qwen4_pair' })).toEqual([1]);
+      expect(contextParamWrites({ field: 'bicore_qwen4_defer_rows' })).toEqual([1]);
+      first.cache.validity = 'valid';
+      first.cache.tokens = [10, 11];
+      if (mode === 'resize') {
+        const resized = await prepareGenerationSession({ ...args, request: { ...tools, options: { ...tools.options, contextTokens: 512 } } });
+        expect(resized.deferredQwen4Rows).toBeUndefined();
+        expect(resized.retireQwen4PairContext).toBeUndefined();
+        expect(core.api.llama_init_from_model).toHaveBeenCalledTimes(2);
+        expect(core.api.llama_free).toHaveBeenCalledOnce();
+      } else {
+        const second = await prepareGenerationSession({ ...args, request: mode === 'text-first' ? tools : input });
+        expect(second.context).toBe(first.context);
+        expect(second.deferredQwen4Rows).toBe(first.deferredQwen4Rows);
+        expect(second.cache).toBe(first.cache);
+        expect(second.cache.tokens).toEqual([10, 11]);
+        expect(core.api.llama_free).not.toHaveBeenCalled();
+        expect(core.api.llama_init_from_model).toHaveBeenCalledOnce();
+      }
+      expect(core.api.llama_model_load_from_file).toHaveBeenCalledOnce();
+      expect(placement).not.toHaveBeenCalled();
+      expect(descriptor).toHaveBeenCalledOnce();
+      expect(core.prepareQwen4Rows).not.toHaveBeenCalled();
+      return;
+    }
     const first = await prepareGenerationSession(args);
+    expect(contextParamWrites({ field: 'bicore_qwen4_defer_rows' })).toEqual([]);
+    expect(first.deferredQwen4Rows).toBeUndefined();
     expect(first.preferQwen4SingleToken).toBe(true);
     const reused = await prepareGenerationSession(args);
     expect(reused.preferQwen4SingleToken).toBe(true);

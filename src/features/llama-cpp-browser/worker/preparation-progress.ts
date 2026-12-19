@@ -107,6 +107,11 @@ export function createPreparationProgress({ onProgress, chat }: {
           }
           next = checkingStart;
           break;
+        case 'lookahead':
+          // Deferred weights may be prepared after prefill on a reused context.
+          // This step has no measured total and must not reopen the load bar.
+          onProgress({ progress });
+          return;
         default: return progress.stage satisfies never;
         }
         break;

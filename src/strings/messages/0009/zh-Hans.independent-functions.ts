@@ -226,7 +226,7 @@ export const LlamaCppBrowserModelLaunch__could_not_prepare_model = (): string =>
 
 export const LlamaCppBrowserModelLaunch__global_defaults_not_saved = (): string => "聊天分组已就绪，但无法保存全局默认设置。";
 
-export const LlamaCppBrowserModelLaunch__initializing_runtime_and_context = ({ stage }: { stage: 'runtime' | 'model-files' | 'projector' | 'context' | 'context-retry' | 'context-check' | undefined }): string => {
+export const LlamaCppBrowserModelLaunch__initializing_runtime_and_context = ({ stage }: { stage: 'runtime' | 'model-files' | 'projector' | 'context' | 'context-retry' | 'context-check' | 'lookahead' | undefined }): string => {
   switch (stage) {
   case 'runtime': return "正在准备运行环境…";
   case 'model-files': return "正在打开模型文件…";
@@ -234,6 +234,7 @@ export const LlamaCppBrowserModelLaunch__initializing_runtime_and_context = ({ s
   case 'context': return "正在初始化模型上下文…";
   case 'context-retry': return "正在重试初始化上下文…";
   case 'context-check': return "正在检查上下文缓存…";
+  case 'lookahead': return "正在准备前瞻解码…";
   case undefined: return "正在初始化运行环境和模型上下文…";
   }
 };

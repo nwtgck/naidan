@@ -234,6 +234,14 @@ residentEmbeddingBytes, when present, counts the additional static GPU payload
 for the full token embedding table. A positive value confirms that the table is
 resident. Zero means no resident table, and omission means the runtime did not
 report this value. These byte counts cover the named allocations only.
+summary.performance.qwen4Rows.initial describes the context at request entry.
+While deferred, an unsupported placement reason can indicate that the upload
+has yet to be attempted. If the worker prepares rows before sampling,
+qwen4Rows.preparation records the outcome, placementBefore the earlier model
+placement, and modelMemoryPlacement the latest snapshot. The qwen4-rows stage
+times preparation. A ready context does not guarantee GPU residency or imply
+that a lookahead prediction was actually evaluated. Full prompt reuse with
+deferred rows keeps one-token decoding to preserve existing logits.
 
 plan.settings.qwen4Selection records the original choices and the global
 preference at launch. Choices resolving to the same value share a run. A

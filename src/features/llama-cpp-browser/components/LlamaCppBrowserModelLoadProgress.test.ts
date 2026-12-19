@@ -16,10 +16,12 @@ describe('measured model load progress', () => {
     ['context', 'Initializing the model context…'],
     ['context-retry', 'Retrying context initialization…'],
     ['context-check', 'Checking the context cache…'],
+    ['lookahead', 'Preparing lookahead…'],
   ] as const)('reports %s without a time estimate', (stage, text) => {
     const progress = progressSchema.parse({ phase: 'initializing', stage, completed: 0, total: 0 });
     const wrapper = mount(LlamaCppBrowserModelLoadProgress, { props: { progress } });
     expect(wrapper.text()).toContain(text);
+    expect(wrapper.text().includes('Loading model…')).toBe(stage !== 'lookahead');
     expect(wrapper.get('[role="progressbar"]').attributes('aria-label')).toBe(text);
     expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBeUndefined();
     expect(wrapper.text()).not.toContain('%');

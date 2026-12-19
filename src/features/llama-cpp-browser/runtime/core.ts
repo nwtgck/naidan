@@ -15,6 +15,7 @@ import type { ModelGraphNativeExports } from '@/features/llama-cpp-browser/model
 import type { Q8DiagnosticFunctions } from 'llama-cpp-browser-core/llama-cpp/api/extensions';
 import { attachVisionBf16Diagnostics } from './vision-bf16-diagnostics';
 import { attachWebGpuMemoryReader } from './webgpu-memory';
+import { attachQwen4RowPreparation } from './qwen4-rows';
 import { attachNewContextSequenceRemoval } from './sequence-removal';
 import { attachModelMemoryPlacementReader } from './model-memory-placement';
 import { attachModelOutputColumnPlacementReader } from './model-output-column-placement';
@@ -534,6 +535,7 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     recordSize,
     fieldLayout,
     expertStorageRecovery,
+    prepareQwen4Rows: attachQwen4RowPreparation({ schema, module, invoker: calls.invoker }),
     newContextSequenceRemoval: attachNewContextSequenceRemoval({ schema, module, invoker: calls.invoker }),
     decodeWithSampler,
     qwen4Pair,

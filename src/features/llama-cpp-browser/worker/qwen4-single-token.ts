@@ -40,11 +40,20 @@ export function supportsSingleTokenPlacement({ placement }: { placement: Placeme
   }
 }
 
+// A file-backed table can also mean an allocation failure or an old runtime.
+// Count the unattempted case only with a fresh context-specific observation.
+export function supportsDeferredSingleToken({ placement, deferred }: { placement: Placement, deferred: boolean }): boolean {
+  return placement?.requestedPolicy === 'speed-priority' && (supportsSingleTokenPlacement({ placement })
+    || (deferred && placement.plePlacement === 'file-backed' && placement.reason === 'unsupported'
+      && placement.pleBytes === '0' && placement.residentEmbeddingBytes === '0'));
+}
+
 // On this layout, sequential sampler-assisted decoding beat ranked lookahead
 // on short prompts, even with high acceptance. Recheck both wall time and
 // next-token logits when the provider changes its dispatch or sampling paths.
-// Bound the prompt by the largest verified input. The output cap is optional.
-const largestVerifiedPrompt = { 'speed-priority': 423, balanced: 78, 'memory-saving': 0 } as const;
+// The verified prefix-reuse case started from an identical short prompt.
+// Partial reuse and longer cached prompts keep their usual admission checks.
+const largestVerifiedPrompt = { fresh: 423, identical: 78 } as const;
 
 // Called once at the normal pair decision, after sampler and context admission.
 // Keep the same lane until this response ends, even for an unset output cap.
@@ -53,12 +62,15 @@ export function preferSingleToken({ request, promptTokens, reusedTokens }: {
 }): boolean {
   const measurement = request.measurement;
   const policy = request.options.memoryPolicy ?? DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY;
+  const verifiedPrompt = reusedTokens === 0
+    ? measurement?.sequence !== 'continue' && promptTokens <= largestVerifiedPrompt.fresh
+    : reusedTokens === promptTokens && promptTokens <= largestVerifiedPrompt.identical;
   return measurement?.qwen4DecodeMode === undefined && !measurement?.gpuProfileProduction
     && measurement?.promptLookup === undefined && measurement?.prefillMicrobatchWidth === undefined
-    && measurement?.observation === undefined && measurement?.sequence !== 'continue'
+    && measurement?.observation === undefined
     && !request.tools?.length && request.temperature === 0.7 && request.topP === 0.95
     && request.presencePenalty === 0 && request.frequencyPenalty === 0
-    && reusedTokens === 0 && promptTokens > 0 && promptTokens <= largestVerifiedPrompt[policy];
+    && policy !== 'memory-saving' && promptTokens > 0 && verifiedPrompt;
 }
 
 export const TEST_ONLY = {

@@ -35,7 +35,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
 </script>
 <template>
   <div data-testid="model-launch-loading" :tw-class="['text-left', appearance === 'compact' ? 'space-y-1.5' : 'min-h-14 space-y-2']">
-    <p v-if="appearance !== 'compact'" role="status" tw-class="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-200">
+    <p v-if="appearance !== 'compact' && !(progress?.phase === 'initializing' && progress.stage === 'lookahead')" role="status" tw-class="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-200">
       <Loader2Icon aria-hidden="true" tw-class="w-4 h-4 text-blue-500 animate-spin motion-reduce:animate-none" />
       {{ lazyStrings.LlamaCppBrowserModelLaunch__loading_model() }}
     </p>

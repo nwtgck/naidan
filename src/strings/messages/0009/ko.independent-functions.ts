@@ -228,7 +228,7 @@ export const LlamaCppBrowserModelLaunch__could_not_prepare_model = (): string =>
 
 export const LlamaCppBrowserModelLaunch__global_defaults_not_saved = (): string => "채팅 그룹은 준비되었지만 전역 기본값을 저장하지 못했습니다.";
 
-export const LlamaCppBrowserModelLaunch__initializing_runtime_and_context = ({ stage }: { stage: 'runtime' | 'model-files' | 'projector' | 'context' | 'context-retry' | 'context-check' | undefined }): string => {
+export const LlamaCppBrowserModelLaunch__initializing_runtime_and_context = ({ stage }: { stage: 'runtime' | 'model-files' | 'projector' | 'context' | 'context-retry' | 'context-check' | 'lookahead' | undefined }): string => {
   switch (stage) {
   case 'runtime': return "실행 환경 준비 중…";
   case 'model-files': return "모델 파일 여는 중…";
@@ -236,6 +236,7 @@ export const LlamaCppBrowserModelLaunch__initializing_runtime_and_context = ({ s
   case 'context': return "모델 컨텍스트 초기화 중…";
   case 'context-retry': return "컨텍스트 초기화 재시도 중…";
   case 'context-check': return "컨텍스트 캐시 확인 중…";
+  case 'lookahead': return "다음 토큰을 미리 계산할 준비 중…";
   case undefined: return "실행 환경 및 모델 컨텍스트 초기화 중…";
   }
 };
