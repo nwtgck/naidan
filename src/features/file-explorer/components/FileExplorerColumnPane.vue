@@ -33,6 +33,18 @@ function isEntryCut({ entry }: { entry: FileExplorerEntry }): boolean {
   );
 }
 
+function onEntryClick({ entry }: { entry: FileExplorerEntry }): Promise<void> {
+  // Column previews alone must not create a keyboard delete target.
+  const { selectedNames, focusName } = ctx.selectionState;
+  if (entry.kind === 'file' && (selectedNames.size > 0 || focusName !== undefined)) {
+    const canSelect = props.pane.path === ctx.currentDirectoryPath
+      && ctx.selectedEntries.length > 0
+      && ctx.sortedFilteredEntries.some(candidate => candidate.path === entry.path);
+    ctx.applySelection({ action: canSelect ? { type: 'single', name: entry.name } : { type: 'clear' } });
+  }
+  return ctx.selectColumnEntry({ paneIndex: props.paneIndex, entryName: entry.name });
+}
+
 async function onEntryDblClick({ entry }: { entry: FileExplorerEntry }): Promise<void> {
   switch (entry.kind) {
   case 'file':
@@ -53,7 +65,7 @@ function onContextMenu({ entry, event }: { entry: FileExplorerEntry, event: Mous
     target: {
       kind: 'entry',
       entry,
-      selectedEntries: ctx.selectedEntries.length > 0 ? ctx.selectedEntries : [entry],
+      selectedEntries: ctx.selectedEntries.some(candidate => candidate.path === entry.path) ? ctx.selectedEntries : [entry],
     },
   });
 }
@@ -89,7 +101,7 @@ defineExpose({
         :is-cut="isEntryCut({ entry })"
         :is-drag-target="false"
         display-mode="column"
-        @click="ctx.selectColumnEntry({ paneIndex, entryName: entry.name })"
+        @click="onEntryClick({ entry })"
         @dblclick="onEntryDblClick({ entry })"
         @contextmenu="onContextMenu({ entry, event: $event.event })"
         @rename-confirm="ctx.renameEntry({ entry, newName: $event.newName })"

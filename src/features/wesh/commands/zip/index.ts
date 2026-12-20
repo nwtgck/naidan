@@ -1081,13 +1081,13 @@ export const zipCommandImplementation: WeshCommandImplementation = {
       ? []
       : undefined;
 
+    const archiveOutputHandle = writeArchiveToStdout
+      ? context.stdout
+      : await context.files.open({
+        path: archiveTemporaryPath ?? '/',
+        flags: createWriteFlags(),
+      });
     try {
-      const archiveOutputHandle = writeArchiveToStdout
-        ? context.stdout
-        : await context.files.open({
-          path: archiveTemporaryPath ?? '/',
-          flags: createWriteFlags(),
-        });
       if (!writeArchiveToStdout) {
         outputHandle = archiveOutputHandle;
       }
@@ -1421,7 +1421,6 @@ export const zipCommandImplementation: WeshCommandImplementation = {
       await disposeCentralDirectoryStoreSafely({ store: centralDirectoryStore });
       await closeHandleSafely({ handle: centralDirectoryHandle });
       await closeHandleSafely({ handle: outputHandle });
-      await removePathIfPresent({ context, path: centralDirectoryPath });
       if (!archiveInstalled && archiveTemporaryPath !== undefined) {
         await removePathIfPresent({ context, path: archiveTemporaryPath });
       }

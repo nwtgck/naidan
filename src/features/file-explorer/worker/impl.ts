@@ -36,7 +36,7 @@ import {
 import { ZipArchiveView } from './zip-archive-view';
 import { inspectFileFormat } from './file-format';
 import {
-  findExistingFileHandle,
+  reserveNewNativeFile,
   matchesFileEditStamp,
   readBoundedFileStream,
   readFileEditStamp,
@@ -1371,43 +1371,14 @@ async function createFileForView({ session, directoryPath, name, blob, signal, o
     }
     return getWritableNativeDirectory({ directory: resolved });
   }
-  const directory = await resolveTargetDirectory();
-  const exists = new DOMException('A file with that name already exists', 'InvalidModificationError');
-  async function reserveName() {
-    if (await findExistingFileHandle({ directory, name })) {
-      throw exists;
-    }
-    signal.throwIfAborted();
-    const handle = await directory.getFileHandle(name, { create: true });
-    const baseline = await handle.getFile();
-    if (baseline.size !== 0) {
-      throw exists;
-    }
-    return { handle, baseline };
-  }
-
-  const { handle, baseline } = await reserveName();
-
-  const isSameEmptyFile = async ({ directory: currentDirectory }: { directory: FileSystemDirectoryHandle }): Promise<boolean> => {
-    const current = await findExistingFileHandle({ directory: currentDirectory, name });
-    if (!current || !await current.isSameEntry(handle)) {
-      return false;
-    }
-    const snapshot = await current.getFile();
-    return snapshot.size === 0 && snapshot.lastModified === baseline.lastModified;
-  };
-  // The File System Access API cannot prove ownership of the empty entry.
-  // Aborting the output must avoid deleting an entry created by another app.
+  const { handle, checkBeforeCommit } = await reserveNewNativeFile({ directory: await resolveTargetDirectory(), name, signal });
   const fingerprint = await writeFileViewBlob({
     blob,
     handle,
     signal,
     onProgress,
     async beforeCommit() {
-      const currentDirectory = await resolveTargetDirectory();
-      if (!await isSameEmptyFile({ directory: currentDirectory })) {
-        throw exists;
-      }
+      await checkBeforeCommit({ directory: await resolveTargetDirectory() });
     },
   });
   return { handle, fingerprint };

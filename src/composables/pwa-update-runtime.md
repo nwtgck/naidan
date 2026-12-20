@@ -5,6 +5,8 @@ version number. The executing page's build is the source of truth for that page.
 
 ## Startup and build identity
 
+After mounting the application, `main.ts` starts only the page's reload listener.
+It does not wait for onboarding, a visible frame, or service worker control.
 `AppAuxiliaryUi` lazily mounts `PWAManager` behind the existing post-startup and
 onboarding gate. The manager still waits for Vue's `nextTick` and the two-frame
 paint helper before importing the runtime. Registration and offline preparation
@@ -49,7 +51,22 @@ Only the user-operation path has reload capability:
 3. Otherwise request `NAIDAN_PWA_USE_NETWORK_V1` from the current controller and
    await its durable acknowledgement. If controller or active changed during the
    exchange, reject rather than treating A's reply as a guarantee about B.
-4. Request one full document reload. Concurrent callers share the transaction.
+4. Notify the other Naidan tabs in the same application scope, then request a
+   full document reload locally. Concurrent callers share the transaction.
+
+`update-reloads.ts` uses one BroadcastChannel per page, named for the application
+and its resolved registration scope, not the executing build. The channel
+excludes its sender. Receivers validate the notice and only reload their own
+document, even if they have not yet started the update controller. They never
+repeat the update command or relay the notice. There is no stored message,
+replay on startup, or automatic retry after a user cancels navigation.
+
+Reloads retain normal unload handling. Save work in all tabs before updating;
+in-memory state and running tasks can be lost. This is a reload request, not
+proof that every tab has started the same build. Tabs without the listener
+(including older versions), suspended pages and browsers that restrict channel
+delivery may miss the request or handle it later. The initiating tab can still
+reload if the channel is unavailable.
 
 `activate-update.ts` bounds the explicit activation wait at 15 seconds. One-shot
 worker requests are bounded at 5 seconds. These are not installation deadlines.
@@ -103,8 +120,8 @@ leave old entries until that activation; it is not a promise of immediate storag
 reclamation. The coordination requires participating workers. It cannot change
 old deployed worker code or make partial server deployments atomic.
 
-A worker transition affects the application registration, not just one tab. No
-other tab is automatically reloaded and `clients.claim()` is not introduced.
+A worker transition affects the application registration, not just one tab.
+The transition itself never triggers a reload and does not call `clients.claim()`.
 Do not equate that with guaranteed compatibility for every old tab's delayed
 resource request. On first installation, activation and claiming an already
 uncontrolled document remain distinct.
@@ -123,8 +140,8 @@ network dependence; model responses and foreign origins are not wrapped. The new
 worker starts cache-first. A mode-read failure logs the original error and uses
 the network rather than presenting stale cached HTML as a successful update.
 
-No conversation, settings, model, IndexedDB, OPFS or localStorage data is cleared.
-No registration removal, all-tab reload or broad application-cache purge is used.
+The update does not clear persisted conversations, settings, models, IndexedDB,
+OPFS or localStorage. It does not remove the registration or purge all caches.
 
 ## One-time migration from workers without handoff support
 
@@ -149,7 +166,8 @@ constant replacement. Registration and caches survive simulated page reloads;
 production page controllers are recreated, and fetches use their actual modeled
 controller rather than directly choosing the convenient new worker.
 
-The tests cover same-build notification history, A-to-B-to-C, legacy failure,
+The tests cover same-scope reloads for both explicit paths, same-build
+notification history, A-to-B-to-C, legacy failure,
 stream drainage including the consumed acknowledgement, stale responses,
 controller replacement, first-install non-claiming and both cache-race orders.
 Removing the drainage guard or either cache-order guard must fail a regression.

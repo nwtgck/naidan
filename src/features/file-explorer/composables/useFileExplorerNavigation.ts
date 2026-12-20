@@ -52,6 +52,8 @@ export function useFileExplorerNavigation({
   const isLoading = ref(false);
   const loadError = ref<string | undefined>(undefined);
   const columnPanes = ref<ColumnPaneState[]>([]);
+  // Selection updates clone panes, so request ownership is tracked per slot.
+  const columnPaneRequests: Array<symbol | undefined> = [];
   let pendingVisibleLoads = 0;
 
   const sortedFilteredEntries = computed(() =>
@@ -121,6 +123,8 @@ export function useFileExplorerNavigation({
     if (!pane || pane.path !== path) {
       return;
     }
+    const request = Symbol();
+    columnPaneRequests[paneIndex] = request;
     panes[paneIndex] = { ...pane, isLoading: true };
     columnPanes.value = panes;
 
@@ -128,7 +132,7 @@ export function useFileExplorerNavigation({
       const response = await client.readDirectory({ path });
       const nextPanes = [...columnPanes.value];
       const target = nextPanes[paneIndex];
-      if (!target || target.path !== path || !target.isLoading) {
+      if (columnPaneRequests[paneIndex] !== request || !target || target.path !== path || !target.isLoading) {
         return;
       }
       nextPanes[paneIndex] = {
@@ -143,7 +147,7 @@ export function useFileExplorerNavigation({
     } catch {
       const nextPanes = [...columnPanes.value];
       const target = nextPanes[paneIndex];
-      if (!target || target.path !== path || !target.isLoading) {
+      if (columnPaneRequests[paneIndex] !== request || !target || target.path !== path || !target.isLoading) {
         return;
       }
       nextPanes[paneIndex] = {
@@ -158,6 +162,10 @@ export function useFileExplorerNavigation({
   function syncColumnPanesToPath(): void {
     const currentPath = currentDirectoryPath.value;
     const nextPanes: ColumnPaneState[] = pathSegments.value.map((segment, index, segments) => {
+      const sameSlot = columnPanes.value[index]?.path === segment.path;
+      if (!sameSlot || segment.path === currentPath) {
+        columnPaneRequests[index] = undefined;
+      }
       const existingPane = columnPanes.value.find(pane => pane.path === segment.path);
       const selectedEntryName = segments[index + 1]?.name ?? existingPane?.selectedEntryName;
       if (segment.path === currentPath) {
@@ -176,9 +184,10 @@ export function useFileExplorerNavigation({
         readOnly: existingPane?.readOnly ?? true,
         entries: existingPane?.entries ?? [],
         selectedEntryName,
-        isLoading: existingPane?.isLoading ?? false,
+        isLoading: sameSlot && (existingPane?.isLoading ?? false),
       };
     });
+    columnPaneRequests.length = nextPanes.length;
     columnPanes.value = nextPanes;
     for (let i = 0; i < nextPanes.length; i += 1) {
       const pane = nextPanes[i]!;
@@ -278,6 +287,7 @@ export function useFileExplorerNavigation({
     case 'file': {
       const panes = columnPanes.value.slice(0, paneIndex + 1);
       panes[paneIndex] = { ...pane, selectedEntryName: entryName };
+      columnPaneRequests.length = panes.length;
       columnPanes.value = panes;
       break;
     }

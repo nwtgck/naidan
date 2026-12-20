@@ -19,7 +19,7 @@ import { useCurrentChatState } from '@/composables/chat/ui/useCurrentChatState';
 import { useSettings } from '@/composables/useSettings';
 import { useConfirm } from '@/composables/useConfirm';
 import { idToRaw, toChatGroupId, toProviderProfileId, toVolumeId, type VolumeId } from '@/01-models/ids';
-import type { VolumeAccess } from '@/01-models/volume-access';
+import type { VolumeAccess } from '@/storage/service/volume-access';
 import { applyScopedSettingChangesToChatGroup } from '@/logic/scoped-setting-changes';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { BROWSER_PROVIDED_LM_MODEL_ID } from '@/features/prompt-api';

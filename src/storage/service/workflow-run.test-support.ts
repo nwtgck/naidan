@@ -14,11 +14,16 @@ export async function createWorkflowRunTestStore({ directory, locks, wait }: {
   const store = await runStoreTest.createStore({
     access: {
       acquireRun: ({ id }) => acquireWorkflowRunLease({ locks, id }),
-      directory: async () => directory,
-      lock: ({ operation }) => locks.request('test-workflow-storage', async () => {
-        await wait;
-        return operation();
-      }),
+      withDirectory({ mode, operation }) {
+        switch (mode) {
+        case 'read': return operation({ directory });
+        case 'mutate': return locks.request('test-workflow-storage', async () => {
+          await wait;
+          return operation({ directory });
+        });
+        default: return mode satisfies never;
+        }
+      },
     },
   });
   return {

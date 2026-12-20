@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPWAUpdateController } from '@/logic/pwa/update-controller';
+import { startPWAUpdateReloads } from '@/logic/pwa/update-reloads';
 import { startPWAUpdateRuntime, TEST_ONLY } from '@/composables/pwa-update-runtime';
 import { usePWAUpdate } from '@/composables/usePWAUpdate';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
@@ -27,9 +28,12 @@ afterEach(() => {
 
 describe('page-scoped PWA runtime', () => {
   it('registers once even if PWAManager is remounted', () => {
+    const early = startPWAUpdateReloads();
+    expect(start).not.toHaveBeenCalled();
     startPWAUpdateRuntime();
     startPWAUpdateRuntime();
     expect(start).toHaveBeenCalledOnce();
+    expect(start.mock.calls[0]![0].platform.reload).toBe(early?.reload);
     expect(start.mock.calls[0]![0].pageBuildId).toBe(__PWA_BUILD_ID__);
   });
 

@@ -154,90 +154,8 @@ vi.mock('../utils/opfs-detection', () => ({
   checkFileSystemAccessSupport: vi.fn(() => false),
 }));
 
-vi.mock('@/features/wesh/chat-worker-mounts', () => ({
-  buildWorkerMountsForChat: vi.fn(async ({
-    chatMounts,
-    chatGroupMounts,
-    chatId,
-    naidanSysfsAccessScope,
-  }: {
-    chatMounts: Array<{ type: string, volumeId?: string, mountPath: string, readOnly: boolean }>,
-    chatGroupMounts: Array<{ type: string, volumeId?: string, mountPath: string, readOnly: boolean }> | undefined,
-    chatId: string | undefined,
-    chatGroupId: string | undefined,
-    naidanSysfsAccessScope: 'none' | 'current_chat_only' | 'current_chat_with_chat_group' | 'main_chats',
-  }) => {
-    const { storageService } = await import('@/storage/service');
-    const mounts: Array<{ type: string, path: string, readOnly?: boolean, visibility?: string }> = [];
-
-    if (chatId !== undefined && mockSettings.value.storageType === 'opfs') {
-      const tmp = await mockEnsureChatTmpDirectory({ chatId });
-      mounts.push({ type: 'directory', path: tmp.mountPath, readOnly: false });
-    }
-
-    if (naidanSysfsAccessScope !== 'none') {
-      mounts.push({
-        type: 'naidan_sysfs',
-        path: '/sys/fs/naidan',
-        visibility: naidanSysfsAccessScope,
-      });
-    }
-
-    for (const mount of mockSettings.value.mounts ?? []) {
-      if (mount.type !== 'volume') {
-        continue;
-      }
-      if (mount.volumeId === undefined) {
-        continue;
-      }
-      const handle = await storageService.getVolumeDirectoryHandle({ volumeId: mount.volumeId });
-      if (handle !== undefined) {
-        mounts.push({ type: 'directory', path: mount.mountPath, readOnly: mount.readOnly });
-      }
-    }
-
-    for (const mount of chatGroupMounts ?? []) {
-      if (mount.type !== 'volume') {
-        continue;
-      }
-      if (mount.volumeId === undefined) {
-        continue;
-      }
-      const handle = await storageService.getVolumeDirectoryHandle({ volumeId: toVolumeId({ raw: mount.volumeId }) });
-      if (handle === undefined) {
-        continue;
-      }
-      const existingIndex = mounts.findIndex(({ path }) => path === mount.mountPath);
-      const entry = { type: 'directory', path: mount.mountPath, readOnly: mount.readOnly };
-      if (existingIndex >= 0) {
-        mounts[existingIndex] = entry;
-      } else {
-        mounts.push(entry);
-      }
-    }
-
-    for (const mount of chatMounts) {
-      if (mount.type !== 'volume') {
-        continue;
-      }
-      if (mount.volumeId === undefined) {
-        continue;
-      }
-      const handle = await storageService.getVolumeDirectoryHandle({ volumeId: toVolumeId({ raw: mount.volumeId }) });
-      if (handle === undefined) {
-        continue;
-      }
-      const existingIndex = mounts.findIndex(({ path }) => path === mount.mountPath);
-      const entry = { type: 'directory', path: mount.mountPath, readOnly: mount.readOnly };
-      if (existingIndex >= 0) {
-        mounts[existingIndex] = entry;
-      } else {
-        mounts.push(entry);
-      }
-    }
-
-    return mounts;
-  }),
+vi.mock('@/composables/chat/ui/useChatTmpDirectory', () => ({
+  useChatTmpDirectory: () => ({ ensureChatTmpDirectory: mockEnsureChatTmpDirectory }),
 }));
 
 // Mock composables
@@ -1034,6 +952,8 @@ describe('ChatInput Integration', () => {
   });
 
   it('mount explorer includes tmp while opening from a volume badge for opfs', async () => {
+    const tmpHandle = { kind: 'directory', name: 'selected-chat-tmp' };
+    mockEnsureChatTmpDirectory.mockResolvedValueOnce({ handle: tmpHandle, mountPath: '/tmp' });
     mockCurrentChat.value = {
       id: 'chat-1',
       modelId: 'model-1',
@@ -1045,12 +965,17 @@ describe('ChatInput Integration', () => {
     };
 
     const { storageService } = await import('@/storage/service');
-    vi.mocked(storageService.getVolumeDirectoryHandle).mockResolvedValue({ kind: 'directory', name: 'work' } as FileSystemDirectoryHandle);
+    vi.mocked(storageService.resolveVolumeAccess).mockImplementation(async ({ volumeId }) => ({
+      kind: 'native',
+      volume: { id: volumeId, name: 'work', type: 'opfs', createdAt: 0 },
+      handle: { kind: 'directory', name: 'work' } as FileSystemDirectoryHandle,
+    }));
 
     const wrapper = getWrapper();
     await nextTick();
 
     await wrapper.find('[data-testid="mount-open-explorer"]').trigger('click');
+    await vi.dynamicImportSettled();
     await flushPromises();
 
     expect(mockEnsureChatTmpDirectory).toHaveBeenCalledWith({ chatId: toChatId({ raw: 'chat-1' }) });
@@ -1060,6 +985,7 @@ describe('ChatInput Integration', () => {
         rootName: 'Chat file system',
         initialPath: ['home', 'user', 'work'],
         title: 'Chat file system',
+        mounts: expect.arrayContaining([{ type: 'directory', path: '/tmp', readOnly: false, handle: tmpHandle }]),
       }),
     });
   });
@@ -1076,12 +1002,17 @@ describe('ChatInput Integration', () => {
     };
 
     const { storageService } = await import('@/storage/service');
-    vi.mocked(storageService.getVolumeDirectoryHandle).mockResolvedValue({ kind: 'directory', name: 'work' } as FileSystemDirectoryHandle);
+    vi.mocked(storageService.resolveVolumeAccess).mockImplementation(async ({ volumeId }) => ({
+      kind: 'native',
+      volume: { id: volumeId, name: 'work', type: 'opfs', createdAt: 0 },
+      handle: { kind: 'directory', name: 'work' } as FileSystemDirectoryHandle,
+    }));
 
     const wrapper = getWrapper();
     await nextTick();
 
     await wrapper.find('[data-testid="mount-open-explorer"]').trigger('click');
+    await vi.dynamicImportSettled();
     await flushPromises();
 
     expect(mockEnsureChatTmpDirectory).not.toHaveBeenCalled();
@@ -1104,17 +1035,22 @@ describe('ChatInput Integration', () => {
     };
 
     const { storageService } = await import('@/storage/service');
-    vi.mocked(storageService.getVolumeDirectoryHandle).mockResolvedValue({ kind: 'directory', name: 'vol' } as FileSystemDirectoryHandle);
+    vi.mocked(storageService.resolveVolumeAccess).mockImplementation(async ({ volumeId }) => ({
+      kind: 'native',
+      volume: { id: volumeId, name: 'vol', type: 'opfs', createdAt: 0 },
+      handle: { kind: 'directory', name: 'vol' } as FileSystemDirectoryHandle,
+    }));
 
     const wrapper = getWrapper();
     await nextTick();
 
     await wrapper.find('[data-testid="mount-open-explorer"]').trigger('click');
+    await vi.dynamicImportSettled();
     await flushPromises();
 
     // Called once for chat mount and once for global mount
-    expect(vi.mocked(storageService.getVolumeDirectoryHandle)).toHaveBeenCalledWith({ volumeId: 'vol-chat' });
-    expect(vi.mocked(storageService.getVolumeDirectoryHandle)).toHaveBeenCalledWith({ volumeId: 'vol-global' });
+    expect(vi.mocked(storageService.resolveVolumeAccess)).toHaveBeenCalledWith({ volumeId: 'vol-chat' });
+    expect(vi.mocked(storageService.resolveVolumeAccess)).toHaveBeenCalledWith({ volumeId: 'vol-global' });
     expect(mockOpenFileExplorer).toHaveBeenCalledWith({
       options: expect.objectContaining({
         kind: 'wesh-mounts',
@@ -1142,12 +1078,17 @@ describe('ChatInput Integration', () => {
     mockGetNaidanSysfsAccessScope.mockReturnValue('current_chat_only');
 
     const { storageService } = await import('@/storage/service');
-    vi.mocked(storageService.getVolumeDirectoryHandle).mockResolvedValue({ kind: 'directory', name: 'vol' } as FileSystemDirectoryHandle);
+    vi.mocked(storageService.resolveVolumeAccess).mockImplementation(async ({ volumeId }) => ({
+      kind: 'native',
+      volume: { id: volumeId, name: 'vol', type: 'opfs', createdAt: 0 },
+      handle: { kind: 'directory', name: 'vol' } as FileSystemDirectoryHandle,
+    }));
 
     const wrapper = getWrapper();
     await nextTick();
 
     await wrapper.find('[data-testid="mount-open-explorer"]').trigger('click');
+    await vi.dynamicImportSettled();
     await flushPromises();
 
     expect(mockOpenFileExplorer).toHaveBeenCalledTimes(1);

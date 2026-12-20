@@ -202,7 +202,7 @@ export const PWAUpdateNotification__applying_update = (): string => '更新を�
 
 export const PWAUpdateNotification__preparing_update = (): string => '更新が見つかりました・準備中…';
 
-export const PWAUpdateNotification__reload_to_update = (): string => '再読み込みして更新';
+export const PWAUpdateNotification__reload_to_update = (): string => 'Naidan の全タブを再読み込みして更新';
 
 export const PWAUpdateNotification__temporary_online_update = (): string => "ネットワーク経由で新版に切り替えます。一時的にオフラインで使えなくなる場合があります。";
 

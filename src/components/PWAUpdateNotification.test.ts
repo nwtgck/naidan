@@ -3,6 +3,7 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { nextTick, ref } from 'vue';
 import PWAUpdateNotification from './PWAUpdateNotification.vue';
 import { usePWAUpdate } from '@/composables/usePWAUpdate';
+import { setLocale, TEST_ONLY as strings } from '@/strings/runtime';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 
 // Only the layout boundary is replaced. Use the real shared state and action.
@@ -13,10 +14,9 @@ vi.mock('@/composables/useLayout', () => ({
 const { setUpdateState, status } = usePWAUpdate();
 enableAutoUnmount(afterEach);
 
-beforeEach(async () => {
+beforeEach(() => {
   sidebar.open = true;
   setUpdateState({ next: { kind: 'idle' } });
-  await ensureAllStringsForTest({ locale: 'en' });
 });
 
 afterEach(() => {
@@ -24,7 +24,28 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it('disables a ready update until its all-tabs label is available', async () => {
+  const handler = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+  setUpdateState({ next: { kind: 'ready', handler } });
+  strings.holdInitialLocale();
+  const button = mount(PWAUpdateNotification).get('[data-testid="pwa-update-button"]');
+  try {
+    expect(button.attributes('disabled')).toBeDefined();
+    await button.trigger('click');
+    expect(handler).not.toHaveBeenCalled();
+  } finally {
+    await setLocale({ locale: 'en' });
+  }
+  await flushPromises();
+  expect(button.text()).toContain('Reload All Naidan Tabs to Update');
+  expect(button.attributes('disabled')).toBeUndefined();
+});
+
 describe('PWAUpdateNotification', () => {
+  beforeEach(async () => {
+    await ensureAllStringsForTest({ locale: 'en' });
+  });
+
   it('renders nothing when no update was detected', () => {
     const wrapper = mount(PWAUpdateNotification);
     expect(wrapper.find('[data-testid="pwa-update-button"]').exists()).toBe(false);
@@ -58,7 +79,7 @@ describe('PWAUpdateNotification', () => {
     const wrapper = mount(PWAUpdateNotification);
     const button = wrapper.get('[data-testid="pwa-update-button"]');
     expect(button.attributes('disabled')).toBeUndefined();
-    expect(button.text()).toContain('Reload to Update');
+    expect(button.text()).toContain('Reload All Naidan Tabs to Update');
     const warning = wrapper.get('[data-testid="pwa-online-update-warning"]');
     expect(warning.text()).toContain('Offline use may be temporarily unavailable');
     // The warning belongs immediately below the action, not inside the button
@@ -84,7 +105,7 @@ describe('PWAUpdateNotification', () => {
     const button = wrapper.get('[data-testid="pwa-update-button"]');
     expect(button.element).toBe(originalButton);
     expect(button.attributes('disabled')).toBeUndefined();
-    expect(button.text()).toContain('Reload to Update');
+    expect(button.text()).toContain('Reload All Naidan Tabs to Update');
     expect(wrapper.find('[data-testid="pwa-online-update-warning"]').exists()).toBe(false);
     expect(handler).not.toHaveBeenCalled();
   });
@@ -99,12 +120,12 @@ describe('PWAUpdateNotification', () => {
     const button = wrapper.get('[data-testid="pwa-update-button"]');
     expect(button.element).toBe(original);
     expect(button.attributes('disabled')).toBeUndefined();
-    expect(button.text()).toContain('Reload to Update');
+    expect(button.text()).toContain('Reload All Naidan Tabs to Update');
     expect(handler).not.toHaveBeenCalled();
     await button.trigger('click');
     expect(handler).toHaveBeenCalledOnce();
     expect(button.attributes('disabled')).toBeUndefined();
-    expect(button.text()).toContain('Reload to Update');
+    expect(button.text()).toContain('Reload All Naidan Tabs to Update');
   });
 
   it('shows applying only while the real action is pending', async () => {
@@ -126,7 +147,7 @@ describe('PWAUpdateNotification', () => {
 
   it('renders an update already detected before the sidebar mounted', () => {
     setUpdateState({ next: { kind: 'ready', handler: async () => {} } });
-    expect(mount(PWAUpdateNotification).text()).toContain('Reload to Update');
+    expect(mount(PWAUpdateNotification).text()).toContain('Reload All Naidan Tabs to Update');
   });
 
   it('retains the update across notification remounts', () => {
