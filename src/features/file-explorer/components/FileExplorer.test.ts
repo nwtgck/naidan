@@ -1978,6 +1978,73 @@ Ada,98
     expect(wrapper.get('[data-testid="file-explorer-column-scroll"]').element.scrollLeft).toBe(900);
   });
 
+  it.each([
+    { pane: 1, name: 'b.txt', keyboard: true, source: '/docs/b.txt' },
+    { pane: 1, name: 'b.txt', keyboard: false, source: '/docs/b.txt' },
+    { pane: 0, name: 'a.txt', keyboard: false, source: '/a.txt' },
+  ])('column view copies $source instead of a previous icon selection (keyboard: $keyboard)', async ({ pane, name, keyboard, source }) => {
+    root.addFile('a.txt');
+    const docs = root.addDir('docs');
+    docs.addFile('a.txt');
+    docs.addFile('b.txt', 5, 'Bravo');
+    const client = await createMockWorkerClient();
+    const copy = vi.spyOn(client, 'copyEntries').mockResolvedValue(undefined);
+    vi.mocked(createFileExplorerWorkerClient).mockResolvedValueOnce(client);
+    const wrapper = tracked(mountExplorer(root, { initialPath: ['docs'], initialViewMode: 'icon' }));
+    await flushPromises();
+    await wrapper.get('[data-testid="entry-item-a.txt"]').trigger('click');
+    await wrapper.get('[data-testid="view-column"]').trigger('click');
+    await flushPromises();
+
+    const explorer = wrapper.get('[data-testid="file-explorer"]');
+    const item = wrapper.findAll('[data-testid="file-explorer-column-pane"]')[pane]!.get(`[data-testid="entry-item-${name}"]`);
+    if (keyboard) {
+      await item.trigger('click');
+      await vi.waitFor(() => {
+        expect(wrapper.get('[data-testid="preview-panel"]').text()).toContain('Bravo');
+      });
+      await explorer.trigger('keydown', { key: 'c', ctrlKey: true });
+    } else {
+      await item.trigger('contextmenu', { clientX: 50, clientY: 50 });
+      document.body.querySelector<HTMLButtonElement>('[data-testid="context-menu-copy"]')!.click();
+    }
+    await explorer.trigger('keydown', { key: 'v', ctrlKey: true });
+    await flushPromises();
+    expect(copy).toHaveBeenCalledWith({ sourcePaths: [source], targetDirectoryPath: '/docs' });
+  });
+
+  it.each([
+    { scenario: 'no selection', pane: 1, selected: false, filter: '' },
+    { scenario: 'ancestor', pane: 0, selected: true, filter: '' },
+    { scenario: 'hidden selection', pane: 1, selected: true, filter: 'b.txt' },
+    { scenario: 'hidden target', pane: 1, selected: true, filter: 'a.txt' },
+  ])('column view does not leave a keyboard delete target after a preview click ($scenario)', async ({ pane, selected, filter }) => {
+    root.addFile('b.txt');
+    const docs = root.addDir('docs');
+    docs.addFile('a.txt');
+    docs.addFile('b.txt');
+    const wrapper = tracked(mountExplorer(root, { initialPath: ['docs'], initialViewMode: 'icon' }));
+    await flushPromises();
+    if (selected) {
+      await wrapper.get('[data-testid="entry-item-a.txt"]').trigger('click');
+    }
+    if (filter) {
+      await wrapper.get('[data-testid="search-toggle"]').trigger('click');
+      await wrapper.get('[data-testid="filter-input"]').setValue(filter);
+    }
+    await wrapper.get('[data-testid="view-column"]').trigger('click');
+    await flushPromises();
+    const panes = wrapper.findAll('[data-testid="file-explorer-column-pane"]');
+    await panes[pane]!.get('[data-testid="entry-item-b.txt"]').trigger('click');
+    if (filter) {
+      await wrapper.get('[data-testid="filter-input"]').setValue('');
+    }
+    mockShowConfirm.mockClear();
+    await wrapper.get('[data-testid="file-explorer"]').trigger('keydown', { key: 'Delete' });
+    await flushPromises();
+    expect(mockShowConfirm).not.toHaveBeenCalled();
+  });
+
   it('column view keeps scroll ownership axis-specific', async () => {
     root.addFile('col-file.txt');
     const wrapper = tracked(mountExplorer(root, { initialViewMode: 'column' }));
