@@ -5,6 +5,7 @@ import './style.css';
 import App from './App.vue';
 import { createRouter } from 'vue-router';
 import { createAppHistory } from '@/logic/startup/app-history';
+import { startPWAUpdateReloads } from '@/logic/pwa/update-reloads';
 import { routes } from 'vue-router/auto-routes';
 import { useSettings } from './composables/useSettings';
 import { initializeThemeController } from './features/theme/composables/useTheme';
@@ -64,6 +65,7 @@ async function bootstrapApp(): Promise<void> {
     details: undefined,
   });
   app.mount(appElement);
+  startPWAUpdateReloads();
   debugRecordFileProtocolStandaloneStartupCheckpoint({
     checkpoint: 'app-mounted',
     details: undefined,

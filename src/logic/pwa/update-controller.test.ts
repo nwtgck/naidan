@@ -1,10 +1,13 @@
 // @vitest-environment node
 import { setImmediate } from 'node:timers/promises';
-import { MessageChannel, type MessagePort } from 'node:worker_threads';
+import { BroadcastChannel, MessageChannel, type MessagePort } from 'node:worker_threads';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createPWAUpdateController, type PWAUpdatePlatform } from './update-controller';
+import { TEST_ONLY } from './update-reloads';
 import type { PWAUpdateState } from '@/composables/usePWAUpdate';
 import { BUILD_ID_MESSAGE, COMPLETE_OFFLINE_MESSAGE, USE_NETWORK_MESSAGE } from './protocol';
+
+const { createPWAUpdateReloads } = TEST_ONLY;
 
 class WorkerHandle extends EventTarget {
   state: ServiceWorkerState = 'installing';
@@ -59,8 +62,9 @@ function setup({ registerPending = false, firstInstall = false, pageBuildId = 'v
   const states: PWAUpdateState[] = [];
   const platform: PWAUpdatePlatform = { serviceWorkers: container as unknown as ServiceWorkerContainer, reload: vi.fn() };
   const onError = vi.fn(), onWarning = vi.fn(), onOfflineReady = vi.fn();
-  const controller = createPWAUpdateController({ platform, pageBuildId, baseUrl: new URL(reg.scope), onState: ({ next }) => states.push(next), onError, onWarning, onOfflineReady });
-  disposers.push(controller.dispose);
+  const reloads = createPWAUpdateReloads({ baseUrl: new URL(reg.scope), reloadPage: platform.reload });
+  const controller = createPWAUpdateController({ platform: { ...platform, reload: reloads.reload }, pageBuildId, baseUrl: reloads.baseUrl, onState: ({ next }) => states.push(next), onError, onWarning, onOfflineReady });
+  disposers.push(controller.dispose, reloads.dispose);
   const ready = () => {
     reg.installing = null;
     reg.waiting = next.native();
@@ -83,15 +87,67 @@ function setup({ registerPending = false, firstInstall = false, pageBuildId = 'v
   return { old, next, reg, container, platform, states, controller, ready, activate, action, onError, onWarning, onOfflineReady };
 }
 
-beforeEach(() => vi.stubGlobal('MessageChannel', MessageChannel));
+beforeEach(() => {
+  vi.stubGlobal('MessageChannel', MessageChannel);
+  vi.stubGlobal('BroadcastChannel', BroadcastChannel);
+});
 
 afterEach(() => {
   disposers.splice(0).forEach(dispose => dispose());
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
 describe('auditable two-path PWA update', () => {
+  it.each(['prepared', 'network'])('reloads all live tabs once on a successful %s update without relaying it', async mode => {
+    const post = vi.spyOn(BroadcastChannel.prototype, 'postMessage');
+    const sender = setup();
+    const peer = setup({ firstInstall: true, pageBuildId: 'version-c' });
+    const early = vi.fn(), elsewhere = vi.fn(), closed = vi.fn();
+    const baseUrl = new URL(sender.reg.scope);
+    disposers.push(createPWAUpdateReloads({ baseUrl, reloadPage: early }).dispose);
+    disposers.push(createPWAUpdateReloads({ baseUrl: new URL('other/', baseUrl), reloadPage: elsewhere }).dispose);
+    createPWAUpdateReloads({ baseUrl, reloadPage: closed }).dispose();
+    await flush();
+    if (mode === 'prepared') {
+      sender.ready();
+    }
+    const action = sender.action();
+    expect(sender.action()).toBe(action);
+    expect(post).not.toHaveBeenCalled();
+    if (mode === 'prepared') {
+      sender.activate();
+    }
+    await action;
+    await flush();
+    expect(post).toHaveBeenCalledOnce();
+    expect(sender.platform.reload).toHaveBeenCalledOnce();
+    expect(peer.platform.reload).toHaveBeenCalledOnce();
+    expect(early).toHaveBeenCalledOnce();
+    expect(elsewhere).not.toHaveBeenCalled();
+    expect(closed).not.toHaveBeenCalled();
+    expect(commands(peer.next)).toEqual([]);
+
+    // Navigation can be cancelled. A later click, even for the same build,
+    // must reach that page again, but a newly opened page gets no replay.
+    const late = setup();
+    await flush();
+    expect(late.platform.reload).not.toHaveBeenCalled();
+    await sender.action();
+    await flush();
+    expect(peer.platform.reload).toHaveBeenCalledTimes(2);
+    expect(late.platform.reload).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the local update usable without cross-tab messaging', async () => {
+    vi.stubGlobal('BroadcastChannel', undefined);
+    const f = setup();
+    await flush();
+    await f.action();
+    expect(f.platform.reload).toHaveBeenCalledOnce();
+  });
+
   it('does not announce the executing build after a network reload, even transiently', async () => {
     const f = setup({ pageBuildId: 'version-b' });
     await flush();
@@ -240,6 +296,7 @@ describe('auditable two-path PWA update', () => {
 
   it('bounds activation waits and keeps the prepared action retryable', async () => {
     vi.useFakeTimers();
+    const post = vi.spyOn(BroadcastChannel.prototype, 'postMessage');
     const f = setup();
     await flush();
     f.ready();
@@ -247,6 +304,7 @@ describe('auditable two-path PWA update', () => {
     await vi.advanceTimersByTimeAsync(15000);
     await rejected;
     expect(f.platform.reload).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
     const retry = f.action();
     f.activate();
     await retry;
@@ -344,6 +402,7 @@ describe('auditable two-path PWA update', () => {
   });
 
   it('completes the executing build without ever exposing an application update', async () => {
+    const post = vi.spyOn(BroadcastChannel.prototype, 'postMessage');
     const f = setup({ pageBuildId: 'version-b' });
     await flush();
     f.ready();
@@ -357,6 +416,7 @@ describe('auditable two-path PWA update', () => {
     await flush();
     expect(f.states.every(state => state.kind === 'idle')).toBe(true);
     expect(f.platform.reload).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
     expect(f.onOfflineReady).toHaveBeenCalledOnce();
   });
 
@@ -456,6 +516,7 @@ describe('auditable two-path PWA update', () => {
   });
 
   it('rejects an acknowledgement from a controller that changed during the operation', async () => {
+    const post = vi.spyOn(BroadcastChannel.prototype, 'postMessage');
     const f = setup();
     await flush();
     f.old.postMessage.mockImplementation((_data, ports) => {
@@ -465,6 +526,7 @@ describe('auditable two-path PWA update', () => {
     });
     await expect(f.action()).rejects.toThrow('changed during');
     expect(f.platform.reload).not.toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
   });
 
   it('does not send unchecked activation to a legacy controller or re-offer the same build', async () => {

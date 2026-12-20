@@ -202,7 +202,7 @@ export const PWAUpdateNotification__applying_update = (): string => 'Aplicando a
 
 export const PWAUpdateNotification__preparing_update = (): string => 'Atualização encontrada — preparando…';
 
-export const PWAUpdateNotification__reload_to_update = (): string => 'Recarregar para atualizar';
+export const PWAUpdateNotification__reload_to_update = (): string => 'Recarregar todas as abas do Naidan para atualizar';
 
 export const PWAUpdateNotification__temporary_online_update = (): string => "Mudar agora pela rede. O uso offline pode ficar temporariamente indisponível.";
 
