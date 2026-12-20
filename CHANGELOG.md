@@ -27,6 +27,18 @@ See changelog-unreleased/AGENTS.md for instructions.
 Do not add entries directly here during ordinary development.
 -->
 
+## [0.82.0] - 2026-12-20
+
+### Added
+
+- Generate narration from a script, edit delivery cues, compare takes, and export audio. The previous llama.cpp generator remains available from the audio generation screen.
+- Create audio dramas with a cast, edit individual lines and pauses, and regenerate a line or perform a whole script with a compatible model.
+- Keep a consistent voice for each character across Irodori-TTS takes. Preview the voice chosen from the script or a separate sample, pick a favorite line as the reference, or let the model choose a voice for each line.
+- Narration and audio drama sessions save drafts and generated audio on devices using OPFS with Web Locks. These sessions are not included in backup ZIP files. Export audio separately to keep a copy elsewhere.
+- Enhance an entire recording or a selected passage.
+- Generate subtitles from audio or video, or open an SRT or WebVTT file on its own. Edit the text and timing, preview with your media, and save a separate SRT, WebVTT, or plain text file.
+- Share speech synthesis, transcription, audio enhancement, and voice dialogue through Naidan RPC. You can separately allow model listing and processing for each task and connection.
+
 ## [0.81.0] - 2026-12-19
 
 ### Added
@@ -1496,7 +1508,8 @@ Do not add entries directly here during ordinary development.
 - Concurrent responses in different chats and synchronization between browser tabs.
 - Browser-local conversation storage, data import/export, standalone browser downloads, and a local HTTP-server executable.
 
-[Unreleased]: https://github.com/nwtgck/naidan/compare/v0.81.0...develop
+[Unreleased]: https://github.com/nwtgck/naidan/compare/v0.82.0...develop
+[0.82.0]: https://github.com/nwtgck/naidan/compare/v0.81.0...v0.82.0
 [0.81.0]: https://github.com/nwtgck/naidan/compare/v0.80.0...v0.81.0
 [0.80.0]: https://github.com/nwtgck/naidan/compare/v0.79.0...v0.80.0
 [0.79.0]: https://github.com/nwtgck/naidan/compare/v0.78.0...v0.79.0
