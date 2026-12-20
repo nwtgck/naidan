@@ -12,7 +12,7 @@ export const launcher__create = (): string => "作る";
 
 export const launcher__create_images_from_text = (): string => "文章から画像を制作";
 
-export const launcher__create_subtitles_and_edit_video = (): string => "字幕を作り、映像を編集";
+export const launcher__create_subtitles_and_edit_video = (): string => "音声や動画に合わせて字幕を作成・編集";
 
 export const launcher__developer_tools = (): string => "開発者向け";
 
@@ -52,7 +52,7 @@ export const launcher__translation = (): string => "翻訳";
 
 export const launcher__turn_recordings_and_videos_into_text = (): string => "録音や動画を文章に変換";
 
-export const launcher__video_and_subtitle_editing = (): string => "動画・字幕編集";
+export const launcher__video_and_subtitle_editing = (): string => "字幕作成・編集";
 
 export const launcher__workflows = (): string => "ワークフロー";
 

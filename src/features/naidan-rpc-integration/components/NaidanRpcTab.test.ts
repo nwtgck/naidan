@@ -4,6 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { mount, flushPromises } from '@vue/test-utils';
 import NaidanRpcTab from './NaidanRpcTab.vue';
+import { methodNames } from '@/features/naidan-rpc';
+import { naidanPeerContract } from '@/features/naidan-rpc-integration/contract';
 import type { RpcRegistrationView, NaidanPeerManager } from '@/features/naidan-rpc-integration/runtime/manager';
 import { toNaidanRpcRegistrationId, toNaidanRpcPeerPublicKey } from '@/01-models/ids';
 
@@ -88,6 +90,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   for (const wrapper of wrappers.splice(0)) {
     wrapper.unmount();
   }
@@ -319,6 +322,37 @@ it('toggles chat and image capabilities independently with concrete method lists
   } else {
     expect(fixture.updateInboundAllowedMethods).not.toHaveBeenCalled();
   }
+});
+
+it('offers each permission-controlled peer method exactly once', async () => {
+  fixture.rows = [row()];
+  const wrapper = panel();
+  await flushPromises();
+  const offered = wrapper.get('[data-testid="rpc-provided-methods"]').findAll('code').map(code => code.text());
+  const controlled = methodNames({ contract: naidanPeerContract }).filter(name => name !== 'getProvidedMethods');
+  expect(offered.sort()).toEqual(controlled.sort());
+});
+
+it.each([
+  ['speech-synthesis', 'Speech synthesis', 'listSpeechSynthesisModels', 'synthesizeSpeech'],
+  ['speech-recognition', 'Speech recognition', 'listSpeechRecognitionModels', 'transcribeSpeech'],
+  ['audio-enhancement', 'Audio enhancement', 'listAudioEnhancementModels', 'enhanceAudio'],
+  ['speech-dialogue', 'Voice conversation', 'listSpeechDialogueModels', 'runSpeechDialogue'],
+] as const)('grants only the explicitly enabled %s pair', async (key, title, list, run) => {
+  vi.stubGlobal('__BUILD_MODE_IS_HOSTED__', true);
+  fixture.rows = [row({ persistence: 'saved' })];
+  const wrapper = panel();
+  await flushPromises();
+  const toggle = wrapper.get(`[data-testid="rpc-provide-${key}"]`);
+  expect(toggle.attributes('aria-label')).toBe(title);
+  expect(toggle.element).toHaveProperty('checked', false);
+  await toggle.setValue(true);
+  expect(wrapper.get(`[data-testid="rpc-method-${list}"]`).element).toHaveProperty('checked', true);
+  expect(wrapper.get(`[data-testid="rpc-method-${run}"]`).element).toHaveProperty('checked', true);
+  expect(fixture.updateInboundAllowedMethods).not.toHaveBeenCalled();
+  await wrapper.get('[data-testid="rpc-apply-methods"]').trigger('click');
+  await flushPromises();
+  expect(fixture.updateInboundAllowedMethods).toHaveBeenCalledExactlyOnceWith({ id, inboundAllowedMethods: [list, run] });
 });
 
 it('respects native provision availability when applying concrete methods', async () => {

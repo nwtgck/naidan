@@ -296,17 +296,6 @@ function followStaticChunkClosure({
   return visited;
 }
 
-/**
- * Projects a locale package from module semantics first and physical chunks second.
- *
- * Rolldown may coalesce a Boundary registration and an unrelated shared helper into
- * one physical chunk. A locale pack can then statically depend on that shared chunk,
- * making the physical chunk graph appear cyclic across every locale loader even
- * though the pack module itself never reaches the foreign registration edge.
- * Package reachability therefore follows Rollup module provenance, cutting only
- * generated Boundary-registration -> foreign-pack dynamic edges. Physical chunks
- * are removed only after that semantic retained set is known.
- */
 export function createLocalePackagePlan({
   chunks,
   moduleGraph,
@@ -321,6 +310,31 @@ export function createLocalePackagePlan({
   if (!supportedLocales.includes(targetLocale)) {
     throw new Error(`Unsupported target locale: ${targetLocale}`);
   }
+  const graph = prepareLocalePackageGraph({ chunks, moduleGraph, supportedLocales });
+  return projectLocalePackage({ graph, targetLocale });
+}
+
+/** Share graph validation within one output bundle, then check each projection independently. */
+export function createValidatedLocalePackagePlans({ chunks, moduleGraph, supportedLocales }: {
+  chunks: readonly PackageChunk[];
+  moduleGraph: PackageModuleGraph;
+  supportedLocales: readonly string[];
+}): ReadonlyMap<string, LocalePackagePlan> {
+  const graph = prepareLocalePackageGraph({ chunks, moduleGraph, supportedLocales });
+  const plans = new Map<string, LocalePackagePlan>();
+  for (const targetLocale of supportedLocales) {
+    const plan = projectLocalePackage({ graph, targetLocale });
+    assertLocalePackageModuleEdgeSafety({ chunks, plan, moduleGraph, supportedLocales });
+    plans.set(targetLocale, plan);
+  }
+  return plans;
+}
+
+function prepareLocalePackageGraph({ chunks, moduleGraph, supportedLocales }: {
+  chunks: readonly PackageChunk[];
+  moduleGraph: PackageModuleGraph;
+  supportedLocales: readonly string[];
+}) {
   if (new Set(supportedLocales).size !== supportedLocales.length) {
     throw new Error('supportedLocales contains duplicates');
   }
@@ -367,48 +381,88 @@ export function createLocalePackagePlan({
     throw new Error('No semantic entry modules found');
   }
   const fullModuleClosure = followModuleClosure({ start: entryModuleIds, moduleGraph });
+  const incomingByRoot = new Map<string, {
+    locale: string;
+    edges: { sourceModuleId: string; kind: 'static' | 'dynamic' }[];
+  }>();
   for (const [locale, roots] of rootModulesByLocale) {
     for (const root of roots) {
       if (!fullModuleClosure.has(root)) {
         throw new Error(`Locale root module is unreachable from entries: ${locale} -> ${root}`);
       }
+      incomingByRoot.set(root, { locale, edges: [] });
     }
   }
 
-  // Validate loader ownership at module level. Chunk-level incoming edges are not
-  // authoritative once unrelated modules have been coalesced into one file.
-  for (const [locale, roots] of rootModulesByLocale) {
-    for (const root of roots) {
-      let registrationDynamicIncoming = 0;
-      for (const [sourceModuleId, sourceInfo] of moduleGraph) {
-        if (sourceInfo.importedIds.includes(root)) {
-          throw new Error(`Locale root module has a static incoming edge: ${locale} ${sourceModuleId} -> ${root}`);
-        }
-        if (!sourceInfo.dynamicallyImportedIds.includes(root)) {
-          continue;
-        }
-        if (!isBoundaryLoaderEdge({
-          sourceModuleId,
-          targetModuleId: root,
-          supportedLocales,
-        })) {
+  // Index incoming edges in one pass over all semantic modules, including
+  // unrendered or unreachable importers. Coalesced chunks cannot prove ownership.
+  for (const [sourceModuleId, info] of moduleGraph) {
+    for (const target of info.importedIds) {
+      incomingByRoot.get(target)?.edges.push({ sourceModuleId, kind: 'static' });
+    }
+    for (const target of info.dynamicallyImportedIds) {
+      incomingByRoot.get(target)?.edges.push({ sourceModuleId, kind: 'dynamic' });
+    }
+  }
+  for (const [root, { locale, edges }] of incomingByRoot) {
+    if (edges.length === 0) {
+      throw new Error(`Locale root module has no Boundary Strings registration dynamic incoming edge: ${locale} -> ${root}`);
+    }
+    for (const { sourceModuleId, kind } of edges) {
+      switch (kind) {
+      case 'static':
+        throw new Error(`Locale root module has a static incoming edge: ${locale} ${sourceModuleId} -> ${root}`);
+      case 'dynamic':
+        if (!isBoundaryLoaderEdge({ sourceModuleId, targetModuleId: root, supportedLocales })) {
           throw new Error(`Locale root module has a dynamic incoming edge outside its Boundary Strings registration: ${locale} ${sourceModuleId} -> ${root}`);
         }
-        registrationDynamicIncoming += 1;
+        break;
+      default: {
+        const unexpected: never = kind;
+        throw new Error(`Unknown locale import kind: ${unexpected}`);
       }
-      if (registrationDynamicIncoming === 0) {
-        throw new Error(`Locale root module has no Boundary Strings registration dynamic incoming edge: ${locale} -> ${root}`);
       }
     }
   }
 
+  return {
+    chunks,
+    moduleGraph,
+    supportedLocales,
+    chunksByFileName,
+    infos,
+    rootChunksByLocale,
+    entryModuleIds,
+    moduleToChunk: createModuleToChunkMap({ chunks }),
+    renderedModuleIdSet: new Set(chunks.flatMap(renderedModuleIds)),
+    localeRootChunkFileNames: asSortedRecord(rootChunksByLocale),
+  };
+}
+
+/**
+ * Rolldown may coalesce a Boundary registration and an unrelated shared helper into
+ * one physical chunk. A locale pack can then statically depend on that shared chunk,
+ * making the physical chunk graph appear cyclic across every locale loader even
+ * though the pack module itself never reaches the foreign registration edge.
+ * Package reachability therefore follows Rollup module provenance, cutting only
+ * generated Boundary-registration -> foreign-pack dynamic edges. Physical chunks
+ * are removed only after that semantic retained set is known.
+ */
+function projectLocalePackage({ graph, targetLocale }: {
+  graph: ReturnType<typeof prepareLocalePackageGraph>;
+  targetLocale: string;
+}): LocalePackagePlan {
+  const {
+    chunks, moduleGraph, supportedLocales, chunksByFileName, infos, rootChunksByLocale, entryModuleIds,
+    moduleToChunk, renderedModuleIdSet, localeRootChunkFileNames,
+  } = graph;
   const targetRootChunks = rootChunksByLocale.get(targetLocale) ?? new Set<string>();
   const foreignRootChunks = new Set<string>();
-  for (const [locale] of rootModulesByLocale) {
+  for (const [locale, rootChunks] of rootChunksByLocale) {
     if (locale === targetLocale) {
       continue;
     }
-    for (const rootChunk of rootChunksByLocale.get(locale) ?? []) {
+    for (const rootChunk of rootChunks) {
       foreignRootChunks.add(rootChunk);
     }
   }
@@ -419,8 +473,6 @@ export function createLocalePackagePlan({
     targetLocale,
     supportedLocales,
   });
-  const moduleToChunk = createModuleToChunkMap({ chunks });
-  const renderedModuleIdSet = new Set(chunks.flatMap(renderedModuleIds));
   const retainedChunkSeeds = new Set<string>();
   for (const moduleId of retainedModuleClosure) {
     const ownerChunk = moduleToChunk.get(moduleId);
@@ -489,7 +541,7 @@ export function createLocalePackagePlan({
     locale: targetLocale,
     removeChunkFileNames,
     retainedChunkFileNames,
-    localeRootChunkFileNames: asSortedRecord(rootChunksByLocale),
+    localeRootChunkFileNames,
   };
 }
 
@@ -587,17 +639,7 @@ export function assertLocalePackageModuleEdgeSafety({
   moduleGraph: PackageModuleGraph;
   supportedLocales: readonly string[];
 }>): void {
-  const moduleToChunk = new Map<string, string>();
-  for (const chunk of chunks) {
-    for (const moduleId of renderedModuleIds(chunk)) {
-      const normalized = normalizedModuleId(moduleId);
-      const previous = moduleToChunk.get(normalized);
-      if (previous !== undefined && previous !== chunk.fileName) {
-        throw new Error(`Module is present in multiple output chunks: ${normalized} -> ${previous}, ${chunk.fileName}`);
-      }
-      moduleToChunk.set(normalized, chunk.fileName);
-    }
-  }
+  const moduleToChunk = createModuleToChunkMap({ chunks });
 
   for (const chunk of chunks) {
     if (!plan.retainedChunkFileNames.has(chunk.fileName)) {

@@ -8,7 +8,13 @@ import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 
 const repoRoot = path.resolve(import.meta.dirname, '..');
-const firstTargets = ['src/strings', 'src/components'];
+const firstTargets = [
+  'src/strings',
+  'src/components',
+  'src/features/wesh',
+  'src/features/llama-cpp-browser',
+  'src/features/transformers-js',
+];
 const otherIgnores = firstTargets.map(directory => `${directory}/**`);
 
 function createFixture() {
@@ -72,8 +78,9 @@ describe('two-way CI lint partition contract', () => {
     const { scripts } = JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8'));
     expect(scripts.lint).toBe('eslint . --max-warnings 0');
     expect(scripts['lint:fix']).toBe('eslint --fix');
-    expect(scripts['lint:ci:strings-components']).toBe('eslint src/strings src/components --max-warnings 0 --concurrency off');
-    expect(scripts['lint:ci:other']).toBe("eslint . --ignore-pattern 'src/strings/**' --ignore-pattern 'src/components/**' --max-warnings 0 --concurrency off");
+    const ignoreArgs = otherIgnores.map(pattern => `--ignore-pattern '${pattern}'`).join(' ');
+    expect(scripts['lint:ci:strings-components']).toBe(`eslint ${firstTargets.join(' ')} --max-warnings 0 --concurrency off`);
+    expect(scripts['lint:ci:other']).toBe(`eslint . ${ignoreArgs} --max-warnings 0 --concurrency off`);
   });
 
   it('keeps both checks isolated and the existing lint gate fail-closed', () => {
@@ -116,6 +123,11 @@ describe('two-way CI lint partition contract', () => {
       'src/componentsExtra/other.ts': 'export const notInComponents = 1;\n',
       'src/components/nested/future-component.ts': 'export const value: any = 1;\n',
       'src/components/style.css': '.box{color:red;background:blue;}\n',
+      'src/features/wesh/commands/nested.ts': 'export const value: any = 1;\n',
+      'src/features/llama-cpp-browser/worker.test.ts': 'export const value: any = 1;\n',
+      'src/features/transformers-js/Panel.vue': '<template><div>Ready</div></template>\n',
+      'src/features/wesh-extra/other.ts': 'export const notInWesh = 1;\n',
+      'src/features/future-feature/index.ts': 'export const value: any = 1;\n',
       'src/main.ts': 'export const value: any = 1;\n',
       'src/view.tsx': 'export const view = <div />;\n',
       'src/components/View.vue': '<script setup lang="ts">\ndeclare const worker: Worker;\nworker.postMessage({});\n</script>\n<template><div>Ready</div></template>\n<style>.box{color:red;background:blue;}</style>\n',
@@ -176,7 +188,10 @@ describe('two-way CI lint partition contract', () => {
         include: ['src/**/*.ts'],
       }),
       'src/dependency.ts': 'export declare const endpoint: BroadcastChannel;\n',
-      [`${directory}/consumer.ts`]: 'import { endpoint } from "../dependency";\nendpoint.postMessage({});\n',
+      [`${directory}/consumer.ts`]: `\
+import { endpoint } from "${path.posix.relative(directory, 'src/dependency')}";
+endpoint.postMessage({});
+`,
     });
     const consumer = readFileSync(path.join(fixture.directory, directory, 'consumer.ts'), 'utf8');
     const before = await createEslint({ directory: fixture.directory }).lintFiles([directory]);

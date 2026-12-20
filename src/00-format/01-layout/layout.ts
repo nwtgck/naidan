@@ -73,6 +73,14 @@ export const opfsFormat = {
               runs: layoutEntry({ parent: path, name: 'runs' }),
             }),
           }),
+          audioGeneration: layoutDirectory({
+            parent: path,
+            name: 'audio-generation',
+            entries: ({ path }) => ({
+              narration: layoutEntry({ parent: path, name: 'narration' }),
+              drama: layoutEntry({ parent: path, name: 'drama' }),
+            }),
+          }),
           imageGeneration: layoutDirectory({
             parent: path,
             name: 'image-generation',

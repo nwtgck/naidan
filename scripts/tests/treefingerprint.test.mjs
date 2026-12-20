@@ -9,6 +9,7 @@ import {fileURLToPath} from 'node:url';
 import {it} from 'node:test';
 import {runCommandSync} from '../../build/command.ts';
 import {READ_ENV_PATH, READ_ENV_HOME, READ_ENV_TMPDIR} from '../../build/node-env.ts';
+import {treeFingerprint} from '../release-integrity.mjs';
 
 const script = fileURLToPath(new URL('../treefingerprint.sh', import.meta.url));
 
@@ -52,9 +53,12 @@ function harness({t}) {
     const result = fingerprint({cwd, invocation: 'standalone'});
     assert.equal(result.status, 0, result.stderr.toString());
     assert.match(result.stdout.toString(), /^[0-9a-f]{64}\n$/);
-    return result.stdout.toString().trim();
+    const expected = result.stdout.toString().trim();
+    assert.equal(treeFingerprint({root: cwd ?? repo, env}), expected);
+    return expected;
   };
   const mustFail = ({cwd}) => {
+    assert.throws(() => treeFingerprint({root: cwd ?? repo, env}));
     for (const invocation of ['standalone', 'conditional']) {
       const result = fingerprint({cwd, invocation});
       assert.notEqual(result.status, 0);
@@ -69,6 +73,10 @@ function harness({t}) {
   git({args: ['commit', '--allow-empty', '-qm', 'initial']});
   return {base, repo, bash, git, fingerprint, digest, mustFail, commit};
 }
+
+it('matches the published Bash recipe on the actual committed source before signing', t => {
+  harness({t}).digest({cwd: fileURLToPath(new URL('../../', import.meta.url))});
+});
 
 it('matches the independent empty-tree and file/mode/symlink known-answer vectors', t => {
   const h = harness({t});
@@ -108,6 +116,33 @@ it('handles raw pathnames and reproduces across clones and commits with the same
   const conditional = h.fingerprint({invocation: 'conditional'});
   assert.equal(conditional.status, 0);
   assert.equal(conditional.stdout.toString(), `${original}\n`);
+});
+
+it('matches the recipe across batches of duplicate, empty and binary blobs', t => {
+  const h = harness({t});
+  const bytes = Buffer.alloc(4 * 1024 * 1024, Buffer.from([0, 10, 255]));
+  for (const name of ['a', 'c']) {
+    writeFileSync(path.join(h.repo, name), bytes);
+  }
+  for (const name of ['b', 'd']) {
+    writeFileSync(path.join(h.repo, name), '');
+  }
+  h.commit();
+  h.digest({});
+});
+
+it('matches the recipe in a SHA-256 repository before and after adding an oversized blob', t => {
+  const h = harness({t});
+  const cwd = path.join(h.base, 'sha256');
+  h.git({args: ['init', '-q', '--object-format=sha256', cwd]});
+  writeFileSync(path.join(cwd, 'file'), 'source');
+  h.git({args: ['add', 'file'], cwd});
+  h.git({args: ['commit', '-qm', 'small blob'], cwd});
+  const original = h.digest({cwd});
+  writeFileSync(path.join(cwd, 'large'), Buffer.alloc(8 * 1024 * 1024));
+  h.git({args: ['add', 'large'], cwd});
+  h.git({args: ['commit', '-qm', 'large blob'], cwd});
+  assert.notEqual(h.digest({cwd}), original);
 });
 
 it('changes when committed content, path, executable mode, or symlink target changes', t => {

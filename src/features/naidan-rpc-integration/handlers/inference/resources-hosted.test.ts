@@ -8,6 +8,7 @@ import type { ImageClient } from '@/features/stable-diffusion-cpp-browser/worker
 import { managedImageRequestSources } from '@/features/stable-diffusion-cpp-browser/worker/shared-model-source';
 import { createImageSessionKeys } from '@/features/stable-diffusion-cpp-browser/session-key';
 import { createReadOnlyResources } from './resources-hosted';
+import type { AudioInference } from '@/01-models/audio-inference';
 import type { PeerImageInput } from './resources';
 const mocks = vi.hoisted(() => {
   const commit = 'a'.repeat(40), profile = 'webgpu-wasm32-asyncify';
@@ -18,6 +19,8 @@ const mocks = vi.hoisted(() => {
     create: vi.fn(),
     generate: vi.fn(),
     dispose: vi.fn(),
+    listAudio: vi.fn<AudioInference['listSpeechRecognitionModels']>(),
+    synthesize: vi.fn<AudioInference['synthesizeSpeech']>(),
     listChat: vi.fn<() => Promise<{ modelId: string }[]>>(async () => []),
     generateChat: vi.fn(),
     configuration: {
@@ -37,6 +40,8 @@ const mocks = vi.hoisted(() => {
     },
   };
 });
+vi.mock('@/features/audio-studio/local-inference', () => ({ localAudioInference: { listSpeechRecognitionModels: mocks.listAudio, synthesizeSpeech: mocks.synthesize } }));
+vi.mock('virtual:speech-cpp-browser/config', () => ({ default: { kind: 'available', artifact: { profile: 'webgpu-wasm32-jspi' } } }));
 vi.mock('@/features/llama-cpp-browser/index-hosted', () => ({ createReadOnlyLlamaCppClient: () => ({ generate: mocks.generateChat, dispose: vi.fn(async () => {}) }), llamaCppBrowserService: { listModelEntries: mocks.listChat } }));
 vi.mock('@/features/stable-diffusion-cpp-browser/inference/engine', () => ({ createImageEngineClient: mocks.create }));
 vi.mock('@/features/stable-diffusion-cpp-browser/logic/repository-store', () => ({ listImageRepositories: mocks.opfs, listHostImageRepositories: mocks.host }));
@@ -97,6 +102,61 @@ afterEach(() => {
   }
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+});
+
+function enableSpeechRuntime() {
+  vi.stubGlobal('Worker', class {});
+  vi.stubGlobal('navigator', { gpu: {} });
+  vi.stubGlobal('WebAssembly', { Suspending: class {}, promising() {} });
+}
+
+it.each([
+  ['webgpu_unavailable', 'navigator'],
+  ['jspi_unavailable', 'WebAssembly'],
+] as const)('rejects audio discovery and execution when the host reports %s', async (reason, missingApi) => {
+  enableSpeechRuntime();
+  vi.stubGlobal(missingApi, {});
+  const resources = resource();
+  const signal = new AbortController().signal;
+  await expect(resources.audio.listSpeechRecognitionModels({ signal })).rejects.toThrow(reason);
+  await expect(resources.audio.synthesizeSpeech({
+    input: { kind: 'synthesis', modelId: 'user/drama', text: 'Hello', options: { kind: 'drama3' } },
+    signal,
+    onProgress() {},
+  })).rejects.toThrow(reason);
+  expect(mocks.listAudio).not.toHaveBeenCalled();
+  expect(mocks.synthesize).not.toHaveBeenCalled();
+  await expect(resources.listChatModels({ signal })).resolves.toEqual([]);
+  await resources.dispose();
+});
+
+it('aborts pending audio calls on shutdown and joins cleanup before disposal resolves', async () => {
+  enableSpeechRuntime();
+  const resources = resource();
+  const started = Promise.withResolvers<AbortSignal>();
+  const cleanup = Promise.withResolvers<void>();
+  mocks.listAudio.mockImplementationOnce(async ({ signal }) => {
+    started.resolve(signal);
+    await cleanup.promise;
+    return [];
+  });
+  const caller = new AbortController();
+  const pending = resources.audio.listSpeechRecognitionModels({ signal: caller.signal });
+  const rejected = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  const active = await started.promise;
+  let settled = false;
+  const closing = Promise.resolve(resources.dispose()).then(() => {
+    settled = true;
+  });
+  expect(active.aborted).toBe(true);
+  expect(caller.signal.aborted).toBe(false);
+  await expect(resources.audio.listSpeechRecognitionModels({ signal: caller.signal })).rejects.toMatchObject({ name: 'AbortError' });
+  expect(mocks.listAudio).toHaveBeenCalledOnce();
+  expect(settled).toBe(false);
+  cleanup.resolve();
+  await rejected;
+  await closing;
+  expect(settled).toBe(true);
 });
 
 it('reads catalogs without creating an engine or downloading anything', async () => {

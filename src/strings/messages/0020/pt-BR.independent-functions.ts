@@ -395,7 +395,7 @@ export const naidanRpc__disabled = (): string => "Naidan RPC está desativado";
 
 export const naidanRpc__disconnect = (): string => "Desconectar";
 
-export const naidanRpc__disconnect_confirm = (): string => "Desconectar interrompe as chamadas de chat e imagem que usam esta conexão. Continuar?";
+export const naidanRpc__disconnect_confirm = (): string => "Desconectar interrompe todas as solicitações que usam esta conexão. Continuar?";
 
 export const naidanRpc__disconnected = (): string => "Desconectado";
 

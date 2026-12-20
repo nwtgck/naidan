@@ -300,6 +300,7 @@ describe('production entry module boundaries', () => {
       'src/components/ChatSidebar.vue',
       'src/components/ChatSidebarActions.vue',
       'src/components/ChatSidebarModelControls.vue',
+      'src/features/audio-studio/MediaSessions.vue',
       'src/features/image-generation/components/ImageGenerationSidebar.vue',
       'src/features/image-generation/components/ImageGenerationSidebarActions.vue',
       'src/features/live-conversation/components/LiveConversationSidebar.vue',
@@ -316,6 +317,10 @@ describe('production entry module boundaries', () => {
     }
     for (const target of [
       'src/features/audio-generation/AudioGenerationView.vue',
+      'src/features/audio-studio/Narration.vue',
+      'src/features/audio-studio/AudioDrama.vue',
+      'src/features/audio-studio/RecordingEnhancement.vue',
+      'src/features/audio-studio/SubtitleEditor.vue',
       'src/features/image-generation/components/ImageGenerationWorkspace.vue',
       'src/features/live-conversation/components/LiveConversationView.vue',
       'src/features/translation/components/TranslationWorkspace.vue',

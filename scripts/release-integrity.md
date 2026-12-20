@@ -66,6 +66,17 @@ in the verified YAML. The same check applies to `standalone-all-locale-packages`
 `naidan-server-packages-<attempt>` artifact. Each hash covers the complete
 downloaded archive, including any debug files it contains.
 
+`full-dist-build` contains the unpacked builds and diagnostics. Each
+Standalone ZIP is in `hosted/`. The Hosted ZIP is in `naidan-hosted`.
+To reconstruct the build inputs, copy the Standalone ZIPs from `hosted/`
+to the root of the extracted build, and copy `naidan-hosted.zip` from
+`naidan-hosted` to that same root. CI checks this tree against the original
+build receipt before embedding it in the server or staging a release.
+
+If the first Standalone build fails, choose **Re-run failed jobs**. On a
+retry, `build` produces both variants on the same runner. Selecting only
+`build_standalone` skips that job and leaves the failed `build` unchanged.
+
 The source fingerprint is independent of Git's commit object hash. The commit
 is still a useful locator; compare the content fingerprint against a trusted
 source copy when independence from the commit hash matters.

@@ -3329,34 +3329,62 @@ null
     expect(execution.result.exitCode).toBe(0);
   });
 
-  it("preserves capture history beyond the static linear runtime-marker window", async () => {
+  describe("preserves capture history beyond the static linear runtime-marker window", () => {
     const oneMarkerPattern = String.raw`(?<unit>(a)\2)(?:\g<unit>|b)*`;
     const twoMarkerPattern = String.raw`(?<unit>(a)\2(c)\3)(?:\g<unit>|b)*`;
-    const oneMarkerInput = `${"aa".repeat(256)}b`;
-    const twoMarkerInput = `${"aacc".repeat(256)}b`;
-    const overRepetitionInput = `aa${"b".repeat(700)}`;
-    const overPartialWindowInput = `aa${`baa`.repeat(256)}b`;
-    const fullDynamicWindowInput = `aa${`baa`.repeat(600)}b`;
-    const execution = await execute({
-      filter: `[
-        (${JSON.stringify(oneMarkerInput)} | match(${JSON.stringify(oneMarkerPattern)}) | [.length,[.captures[].offset]]),
-        (${JSON.stringify(oneMarkerInput)} | match(${JSON.stringify(oneMarkerPattern)}; "l") | [.length,[.captures[].offset]]),
-        (${JSON.stringify(twoMarkerInput)} | match(${JSON.stringify(twoMarkerPattern)}) | [.length,[.captures[].offset]]),
-        (${JSON.stringify(twoMarkerInput)} | match(${JSON.stringify(twoMarkerPattern)}; "l") | [.length,[.captures[].offset]]),
-        (${JSON.stringify(overRepetitionInput)} | match(${JSON.stringify(oneMarkerPattern)}) | [.length,[.captures[].offset]]),
-        (${JSON.stringify(overPartialWindowInput)} | match(${JSON.stringify(oneMarkerPattern)}) | [.length,[.captures[].offset]]),
-        (${JSON.stringify(overPartialWindowInput)} | match(${JSON.stringify(oneMarkerPattern)}; "l") | [.length,[.captures[].offset]]),
-        (${JSON.stringify(fullDynamicWindowInput)} | match(${JSON.stringify(oneMarkerPattern)}) | [.length,[.captures[].offset]]),
-        (${JSON.stringify(fullDynamicWindowInput)} | match(${JSON.stringify(oneMarkerPattern)}; "l") | [.length,[.captures[].offset]])
-      ]`,
-      stdinText: "null\n",
-    });
+    const bothModes = ["ordinary", "longest"];
+    const cases = [
+      {
+        name: "one marker",
+        pattern: oneMarkerPattern,
+        input: `${"aa".repeat(256)}b`,
+        modes: bothModes,
+        expected: "[513,[510,510]]\n",
+      },
+      {
+        name: "two markers",
+        pattern: twoMarkerPattern,
+        input: `${"aacc".repeat(256)}b`,
+        modes: bothModes,
+        expected: "[1025,[1020,1020,1022]]\n",
+      },
+      {
+        name: "repetitions without a new capture",
+        pattern: oneMarkerPattern,
+        input: `aa${"b".repeat(700)}`,
+        modes: ["ordinary"],
+        expected: "[702,[0,0]]\n",
+      },
+      {
+        name: "past the partial window",
+        pattern: oneMarkerPattern,
+        input: `aa${"baa".repeat(256)}b`,
+        modes: bothModes,
+        expected: "[771,[768,768]]\n",
+      },
+      {
+        name: "full dynamic window",
+        pattern: oneMarkerPattern,
+        input: `aa${"baa".repeat(600)}b`,
+        modes: bothModes,
+        expected: "[1803,[1800,1800]]\n",
+      },
+    ];
 
-    expect(execution.stdout.text).toBe(
-      "[[513,[510,510]],[513,[510,510]],[1025,[1020,1020,1022]],[1025,[1020,1020,1022]],[702,[0,0]],[771,[768,768]],[771,[768,768]],[1803,[1800,1800]],[1803,[1800,1800]]]\n",
-    );
-    expect(execution.stderr.text).toBe("");
-    expect(execution.result.exitCode).toBe(0);
+    // Each match compiles its own bounded replay. Give each one a separate test deadline.
+    for (const { name, pattern, input, modes, expected } of cases) {
+      it.each(modes)(`${name} (%s)`, async mode => {
+        const flags = mode === "longest" ? '; "l"' : "";
+        const execution = await execute({
+          filter: `${JSON.stringify(input)} | match(${JSON.stringify(pattern)}${flags}) | [.length,[.captures[].offset]]`,
+          stdinText: "null\n",
+        });
+
+        expect(execution.stdout.text).toBe(expected);
+        expect(execution.stderr.text).toBe("");
+        expect(execution.result.exitCode).toBe(0);
+      });
+    }
   });
 
   it("preserves literal digits after compact replay backreferences", async () => {

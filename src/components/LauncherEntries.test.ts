@@ -4,6 +4,7 @@ import { defineComponent, nextTick, ref } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
 import { toChatId } from '@/01-models/ids';
 import type { RecentChatWithAccess } from '@/composables/useRecentChats';
+import { launcherEntries } from '@/logic/launcher';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import HomeLauncherEntries from './HomeLauncherEntries.vue';
 import LauncherEntryList from './LauncherEntryList.vue';
@@ -38,18 +39,36 @@ function entries({ wrapper }: { wrapper: Awaited<ReturnType<typeof fixture>>['wr
   return wrapper.findAll('[data-testid="launcher-entry"]').map(entry => ({ text: entry.text(), href: entry.attributes('href'), unavailable: entry.attributes('aria-disabled') }));
 }
 
-it('keeps Home and dialog content, order and routes synchronized through visibility, category and search changes', async () => {
+it('links directly to studio tools on both surfaces even when unimplemented entries are hidden', async () => {
   using home = await fixture({ component: HomeLauncherEntries });
   using dialog = await fixture({ component: LauncherEntryList });
   expect(entries(home)).toEqual(entries(dialog));
-  expect(home.wrapper.findAll('[data-testid="launcher-entry"]')).toHaveLength(7);
+  for (const path of ['/audio-generation', '/audio-drama', '/recording-enhancement', '/video-subtitle-editing']) {
+    expect(home.wrapper.get(`a[data-testid="launcher-entry"][href="${path}"]`).attributes('aria-disabled')).toBeUndefined();
+  }
+});
+
+it('keeps Home and dialog content, order and routes synchronized through visibility, category and search changes', async () => {
+  // Exercise the developer toggle even when every shipped entry has a route.
+  const future = launcherEntries.find(entry => entry.destination.kind === 'route' && entry.destination.path === '/audio-drama')!;
+  const destination = future.destination;
+  using _restore = {
+    [Symbol.dispose]() {
+      future.destination = destination;
+    },
+  };
+  future.destination = { kind: 'unimplemented' };
+  using home = await fixture({ component: HomeLauncherEntries });
+  using dialog = await fixture({ component: LauncherEntryList });
+  expect(entries(home)).toEqual(entries(dialog));
+  expect(home.wrapper.findAll('[data-testid="launcher-entry"]')).toHaveLength(9);
   settings.value = { experimental: { unimplementedLauncherEntries: 'show' } };
   await nextTick();
   expect(entries(home)).toEqual(entries(dialog));
   expect(home.wrapper.findAll('[data-testid="launcher-entry"]')).toHaveLength(10);
   for (const surface of [home, dialog]) {
     const unavailable = surface.wrapper.findAll('[data-testid="launcher-entry"][aria-disabled="true"]');
-    expect(unavailable).toHaveLength(3);
+    expect(unavailable).toHaveLength(1);
     expect(unavailable.every(entry => entry.element.tagName !== 'A' && entry.attributes('href') === undefined && entry.find('a').exists() === false)).toBe(true);
     await surface.wrapper.get('[data-testid="launcher-category-write"]').trigger('click');
     expect(surface.wrapper.get('[data-testid="launcher-category-write"]').attributes('aria-pressed')).toBe('true');

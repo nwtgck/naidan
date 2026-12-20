@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { ModelIdPatternSchema } from '@/01-models/model-id-pattern';
 
 /**
  * Recipe-specific LM parameters schema.
@@ -31,19 +32,7 @@ export const RecipeSystemPromptSchema = z.discriminatedUnion('behavior', [
   }),
 ]);
 
-/**
- * Regex flags (JavaScript RegExp compatible).
- */
-const RegexFlagSchema = z.enum(['i']);
-
-/**
- * Model matching criteria.
- */
-export const RecipeModelSchema = z.object({
-  type: z.literal('regex'),
-  pattern: z.string(),
-  flags: z.array(RegexFlagSchema),
-});
+export const RecipeModelSchema = ModelIdPatternSchema;
 
 /**
  * Chat group recipe definition.

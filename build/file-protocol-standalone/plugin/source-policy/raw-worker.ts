@@ -1,6 +1,6 @@
 import { parse } from '@babel/parser';
 import type { Binding, NodePath } from '@babel/traverse';
-import type { CallExpression, Node, ObjectMethod, ObjectProperty, ReturnStatement } from '@babel/types';
+import { traverseFast, type CallExpression, type File, type Node, type ObjectMethod, type ObjectProperty, type ReturnStatement } from '@babel/types';
 import type { Plugin } from 'vite';
 import type {
   RawWorkerConstructorRecord,
@@ -77,8 +77,8 @@ function classifyRawWorkerArgument(argument: Node | null | undefined): string {
   return argument.type;
 }
 
-function findRawWorkerConstructors(code: string, id = '<unknown>'): RawWorkerConstructorRecord[] {
-  const ast = parse(code, {
+function parseRawWorkerCode({ code, id }: { code: string; id: string }): File {
+  return parse(code, {
     sourceType: 'unambiguous',
     sourceFilename: id,
     allowAwaitOutsideFunction: true,
@@ -89,6 +89,29 @@ function findRawWorkerConstructors(code: string, id = '<unknown>'): RawWorkerCon
     allowUndeclaredExports: true,
     plugins: ['typescript', 'jsx'],
   });
+}
+
+function inspectOutputSyntax({ ast }: { ast: File }): { nodeCount: number; mayConstructWorker: boolean } {
+  // Every resolution below ultimately needs a Worker or SharedWorker identifier
+  // or static property name. Inspect the parsed values to cover escapes in both
+  // identifiers and string literals without building scopes for unrelated chunks.
+  let nodeCount = 0;
+  let hasWorkerName = false;
+  let hasInvocation = false;
+  traverseFast(ast, node => {
+    nodeCount++;
+    if (node.type === 'Identifier' && isWorkerConstructorKind(node.name)
+      || node.type === 'StringLiteral' && isWorkerConstructorKind(node.value)) {
+      hasWorkerName = true;
+    }
+    if (node.type === 'NewExpression' || node.type === 'CallExpression') {
+      hasInvocation = true;
+    }
+  });
+  return { nodeCount, mayConstructWorker: hasWorkerName && hasInvocation };
+}
+
+function findRawWorkerConstructors({ ast }: { ast: File }): RawWorkerConstructorRecord[] {
   const constructors: RawWorkerConstructorRecord[] = [];
   const recorded = new Set<string>();
 
@@ -535,8 +558,9 @@ function findRawWorkerConstructors(code: string, id = '<unknown>'): RawWorkerCon
   return constructors.sort((left, right) => left.start - right.start || left.kind.localeCompare(right.kind));
 }
 
-export function createRawWorkerConstructorPolicyPlugin({ diagnostics, allowRawWorkerConstructor, inspectSource }: Readonly<{
+export function createRawWorkerConstructorPolicyPlugin({ diagnostics, chunkNodeCounts, allowRawWorkerConstructor, inspectSource }: Readonly<{
   diagnostics: StandaloneBuildDiagnostics;
+  chunkNodeCounts: Map<string, number>;
   allowRawWorkerConstructor?: (record: unknown) => boolean;
   inspectSource: boolean;
 }>): Plugin {
@@ -560,7 +584,7 @@ export function createRawWorkerConstructorPolicyPlugin({ diagnostics, allowRawWo
           `Reserved standalone Worker bootstrap marker is application-inaccessible: ${sourcePath}`,
         );
       }
-      const constructors = findRawWorkerConstructors(code, sourcePath);
+      const constructors = findRawWorkerConstructors({ ast: parseRawWorkerCode({ code, id: sourcePath }) });
       for (const constructor of constructors) {
         diagnostics.rawWorkerSourceCandidates.push({
           stage: 'source',
@@ -576,11 +600,18 @@ export function createRawWorkerConstructorPolicyPlugin({ diagnostics, allowRawWo
       return null;
     },
     generateBundle(_options, bundle) {
+      chunkNodeCounts.clear();
       for (const output of Object.values(bundle)) {
         if (!isOutputChunk(output)) {
           continue;
         }
-        const constructors = findRawWorkerConstructors(output.code, output.fileName);
+        const ast = parseRawWorkerCode({ code: output.code, id: output.fileName });
+        const { nodeCount, mayConstructWorker } = inspectOutputSyntax({ ast });
+        chunkNodeCounts.set(output.fileName, nodeCount);
+        if (!mayConstructWorker) {
+          continue;
+        }
+        const constructors = findRawWorkerConstructors({ ast });
         for (const constructor of constructors) {
           const expressionSource = output.code.slice(constructor.start, constructor.end);
           const moduleIds = Object.keys(output.modules);

@@ -245,9 +245,9 @@ export function createEnvResolver({ sourceCode }) {
       return next(node.right);
     }
     if (node.type === 'MemberExpression') {
-      const key = name(node);
-      const owner = next(node.object);
-      return select({ owner, key }) ?? project({ node: node.object, keys: [key], seen, depth: depth + 1 });
+      // project already resolves the owner and tries select. Doing it here too
+      // doubles the work at every unresolved link in a property chain.
+      return project({ node: node.object, keys: [name(node)], seen, depth: depth + 1 });
     }
     if (node.type === 'ImportExpression') {
       return moduleKind({ value: string(node.source) });

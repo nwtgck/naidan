@@ -5,7 +5,7 @@ import BrowserAiAvailability from '../islands/browser-ai-availability/BrowserAiA
 import { prepareBrowserAiMessages, readBrowserAiMessages } from '../islands/browser-ai-availability/messages';
 import { parseBrowserAiAvailabilityPayload } from '../islands/browser-ai-availability/contracts';
 import { checkBrowserAiAvailability } from '../islands/browser-ai-availability/native';
-import { findIslands } from '../build/html';
+import { inspectBody } from '../build/html';
 import { parsePage } from './site.test-support';
 
 describe('browser AI availability checker', () => {
@@ -51,7 +51,7 @@ describe('browser AI availability checker', () => {
     expect(page.document.body.textContent).toContain(messages.browser_scope);
     const serialized = JSON.stringify({ locale });
     expect(parseBrowserAiAvailabilityPayload({ serialized })).toEqual({ locale });
-    expect(findIslands({ body: `<div data-docs-island="browser-ai-availability" data-docs-props='${serialized}'>${html}</div>` })).toEqual(['browser-ai-availability']);
+    expect(inspectBody({ body: `<div data-docs-island="browser-ai-availability" data-docs-props='${serialized}'>${html}</div>` }).islands).toEqual(['browser-ai-availability']);
     expect(() => parseBrowserAiAvailabilityPayload({ serialized: JSON.stringify({ locale: 'fr' }) })).toThrow();
     expect(() => parseBrowserAiAvailabilityPayload({ serialized: JSON.stringify({ locale, copy: messages }) })).toThrow();
   });

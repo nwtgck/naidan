@@ -161,6 +161,19 @@ describe('OPFS volume publication', () => {
     await expect(storageRoot.getDirectoryHandle('volumes')).rejects.toMatchObject({ name: 'NotFoundError' });
   });
 
+  it('preserves local audio only on backup replacement, never on an explicit reset', async () => {
+    const storageRoot = await root.getDirectoryHandle('naidan-storage');
+    const experimental = await storageRoot.getDirectoryHandle('experimental', { create: true });
+    const workspace = await experimental.getDirectoryHandle('audio-generation', { create: true });
+    await experimental.getDirectoryHandle('workflows', { create: true });
+    await experimental.getFileHandle('naidan-rpc-connections.json', { create: true });
+    await provider.clearForReplaceBackup();
+    expect(await storageRoot.getDirectoryHandle('experimental')).toBe(experimental);
+    expect([...experimental.children.values()]).toEqual([workspace]);
+    await provider.clearAll();
+    await expect(storageRoot.getDirectoryHandle('experimental')).rejects.toMatchObject({ name: 'NotFoundError' });
+  });
+
   it('probes an absent volume without creating volume directories', async () => {
     const volumeId = toVolumeId({ raw: 'missing-a1' });
     await expect(provider.probeVolumeAccess({ volumeId })).resolves.toEqual({ kind: 'missing', volumeId });

@@ -395,7 +395,7 @@ export const naidanRpc__disabled = (): string => "Naidan RPC ist deaktiviert";
 
 export const naidanRpc__disconnect = (): string => "Trennen";
 
-export const naidanRpc__disconnect_confirm = (): string => "Beim Trennen werden Chat- und Bildaufrufe über diese Verbindung gestoppt. Fortfahren?";
+export const naidanRpc__disconnect_confirm = (): string => "Beim Trennen werden alle Anfragen über diese Verbindung gestoppt. Fortfahren?";
 
 export const naidanRpc__disconnected = (): string => "Nicht verbunden";
 

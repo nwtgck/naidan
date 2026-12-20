@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { collectBoundaryStringKeys } from './analyze';
+import { analyzeBoundaryStringSource, collectBoundaryStringKeys } from './analyze';
 
 describe('collectBoundaryStringKeys', () => {
   it('collects direct lazy and ensured string calls', () => {
@@ -73,6 +73,31 @@ localizedStrings.LanguageSelector__language();
     })).toEqual([
       'LanguageSelector__language',
     ]);
+  });
+
+  it('matches escaped identifiers by their parsed local names and checks shadowing', () => {
+    const sourceCode = `\
+import { lazyStr\\u0069ngs as loc\\u0061l } from '@/str\\u0069ngs';
+function render(local: OtherStrings) {
+  return local.ChatInput__shadowed();
+}
+local.ChatInput__real();
+`;
+
+    expect(analyzeBoundaryStringSource({
+      moduleId: '/src/example.ts',
+      sourceCode,
+    })).toEqual({
+      importedBindingNames: ['local'],
+      keys: ['ChatInput__real'],
+    });
+  });
+
+  it('reports syntax errors in modules without accessor imports', () => {
+    expect(() => collectBoundaryStringKeys({
+      moduleId: '/src/example.ts',
+      sourceCode: 'export const value = ;',
+    })).toThrow('Failed to parse /src/example.ts');
   });
 
   it('ignores comments, strings, template literals, and unrelated receivers', () => {

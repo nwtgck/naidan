@@ -1,3 +1,4 @@
+import { unexpectedAudioMethods } from '@/features/naidan-rpc-integration/audio.test-support';
 import { PipingRetirementError } from '@/features/naidan-piping-duplex';
 import type { NaidanRpcRegistryAccess } from '@/storage/service/naidan-rpc';
 import { expect, it, vi } from 'vitest';
@@ -46,6 +47,7 @@ it.each([
       inputBudget: createInferenceBudget({ capacity: 1024 }),
       deliveryBudget: createInferenceBudget({ capacity: 1024 }),
       resources: {
+        audio: unexpectedAudioMethods,
         listChatModels: async () => [],
         listImageModels: async () => [],
         generateChat: async () => ({ content: '', reasoningContent: '', toolCalls: [], finishReason: 'stop' }),

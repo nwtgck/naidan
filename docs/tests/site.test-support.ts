@@ -86,6 +86,8 @@ export async function startSiteDev({ root }: { root: string }) {
   const server = await createServer({
     configFile: false,
     root,
+    // node_modules is a symlink shared by fixtures running in separate workers.
+    cacheDir: path.join(root, '.cache/app-vite'),
     logLevel: 'error',
     plugins: [createDocsDevBridge()],
     server: { middlewareMode: true, hmr: false, ws: false },

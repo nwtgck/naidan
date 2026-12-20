@@ -5,6 +5,7 @@ import {
   assertLocalePackageWorkerEntryProvenance,
   collectPackageModuleGraph,
   createLocalePackagePlan,
+  createValidatedLocalePackagePlans,
   type PackageChunk,
   type PackageModuleGraph,
 } from './plugin/locale-package-plan.js';
@@ -161,6 +162,43 @@ function happyGraph(): PackageChunk[] {
 }
 
 describe('locale package projection', () => {
+  it('indexes incoming edges once for all roots and locales while preserving each projection', () => {
+    const chunks = happyGraph();
+    const moduleGraph = inferredModuleGraph(chunks);
+    let reads = 0;
+    // Only the incoming edge check needs to examine this unreachable module.
+    moduleGraph.set('virtual:isolated', {
+      get importedIds() {
+        reads++;
+        return [];
+      },
+      dynamicallyImportedIds: [],
+    });
+    const plans = createValidatedLocalePackagePlans({ chunks, moduleGraph, supportedLocales: locales });
+    expect(reads).toBe(1);
+    expect([...plans.keys()]).toEqual(locales);
+    for (const targetLocale of locales) {
+      expect(plans.get(targetLocale)).toEqual(createPlan({ chunks, targetLocale, supportedLocales: locales }));
+    }
+  });
+
+  it('rejects incoming edges from unrendered, unreachable modules even alongside a valid registration', () => {
+    const chunks = happyGraph();
+    const moduleGraph = inferredModuleGraph(chunks);
+    moduleGraph.set('virtual:isolated', { importedIds: [], dynamicallyImportedIds: [pack('ja')] });
+    expect(() => createValidatedLocalePackagePlans({ chunks, moduleGraph, supportedLocales: locales }))
+      .toThrow('outside its Boundary Strings registration: ja virtual:isolated');
+  });
+
+  it('rejects a reachable pack with no registration edge', () => {
+    const chunks = happyGraph();
+    const moduleGraph = inferredModuleGraph(chunks);
+    moduleGraph.set(boundary(), { importedIds: [], dynamicallyImportedIds: [pack('ja')] });
+    moduleGraph.set(pack('en'), { isEntry: true, importedIds: [], dynamicallyImportedIds: [] });
+    expect(() => createValidatedLocalePackagePlans({ chunks, moduleGraph, supportedLocales: locales }))
+      .toThrow('no Boundary Strings registration dynamic incoming edge: en');
+  });
+
   it('rejects an independent message in another locale pack', () => {
     const chunks = happyGraph().map(output => output.fileName === 'en-root.js' ? {
       ...output,
@@ -295,6 +333,8 @@ describe('locale package projection', () => {
       moduleGraph,
       supportedLocales: locales,
     })).toThrow(/Foreign-only module would remain/u);
+    expect(() => createValidatedLocalePackagePlans({ chunks: graph, moduleGraph, supportedLocales: locales }))
+      .toThrow('Foreign-only module would remain in ja package');
   });
 
   it('ignores zero-rendered facade provenance', () => {

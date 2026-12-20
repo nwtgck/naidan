@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { unexpectedAudioMethods } from '@/features/naidan-rpc-integration/audio.test-support';
 import { expect, it } from 'vitest';
 import { listChatModels } from './handlers';
 import type { ReadOnlyInferenceResources } from './resources';
@@ -7,7 +8,7 @@ function resources({ models }: { models: { modelId: string }[] }): ReadOnlyInfer
   const unavailable = (): never => {
     throw new Error('Unexpected inference');
   };
-  return { listChatModels: async () => models, listImageModels: unavailable, generateChat: unavailable, generateImage: unavailable };
+  return { audio: unexpectedAudioMethods, listChatModels: async () => models, listImageModels: unavailable, generateChat: unavailable, generateImage: unavailable };
 }
 
 it.each([

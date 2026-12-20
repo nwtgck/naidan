@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { unexpectedAudioMethods } from '@/features/naidan-rpc-integration/audio.test-support';
 import { afterEach, expect, it, vi } from 'vitest';
 import { NaidanRpcLmProvider } from './lm-provider';
 import { NaidanPeerManager } from '@/features/naidan-rpc-integration/runtime/manager';
@@ -49,7 +50,7 @@ function fixture({ generate }: { generate: ReadOnlyInferenceResources['generateC
         inference: {
           inputBudget,
           deliveryBudget,
-          resources: { generateChat: generate, listChatModels: unexpected, listImageModels: unexpected, generateImage: unexpected },
+          resources: { audio: unexpectedAudioMethods, generateChat: generate, listChatModels: unexpected, listImageModels: unexpected, generateImage: unexpected },
         },
       }),
     })],
@@ -64,7 +65,7 @@ function fixture({ generate }: { generate: ReadOnlyInferenceResources['generateC
       open: unexpected,
       retireResources: unexpected,
       changed: () => {},
-      inference: { inputBudget, deliveryBudget, resources: { generateChat: generate, listChatModels: unexpected, listImageModels: unexpected, generateImage: unexpected } },
+      inference: { inputBudget, deliveryBudget, resources: { audio: unexpectedAudioMethods, generateChat: generate, listChatModels: unexpected, listImageModels: unexpected, generateImage: unexpected } },
     },
   });
   vi.spyOn(manager, 'client').mockImplementation(() => caller.client({ contract: naidanPeerContract }));

@@ -1,47 +1,84 @@
 name: Retry npm clean install
-description: Retry npm ci to absorb transient dependency download failures.
+description: Try a fully offline install before downloading dependencies with npm ci.
 
 inputs:
   node-image:
-    description: Optional Docker image for installing dependencies in the same environment as offline CI commands.
-    required: false
-    default: ''
+    description: Docker image shared with offline CI commands.
+    required: true
 
 runs:
   using: composite
   steps:
-    - name: Install dependencies
+    - name: Fetch the Node image if missing
+      shell: bash
+      env:
+        NODE_IMAGE: ${{ inputs.node-image }}
+      run: docker image inspect "$NODE_IMAGE" > /dev/null 2>&1 || docker pull "$NODE_IMAGE"
+
+    - name: List native packages required on the Bookworm runner
+      shell: bash
+      run: |
+        # npm can exit successfully after a cache miss or failed download
+        # for an optional binding. Include nested copies used by tools like Vite.
+        # Some lock entries distinguish musl only in the package name.
+        jq -j --arg cpu "${RUNNER_ARCH,,}" '
+          .packages | to_entries[]
+          | select(.value.optional and (.value.os // [] | index("linux"))
+              and (.value.cpu // [] | index($cpu))
+              and (.value.libc // ["glibc"] | index("glibc")))
+          | select(.key | contains("musl") | not)
+          | (.key | ltrimstr("node_modules/")) + "/package.json\u0000"
+        ' package-lock.json > "$RUNNER_TEMP/native-packages"
+
+    - name: Try the npm cache without network access
+      id: cache
       shell: bash
       env:
         NODE_IMAGE: ${{ inputs.node-image }}
       run: |
-        # onnxruntime-node downloads platform artifacts during installation.
-        # Keep networking enabled here, but use the same Linux/Node environment
-        # that later runs lint/tests/build without networking.
-        if [ -n "$NODE_IMAGE" ]; then
-          mkdir -p "$HOME/.npm"
+        mkdir -p "$HOME/.npm"
+        if [ ! -d "$HOME/.npm/_cacache" ] || [ -e "$GITHUB_WORKSPACE/node_modules" ]; then
+          exit 0
         fi
+
+        # Only a completed node_modules may leave this container. Neither
+        # the checkout nor the cache used by the online retry is writable.
+        stage=$(mktemp -d "$RUNNER_TEMP/naidan-npm.XXXXXXXX")
+        if docker run --rm --pull=never --network none --read-only \
+          --cap-drop=ALL --security-opt=no-new-privileges:true \
+          -u "$(id -u):$(id -g)" --tmpfs /tmp:rw,nosuid,nodev \
+          -v "$GITHUB_WORKSPACE/package.json:/work/package.json:ro" \
+          -v "$GITHUB_WORKSPACE/package-lock.json:/work/package-lock.json:ro" \
+          -v "$stage:/work/node_modules" \
+          -v "$HOME/.npm:/npm-cache:ro" \
+          -w /work -e HOME=/tmp -e CI=true -e npm_config_cache=/npm-cache \
+          -e npm_config_logs_dir=/tmp/npm-logs \
+          "$NODE_IMAGE" npm ci --offline --ignore-scripts &&
+          (cd "$stage" && xargs -0 -r stat --printf='' -- < "$RUNNER_TEMP/native-packages"); then
+          mv -T "$stage" "$GITHUB_WORKSPACE/node_modules"
+          echo 'installed=true' >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Download dependencies with npm ci (network enabled)
+      if: steps.cache.outputs.installed != 'true'
+      shell: bash
+      env:
+        NODE_IMAGE: ${{ inputs.node-image }}
+      run: |
+        # Expose only the original manifests and dependency storage. No
+        # checked-out scripts or outputs of the offline attempt are mounted.
+        mkdir -p "$GITHUB_WORKSPACE/node_modules"
         for attempt in 1 2 3; do
-          if [ -n "$NODE_IMAGE" ]; then
-            if docker run --rm \
-              --cap-drop=ALL \
-              --security-opt=no-new-privileges:true \
-              -u "$(id -u):$(id -g)" \
-              -v "$GITHUB_WORKSPACE:/work" \
-              -v "$GITHUB_WORKSPACE/naidan-server:/work/naidan-server:ro" \
-              -v "$GITHUB_WORKSPACE/package.json:/work/package.json:ro" \
-              -v "$GITHUB_WORKSPACE/scripts:/work/scripts:ro" \
-              -v "$GITHUB_WORKSPACE/build:/work/build:ro" \
-              -v "$GITHUB_WORKSPACE/.git:/work/.git:ro" \
-              -v "$HOME/.npm:/npm-cache" \
-              -w /work \
-              -e HOME=/tmp \
-              -e CI=true \
-              -e npm_config_cache=/npm-cache \
-              "$NODE_IMAGE" npm ci; then
-              exit 0
-            fi
-          elif npm ci; then
+          if docker run --rm --pull=never --read-only \
+            --cap-drop=ALL --security-opt=no-new-privileges:true \
+            -u "$(id -u):$(id -g)" --tmpfs /tmp:rw,nosuid,nodev \
+            -v "$GITHUB_WORKSPACE/package.json:/work/package.json:ro" \
+            -v "$GITHUB_WORKSPACE/package-lock.json:/work/package-lock.json:ro" \
+            -v "$GITHUB_WORKSPACE/node_modules:/work/node_modules" \
+            -v "$HOME/.npm:/npm-cache" \
+            -w /work -e HOME=/tmp -e CI=true -e npm_config_cache=/npm-cache \
+            "$NODE_IMAGE" npm ci --ignore-scripts &&
+            (cd "$GITHUB_WORKSPACE/node_modules" && xargs -0 -r stat --printf='' -- < "$RUNNER_TEMP/native-packages"); then
             exit 0
           fi
 
@@ -54,3 +91,18 @@ runs:
           echo "::warning::npm ci failed (attempt ${attempt}/3); retrying in ${delay} seconds"
           sleep "$delay"
         done
+
+    - name: Run dependency install scripts without network access
+      shell: bash
+      env:
+        NODE_IMAGE: ${{ inputs.node-image }}
+      run: |
+        # Both install paths defer hooks to this container. The ONNX Linux
+        # x64 download only supplies GPU libraries, unused by these CPU jobs.
+        docker run --rm --pull=never --network none --read-only \
+          --cap-drop=ALL --security-opt=no-new-privileges:true \
+          -u "$(id -u):$(id -g)" --tmpfs /tmp:rw,nosuid,nodev \
+          -v "$GITHUB_WORKSPACE:/work:ro" \
+          -v "$GITHUB_WORKSPACE/node_modules:/work/node_modules" \
+          -w /work -e HOME=/tmp -e CI=true -e ONNXRUNTIME_NODE_INSTALL=skip \
+          "$NODE_IMAGE" npm rebuild --offline

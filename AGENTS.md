@@ -1,6 +1,6 @@
 # Development Principles
 
-Do not modify `./docs/` unless the user explicitly requests changes to Docs.
+Do not update `./docs/` to reflect Naidan's latest features, UI, or behavior unless the user explicitly requests that update. Other edits to `./docs/`, including improvements to tests and build tooling, are allowed within the scope of the task.
 
 When implementing a change that belongs in the release notes, follow `changelog-unreleased/AGENTS.md` and create a new Markdown change entry.
 Do not edit the `[Unreleased]` section of `CHANGELOG.md` directly during ordinary development.
@@ -75,8 +75,8 @@ Hiding or structurally separating UI is appropriate when keeping it visible woul
 
 The goal is not to eliminate branching itself. Prefer reducing unnecessary structural branches and representing unavailable states through disabled existing UI when that remains accurate and safe.
 
-*   **Verification**: Run `npm run typecheck`, `npm run lint:fix -- <affected paths...>` and `npm run test:only-failed -- <affected test paths...>` before committing to ensure quality and prevent regressions. Limit lint fixes and tests to the affected scope. Prefer directory targets; reasonably broad directories are fine. Explicit file targets (for example, `.vue` or `.ts` files for lint fixes and relevant test files for tests) are also allowed. Running the affected tests with `npm run test:only-failed` is mandatory before every commit.
-*   **Targeted Testing**: Test specific files or directories (multiple paths supported) by passing them as arguments: `npm run test:only-failed -- <paths...>`.
+*   **Agent verification** — Before every commit, agents must run `npm run typecheck`, `npm run lint:fix -- <affected paths...>` and the affected tests. Limit lint fixes and tests to the affected scope. Prefer directory targets where practical. Multiple directories or individual files are supported.
+*   **Vitest runs by agents** — All coding agents must use `npm run test:only-failed -- <affected test paths...>` when running Vitest directly. This runs the selected tests once and limits reporter output. This rule does not apply to CI workflows, including workflows written or triggered by an agent. Keep the normal test scripts and logs in CI.
 *   **Test Resource Management**: In `*.test.ts`, prefer `using` / `await using` to reduce nesting while preserving cleanup timing, order, and correct error handling. Prefer inline `[Symbol.dispose]` / `async [Symbol.asyncDispose]` methods for local cleanup instead of thin callback adapters. Flatten into the enclosing test scope when cleanup belongs at its end; do not merely replace `try` with a redundant block. Keep an explicit earlier scope or `try/finally` when later code must run after cleanup. These declarations are forbidden in all other files, including test support and `.vue`. Do not mechanically replace `try/finally` or change cross-hook lifetimes.
 *   **Test-Only Support**: Use the exact `*.test-support.ts` suffix for test-only helpers, fixtures, mocks, and disposable adapters; support may import other support. `Symbol.dispose` / `Symbol.asyncDispose` are allowed only in `*.test.ts` and `*.test-support.ts`, never in production code or `.vue`. Never import test-only modules from production, and do not add resource-management polyfills, even in tests.
 * **Boundary Strings in Tests**: When string loading is not part of the behavior under test, preload strings locally in the relevant test file or suite:
@@ -226,7 +226,6 @@ world
 EOF`;
 ```
 
-*   **Non-interactive Tests**: Always use `npm run test:only-failed` when executing tests as an agent or in CI to ensure the process exits after completion, does not hang in watch mode, and minimizes output noise.
 *   **Testing**: Actively use `data-testid` attributes for selecting elements in tests. This decouples tests from implementation details (CSS classes, tag names) and makes them more resilient to styling changes.
 *   **Preserve Tests**: Never delete tests during refactoring. Adapt them to the new UI structure (e.g., test events/props instead of direct DOM interaction) to maintain functional coverage.
 * **Language**: Identifiers, comments, tests, and commit messages use English. User-facing locale message implementations may use their target natural language and must follow `src/strings/messages/AGENTS.md`.

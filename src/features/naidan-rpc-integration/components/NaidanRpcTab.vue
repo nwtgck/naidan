@@ -18,6 +18,7 @@ import { isValidRpcPairingCode, RPC_PAIRING_CODE_MAX_LENGTH } from '@/features/n
 import ImageSettingsSection from '@/features/image-generation/components/ImageSettingsSection.vue';
 import RpcPeerProvision from './RpcPeerProvision.vue';
 import RpcSettingsButton from './RpcSettingsButton.vue';
+import { inferenceMethodGroups } from './inference-method-groups';
 
 const views = shallowRef<RpcRegistrationView[]>([]), manager = shallowRef<NaidanPeerManager>();
 const selected = shallowRef<NaidanRpcRegistrationId>(), busy = ref(false), failure = ref('');
@@ -29,13 +30,8 @@ const verification = shallowRef<{ text: string, decide({ approved }: { approved:
 const pending = new AbortController();
 const { showConfirm } = useConfirm();
 const provisionAvailable = __BUILD_MODE_IS_HOSTED__;
-const chatMethods = ['listChatModels', 'generateChat'] as const satisfies readonly NaidanPeerControlledMethodName[];
-const imageMethods = ['listImageModels', 'generateImage'] as const satisfies readonly NaidanPeerControlledMethodName[];
-const methodDetails = ref({ chat: false, images: false });
-const methodGroups = computed(() => [
-  { key: 'chat' as const, title: lazyStrings.naidanRpc__chat(), names: chatMethods },
-  { key: 'images' as const, title: lazyStrings.naidanRpc__images(), names: imageMethods },
-]);
+const methodDetails = ref<Partial<Record<(typeof inferenceMethodGroups)[number]['key'], boolean>>>({});
+const methodGroups = computed(() => inferenceMethodGroups.map(group => ({ ...group, title: group.provisionTitle() })));
 const current = computed(() => views.value.find(view => view.registration.id === selected.value));
 let mounted = true;
 

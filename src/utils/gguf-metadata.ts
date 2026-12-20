@@ -15,13 +15,23 @@ export class GgufMetadataFormatError extends Error {}
 export async function readGgufMetadata({ file, keys, signal, maxStringBytes, validation }: {
   file: GgufMetadataFile, keys: readonly string[], signal: AbortSignal | undefined, maxStringBytes: number, validation: 'complete' | undefined,
 }): Promise<ReadonlyMap<string, GgufMetadataValue>> {
+  return (await readGgufMetadataWithStringArrays({ file, keys, stringArrayKeys: [], signal, maxStringBytes, validation })).values;
+}
+
+/** Only explicitly requested short string lists are retained. In particular, a
+ * tokenizer vocabulary must never be materialized during inventory scans. */
+export async function readGgufMetadataWithStringArrays({ file, keys, stringArrayKeys, signal, maxStringBytes, validation }: {
+  file: GgufMetadataFile, keys: readonly string[], stringArrayKeys: readonly string[], signal: AbortSignal | undefined,
+  maxStringBytes: number, validation: 'complete' | undefined,
+}): Promise<{ values: ReadonlyMap<string, GgufMetadataValue>, stringArrays: ReadonlyMap<string, readonly string[]> }> {
   let offset = 0;
   let windowStart = 0;
   let window = new Uint8Array();
   let steps = 0;
   const decoder = new TextDecoder('utf-8', { fatal: true });
   const values = new Map<string, GgufMetadataValue>();
-  const wanted = new Set(keys);
+  const stringArrays = new Map<string, readonly string[]>();
+  const wanted = new Set([...keys, ...stringArrayKeys]);
   const limit = Math.min(file.size, GGUF_METADATA_SCAN_BYTES);
   function fail(): never {
     throw new GgufMetadataFormatError('Unsupported or incomplete GGUF metadata');
@@ -142,7 +152,7 @@ export async function readGgufMetadata({ file, keys, signal, maxStringBytes, val
           await value({ type: element, retain: false, depth: depth + 1 });
         }
       }
-      // Arrays are deliberately not exposed to callers (e.g. tokenizer vocab).
+      // Scalar reads never return arrays.
       return undefined;
     }
     default: return fail();
@@ -166,23 +176,43 @@ export async function readGgufMetadata({ file, keys, signal, maxStringBytes, val
     }
     const type = await u32();
     const selected = wanted.has(key);
-    const entry = await value({ type, retain: selected, depth: 0 });
-    if (selected) {
-      if (validation === 'complete' && (values.has(key) || entry === undefined)) {
+    if (selected && stringArrayKeys.includes(key)) {
+      if (type !== 9 || await u32() !== 8 || stringArrays.has(key)) {
         fail();
       }
-      if (entry !== undefined) {
-        values.set(key, entry);
+      const length = await count();
+      if (length > 256) {
+        fail();
       }
-      if (validation === undefined) {
-        wanted.delete(key);
-        if (wanted.size === 0) {
-          break;
+      const items: string[] = [];
+      for (let itemIndex = 0; itemIndex < length; itemIndex++) {
+        await checkpoint();
+        const item = await string({ retain: true });
+        if (item === undefined) {
+          fail();
+        }
+        items.push(item);
+      }
+      stringArrays.set(key, items);
+    } else {
+      const entry = await value({ type, retain: selected, depth: 0 });
+      if (selected) {
+        if (validation === 'complete' && (values.has(key) || entry === undefined)) {
+          fail();
+        }
+        if (entry !== undefined) {
+          values.set(key, entry);
         }
       }
     }
+    if (selected && validation === undefined) {
+      wanted.delete(key);
+      if (wanted.size === 0) {
+        break;
+      }
+    }
   }
-  return values;
+  return { values, stringArrays };
 }
 
 export const TEST_ONLY = {

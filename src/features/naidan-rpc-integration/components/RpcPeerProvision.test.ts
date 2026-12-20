@@ -78,6 +78,21 @@ it('shows the peer grants independently of this registration offering no inferen
   await flushPromises();
   expect(wrapper.get('[data-testid="rpc-peer-chat"]').text()).toBe('Provided');
   expect(wrapper.get('[data-testid="rpc-peer-images"]').text()).toBe('Partially provided');
+  expect(wrapper.get('[data-testid="rpc-peer-speech-synthesis"]').text()).toBe('Not provided');
+});
+
+it('shows complete, list-only, execution-only and missing audio grants separately', async () => {
+  const { wrapper, getPeerProvidedMethods } = panel({ view: registration({ id: 'one', phase: 'disconnected' }) });
+  getPeerProvidedMethods.mockResolvedValue({
+    status: 'ready',
+    methods: describePeerMethods({ names: ['listSpeechSynthesisModels', 'synthesizeSpeech', 'listSpeechRecognitionModels', 'enhanceAudio'] }),
+  });
+  await wrapper.setProps({ registration: registration({ id: 'one', phase: 'connected' }) });
+  await flushPromises();
+  expect(wrapper.get('[data-testid="rpc-peer-speech-synthesis"]').text()).toBe('Provided');
+  expect(wrapper.get('[data-testid="rpc-peer-speech-recognition"]').text()).toBe('Partially provided');
+  expect(wrapper.get('[data-testid="rpc-peer-audio-enhancement"]').text()).toBe('Partially provided');
+  expect(wrapper.get('[data-testid="rpc-peer-speech-dialogue"]').text()).toBe('Not provided');
 });
 
 it('keeps checking and failed queries distinct from no provision and allows retry', async () => {

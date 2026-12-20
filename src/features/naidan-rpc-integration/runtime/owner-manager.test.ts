@@ -1,3 +1,4 @@
+import { unexpectedAudioMethods } from '@/features/naidan-rpc-integration/audio.test-support';
 import type { NaidanRpcRegistryAccess } from '@/storage/service/naidan-rpc';
 import { afterEach, expect, it, vi } from 'vitest';
 import { NaidanPeerManager } from './manager';
@@ -65,6 +66,7 @@ function endpoint() {
         inputBudget: createInferenceBudget({ capacity: 1024 }),
         deliveryBudget: createInferenceBudget({ capacity: 1024 }),
         resources: {
+          audio: unexpectedAudioMethods,
           listChatModels: async () => [],
           listImageModels: async () => [],
           generateChat: async () => ({ content: '', reasoningContent: '', toolCalls: [], finishReason: 'stop' }),
