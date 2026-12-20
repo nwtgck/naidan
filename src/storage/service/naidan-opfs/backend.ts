@@ -1094,6 +1094,20 @@ export class OPFSStorageProvider extends IStorageProvider {
         }
         }
         const entry = await record.edit({ readText: this.readVolumeIndexText });
+        if (metadata.type === 'opfs' && root !== undefined) {
+          const existing = entry.get();
+          if (existing !== undefined) {
+            // A retry must not overwrite an intervening registration or rename.
+            const { id: savedId, name, type, createdAt, ...rest } = existing;
+            rest satisfies Record<PropertyKey, never>;
+            if (savedId !== id || name !== metadata.name || type !== metadata.type || createdAt !== metadata.createdAt) {
+              throw new DOMException('The browser folder registration has changed', 'InvalidStateError');
+            }
+            return;
+          }
+          await entry.put({ volume: metadata, writeText: ({ file, text }) => this.writeVolumeIndexText({ file, text, registration: { root, id } }) });
+          return;
+        }
         await entry.put({ volume: metadata, writeText: this.writeVolumeIndexText });
       },
     });
@@ -1156,13 +1170,40 @@ export class OPFSStorageProvider extends IStorageProvider {
     });
   }
 
-  private writeVolumeIndexText = async ({ file, text }: { file: FileLocation, text: string }): Promise<void> => {
+  private async matchesNativeVolumePublication({ file, text, fileHandle, root, id }: {
+    file: FileLocation, text: string, fileHandle: FileSystemFileHandle, root: FileSystemDirectoryHandle, id: VolumeId,
+  }): Promise<boolean> {
+    // Reopen the current path: a detached handle may still have the expected bytes.
+    let directory = await navigator.storage.getDirectory();
+    for (const name of file.path.slice(0, -1)) {
+      directory = await directory.getDirectoryHandle(name);
+    }
+    const index = await directory.getFileHandle(file.name);
+    if (!await index.isSameEntry(fileHandle)) {
+      return false;
+    }
+    const saved = await index.getFile();
+    const expected = new TextEncoder().encode(text);
+    if (saved.size !== expected.byteLength) {
+      return false;
+    }
+    const actual = new Uint8Array(await saved.arrayBuffer());
+    if (actual.byteLength !== expected.byteLength || !actual.every((byte, i) => byte === expected[i])) {
+      return false;
+    }
+    const current = await directory.getDirectoryHandle(this.records.volumes.root({ id }).name);
+    return await current.isSameEntry(root);
+  }
+
+  private writeVolumeIndexText = async ({ file, text, registration }: {
+    file: FileLocation, text: string, registration?: { root: FileSystemDirectoryHandle, id: VolumeId },
+  }): Promise<void> => {
     const directory = await this.findEntryParent({ file });
     if (directory === undefined) {
       throw new DOMException('The browser folder index no longer exists', 'NotFoundError');
     }
-    const handle = await directory.getFileHandle(file.name, { create: true });
-    const writable = await handle.createWritable();
+    const fileHandle = await directory.getFileHandle(file.name, { create: true });
+    const writable = await fileHandle.createWritable();
     try {
       await writable.write(text);
       await writable.close();
@@ -1170,6 +1211,10 @@ export class OPFSStorageProvider extends IStorageProvider {
       try {
         await writable.abort(error);
       } catch { /* Preserve the metadata failure, including if abort also fails. */ }
+      // A rejected close may have committed the entire shard. Confirm before releasing its lock.
+      if (registration !== undefined && await this.matchesNativeVolumePublication({ file, text, fileHandle, ...registration }).catch(() => false)) {
+        return;
+      }
       throw error;
     }
   };

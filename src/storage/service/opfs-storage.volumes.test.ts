@@ -9,6 +9,7 @@ class TestFileHandle {
   readError: Error | undefined;
   writeError: Error | undefined;
   closeError: Error | undefined;
+  afterClose: (() => void) | undefined;
   abortCount = 0;
 
   constructor({ name }: { name: string }) {
@@ -17,15 +18,21 @@ class TestFileHandle {
 
   readonly name: string;
 
+  async isSameEntry(other: FileSystemHandle): Promise<boolean> {
+    return other === this as unknown as FileSystemHandle;
+  }
+
   async getFile(): Promise<File> {
     if (this.readError) {
       throw this.readError;
     }
     const content = this.content;
+    const bytes = new TextEncoder().encode(content);
     return {
       name: this.name,
+      size: bytes.byteLength,
       text: async () => content,
-      arrayBuffer: async () => new TextEncoder().encode(content).buffer,
+      arrayBuffer: async () => bytes.buffer,
     } as File;
   }
 
@@ -49,6 +56,7 @@ class TestFileHandle {
           throw this.closeError;
         }
         this.content = content;
+        this.afterClose?.();
       },
       abort: async () => {
         this.abortCount++;
@@ -418,6 +426,78 @@ describe('OPFS volume publication', () => {
     index.closeError = undefined;
     await publish({ target: provider, volume: entry });
     expect((await provider.probeVolumeAccess({ volumeId: entry.id })).kind).toBe('native');
+  });
+
+  it('reads the existing index only once for a successful registration', async () => {
+    const entry = volume({ raw: 'documents-a1', name: 'Documents' });
+    const captured = await provider.ensureVolumeDirectory({ volumeId: entry.id });
+    const index = await (await shardDirectory({ shard: 'a1' })).getFileHandle('index.json', { create: true });
+    index.content = '{"volumes":{}}';
+    using reads = vi.spyOn(index, 'getFile');
+    await provider.publishVolume({ volume: entry, root: captured });
+    expect(reads).toHaveBeenCalledOnce();
+  });
+
+  it('recognizes a lost close response and never overwrites a later registration on retry', async () => {
+    const entry = volume({ raw: 'documents-a1', name: 'Documents' });
+    const captured = await provider.ensureVolumeDirectory({ volumeId: entry.id });
+    const shard = await shardDirectory({ shard: 'a1' });
+    const index = await shard.getFileHandle('index.json', { create: true });
+    index.content = '{"volumes":{}}';
+    index.afterClose = () => {
+      throw new Error('Lost response');
+    };
+    const register = () => provider.publishVolume({ volume: entry, root: captured });
+    await register();
+    expect(index.abortCount).toBe(1);
+    expect(await listedVolumes({ target: provider })).toEqual([entry]);
+
+    index.afterClose = undefined;
+    using writes = vi.spyOn(index, 'createWritable');
+    await register();
+    expect(writes).not.toHaveBeenCalled();
+    await provider.renameVolume({ volumeId: entry.id, name: 'Renamed' });
+    await expect(register()).rejects.toMatchObject({ name: 'InvalidStateError' });
+    expect(writes).toHaveBeenCalledOnce();
+    expect(await listedVolumes({ target: provider })).toEqual([{ ...entry, name: 'Renamed' }]);
+  });
+
+  it.each(['empty', 'BOM', 'sibling', 'directory', 'index', 'unreadable'] as const)('preserves the original close failure when the published index cannot be confirmed: %s', async fault => {
+    const entry = volume({ raw: 'documents-a1', name: 'Documents' });
+    const sibling = volume({ raw: 'other-a1', name: 'Other' });
+    await provider.ensureVolumeDirectory({ volumeId: sibling.id });
+    await publish({ target: provider, volume: sibling });
+    const captured = await provider.ensureVolumeDirectory({ volumeId: entry.id });
+    const shard = await shardDirectory({ shard: 'a1' });
+    const index = await shard.getFileHandle('index.json');
+    const error = new Error('Close failed');
+    index.afterClose = () => {
+      switch (fault) {
+      case 'empty': index.content = '';
+        break;
+      case 'BOM': index.content = '\uFEFF' + index.content;
+        break;
+      case 'sibling': index.content = index.content.replace('Other', 'Third');
+        break;
+      case 'directory': shard.children.set('documents-a1', new TestDirectoryHandle({ name: 'documents-a1' }));
+        break;
+      case 'index': {
+        const replacement = new TestFileHandle({ name: 'index.json' });
+        replacement.content = index.content;
+        shard.children.set('index.json', replacement);
+        break;
+      }
+      case 'unreadable': index.readError = new Error('Read failed');
+        break;
+      default: throw new Error(String(fault satisfies never));
+      }
+      throw error;
+    };
+    await expect(provider.publishVolume({ volume: entry, root: captured })).rejects.toBe(error);
+    expect(index.abortCount).toBe(1);
+    expect(shard.children.has('index.json')).toBe(true);
+    expect(shard.children.has('documents-a1')).toBe(true);
+    expect(shard.children.has('other-a1')).toBe(true);
   });
 
   it('keeps the eager file import API complete on return', async () => {
