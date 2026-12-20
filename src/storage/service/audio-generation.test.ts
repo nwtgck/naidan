@@ -128,6 +128,44 @@ describe('audio workspaces', () => {
     expect(await loadAudioWorkspace(drama)).toEqual({ revision: 3, selected: 0, sessions: [] });
   });
 
+  it('shares the original line with its character and keeps the voice across deletion and reload', async () => {
+    using fs = storage();
+    const audio = new Blob(['original'], { type: 'audio/wav' });
+    const voiceReference = { id: 'voice', audio, duration: 4, peerId: 'gpu', peerPublicKey: 'key' };
+    const session: DramaSession = {
+      id: 1,
+      name: 'Scene',
+      whole: false,
+      mixes: 1,
+      lineModel: 'irodori',
+      scriptModel: '',
+      cast: [{ name: 'A', voice: 'Aiden', saved: '', autoVoice: true, voiceReference }],
+      lines: [{
+        id: 1,
+        actor: 0,
+        text: 'Line',
+        direction: '',
+        pause: 0,
+        takes: 1,
+        output: { audio, duration: 4, modelId: 'irodori', text: 'Line', voice: '', voiceReferenceId: 'voice' },
+      }],
+    };
+    await saveAudioWorkspace({ ...drama, expectedRevision: 0, selected: 1, sessions: [session] });
+    expect(fs.files.size).toBe(2);
+    const { sessions } = await loadAudioWorkspace(drama);
+    const loaded = sessions[0]!;
+    expect(loaded.cast[0]!.voiceReference!.audio).toBe(loaded.lines[0]!.output!.audio);
+    expect(loaded.lines[0]!.output!.voiceReferenceId).toBe('voice');
+    loaded.lines = [];
+    await saveAudioWorkspace({ ...drama, expectedRevision: 1, selected: 1, sessions });
+    const restored = (await loadAudioWorkspace(drama)).sessions[0]!.cast[0]!;
+    expect(restored.voiceReference).toMatchObject({ id: 'voice', duration: 4, peerId: 'gpu', peerPublicKey: 'key' });
+    expect(await restored.voiceReference!.audio.text()).toBe('original');
+    delete loaded.cast[0]!.voiceReference;
+    await saveAudioWorkspace({ ...drama, expectedRevision: 2, selected: 1, sessions });
+    expect(fs.files.size).toBe(1);
+  });
+
   it('retains a shared take until its last owner is removed and refuses incomplete audio', async () => {
     using fs = storage();
     const original = script();

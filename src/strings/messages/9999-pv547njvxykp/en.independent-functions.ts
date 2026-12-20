@@ -1,3 +1,19 @@
+export const AudioDrama__script_voice = (): string => 'Script voice';
+
+export const AudioDrama__choose_automatically = (): string => 'Choose automatically';
+
+export const AudioDrama__use_a_line_or_sample = (): string => 'Use a suitable line as the voice reference. If none fits, generate a separate sample.';
+
+export const AudioDrama__choose_a_new_voice = (): string => 'Choose a new voice';
+
+export const AudioDrama__use_this_voice = (): string => 'Use this line as the character’s voice';
+
+export const AudioDrama__preview_voice = (): string => 'Preview voice';
+
+export const AudioDrama__preparing_voice = (): string => 'Preparing voice…';
+
+export const generateDrama__could_not_establish_voice = (): string => 'Could not establish a clear voice. Try again or choose a saved voice.';
+
 export const scriptData__line = ({ line, message }: { line: number; message: string }): string => `Line ${line} — ${message}`;
 
 export const scriptData__entry = ({ entry, message }: { entry: number; message: string }): string => `Entry ${entry} — ${message}`;

@@ -1,3 +1,19 @@
+export const AudioDrama__script_voice = (): string => '이 대본의 목소리';
+
+export const AudioDrama__choose_automatically = (): string => '자동 선택';
+
+export const AudioDrama__use_a_line_or_sample = (): string => '적절한 대사를 참조 음성으로 사용합니다. 적절한 대사가 없으면 예문으로 별도의 음성을 생성합니다.';
+
+export const AudioDrama__choose_a_new_voice = (): string => '목소리 다시 선택';
+
+export const AudioDrama__use_this_voice = (): string => '이 대사의 목소리를 등장인물에 적용';
+
+export const AudioDrama__preview_voice = (): string => '목소리 미리 듣기';
+
+export const AudioDrama__preparing_voice = (): string => '목소리 준비 중…';
+
+export const generateDrama__could_not_establish_voice = (): string => '참조 음성을 만들지 못했습니다. 다시 시도하거나 저장한 음성을 선택하세요.';
+
 export const scriptData__line = ({ line, message }: { line: number; message: string }): string => `${line}행 — ${message}`;
 
 export const scriptData__entry = ({ entry, message }: { entry: number; message: string }): string => `항목 ${entry} — ${message}`;

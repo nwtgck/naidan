@@ -3,15 +3,18 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ref } from 'vue';
 import type { AudioInference } from '@/01-models/audio-inference';
+import SettingsSelect from '@/components/SettingsSelect.vue';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import AudioDrama from './AudioDrama.vue';
 import ExportOptions from './ExportOptions.vue';
 import StudioPlayer from './StudioPlayer.vue';
 import { decodeAudio } from './audio-io';
+import { voiceSampleText } from './drama-voice';
 
 const fixture = vi.hoisted(() => ({
   synthesize: vi.fn<AudioInference['synthesizeSpeech']>(),
   install: vi.fn(async () => {}),
+  irodori: false,
 }));
 vi.mock('./local-inference', () => ({ localAudioInference: { synthesizeSpeech: fixture.synthesize } }));
 vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: ref({ storageType: 'memory' }), initialized: ref(true) }) }));
@@ -22,7 +25,7 @@ vi.mock('./inventory', () => ({}));
 vi.mock('./models', () => ({
   defaultModel: ({ name }: { name: string }) => name,
   localModels: new Set(),
-  modelFor: ({ modelId }: { modelId: string }) => ({ speech: modelId === 'Drama 3' ? 'drama3' : 'qwen-instruct' }),
+  modelFor: ({ modelId }: { modelId: string }) => ({ speech: modelId === 'Drama 3' ? 'drama3' : fixture.irodori ? 'irodori-v5' : 'qwen-instruct' }),
   studioDownloadRequest: () => ({}),
   ensureStudioModel: fixture.install,
 }));
@@ -33,6 +36,7 @@ enableAutoUnmount(afterEach);
 beforeEach(async () => {
   await ensureAllStringsForTest({ locale: 'en' });
   vi.clearAllMocks();
+  fixture.irodori = false;
   vi.stubGlobal('Blob', NodeBlob);
   fixture.synthesize.mockImplementation(async ({ input }) => ({
     reason: 'complete',
@@ -42,6 +46,45 @@ beforeEach(async () => {
 });
 
 afterEach(() => vi.unstubAllGlobals());
+
+it('previews, replaces and resets an automatic character voice independently of the final mix', async () => {
+  fixture.irodori = true;
+  fixture.synthesize.mockImplementation(async ({ input }) => ({
+    reason: 'complete',
+    sampleRate: 8000,
+    samples: input.text === voiceSampleText ? new Float32Array(24000).fill(0.25) : new Float32Array(8000).fill(-0.5),
+  }));
+  const ui = mount(AudioDrama, { global });
+  const line = ui.get('[data-testid="drama-line-1"]');
+  const voice = ui.get('[data-testid="drama-character-voice"]');
+  const selector = ui.findAllComponents(SettingsSelect).find(item => item.vm.$attrs['data-testid'] === 'drama-character-voice')!;
+  expect(voice.text()).toContain('Choose automatically');
+  await line.get('[data-testid="speech-raw"]').trigger('click');
+  await line.get('[data-testid="speech-source"]').setValue('Hi!');
+  const generate = line.get('[data-testid="drama-generate-line"]');
+  await generate.trigger('click');
+  await vi.waitFor(() => expect(voice.text()).toContain('Script voice'));
+  expect(fixture.synthesize.mock.calls.map(([{ input }]) => input.text)).toEqual([voiceSampleText, 'Hi!']);
+  expect(ui.getComponent(StudioPlayer).props('duration')).toBe(1);
+  await ui.get('[data-testid="drama-preview-voice"]').trigger('click');
+  expect(ui.findAllComponents(StudioPlayer).map(player => player.props('duration'))).toEqual([3, 1]);
+  await line.get('[data-testid="drama-pin-voice"]').trigger('click');
+  expect(ui.findAllComponents(StudioPlayer)).toHaveLength(1);
+  expect(line.text()).not.toContain('Edited');
+  await generate.trigger('click');
+  await vi.waitFor(() => expect(fixture.synthesize.mock.calls[2]?.[0].input.reference?.samples[0]).toBe(-0.5));
+  await flushPromises();
+  selector.vm.$emit('update:modelValue', 'reset');
+  await flushPromises();
+  expect(voice.text()).toContain('Choose automatically');
+  expect(ui.find('[data-testid="drama-preview-voice"]').exists()).toBe(false);
+  selector.vm.$emit('update:modelValue', 'none');
+  await flushPromises();
+  expect(voice.text()).toContain('No reference');
+  await generate.trigger('click');
+  await vi.waitFor(() => expect(fixture.synthesize).toHaveBeenCalledTimes(4));
+  expect(fixture.synthesize.mock.calls[3]![0].input.reference).toBeUndefined();
+});
 
 it('exports the actual line mix and updates order and pauses without running synthesis again', async () => {
   const ui = mount(AudioDrama, { global });

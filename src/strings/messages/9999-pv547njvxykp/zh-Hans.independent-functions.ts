@@ -1,3 +1,19 @@
+export const AudioDrama__script_voice = (): string => '本剧本的声音';
+
+export const AudioDrama__choose_automatically = (): string => '自动选择';
+
+export const AudioDrama__use_a_line_or_sample = (): string => '使用合适的台词作为参考音频。若没有合适的台词，则用例句单独生成样本。';
+
+export const AudioDrama__choose_a_new_voice = (): string => '重新选择声音';
+
+export const AudioDrama__use_this_voice = (): string => '将这句台词的声音设为角色声音';
+
+export const AudioDrama__preview_voice = (): string => '试听声音';
+
+export const AudioDrama__preparing_voice = (): string => '正在准备声音…';
+
+export const generateDrama__could_not_establish_voice = (): string => '无法生成参考音频。请重试或选择已保存的声音。';
+
 export const scriptData__line = ({ line, message }: { line: number; message: string }): string => `第 ${line} 行\u3000${message}`;
 
 export const scriptData__entry = ({ entry, message }: { entry: number; message: string }): string => `第 ${entry} 项\u3000${message}`;

@@ -1,3 +1,19 @@
+export const AudioDrama__script_voice = (): string => 'Stimme im Skript';
+
+export const AudioDrama__choose_automatically = (): string => 'Automatisch auswählen';
+
+export const AudioDrama__use_a_line_or_sample = (): string => 'Eine passende Zeile dient als Stimmreferenz. Fehlt eine solche Zeile, wird eine separate Hörprobe erzeugt.';
+
+export const AudioDrama__choose_a_new_voice = (): string => 'Neue Stimme wählen';
+
+export const AudioDrama__use_this_voice = (): string => 'Die Stimme dieser Zeile für die Figur verwenden';
+
+export const AudioDrama__preview_voice = (): string => 'Stimme anhören';
+
+export const AudioDrama__preparing_voice = (): string => 'Stimme wird vorbereitet…';
+
+export const generateDrama__could_not_establish_voice = (): string => 'Die Stimmreferenz konnte nicht erstellt werden. Versuche es erneut oder wähle eine gespeicherte Stimme.';
+
 export const scriptData__line = ({ line, message }: { line: number; message: string }): string => `Zeile ${line} – ${message}`;
 
 export const scriptData__entry = ({ entry, message }: { entry: number; message: string }): string => `Eintrag ${entry} – ${message}`;

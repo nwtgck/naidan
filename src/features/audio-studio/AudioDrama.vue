@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue';
-import { AudioLinesIcon, ChevronDownIcon, ChevronUpIcon, DownloadIcon, HeadphonesIcon, ListMusicIcon, PlayIcon, PlusIcon, RefreshCwIcon, SlidersHorizontalIcon, SquareIcon, Trash2Icon, UsersIcon, XIcon } from 'lucide-vue-next';
+import { AudioLinesIcon, ChevronDownIcon, ChevronUpIcon, DownloadIcon, HeadphonesIcon, ListMusicIcon, PlayIcon, PlusIcon, RefreshCwIcon, SlidersHorizontalIcon, SquareIcon, Trash2Icon, UserRoundCheckIcon, UsersIcon, XIcon } from 'lucide-vue-next';
+import { maxReferenceSeconds } from '@/01-models/audio-inference';
 import type { DramaActor, DramaLine, DramaSession } from '@/01-models/audio-workspace';
 import SettingsFormSelect from '@/components/SettingsFormSelect.vue';
 import SettingsSelect from '@/components/SettingsSelect.vue';
@@ -8,6 +9,7 @@ import { ensureStrings, lazyStrings } from '@/strings';
 import AudioTarget from './AudioTarget.vue';
 import { useAudioTarget } from './audio-target';
 import { newActor } from './drama-script';
+import { characterVoice, createVoiceReference, sameVoiceTarget } from './drama-voice';
 import DramaScriptDialog from './DramaScriptDialog.vue';
 import ExportOptions from './ExportOptions.vue';
 import { mixDialogue, type DramaMix } from './mix';
@@ -56,8 +58,9 @@ const selected = ref(1);
 const time = ref(0);
 const playing = ref(false);
 const exporting = ref(false);
-const audition = ref<{ id: number, playing: boolean }>();
+const audition = ref<{ id?: number, voiceId?: string, playing: boolean }>();
 const currentLine = ref<number>();
+const preparingVoice = ref(false);
 const { progress, error, start, stop } = useAudioRun({ project });
 const busy = computed(() => !!progress.value);
 const model = computed({
@@ -96,10 +99,51 @@ const mismatch = computed(() => speech.value.profile !== 'unknown' && project.va
 const canRun = computed(() => ready.value && target.ready.value && !!model.value && speech.value.profile !== 'unknown' && !mismatch.value && !tooManyActors.value);
 const download = computed(() => !target.remote.value && !!studioDownloadRequest({ modelId: model.value }));
 const characters = computed(() => project.value.cast.map((item, index) => ({ value: index, label: item.name })));
-const voiceNames = computed(() => ['', ...voiceLibrary.value]);
-const voiceLabels = computed(() => ({
-  '': speech.value.referenceRequired ? lazyStrings.AudioDrama__select_voice() : lazyStrings.AudioDrama__no_reference(),
+const cast = computed(() => project.value.cast.map(actor => {
+  const reference = characterVoice({ project: project.value, actor });
+  const automatic = !speech.value.referenceRequired || !!reference;
+  const library = voiceLibrary.value.map(name => ({ value: 'saved:' + name, label: name }));
+  if (actor.saved && !voiceLibrary.value.includes(actor.saved)) {
+    library.unshift({ value: 'saved:' + actor.saved, label: actor.saved });
+  }
+  const selectedVoice = actor.saved ? 'saved:' + actor.saved : actor.autoVoice === false ? 'none' : 'auto';
+  const options = [
+    ...automatic ? [{
+      value: 'auto',
+      label: reference ? lazyStrings.AudioDrama__script_voice() : lazyStrings.AudioDrama__choose_automatically(),
+      detail: reference ? undefined : lazyStrings.AudioDrama__use_a_line_or_sample(),
+    }] : [],
+    ...reference && !speech.value.referenceRequired ? [{ value: 'reset', label: lazyStrings.AudioDrama__choose_a_new_voice() }] : [],
+    ...library,
+    ...speech.value.referenceRequired ? [] : [{ value: 'none', label: lazyStrings.AudioDrama__no_reference() }],
+  ];
+  return { actor, reference, selectedVoice: options.some(option => option.value === selectedVoice) ? selectedVoice : undefined, options };
 }));
+
+function selectVoice({ actor, value }: { actor: DramaActor, value: string }) {
+  audition.value = undefined;
+  actor.saved = value.startsWith('saved:') ? value.slice('saved:'.length) : '';
+  actor.autoVoice = value !== 'none';
+  if (value === 'reset') {
+    actor.voiceReference = undefined;
+  }
+}
+
+function pinVoice({ line }: { line: DramaLine }) {
+  const actor = project.value.cast[line.actor];
+  const take = line.output;
+  if (!actor || busy.value || !take || take.duration > maxReferenceSeconds || !sameVoiceTarget({ project: project.value, recording: take })) {
+    return;
+  }
+  selectVoice({ actor, value: 'auto' });
+  actor.voiceReference = createVoiceReference({
+    audio: take.audio,
+    duration: take.duration,
+    peerId: take.peerId,
+    peerPublicKey: take.peerPublicKey,
+  });
+}
+
 const rows = computed(() => project.value.lines.map((item, index) => ({
   item,
   label: lazyStrings.AudioDrama__line({ number: index + 1 }),
@@ -120,8 +164,9 @@ const missingVoices = computed(() => {
   const missing = new Set<number>();
   if (speech.value.custom && !project.value.whole) {
     for (const line of spokenLines.value) {
-      const name = project.value.cast[line.actor]?.saved;
-      if (name ? !voiceRecording({ name }) : speech.value.referenceRequired) {
+      const entry = cast.value[line.actor];
+      const name = entry?.actor.saved;
+      if (name ? !voiceRecording({ name }) : speech.value.referenceRequired && (!entry?.reference || entry.actor.autoVoice === false)) {
         missing.add(line.actor);
       }
     }
@@ -214,9 +259,9 @@ function jump({ id }: { id: number }) {
   audition.value = undefined;
 }
 
-function preview({ id }: { id: number }) {
+function preview({ id, voiceId }: { id?: number, voiceId?: string }) {
   playing.value = false;
-  audition.value = audition.value?.id === id ? undefined : { id, playing: true };
+  audition.value = audition.value?.id === id && audition.value?.voiceId === voiceId ? undefined : { id, voiceId, playing: true };
 }
 
 async function applyScript({ cast, lines, modelId, notation, whole, unchanged, destination }: {
@@ -235,6 +280,7 @@ async function applyScript({ cast, lines, modelId, notation, whole, unchanged, d
   };
   switch (destination) {
   case 'new': {
+    next.cast = cast.map(actor => ({ ...actor, voiceReference: undefined }));
     const title = spokenText({ text: lines[0]?.text ?? '', notation }).trim().split('\n')[0] || await ensureStrings.AudioDrama__new_script();
     addProjects({ drafts: [{ ...next, name: Array.from(title).slice(0, 32).join('') }], selectFirst: !busy.value });
     return;
@@ -290,6 +336,7 @@ function run({ only }: { only: DramaLine | undefined }) {
   const active = project.value;
   const profile = speech.value;
   currentLine.value = undefined;
+  preparingVoice.value = false;
   playing.value = false;
   audition.value = undefined;
   void start({
@@ -301,8 +348,9 @@ function run({ only }: { only: DramaLine | undefined }) {
       onProgress,
       recording: voiceRecording,
       target: { inference: target.inference(), remote: target.remote.value },
-      onLine: ({ line }) => {
+      onLine: ({ line, preparingVoice: preparing }) => {
         currentLine.value = line?.id;
+        preparingVoice.value = preparing;
       },
     }),
   });
@@ -359,6 +407,11 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
               </SpeechScriptEditor>
               <div v-if="!project.whole" class="ms-row line-actions">
                 <small v-if="lineChanged">{{ lazyStrings.AudioDrama__edited() }}</small>
+                <button v-if="speech.custom && item.output && sameVoiceTarget({ project, recording: item.output })" type="button" class="ms-icon" data-testid="drama-pin-voice"
+                        :disabled="busy || item.output.duration > maxReferenceSeconds || cast[item.actor]?.reference?.audio === item.output.audio && cast[item.actor]?.selectedVoice === 'auto'"
+                        :title="lazyStrings.AudioDrama__use_this_voice()" :aria-label="lazyStrings.AudioDrama__use_this_voice()" @click="pinVoice({ line: item })">
+                  <UserRoundCheckIcon :size="16" />
+                </button>
                 <button v-if="item.output" type="button" class="ms-icon" data-testid="drama-preview" :aria-label="audition?.id === item.id ? lazyStrings.AudioDrama__stop_preview() : lazyStrings.AudioDrama__play_line()" @click="preview({ id: item.id })">
                   <component :is="audition?.id === item.id ? (audition.playing ? SquareIcon : XIcon) : PlayIcon" :size="13" fill="currentColor" />
                 </button>
@@ -380,14 +433,27 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
             <h2 class="ms-row"><UsersIcon :size="17" class="ms-accent" />{{ lazyStrings.AudioDrama__cast() }}</h2>
             <button type="button" class="ms-button" @click="project.cast.push(newActor({ index: project.cast.length }))"><PlusIcon :size="15" />{{ lazyStrings.AudioDrama__add() }}</button>
           </div>
-          <div v-for="(actor, i) in project.cast" :key="i" class="ms-row cast" :style="{ '--actor': tint({ index: i }) }">
-            <span class="dot" />
-            <input v-model="actor.name" :aria-label="lazyStrings.AudioDrama__character_number({ number: i + 1 })" :placeholder="lazyStrings.AudioDrama__name()" />
-            <StudioSelect v-if="!project.whole && speech.custom" v-model="actor.saved" :options="voiceNames"
-                          :labels="voiceLabels" :label="lazyStrings.AudioDrama__voice_for({ name: actor.name })" />
-            <StudioSelect v-else-if="!project.whole" v-model="actor.voice" :options="speakers" :label="lazyStrings.AudioDrama__voice_for({ name: actor.name })" />
-            <small v-else>{{ lazyStrings.AudioDrama__model_selects_the_voice() }}</small>
-          </div>
+          <template v-for="({ actor, reference, selectedVoice, options }, i) in cast" :key="i">
+            <div class="ms-row cast" :style="{ '--actor': tint({ index: i }) }">
+              <span class="dot" />
+              <input v-model="actor.name" :aria-label="lazyStrings.AudioDrama__character_number({ number: i + 1 })" :placeholder="lazyStrings.AudioDrama__name()" />
+              <template v-if="!project.whole && speech.custom">
+                <SettingsSelect data-testid="drama-character-voice" :model-value="selectedVoice" :options :label="lazyStrings.AudioDrama__voice_for({ name: actor.name })"
+                                :placeholder="lazyStrings.AudioDrama__select_voice()" :menu-width-rem="17" size="compact" presentation="toolbar"
+                                :search="options.length > 7 ? { label: lazyStrings.StudioSelect__filter_options(), noResults: lazyStrings.StudioSelect__no_matching_options() } : undefined"
+                                @update:model-value="selectVoice({ actor, value: $event })" />
+                <button v-if="reference && selectedVoice === 'auto'" class="ms-icon" type="button" data-testid="drama-preview-voice"
+                        :aria-label="audition?.voiceId === reference.id ? lazyStrings.AudioDrama__stop_preview() : lazyStrings.AudioDrama__preview_voice()"
+                        @click="preview({ voiceId: reference.id })">
+                  <component :is="audition?.voiceId === reference.id ? (audition.playing ? SquareIcon : XIcon) : PlayIcon" :size="13" fill="currentColor" />
+                </button>
+              </template>
+              <StudioSelect v-else-if="!project.whole" v-model="actor.voice" :options="speakers" :label="lazyStrings.AudioDrama__voice_for({ name: actor.name })" />
+              <small v-else>{{ lazyStrings.AudioDrama__model_selects_the_voice() }}</small>
+            </div>
+            <StudioPlayer v-if="!project.whole && speech.custom && reference && audition?.voiceId === reference.id"
+                          :audio="reference.audio" :duration="reference.duration" v-model:playing="audition.playing" hide-wave />
+          </template>
           <small v-if="missingVoices.size" role="status" data-testid="drama-needs-voice">
             {{ voiceLibrary.length ? lazyStrings.AudioDrama__choose_voices_for({ names: missingNames }) : lazyStrings.AudioDrama__save_a_voice_first() }}
           </small>
@@ -400,7 +466,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
           <small v-if="tooManyActors" role="alert">{{ lazyStrings.AudioDrama__first_sixteen_characters() }}</small>
           <small v-else-if="mismatch" role="alert">{{ lazyStrings.AudioDrama__choose_matching_model() }}</small>
           <small v-else-if="target.ready.value && speech.profile === 'unknown'">{{ lazyStrings.AudioDrama__select_a_speech_model() }}</small>
-          <StudioRunButton :disabled="!canRun || !spokenLines.length || missingVoices.size > 0" :progress :status="lazyStrings.AudioDrama__generating_audio()" @start="run({ only: undefined })" @cancel="stop">
+          <StudioRunButton :disabled="!canRun || !spokenLines.length || missingVoices.size > 0" :progress :status="preparingVoice ? lazyStrings.AudioDrama__preparing_voice() : lazyStrings.AudioDrama__generating_audio()" @start="run({ only: undefined })" @cancel="stop">
             {{ download ? lazyStrings.AudioDrama__download_and_generate() : lazyStrings.AudioDrama__generate_all() }}
           </StudioRunButton>
           <p v-if="error" class="notice" role="alert">{{ error }}</p>

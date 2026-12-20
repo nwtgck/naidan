@@ -1,3 +1,19 @@
+export const AudioDrama__script_voice = (): string => 'Voz del guion';
+
+export const AudioDrama__choose_automatically = (): string => 'Elegir automáticamente';
+
+export const AudioDrama__use_a_line_or_sample = (): string => 'Usa una línea adecuada como referencia. Si no la hay, genera una muestra aparte.';
+
+export const AudioDrama__choose_a_new_voice = (): string => 'Elegir otra voz';
+
+export const AudioDrama__use_this_voice = (): string => 'Usar la voz de esta línea para el personaje';
+
+export const AudioDrama__preview_voice = (): string => 'Escuchar la voz';
+
+export const AudioDrama__preparing_voice = (): string => 'Preparando la voz…';
+
+export const generateDrama__could_not_establish_voice = (): string => 'No se pudo crear una voz de referencia. Inténtalo de nuevo o elige una voz guardada.';
+
 export const scriptData__line = ({ line, message }: { line: number; message: string }): string => `Línea ${line} — ${message}`;
 
 export const scriptData__entry = ({ entry, message }: { entry: number; message: string }): string => `Entrada ${entry} — ${message}`;

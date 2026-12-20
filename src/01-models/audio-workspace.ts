@@ -33,10 +33,22 @@ export type DramaTake<Audio = Blob> = AudioPeer & {
   modelId: string,
   text: string,
   voice: string,
+  voiceReferenceId?: string,
   seed?: string,
   instructions?: string,
 };
-export type DramaActor = { name: string, voice: string, saved: string };
+export type DramaVoiceReference<Audio = Blob> = AudioPeer & {
+  id: string,
+  audio: Audio,
+  duration: number,
+};
+export type DramaActor<Audio = Blob> = {
+  name: string,
+  voice: string,
+  saved: string,
+  autoVoice?: boolean,
+  voiceReference?: DramaVoiceReference<Audio>,
+};
 export type DramaLine<Audio = Blob> = {
   id: number,
   actor: number,
@@ -49,7 +61,7 @@ export type DramaLine<Audio = Blob> = {
 export type DramaSession<Audio = Blob> = AudioPeer & {
   id: number,
   name: string,
-  cast: DramaActor[],
+  cast: DramaActor<Audio>[],
   lines: DramaLine<Audio>[],
   whole: boolean,
   mixes: number,
@@ -84,7 +96,15 @@ export const mapAudioSessions: {
   })),
   drama: ({ sessions, convert }) => sessions.map(session => ({
     ...session,
-    cast: session.cast.map(actor => ({ ...actor })),
+    // Keep the character's original recording alive after its line is
+    // replaced or deleted. The store shares a file for identical Blobs.
+    cast: session.cast.map(actor => ({
+      ...actor,
+      voiceReference: actor.voiceReference && {
+        ...actor.voiceReference,
+        audio: convert({ audio: actor.voiceReference.audio }),
+      },
+    })),
     lines: session.lines.map(line => ({
       ...line,
       output: line.output && { ...line.output, audio: convert({ audio: line.output.audio }) },

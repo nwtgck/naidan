@@ -1,3 +1,19 @@
+export const AudioDrama__script_voice = (): string => 'この台本の声';
+
+export const AudioDrama__choose_automatically = (): string => '自動で決める';
+
+export const AudioDrama__use_a_line_or_sample = (): string => '台詞を参照音声に使います。適した台詞がない場合は、例文で声を作ります。';
+
+export const AudioDrama__choose_a_new_voice = (): string => '声を決め直す';
+
+export const AudioDrama__use_this_voice = (): string => 'この台詞の声を登場人物に設定';
+
+export const AudioDrama__preview_voice = (): string => '声を試聴';
+
+export const AudioDrama__preparing_voice = (): string => '声を準備中…';
+
+export const generateDrama__could_not_establish_voice = (): string => '参照音声を作れませんでした。もう一度試すか、保存した声を選んでください。';
+
 export const scriptData__line = ({ line, message }: { line: number; message: string }): string => `${line} 行目\u3000${message}`;
 
 export const scriptData__entry = ({ entry, message }: { entry: number; message: string }): string => `${entry} 件目\u3000${message}`;
