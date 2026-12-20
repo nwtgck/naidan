@@ -12,7 +12,7 @@ export const launcher__create = (): string => "Create";
 
 export const launcher__create_images_from_text = (): string => "Create images from text";
 
-export const launcher__create_subtitles_and_edit_video = (): string => "Create subtitles and edit video";
+export const launcher__create_subtitles_and_edit_video = (): string => "Create and edit subtitles for audio and video";
 
 export const launcher__developer_tools = (): string => "Developer tools";
 
@@ -52,7 +52,7 @@ export const launcher__translation = (): string => "Translation";
 
 export const launcher__turn_recordings_and_videos_into_text = (): string => "Turn recordings and videos into text";
 
-export const launcher__video_and_subtitle_editing = (): string => "Video and subtitle editing";
+export const launcher__video_and_subtitle_editing = (): string => "Subtitle editor";
 
 export const launcher__workflows = (): string => "Workflows";
 

@@ -1,5 +1,6 @@
 import type { NaidanPeerImplementation, PeerProvidedMethods } from './contract';
 import { listChatModels, generateChat, listImageModels, generateImage } from './handlers/inference/handlers';
+import { makeAudioHandlers } from './handlers/inference/audio';
 import type { InferenceDependencies } from './handlers/inference/handlers';
 
 /** The single implementation index. Method access is enforced by naidan-rpc
@@ -30,6 +31,7 @@ export function createNaidanPeerImplementation({ inference, providedMethods }: {
       rest satisfies Record<PropertyKey, never>;
       return generateImage({ ...inference, input, notify, signal });
     },
+    ...makeAudioHandlers({ inference }),
   };
 }
 

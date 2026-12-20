@@ -82,7 +82,7 @@ it('allows standalone speech facades and model classification while excluding ho
     throw new Error('Expected speech boundary hooks');
   }
   expect(getNativeLicenseSource()).toBeUndefined();
-  for (const file of ['models.ts', 'worker/model-file.ts', 'recognition/models.ts', 'recognition/controller.ts', 'investigation/types.ts', 'investigation/recorder.ts', 'investigation/collection.ts', 'investigation/archive.ts']) {
+  for (const file of ['models.ts', 'worker/model-file.ts', 'recognition/models.ts', 'recognition/controller.ts', 'production/client.ts', 'investigation/types.ts', 'investigation/recorder.ts', 'investigation/collection.ts', 'investigation/archive.ts']) {
     expect(load.call({} as never, path.join(rootDir, 'src/features/speech-cpp-browser', file))).toBeUndefined();
   }
   const aliases = createStandaloneFacadeAliases({ resolvePath: relative => path.resolve(rootDir, relative) });
@@ -95,7 +95,7 @@ it('allows standalone speech facades and model classification while excluding ho
   for (const id of Object.keys(facadeModules)) {
     expect(load.call({} as never, id)).toBeUndefined();
   }
-  for (const file of ['resources.ts', 'worker/client-hosted.ts', 'worker/entry.ts', 'worker/native-memory.ts', 'worker/native-log-router.ts', 'worker/native-observation.ts', 'recognition/worker/client-hosted.ts', 'recognition/worker/entry.ts', 'recognition/worker/native-model.ts']) {
+  for (const file of ['resources.ts', 'worker/client-hosted.ts', 'worker/entry.ts', 'worker/native-memory.ts', 'worker/native-log-router.ts', 'worker/native-observation.ts', 'recognition/worker/client-hosted.ts', 'recognition/worker/entry.ts', 'recognition/worker/native-model.ts', 'production/worker/client-hosted.ts', 'production/worker/entry.ts', 'production/worker/native.ts']) {
     expect(() => load.call({} as never, path.join(rootDir, 'src/features/speech-cpp-browser', file))).toThrow('Hosted speech runtime');
   }
   const emitted: unknown[] = [];

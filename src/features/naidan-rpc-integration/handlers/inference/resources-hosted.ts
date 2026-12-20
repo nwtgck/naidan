@@ -16,6 +16,9 @@ import { initialProfile } from '@/features/stable-diffusion-cpp-browser/capabili
 import { configurationSchema, requestSchema, workerResultSchema, resolveBf16WeightType } from '@/features/stable-diffusion-cpp-browser/types';
 import type { Request, ModelSlot } from '@/features/stable-diffusion-cpp-browser/types';
 import rawConfiguration from 'virtual:stable-diffusion-cpp-browser/config';
+import speechConfiguration from 'virtual:speech-cpp-browser/config';
+import { speechHostedUnavailableReason } from '@/features/speech-cpp-browser/runtime/hosted-capability';
+import { bindAudioInference } from './resources';
 import type { OwnedInferenceResources } from './resources';
 import { imageModelSelectionSchema, imageCatalogItemSchema, peerImageParametersSchema, peerImageResolvedParametersSchema } from '@/features/naidan-rpc-integration/contract';
 import type { PeerImageFile, PeerImageCatalogItem } from '@/features/naidan-rpc-integration/contract';
@@ -89,6 +92,7 @@ function modelFile({ candidate, slot }: { candidate: ModelCandidate, slot: Model
 export function createReadOnlyResources({ directories }: { directories(): readonly { id: HostModelDirectoryId, name: string }[] }): OwnedInferenceResources {
   const lifetime = new AbortController();
   const chat = createReadOnlyLlamaCppClient();
+  const audioRetirements = new Set<Promise<void>>();
   let closing: Promise<void> | undefined;
   const operationSignal = ({ signal }: { signal: AbortSignal }) => {
     const combined = AbortSignal.any([signal, lifetime.signal]);
@@ -118,6 +122,29 @@ export function createReadOnlyResources({ directories }: { directories(): readon
     return { ...result, candidates: result.candidates.filter(candidate => !stale.has(candidate.repositoryKey)) };
   };
   return {
+    audio: bindAudioInference({
+      async dispatch({ signal, run }) {
+        signal = operationSignal({ signal });
+        // A saved GGUF alone does not make this device a usable audio target.
+        // Check discovery as well as execution before loading the local engine.
+        const unavailable = speechHostedUnavailableReason({ configuration: speechConfiguration });
+        if (unavailable !== undefined) {
+          throw new Error('Local audio inference is unavailable (' + unavailable + ')');
+        }
+        const retired = Promise.withResolvers<void>();
+        audioRetirements.add(retired.promise);
+        try {
+          const { localAudioInference } = await import('@/features/audio-studio/local-inference');
+          signal.throwIfAborted();
+          const result = await run({ audio: localAudioInference, signal });
+          signal.throwIfAborted();
+          return result;
+        } finally {
+          retired.resolve();
+          audioRetirements.delete(retired.promise);
+        }
+      },
+    }),
     async listChatModels({ signal }) {
       signal = operationSignal({ signal });
       const models = await llamaCppBrowserService.listModelEntries({ signal });
@@ -443,7 +470,7 @@ export function createReadOnlyResources({ directories }: { directories(): readon
       }
       image = undefined;
       // A failing dispose must not let the other native operation retire early.
-      void Promise.allSettled([retiring, imageRetirement, imageDisposal]).then(results => {
+      void Promise.allSettled([retiring, imageRetirement, imageDisposal, ...audioRetirements]).then(results => {
         for (const result of results) {
           switch (result.status) {
           case 'fulfilled': break;

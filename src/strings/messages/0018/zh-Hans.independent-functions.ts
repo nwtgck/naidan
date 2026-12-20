@@ -12,7 +12,7 @@ export const launcher__create = (): string => "创作";
 
 export const launcher__create_images_from_text = (): string => "根据文字生成图像";
 
-export const launcher__create_subtitles_and_edit_video = (): string => "制作字幕并编辑视频";
+export const launcher__create_subtitles_and_edit_video = (): string => "为音频和视频制作和编辑字幕";
 
 export const launcher__developer_tools = (): string => "开发者工具";
 
@@ -52,7 +52,7 @@ export const launcher__translation = (): string => "翻译";
 
 export const launcher__turn_recordings_and_videos_into_text = (): string => "将录音和视频转换为文字";
 
-export const launcher__video_and_subtitle_editing = (): string => "视频与字幕编辑";
+export const launcher__video_and_subtitle_editing = (): string => "字幕制作与编辑";
 
 export const launcher__workflows = (): string => "工作流";
 

@@ -25,6 +25,12 @@ export const backupLayout = {
           documents: 'workflowDocuments',
           runs: 'workflowRuns',
         } satisfies Record<LayoutKeys<typeof opfsFormat.storage.experimental.workflows>, BackupDisposition>,
+        // Replacement preserves these local workspaces until the archive has
+        // a section for their indexes and generated audio.
+        audioGeneration: {
+          narration: 'excluded',
+          drama: 'excluded',
+        } satisfies Record<LayoutKeys<typeof opfsFormat.storage.experimental.audioGeneration>, BackupDisposition>,
         imageGeneration: {
           activity: 'imageGeneration',
           generations: 'imageGeneration',

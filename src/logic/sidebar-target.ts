@@ -2,7 +2,7 @@ import type { RouteLocationResolved } from 'vue-router';
 import type { AppEntryIntent } from '@/composables/useAppEntry';
 import { hasModelEntryQuery } from '@/logic/startup/entry-intent';
 
-export type SidebarTarget = 'chat' | 'image_generation' | 'live_conversation' | 'translation' | 'workflow' | 'audio_generation' | 'audio_transcription' | 'developer_tools' | 'settings' | 'model_preview' | 'recovery' | 'pending';
+export type SidebarTarget = 'chat' | 'image_generation' | 'live_conversation' | 'translation' | 'workflow' | 'audio_studio' | 'audio_generation' | 'audio_transcription' | 'developer_tools' | 'settings' | 'model_preview' | 'recovery' | 'pending';
 
 function belongsTo({ path, parent }: { path: string, parent: string }): boolean {
   return path === parent || path.startsWith(`${parent}/`);
@@ -42,6 +42,9 @@ export function resolveSidebarTarget({ route, entryKind }: { route: Pick<RouteLo
   }
   if (belongsTo({ path, parent: '/workflows' })) {
     return 'workflow';
+  }
+  if (['/recording-enhancement', '/video-subtitle-editing', '/audio-drama'].includes(path)) {
+    return 'audio_studio';
   }
   if (belongsTo({ path, parent: '/audio-generation' })) {
     return 'audio_generation';

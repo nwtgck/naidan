@@ -1,5 +1,6 @@
 import { layoutDirectory, layoutEntry, type LayoutEntry, layoutShardName } from './layout-entries';
 import { opfsFormat } from './layout';
+import { createAudioGenerationFormat } from '@/00-format/audio-generation';
 import { assertImageGenerationSessionIdentity, imageGenerationInputBinaryIds, parseImageGenerationRawId, unavailableImageGenerationRunRecord, type ImageGenerationIo, type ImageGenerationSavedFile } from '@/00-format/image-generation-record';
 import { imageGenerationOperationToDomain, imageGenerationOperationToDto, validateImageGenerationOperation } from '@/00-format/image-generation-operation';
 import { imageGenerationAssetToIndexSummary, imageGenerationRunToIndexSummary } from '@/00-format/image-generation-index';
@@ -39,12 +40,14 @@ type ImageGenerationDirectory = LayoutEntry<'image-generation'> & {
 
 function bindExperimentalOpfsFormat({ directories, matchesResultsPath }: {
   directories: {
+    audioGeneration: { narration: LayoutEntry<'narration'>, drama: LayoutEntry<'drama'> },
     workflows: { documents: LayoutEntry<'documents'>, runs: LayoutEntry<'runs'> },
     imageGeneration: ImageGenerationDirectory,
   },
   matchesResultsPath({ path }: { path: readonly string[] }): boolean,
 }) {
   return {
+    audioGeneration: createAudioGenerationFormat({ directories: directories.audioGeneration }),
     workflows: {
       documents: createWorkflowDocumentFormat({ directory: directories.workflows.documents }),
       runs: createWorkflowRunFormat({ directory: directories.workflows.runs, matchesResultsPath }),

@@ -395,7 +395,7 @@ export const naidanRpc__disabled = (): string => "Naidan RPC 已禁用";
 
 export const naidanRpc__disconnect = (): string => "断开连接";
 
-export const naidanRpc__disconnect_confirm = (): string => "断开连接会停止使用此连接的聊天和图像调用。是否继续？";
+export const naidanRpc__disconnect_confirm = (): string => "断开连接将停止使用此连接的所有请求。是否继续？";
 
 export const naidanRpc__disconnected = (): string => "未连接";
 

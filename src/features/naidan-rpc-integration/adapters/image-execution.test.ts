@@ -1,3 +1,4 @@
+import { unexpectedAudioMethods } from '@/features/naidan-rpc-integration/audio.test-support';
 import { expect, it, vi } from 'vitest';
 import { preparePeerImageExecution } from './image-execution';
 import type { PeerImageInput } from '@/features/naidan-rpc-integration/handlers/inference/resources';
@@ -44,7 +45,7 @@ function setup() {
   const unexpected = vi.fn((): never => {
     throw new Error('Catalogue access is not required');
   });
-  const client: NaidanPeerClient = { getProvidedMethods: unexpected, generateImage, listImageModels: unexpected, listChatModels: unexpected, generateChat: unexpected };
+  const client: NaidanPeerClient = { ...unexpectedAudioMethods, getProvidedMethods: unexpected, generateImage, listImageModels: unexpected, listChatModels: unexpected, generateChat: unexpected };
   const stop = new AbortController();
   const registration = { id: toNaidanRpcRegistrationId({ raw: 'registration-1' }), peerPublicKey: toNaidanRpcPeerPublicKey({ raw: 'B'.repeat(43) }), label: 'Original peer' };
   const plan = preparePeerImageExecution({ binding: { client, signal: stop.signal, registration }, input: request });

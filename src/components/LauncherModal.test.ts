@@ -112,7 +112,7 @@ it('focuses an initially opened developer view, preserves search on back, and tr
   await vi.waitFor(() => expect(document.activeElement).toBe(f.get({ testId: 'launcher-search' })));
   const returned = f.get({ testId: 'launcher-search' });
   expect(returned).toHaveProperty('value', 'voice');
-  expect(Array.from(f.modal()!.querySelectorAll<HTMLAnchorElement>('a[data-testid="launcher-entry"]')).map(link => link.getAttribute('href'))).toEqual(['/audio-generation', '/live-conversation']);
+  expect(Array.from(f.modal()!.querySelectorAll<HTMLAnchorElement>('a[data-testid="launcher-entry"]')).map(link => link.getAttribute('href'))).toEqual(['/audio-generation', '/live-conversation', '/audio-drama']);
   const first = f.get({ testId: 'launcher-search' }), last = f.get({ testId: 'launcher-developer' });
   first.focus();
   first.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));

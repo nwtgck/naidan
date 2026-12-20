@@ -1,3 +1,4 @@
+import { unexpectedAudioMethods } from '@/features/naidan-rpc-integration/audio.test-support';
 import { installSecretEqualityTester } from '@/utils/secret.test-support';
 import { Secret } from '@/utils/secret';
 // @vitest-environment node
@@ -22,6 +23,7 @@ installSecretEqualityTester();
 function endpoint({ identity, png }: { identity: NaidanPipingIdentity, png: Uint8Array<ArrayBuffer> }) {
   const answer = 'Private streamed answer. '.repeat(4096);
   const resources: ReadOnlyInferenceResources = {
+    audio: unexpectedAudioMethods,
     listChatModels: vi.fn(async () => [{ modelId: 'user/test' }]),
     generateChat: vi.fn<ReadOnlyInferenceResources['generateChat']>(async ({ onEvent }) => {
       for (let at = 0; at < answer.length; at += 1024) {

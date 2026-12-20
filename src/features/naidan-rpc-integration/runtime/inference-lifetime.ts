@@ -1,4 +1,5 @@
 import type { InferenceBudget } from '@/features/naidan-rpc-integration/handlers/inference/budget';
+import { bindAudioInference } from '@/features/naidan-rpc-integration/handlers/inference/resources';
 import type { OwnedInferenceResources, ReadOnlyInferenceResources } from '@/features/naidan-rpc-integration/handlers/inference/resources';
 
 /** Native imports are owned by the manager, not by a view or one connection.
@@ -45,6 +46,12 @@ export function createInferenceLifetime({ load, budgets }: { load(): Promise<Own
   };
   return {
     resources: {
+      audio: bindAudioInference({
+        async dispatch({ signal, run }) {
+          const resources = (await acquire({ signal }))();
+          return run({ audio: resources.audio, signal });
+        },
+      }),
       async listChatModels({ ...args }) {
         return (await acquire({ signal: args.signal }))().listChatModels(args);
       },

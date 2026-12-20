@@ -6,6 +6,8 @@ import AppSidebar from './AppSidebar.vue';
 import ChatSidebarActionsView from './ChatSidebarActionsView.vue';
 import SidebarDebugControls from './SidebarDebugControls.vue';
 import { toChatId } from '@/01-models/ids';
+import { useConfirm } from '@/composables/useConfirm';
+import { mediaNavigation } from '@/features/audio-studio/navigation';
 import { useImageGenerationWorkspaceNavigation } from '@/features/image-generation/session/navigation';
 import { useLiveConversationNavigation } from '@/features/live-conversation/navigation';
 import { registerTranslationNavigation, useTranslationNavigation } from '@/features/translation/navigation';
@@ -105,6 +107,7 @@ beforeEach(async () => {
   mostRecentChat.value = undefined;
   errorCount.value = 0;
   debugOpen.value = false;
+  mediaNavigation.value = undefined;
   imageNavigation.value = undefined;
   liveNavigation.value = undefined;
   translationNavigation.value = undefined;
@@ -123,6 +126,9 @@ async function mountSidebar({ path, activation }: { path: string, activation: 'i
       { path: '/translation/:rest(.*)*', component: page },
       { path: '/workflows/:rest(.*)*', component: page },
       { path: '/audio-generation', component: page },
+      { path: '/audio-drama', component: page },
+      { path: '/recording-enhancement', component: page },
+      { path: '/video-subtitle-editing', component: page },
       { path: '/audio-transcription', component: page },
       { path: '/audio-transcription/files', component: page },
       { path: '/debug/:rest(.*)*', component: page },
@@ -383,4 +389,60 @@ it('relays the clicked investigation opener to the existing modal owner', async 
   const trigger = wrapper.get('[data-testid="investigate"]');
   await trigger.trigger('click');
   expect(wrapper.emitted('openModelSupportInvestigation')).toEqual([[trigger.element]]);
+});
+
+it.each(['/audio-generation', '/audio-drama', '/recording-enhancement', '/video-subtitle-editing'])('only exposes session controls for the active studio at %s', async path => {
+  const create = vi.fn(), open = vi.fn();
+  mediaNavigation.value = { path, title: 'Studio', sessions: [{ id: 1, name: 'First' }, { id: 2, name: 'Second' }], selected: 1, create, open };
+  const { wrapper, router } = await mountSidebar({ path, activation: 'inactive' });
+  expect(wrapper.find('[data-testid="studio-new-session"]').exists()).toBe(false);
+  await wrapper.setProps({ postStartupFeatures: 'active' });
+  await vi.waitFor(() => expect(wrapper.find('[data-testid="studio-sessions"]').exists()).toBe(true));
+  expect(wrapper.get('[data-testid="studio-session-1"]').attributes('aria-current')).toBe('page');
+  expect(wrapper.find('[data-testid="studio-delete-session-1"]').exists()).toBe(false);
+  await wrapper.get('[data-testid="studio-session-2"]').trigger('click');
+  expect(open).toHaveBeenCalledExactlyOnceWith({ id: 2 });
+  await wrapper.get('[data-testid="studio-new-session"]').trigger('click');
+  expect(create).toHaveBeenCalledOnce();
+  entryKind.value = 'model-preview';
+  await flushPromises();
+  expect(wrapper.find('[data-testid="studio-new-session"]').exists()).toBe(false);
+  entryKind.value = 'ordinary';
+  await router.push(path === '/audio-drama' ? '/video-subtitle-editing' : '/audio-drama');
+  expect(wrapper.find('[data-testid="studio-new-session"]').exists()).toBe(false);
+  expect(wrapper.find('[data-testid="studio-sessions"]').exists()).toBe(false);
+});
+
+it('requires confirmation for the named session and ignores a stale confirmation after leaving the studio', async () => {
+  const { confirmMessage, confirmButtonVariant, isConfirmOpen, handleCancel, handleConfirm } = useConfirm();
+  using _close = {
+    [Symbol.dispose]() {
+      handleCancel();
+    },
+  };
+  const remove = vi.fn();
+  const path = '/audio-drama';
+  mediaNavigation.value = { path, title: 'Audio drama', sessions: [{ id: 1, name: 'First' }, { id: 2, name: 'Second' }], selected: 1, create: vi.fn(), open: vi.fn(), remove };
+  const { wrapper, router } = await mountSidebar({ path, activation: 'active' });
+  await vi.waitFor(() => expect(wrapper.find('[data-testid="studio-sessions"]').exists()).toBe(true));
+  const request = async () => {
+    await wrapper.get('[data-testid="studio-delete-session-2"]').trigger('click');
+    await vi.waitFor(() => expect(isConfirmOpen.value).toBe(true));
+    expect(confirmMessage.value).toContain('Second');
+    expect(confirmButtonVariant.value).toBe('danger');
+  };
+  await request();
+  handleCancel();
+  await flushPromises();
+  expect(remove).not.toHaveBeenCalled();
+  await request();
+  handleConfirm();
+  await flushPromises();
+  expect(remove).toHaveBeenCalledExactlyOnceWith({ id: 2 });
+  await request();
+  await router.push('/recording-enhancement');
+  await flushPromises();
+  handleConfirm();
+  await flushPromises();
+  expect(remove).toHaveBeenCalledOnce();
 });

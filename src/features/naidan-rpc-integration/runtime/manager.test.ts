@@ -1,3 +1,4 @@
+import { unexpectedAudioMethods } from '@/features/naidan-rpc-integration/audio.test-support';
 import { installSecretEqualityTester } from '@/utils/secret.test-support';
 import { Secret } from '@/utils/secret';
 import { ResponseUnconfirmedError } from '@/features/naidan-piping-duplex';
@@ -53,9 +54,20 @@ function snapshot({ registrations }: { registrations: NaidanRpcRegistration[] })
   return { access: registryAccess, registrations };
 }
 
+function expectNoInference({ resources }: { resources: ReadOnlyInferenceResources }) {
+  const { audio, ...other } = resources;
+  for (const method of [...Object.values(other), ...Object.values(audio)]) {
+    expect(method).not.toHaveBeenCalled();
+  }
+}
+
 function fixture() {
   const links: ReturnType<typeof transportPair>[] = [];
   const resources: ReadOnlyInferenceResources = {
+    audio: vi.mockObject({
+      ...unexpectedAudioMethods,
+      listAudioEnhancementModels: async () => [],
+    }, { spy: true }),
     listChatModels: vi.fn(async () => [{ modelId: 'user/local' }]),
     listImageModels: vi.fn(async () => []),
     generateChat: vi.fn(async () => ({ content: '', reasoningContent: '', toolCalls: [], finishReason: 'stop' as const })),
@@ -146,9 +158,7 @@ it('joins a response-unconfirmed session before automatically reconnecting witho
   expect(binding.signal.aborted).toBe(true);
   expect(manager.list()[0]?.phase).toBe('stopping');
   expect(dependencies.open).toHaveBeenCalledTimes(1);
-  for (const method of Object.values(resources)) {
-    expect(method).not.toHaveBeenCalled();
-  }
+  expectNoInference({ resources });
   retired.resolve();
   await vi.advanceTimersByTimeAsync(0);
   expect(dependencies.open).toHaveBeenCalledTimes(1);
@@ -385,6 +395,38 @@ it('caller-only registrations start with no inbound authority', async () => {
   other.dispose();
 });
 
+it('publishes and revokes audio catalogs without granting other inference methods', async () => {
+  const { manager, resources, links } = fixture();
+  const model = { modelId: 'user/audio', kind: 're-use' as const };
+  vi.mocked(resources.audio.listAudioEnhancementModels).mockResolvedValueOnce([model]);
+  await manager.setEnabled({ enabled: true });
+  await manager.reload();
+  await manager.connect({ id: record.id });
+  const peer = new NaidanRpcPeer({ transport: links[0]!.b, exports: [], limits: { maxCalls: 4, maxCallTimeoutMs: 1000 }, signal: new AbortController().signal });
+  using _cleanupResource = {
+    [Symbol.dispose]() {
+      peer.dispose();
+    },
+  };
+  const client = peer.client({ contract: naidanPeerContract });
+  const request = { input: {}, on: {}, signal: undefined, timeoutMs: 1000 };
+  await manager.updateInboundAllowedMethods({ id: record.id, inboundAllowedMethods: ['listAudioEnhancementModels'] });
+  const discovery = client.getProvidedMethods(request);
+  expect(await discovery.result).toEqual({ status: 'ready', methods: describePeerMethods({ names: ['listAudioEnhancementModels'] }) });
+  await discovery.closed;
+  expectNoInference({ resources });
+  const listing = client.listAudioEnhancementModels(request);
+  const reader = (await listing.result).getReader();
+  expect((await reader.read()).value).toEqual(model);
+  expect((await reader.read()).done).toBe(true);
+  await listing.closed;
+  await manager.updateInboundAllowedMethods({ id: record.id, inboundAllowedMethods: [] });
+  const denied = client.listAudioEnhancementModels(request);
+  await expect(denied.result).rejects.toMatchObject({ code: 'METHOD_NOT_ALLOWED' });
+  await expect(denied.closed).rejects.toMatchObject({ code: 'METHOD_NOT_ALLOWED' });
+  expect(resources.audio.listAudioEnhancementModels).toHaveBeenCalledOnce();
+});
+
 it('repeated Connect coalesces without creating a second transport', async () => {
   const { manager, dependencies } = fixture();
   await manager.setEnabled({ enabled: true });
@@ -490,9 +532,7 @@ it('provides discovery with no inference grants and reports effective restrictio
     checking.resolve(snapshot({ registrations: [{ ...record, inboundAllowedMethods: ['listChatModels'] }] }));
     await validated;
   }
-  for (const resource of Object.values(resources)) {
-    expect(resource).not.toHaveBeenCalled();
-  }
+  expectNoInference({ resources });
   await manager.disconnect({ id: record.id });
   await expect(manager.getPeerProvidedMethods({ id: record.id, signal: new AbortController().signal })).rejects.toThrow();
 });

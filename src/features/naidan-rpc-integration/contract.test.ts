@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { methodNames } from '@/features/naidan-rpc';
+import { methodNames, NAIDAN_RPC_MAX_FINITE_VALUE_BYTES } from '@/features/naidan-rpc';
+import { decode, encode } from '@/features/naidan-rpc/codec';
 import { compile } from '@/features/naidan-rpc/schema';
 import { modelIdSchema } from '@/features/llama-cpp-browser/types';
 import {
@@ -14,16 +15,45 @@ import {
   peerImageParametersSchema,
   relativeModelPathSchema,
 } from './contract';
+import { audioWireLimits } from './audio-contract';
 import type { NaidanPeerMethodName } from './contract';
 
-it('derives a closed method vocabulary with a single explicit image entry', () => {
-  expect(methodNames({ contract: naidanPeerContract })).toEqual(['getProvidedMethods', 'listChatModels', 'generateChat', 'listImageModels', 'generateImage']);
+it('derives a closed method vocabulary with separate catalog and inference grants', () => {
+  expect(methodNames({ contract: naidanPeerContract })).toEqual([
+    'getProvidedMethods', 'listChatModels', 'generateChat', 'listImageModels', 'generateImage',
+    'listSpeechSynthesisModels', 'synthesizeSpeech', 'listSpeechRecognitionModels', 'transcribeSpeech',
+    'listAudioEnhancementModels', 'enhanceAudio', 'listSpeechDialogueModels', 'runSpeechDialogue',
+  ]);
   const names: readonly NaidanPeerMethodName[] = ['listChatModels', 'generateChat'];
   expect(peerAllowedMethodsSchema.parse(names)).toEqual(names);
   expect(peerAllowedMethodsSchema.safeParse(['generateImage', 'generateImage']).success).toBe(false);
   for (const unknown of ['getProvidedMethods', '*', 'image', 'imageFromFiles', 'downloadModel', '__proto__', 'constructor']) {
     expect(peerAllowedMethodsSchema.safeParse([unknown]).success).toBe(false);
   }
+});
+
+it('round trips every advertised method together within the peer discovery limits', () => {
+  const names = methodNames({ contract: naidanPeerContract }).filter(name => name !== 'getProvidedMethods');
+  expect(peerAllowedMethodsSchema.parse(names)).toEqual(names);
+  const advertisement = { status: 'ready', methods: describePeerMethods({ names }) };
+  const bytes = encode({ value: advertisement, limit: NAIDAN_RPC_MAX_FINITE_VALUE_BYTES });
+  expect(peerProvidedMethodsSchema.parse(decode({ bytes }))).toEqual(advertisement);
+});
+
+it('requires bounded finite uploads and describes audio independently of editor data', () => {
+  const { synthesizeSpeech, enhanceAudio, runSpeechDialogue, transcribeSpeech } = naidanPeerContract.methods;
+  const data = new ReadableStream<Uint8Array>();
+  const audio = { sampleRate: 24000, data };
+  expect(runSpeechDialogue.input.shape.audio.parse(audio)).toEqual(audio);
+  expect(transcribeSpeech.input.shape.audio.parse(audio)).toEqual(audio);
+  expect(enhanceAudio.input.shape.audio.safeParse(audio).success).toBe(false);
+  const upload = { ...audio, sampleCount: audioWireLimits.sampleCount };
+  expect(enhanceAudio.input.shape.audio.parse(upload)).toEqual(upload);
+  expect(synthesizeSpeech.input.shape.reference.safeParse({ ...upload, sampleCount: upload.sampleCount + 1 }).success).toBe(false);
+  expect(synthesizeSpeech.input.shape.voiceFile.safeParse({ data, byteLength: audioWireLimits.voiceBytes + 1 }).success).toBe(false);
+  const request = { modelId: 'user/studio', text: '[calm]Hello', options: { kind: 'irodori-tts' } };
+  expect(synthesizeSpeech.input.parse({ ...request, session: 'private', takes: [], provider: 'another machine' })).toEqual(request);
+  expect(synthesizeSpeech.input.safeParse({ ...request, options: { kind: 'unknown' } }).success).toBe(false);
 });
 
 it('advertises structural types from the contract while keeping grants closed', () => {

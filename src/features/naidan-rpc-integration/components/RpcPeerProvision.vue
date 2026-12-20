@@ -5,6 +5,7 @@ import { lazyStrings } from '@/strings';
 import CspMessageHint from '@/components/csp/CspMessageHint.vue';
 import type { NaidanPeerManager, RpcRegistrationView } from '@/features/naidan-rpc-integration/runtime/manager';
 import type { NaidanPeerControlledMethodName, PeerProvidedMethods } from '@/features/naidan-rpc-integration/contract';
+import { inferenceMethodGroups } from './inference-method-groups';
 
 const props = defineProps<{ manager: Pick<NaidanPeerManager, 'getPeerProvidedMethods'> | undefined, registration: RpcRegistrationView | undefined }>();
 const status = ref<'idle' | 'loading' | 'ready' | 'failed'>('idle');
@@ -96,8 +97,10 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
     <p v-else-if="status === 'loading' || provided?.status === 'checking'" tw-class="text-xs text-gray-600 dark:text-gray-400" data-testid="rpc-peer-provision-status">{{ lazyStrings.RpcPeerProvision__checking_provided_functions() }}</p>
     <p v-else-if="status === 'failed'" role="status" tw-class="text-xs text-amber-700 dark:text-amber-300" data-testid="rpc-peer-provision-status">{{ lazyStrings.RpcPeerProvision__could_not_check() }}</p>
     <dl v-else-if="provided?.status === 'ready'" tw-class="divide-y divide-gray-200/60 overflow-hidden rounded-xl border border-gray-200/60 bg-gray-50/40 text-xs dark:divide-gray-800 dark:border-gray-800 dark:bg-gray-800/20">
-      <div tw-class="flex flex-wrap items-center justify-between gap-2 px-3 py-3"><dt tw-class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ lazyStrings.RpcPeerProvision__chat_inference() }}</dt><dd tw-class="text-gray-600 dark:text-gray-400" data-testid="rpc-peer-chat">{{ groupState({ names: ['listChatModels', 'generateChat'] }) }}</dd></div>
-      <div tw-class="flex flex-wrap items-center justify-between gap-2 px-3 py-3"><dt tw-class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ lazyStrings.RpcPeerProvision__image_generation() }}</dt><dd tw-class="text-gray-600 dark:text-gray-400" data-testid="rpc-peer-images">{{ groupState({ names: ['listImageModels', 'generateImage'] }) }}</dd></div>
+      <div v-for="group in inferenceMethodGroups" :key="group.key" tw-class="flex flex-wrap items-center justify-between gap-2 px-3 py-3">
+        <dt tw-class="text-sm font-medium text-gray-700 dark:text-gray-300">{{ group.peerTitle() }}</dt>
+        <dd tw-class="text-gray-600 dark:text-gray-400" :data-testid="`rpc-peer-${group.key}`">{{ groupState({ names: group.names }) }}</dd>
+      </div>
     </dl>
     <CspMessageHint activity-for-display-only="relay" v-if="status === 'failed' && connected" :target="{ kind: 'relay', url: registration?.registration.transport.serverUrl }" presentation="error" />
   </section>
