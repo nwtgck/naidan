@@ -173,6 +173,22 @@ describe('wesh unzip', () => {
     expect(execution.result.exitCode).toBe(0);
   });
 
+  it('preserves an existing file at the temporary path for a stdin archive', async () => {
+    const open = wesh.vfs.open.bind(wesh.vfs);
+    let path = '';
+    using _open = vi.spyOn(wesh.vfs, 'open').mockImplementationOnce(async options => {
+      path = options.path;
+      await writeAllFileBytes({ files: wesh.vfs, path, data: new TextEncoder().encode('existing') });
+      return open(options);
+    });
+
+    const execution = await execute({ script: 'unzip -p -' });
+
+    expect(execution.result.exitCode).toBe(1);
+    expect(execution.stderr.text).toContain(`File exists: ${path}`);
+    await expect(readAllFileText({ files: wesh.vfs, path })).resolves.toBe('existing');
+  });
+
   it('ignores a standalone dash before the archive without ending option parsing', async () => {
     const setup = await execute({
       script: `printf 'content\n' > entry.txt && zip -q archive.zip entry.txt && rm entry.txt`,

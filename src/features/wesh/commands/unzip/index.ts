@@ -545,16 +545,16 @@ async function openZipArchive({
 
   const temporaryDirectory = await resolveInternalTemporaryDirectory({ context });
   const temporaryPath = `${temporaryDirectory}/wesh-unzip-stdin-${createTemporarySuffix()}.zip`;
+  const temporaryHandle = await context.files.open({
+    path: temporaryPath,
+    flags: {
+      access: 'write',
+      creation: 'always',
+      truncate: 'truncate',
+      append: 'preserve',
+    },
+  });
   try {
-    const temporaryHandle = await context.files.open({
-      path: temporaryPath,
-      flags: {
-        access: 'write',
-        creation: 'always',
-        truncate: 'truncate',
-        append: 'preserve',
-      },
-    });
     await writeAllStreamToHandle({
       stream: openHandleReadStream({ handle: context.stdin }),
       handle: temporaryHandle,
