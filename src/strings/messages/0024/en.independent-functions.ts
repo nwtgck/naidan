@@ -147,3 +147,273 @@ export const workflow__workflows = (): string => "Workflows";
 export const workflow__write_file = (): string => "Write file";
 
 export const workflow__written_files = (): string => "Files saved during this run. Downloads capture their contents when first opened.";
+
+export const AppSidebar__new_studio_session = (): string => 'New session';
+
+export const AudioDrama__acting_direction = (): string => 'Acting direction';
+
+export const AudioDrama__add = (): string => 'Add';
+
+export const AudioDrama__add_line = (): string => 'Add line';
+
+export const AudioDrama__calmly = (): string => 'Calmly';
+
+export const AudioDrama__cast = (): string => 'Cast';
+
+export const AudioDrama__character = (): string => 'Character';
+
+export const AudioDrama__character_number = ({ number }: { number: number }): string => `Character ${number}`;
+
+export const AudioDrama__cheerfully = (): string => 'Cheerfully';
+
+export const AudioDrama__choose_a_new_voice = (): string => 'Choose a new voice';
+
+export const AudioDrama__choose_automatically = (): string => 'Choose automatically';
+
+export const AudioDrama__choose_matching_model = (): string => 'Choose Drama 3 for the whole script or a speech synthesis model for individual lines.';
+
+export const AudioDrama__choose_voices_for = ({ names }: { names: string }): string => `Choose a saved voice for ${names}.`;
+
+export const AudioDrama__confused = (): string => 'Confused';
+
+export const AudioDrama__could_not_mix_lines = (): string => 'Could not combine the lines. Check the audio and the length of the script.';
+
+export const AudioDrama__delete_line = (): string => 'Delete line';
+
+export const AudioDrama__direction = (): string => 'Direction';
+
+export const AudioDrama__direction_for_line = ({ number }: { number: number }): string => `Direction for line ${number}`;
+
+export const AudioDrama__download_and_generate = (): string => 'Download and generate';
+
+export const AudioDrama__edited = (): string => 'Edited';
+
+export const AudioDrama__enter_a_line = (): string => 'Enter a line…';
+
+export const AudioDrama__first_sixteen_characters = (): string => 'Drama 3 supports the first 16 characters. Reassign the remaining lines.';
+
+export const AudioDrama__forcefully = (): string => 'Forcefully';
+
+export const AudioDrama__generate_all = (): string => 'Generate all';
+
+export const AudioDrama__generate_line = (): string => 'Generate line';
+
+export const AudioDrama__generating = (): string => 'Generating…';
+
+export const AudioDrama__generating_audio = (): string => 'Generating audio';
+
+export const AudioDrama__go_to_line = (): string => 'Go to line';
+
+export const AudioDrama__last_generated_audio = (): string => 'Playback and export use the last generated audio. New lines and edits are not included yet.';
+
+export const AudioDrama__laughing = (): string => 'Laughing';
+
+export const AudioDrama__line = ({ number }: { number: number }): string => `Line ${number}`;
+
+export const AudioDrama__line_by_line = (): string => 'Line by line';
+
+export const AudioDrama__line_count = ({ count }: { count: number }): string => count === 1 ? '1 line' : `${count} lines`;
+
+export const AudioDrama__loading_session = (): string => 'Loading session…';
+
+export const AudioDrama__model_selects_the_voice = (): string => 'Model chooses voice';
+
+export const AudioDrama__move_down = (): string => 'Move down';
+
+export const AudioDrama__move_up = (): string => 'Move up';
+
+export const AudioDrama__name = (): string => 'Name';
+
+export const AudioDrama__new_script = (): string => 'New script';
+
+export const AudioDrama__no_reference = (): string => 'No reference';
+
+export const AudioDrama__pause_after_line = ({ number }: { number: number }): string => `Pause after line ${number}`;
+
+export const AudioDrama__play_line = (): string => 'Play line';
+
+export const AudioDrama__preparing_voice = (): string => 'Preparing voice…';
+
+export const AudioDrama__preview_voice = (): string => 'Preview voice';
+
+export const AudioDrama__regenerate = (): string => 'Regenerate';
+
+export const AudioDrama__save_a_voice_first = (): string => 'Save a voice in Audio generation, then assign it to the characters.';
+
+export const AudioDrama__save_audio = (): string => 'Save audio';
+
+export const AudioDrama__script = (): string => 'Script';
+
+export const AudioDrama__script_voice = (): string => 'Script voice';
+
+export const AudioDrama__seconds = ({ seconds }: { seconds: string }): string => `${seconds} s`;
+
+export const AudioDrama__select_a_speech_model = (): string => 'Select a supported speech model.';
+
+export const AudioDrama__select_voice = (): string => 'Select voice';
+
+export const AudioDrama__slowly = (): string => 'Slowly';
+
+export const AudioDrama__stop_preview = (): string => 'Stop preview';
+
+export const AudioDrama__surprised = (): string => 'Surprised';
+
+export const AudioDrama__timeline = (): string => 'Timeline';
+
+export const AudioDrama__use_a_line_or_sample = (): string => 'Use a suitable line as the voice reference. If none fits, generate a separate sample.';
+
+export const AudioDrama__use_this_voice = (): string => 'Use this line as the character’s voice';
+
+export const AudioDrama__voice_for = ({ name }: { name: string }): string => `Voice for ${name}`;
+
+export const AudioDrama__whisper = (): string => 'Whisper';
+
+export const AudioDrama__whole_script = (): string => 'Whole script';
+
+export const AudioTarget__compute_with = (): string => 'Compute with';
+
+export const AudioTarget__connect_in_rpc_settings = (): string => 'Connect to the selected device in Naidan RPC settings.';
+
+export const AudioTarget__connection_unavailable = (): string => 'Naidan RPC connection unavailable';
+
+export const AudioTarget__could_not_check_permissions = (): string => 'Could not confirm permissions on the selected device. Refresh the model list and try again.';
+
+export const AudioTarget__could_not_load_models = (): string => 'Could not load the model list. Check the connection and permissions, then refresh.';
+
+export const AudioTarget__input_sent_to_selected_device = (): string => 'When you start, your input is sent to the selected device.';
+
+export const AudioTarget__loading_models = (): string => 'Loading models…';
+
+export const AudioTarget__local_audio_unavailable_in_portable_html = (): string => 'The portable HTML edition cannot process audio on this device. Use Naidan RPC or open the hosted edition.';
+
+export const AudioTarget__no_models_available = (): string => 'No models for this task are available on the selected device.';
+
+export const AudioTarget__not_allowed_on_selected_device = (): string => 'The selected device does not allow this task. Check Naidan RPC permissions on that device, then refresh the model list.';
+
+export const AudioTarget__refresh_models = (): string => 'Refresh models';
+
+export const AudioTarget__this_device = (): string => 'This device';
+
+export const DramaScriptDialog__actor_voice = ({ name, voice }: { name: string; voice: string }): string => `${name} (${voice})`;
+
+export const DramaScriptDialog__apply_to_script = (): string => 'Apply to script';
+
+export const DramaScriptDialog__applying_replaces_takes = (): string => (
+  'Applying these changes will clear generated audio. Choose “Open as new script” to keep it.'
+);
+
+export const DramaScriptDialog__bulk_edit = (): string => 'Bulk edit';
+
+export const DramaScriptDialog__close = (): string => 'Close';
+
+export const DramaScriptDialog__copied = (): string => 'Copied';
+
+export const DramaScriptDialog__copy = (): string => 'Copy';
+
+export const DramaScriptDialog__copy_manually = (): string => 'Copy the selected script manually.';
+
+export const DramaScriptDialog__edit_entire_script = (): string => 'Edit entire script';
+
+export const DramaScriptDialog__edit_raw_drama_3 = (): string => 'Edit raw Drama 3 text';
+
+export const DramaScriptDialog__edit_script_formats = (): string => 'Edit JSONL, JSON, YAML or raw Drama 3 text';
+
+export const DramaScriptDialog__example_line = (): string => (
+  '{"speaker":"Mina","text":"Can you hear me?","instructions":"Whisper","pause":0.5}'
+);
+
+export const DramaScriptDialog__generate_per_line = (): string => 'Generate line by line';
+
+export const DramaScriptDialog__generate_together = (): string => 'Generate together';
+
+export const DramaScriptDialog__keep_cues_in_speaker_lines = (): string => (
+  'Speaker tags start a new line of dialogue. Cues stay in the text.'
+);
+
+export const DramaScriptDialog__line_count = ({ count }: { count: number }): string => count === 1 ? '1 line' : `${count} lines`;
+
+export const DramaScriptDialog__open_as_new_script = (): string => 'Open as new script';
+
+export const DramaScriptDialog__script_data = (): string => 'Script data';
+
+export const DramaScriptDialog__script_formats = (): string => 'JSONL, JSON, YAML or raw Drama 3 text';
+
+export const DramaScriptDialog__speaker_and_text_help = (): string => (
+  'Set speaker to the character name and text to the line. Lines with the same name share a role. Use instructions for acting directions and pause for the gap in seconds after each line.'
+);
+
+export const DramaScriptDialog__speaker_number = ({ name, number }: { name: string; number: number }): string => (
+  `${name} (speaker ${number})`
+);
+
+export const ExportOptions__check_subtitle_times = (): string => 'Check the start and end times of each subtitle.';
+
+export const ExportOptions__could_not_export_file = (): string => 'Could not export the file.';
+
+export const ExportOptions__export = (): string => 'Export';
+
+export const ExportOptions__file_name = (): string => 'File name';
+
+export const ExportOptions__plain_text = (): string => 'Plain text';
+
+export const LlamaCppBrowserGenerationPreferences__disabled = (): string => "Disabled";
+
+export const LlamaCppBrowserGenerationPreferences__image_input = (): string => "Image input";
+
+export const LlamaCppBrowserGenerationPreferences__inherit = ({ value }: { value: string | undefined }): string => value === undefined ? "Inherit" : "Inherit: " + value;
+
+export const LlamaCppBrowserGenerationPreferences__mtp_support_is_pending = (): string => "Support for MTP in chat is pending. This preference is saved.";
+
+export const LlamaCppBrowserGenerationPreferences__multi_token_prediction = (): string => "Multi-token prediction (MTP)";
+
+export const LlamaCppBrowserGenerationPreferences__when_available = (): string => "When available";
+
+export const LlamaCppBrowserGlobalGenerationPreferences__could_not_save = (): string => "Could not save these preferences.";
+
+export const MediaSessions__delete_session = (): string => 'Delete session';
+
+export const MediaSessions__delete_session_and_its_contents = ({ name }: { name: string }): string => `Delete “${name}” and its contents? This can’t be undone.`;
+
+export const MediaSessions__sessions = (): string => 'Sessions';
+
+export const MediaSource__change = (): string => 'Change';
+
+export const MediaSource__choose_file = (): string => 'Choose file';
+
+export const MediaSource__drop_an_audio_file = (): string => 'Drop an audio file';
+
+export const MediaSource__drop_an_audio_or_video_file = (): string => "Drop an audio or video file";
+
+export const MediaSource__drop_here = (): string => 'Drop here';
+
+export const NaidanRpcTab__audio_enhancement = (): string => 'Audio enhancement';
+
+export const NaidanRpcTab__speech_recognition = (): string => 'Speech recognition';
+
+export const NaidanRpcTab__speech_synthesis = (): string => 'Speech synthesis';
+
+export const NaidanRpcTab__voice_conversation = (): string => 'Voice conversation';
+
+export const Narration__add = (): string => 'Add';
+
+export const Narration__add_reference_audio_or_gguf = (): string => 'Add reference audio or voice GGUF';
+
+export const Narration__advanced_settings = (): string => 'Advanced settings';
+
+export const Narration__audio_generation = (): string => 'Audio generation';
+
+export const Narration__built_in_voice = (): string => 'Built-in voice';
+
+export const Narration__character_count = ({ count }: { count: number }): string => String(count) + (count === 1 ? ' character' : ' characters');
+
+export const Narration__choose_a_reference_file = (): string => 'Choose a reference file.';
+
+export const Narration__choose_reference_file_again = (): string => 'Choose the reference file again to generate audio.';
+
+export const Narration__clear_text = (): string => 'Clear text';
+
+export const Narration__create_a_new_voice = (): string => 'Create a new voice';
+
+export const Narration__download_and_generate = (): string => 'Download and generate';
+
+export const Narration__downloading_model = (): string => 'Downloading model';
