@@ -1,10 +1,10 @@
 import { mapAudioSessions, type AudioWorkspace, type AudioWorkspaceKind } from '@/01-models/audio-workspace';
 import {
-  ExperimentalDramaWorkspaceDtoSchema, ExperimentalNarrationWorkspaceDtoSchema, type GeneratedAudioDto,
+  ExperimentalDramaWorkspaceDtoSchema, ExperimentalNarrationWorkspaceDtoSchema, type ExperimentalGeneratedAudioDto,
 } from './00-dto/experimental-audio-generation.dto';
 import { layoutEntry, type LayoutEntry } from './01-layout/layout-entries';
 
-type SavedWorkspace<K extends AudioWorkspaceKind> = AudioWorkspace<K, GeneratedAudioDto>;
+type SavedWorkspace<K extends AudioWorkspaceKind> = AudioWorkspace<K, ExperimentalGeneratedAudioDto>;
 
 function uniqueIds({ items }: { items: readonly { id: number }[] }): Set<number> {
   const ids = new Set<number>();
@@ -51,8 +51,8 @@ function parse<K extends AudioWorkspaceKind>({ kind, value }: { kind: K, value: 
   if (!Number.isSafeInteger(revision) || revision <= 0 || (ids.size === 0 ? selected !== 0 : !ids.has(selected))) {
     throw new Error('Invalid audio workspace index.');
   }
-  const files = new Map<string, GeneratedAudioDto>();
-  mapAudioSessions[kind]<GeneratedAudioDto, GeneratedAudioDto>({
+  const files = new Map<string, ExperimentalGeneratedAudioDto>();
+  mapAudioSessions[kind]<ExperimentalGeneratedAudioDto, ExperimentalGeneratedAudioDto>({
     sessions,
     convert({ audio }) {
       const { fileName, size, type } = audio;
@@ -84,7 +84,7 @@ export function createAudioGenerationFormat({ directories }: {
         prepare({ workspace, identify }: {
           workspace: AudioWorkspace<K>, identify: ({ audio }: { audio: Blob }) => string,
         }) {
-          const sessions = mapAudioSessions[kind]<Blob, GeneratedAudioDto>({
+          const sessions = mapAudioSessions[kind]<Blob, ExperimentalGeneratedAudioDto>({
             sessions: workspace.sessions,
             convert: ({ audio }) => ({ fileName: identify({ audio }), size: audio.size, type: audio.type }),
           });
@@ -103,7 +103,7 @@ export function createAudioGenerationFormat({ directories }: {
               for (const { fileName, type, size } of files.values()) {
                 audioByName.set(fileName, await read({ name: fileName, type, size }));
               }
-              const sessions = mapAudioSessions[kind]<GeneratedAudioDto, Blob>({
+              const sessions = mapAudioSessions[kind]<ExperimentalGeneratedAudioDto, Blob>({
                 sessions: workspace.sessions,
                 convert: ({ audio }) => audioByName.get(audio.fileName)!,
               });

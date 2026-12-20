@@ -8,6 +8,7 @@ import { BOUNDARY_STRING_LOCALES, createBoundaryStringProjectPaths, readBoundary
 import { createStandaloneFacadeAliases } from './standalone-facades.js';
 import { createTwClassNodeTransform } from './static-tailwind/tw-class-core';
 import { createTwClassVitePlugin } from './static-tailwind/tw-class-vite-plugin';
+import { createSpeechCppBrowserBuild } from '../src/features/speech-cpp-browser/build-runtime';
 import { assertStandaloneImageModule, createStableDiffusionCppBrowserBuild } from '../src/features/stable-diffusion-cpp-browser/build-runtime';
 
 const root = process.cwd();
@@ -17,6 +18,9 @@ async function bundleView({ mode, entrySource, injectImageAsset, realStrings = f
   realStrings?: boolean, mode: 'standalone' | 'hosted', entrySource: string | undefined, injectImageAsset: boolean,
 }): Promise<{ files: Rollup.OutputBundle, workerModules: string[] }> {
   const workerModules: string[] = [];
+  // The hosted view can reach speech through shared RPC. Resolve its config
+  // in both plugin containers without emitting speech binaries in this fixture.
+  const speechPlugins = mode === 'hosted' ? [createSpeechCppBrowserBuild({ rootDir: root, mode }).workerConfigurationPlugin] : [];
   const fixture: Plugin = {
     name: 'image-ui-boundary-fixture',
     resolveId(id) {
@@ -83,7 +87,7 @@ export const resolveBrowserLocale = () => 'en';
         { find: '@', replacement: path.resolve(root, 'src') },
       ],
     },
-    plugins: [fixture, ...(realStrings ? createBoundaryStringsPlugin() : []), createStableDiffusionCppBrowserBuild({ rootDir: root, mode }).plugin,
+    plugins: [fixture, ...speechPlugins, ...(realStrings ? createBoundaryStringsPlugin() : []), createStableDiffusionCppBrowserBuild({ rootDir: root, mode }).plugin,
       createTwClassVitePlugin({ projectRoot: root, sourceRoot: path.resolve(root, 'src'), entryModule: path.resolve(root, 'src/features/image-generation/components/ImageGenerationLab.vue'), tailwindCssPath: path.resolve(root, 'src/style.css'), debugOutputDirectory: undefined, outputMode: 'split', cssPlanning: 'disabled', maxSplitCssGroups: 256 }),
       vue({ template: { compilerOptions: { nodeTransforms: [createTwClassNodeTransform({ filename: 'Vue template', blockStart: undefined })] } } }),
     ],
@@ -93,7 +97,7 @@ export const resolveBrowserLocale = () => 'en';
     // not by rescanning the entire catalog separately in every Worker graph.
     worker: {
       format: 'es',
-      plugins: () => [fixture, {
+      plugins: () => [fixture, ...speechPlugins, {
         name: 'image-worker-boundary-trace',
         generateBundle(_options, bundle) {
           for (const file of Object.values(bundle)) {

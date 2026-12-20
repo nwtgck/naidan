@@ -5,16 +5,16 @@ import type {
 
 // Only generated audio is managed here, including a character's voice.
 // A library selection never grants permission to copy a source recording.
-const GeneratedAudioDtoSchema = dtozod.object({
+const ExperimentalGeneratedAudioDtoSchema = dtozod.object({
   fileName: dtozod.string(),
   size: dtozod.number(),
   type: dtozod.string(),
 });
-export type GeneratedAudioDto = dtozod.infer<typeof GeneratedAudioDtoSchema>;
+export type ExperimentalGeneratedAudioDto = dtozod.infer<typeof ExperimentalGeneratedAudioDtoSchema>;
 
 // The editor and DTO have the same keys, including optional fields. Check
 // those explicitly so adding a setting can't silently drop it on reload.
-const NarrationSettingsDtoSchema = dtozod.object({
+const ExperimentalNarrationSettingsDtoSchema = dtozod.object({
   peerId: dtozod.string().optional(),
   peerPublicKey: dtozod.string().optional(),
   model: dtozod.string(),
@@ -33,24 +33,24 @@ export const ExperimentalNarrationWorkspaceDtoSchema = dtozod.object({
     id: dtozod.number(),
     name: dtozod.string(),
     text: dtozod.string(),
-    settings: NarrationSettingsDtoSchema,
+    settings: ExperimentalNarrationSettingsDtoSchema,
     current: dtozod.number(),
     favorite: dtozod.number(),
     takes: dtozod.array(dtozod.object({
       id: dtozod.number(),
-      settings: NarrationSettingsDtoSchema,
+      settings: ExperimentalNarrationSettingsDtoSchema,
       text: dtozod.string(),
       duration: dtozod.number(),
-      audio: GeneratedAudioDtoSchema,
+      audio: ExperimentalGeneratedAudioDtoSchema,
       voiceName: dtozod.string().optional(),
     } satisfies Record<keyof NarrationTake, dtozod.DtoSchema>)),
   } satisfies Record<keyof NarrationSession, dtozod.DtoSchema>)),
 } satisfies Record<keyof AudioWorkspace<'narration'>, dtozod.DtoSchema>);
 
-const DramaTakeDtoSchema = dtozod.object({
+const ExperimentalDramaTakeDtoSchema = dtozod.object({
   peerId: dtozod.string().optional(),
   peerPublicKey: dtozod.string().optional(),
-  audio: GeneratedAudioDtoSchema,
+  audio: ExperimentalGeneratedAudioDtoSchema,
   duration: dtozod.number(),
   modelId: dtozod.string(),
   text: dtozod.string(),
@@ -77,7 +77,7 @@ export const ExperimentalDramaWorkspaceDtoSchema = dtozod.object({
         peerId: dtozod.string().optional(),
         peerPublicKey: dtozod.string().optional(),
         id: dtozod.string(),
-        audio: GeneratedAudioDtoSchema,
+        audio: ExperimentalGeneratedAudioDtoSchema,
         duration: dtozod.number(),
       } satisfies Record<keyof DramaVoiceReference, dtozod.DtoSchema>).optional(),
     } satisfies Record<keyof DramaActor, dtozod.DtoSchema>)),
@@ -88,13 +88,13 @@ export const ExperimentalDramaWorkspaceDtoSchema = dtozod.object({
       direction: dtozod.string(),
       pause: dtozod.number(),
       takes: dtozod.number(),
-      output: DramaTakeDtoSchema.optional(),
+      output: ExperimentalDramaTakeDtoSchema.optional(),
     } satisfies Record<keyof DramaLine, dtozod.DtoSchema>)),
     whole: dtozod.boolean(),
     mixes: dtozod.number(),
     scriptModel: dtozod.string(),
     lineModel: dtozod.string(),
-    output: DramaTakeDtoSchema.optional(),
+    output: ExperimentalDramaTakeDtoSchema.optional(),
   } satisfies Record<keyof DramaSession, dtozod.DtoSchema>)),
 } satisfies Record<keyof AudioWorkspace<'drama'>, dtozod.DtoSchema>);
 
