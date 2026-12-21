@@ -7,7 +7,10 @@ import { defaultTranslationModel, translationModelSuggestions } from '@/features
 import TranslationModelSelector from './TranslationModelSelector.vue';
 
 const mocks = vi.hoisted(() => ({ list: vi.fn<typeof listModelInventory>(), mounted: vi.fn(), unmounted: vi.fn() }));
-vi.mock('@/features/llama-cpp-browser/composables/model-inventory', () => ({ listModelInventory: mocks.list }));
+vi.mock('@/features/llama-cpp-browser/composables/model-inventory', async importOriginal => ({
+  ...await importOriginal<typeof import('@/features/llama-cpp-browser/composables/model-inventory')>(),
+  listModelInventory: mocks.list,
+}));
 vi.mock('@/features/llama-cpp-browser/model-files', () => ({ llamaCppBrowserModelFiles: { subscribeModelList: () => () => {} } }));
 vi.mock('@/features/llama-cpp-browser/components/LlamaCppBrowserRepositoryPicker.vue', () => ({
   __esModule: true,

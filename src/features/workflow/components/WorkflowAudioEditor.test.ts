@@ -15,7 +15,10 @@ import ModelSelector from '@/components/ModelSelector.vue';
 import type { WorkflowStep } from '@/01-models/workflow';
 
 const mocks = vi.hoisted(() => ({ list: vi.fn(), inspect: vi.fn() }));
-vi.mock('@/features/llama-cpp-browser', () => ({ llamaCppBrowserService: { listModelEntries: mocks.list } }));
+vi.mock('@/features/llama-cpp-browser', async importOriginal => ({
+  ...await importOriginal<typeof import('@/features/llama-cpp-browser')>(),
+  llamaCppBrowserService: { listModelEntries: mocks.list },
+}));
 vi.mock('@/features/audio-generation/model-detection', async importOriginal => ({ ...await importOriginal<typeof import('@/features/audio-generation/model-detection')>(), inspectStoredAudioModel: mocks.inspect }));
 vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: ref({}), availableModelIds: ref([]), isFetchingModelIds: ref(false), fetchModelIds: vi.fn() }) }));
 
@@ -46,6 +49,12 @@ function editor({ step, before }: { step: Extract<WorkflowStep, { type: 'audio_g
     wrapper,
     review,
     drafts,
+    async openModelSelector() {
+      await wrapper.get('[data-testid="workflow-audio-model-selector"] [data-testid="model-selector-trigger"]').trigger('click');
+      // The first open imports the service and the audio model detector on demand.
+      await vi.dynamicImportSettled();
+      await flushPromises();
+    },
     [Symbol.dispose]() {
       wrapper.unmount();
     },
@@ -65,8 +74,7 @@ describe('Workflow audio editor', () => {
   it('discovers local candidates explicitly without applying the detector default', async () => {
     const step = { ...audioStep({ id: 'voice' }), modelId: literal({ value: 'keep-this.gguf' }) };
     using view = editor({ step, before: [] });
-    await view.wrapper.get('[data-testid="workflow-audio-model-selector"] [data-testid="model-selector-trigger"]').trigger('click');
-    await flushPromises();
+    await view.openModelSelector();
     expect(mocks.list).toHaveBeenCalledOnce();
     expect(mocks.inspect).toHaveBeenCalledTimes(2);
     const selector = view.wrapper.getComponent(ModelSelector);
@@ -87,8 +95,7 @@ describe('Workflow audio editor', () => {
     await input.trigger('input');
     await input.trigger('change');
     expect(view.review).toHaveBeenCalledExactlyOnceWith({ modelId: 'model.gguf' });
-    await view.wrapper.get('[data-testid="workflow-audio-model-selector"] [data-testid="model-selector-trigger"]').trigger('click');
-    await flushPromises();
+    await view.openModelSelector();
     const page = new DOMWrapper(document.body);
     await page.get('[data-testid="model-selector-option"][title="voice.gguf"]').trigger('click');
     expect(view.review).toHaveBeenLastCalledWith({ modelId: 'voice.gguf' });
@@ -107,8 +114,8 @@ describe('Workflow audio editor', () => {
     using view = editor({ step: audioStep({ id: 'voice' }), before: [] });
     const gate = Promise.withResolvers<unknown[]>();
     mocks.list.mockReturnValue(gate.promise);
-    await view.wrapper.get('[data-testid="workflow-audio-model-selector"] [data-testid="model-selector-trigger"]').trigger('click');
-    await flushPromises();
+    await view.openModelSelector();
+    expect(mocks.list).toHaveBeenCalledOnce();
     await view.wrapper.setProps({ disabled: true });
     gate.resolve([{ modelId: 'late', size: 2 }]);
     await flushPromises();

@@ -57,7 +57,10 @@ const service = vi.hoisted(() => ({
   setOptions: vi.fn(),
   unsubscribe: vi.fn(),
 }));
-vi.mock('@/features/llama-cpp-browser', () => ({ llamaCppBrowserService: service }));
+vi.mock('@/features/llama-cpp-browser', async importOriginal => ({
+  ...await importOriginal<typeof import('@/features/llama-cpp-browser')>(),
+  llamaCppBrowserService: service,
+}));
 const inventory = vi.hoisted(() => ({
   list: vi.fn<typeof listModelInventory>(),
   subscribe: vi.fn<({ listener }: { listener: () => void }) => () => void>(),
