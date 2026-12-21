@@ -191,6 +191,19 @@ describe('ChatPaneHeader', () => {
     expect(wrapper.find('[data-testid="chat-model-source"]').exists()).toBe(false);
   });
 
+  it('opens group settings from the name and the overflow menu without opening chat settings', async () => {
+    const wrapper = mountHeader({ renderMode: 'inline', chat: makeChat(), groups: [makeGroup()] });
+    await wrapper.get('[data-testid="chat-group-badge"]').trigger('click');
+    await wrapper.get('[data-testid="more-actions-button"]').trigger('click');
+    await wrapper.get('[data-testid="open-chat-group-settings-button"]').trigger('click');
+    expect(wrapper.emitted('open-chat-group-settings')).toHaveLength(2);
+    expect(wrapper.emitted('update:show-chat-settings')).toBeUndefined();
+    expect(wrapper.get('[data-testid="more-actions-button"]').attributes('aria-expanded')).toBe('false');
+    await wrapper.setProps({ chatGroupBadge: undefined });
+    await wrapper.get('[data-testid="more-actions-button"]').trigger('click');
+    expect(wrapper.find('[data-testid="open-chat-group-settings-button"]').exists()).toBe(false);
+  });
+
   it('keeps the original actions and active states in the grouped menu', async () => {
     const wrapper = mountHeader({ renderMode: 'inline', chat: makeChat(), groups: [] });
     await wrapper.get('[data-testid="more-actions-button"]').trigger('click');

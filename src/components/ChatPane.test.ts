@@ -2601,6 +2601,7 @@ describe('ChatPane Scrolling Logic', () => {
       },
     });
 
+    const preparationRows = new Map<string, number>();
     // Mock querySelector to find our mocked messages
     const originalQuerySelector = element.querySelector.bind(element);
     element.querySelector = vi.fn().mockImplementation((selector: string) => {
@@ -2618,7 +2619,13 @@ describe('ChatPane Scrolling Logic', () => {
           'seq-1': 350,
           'group-1': 300,
         };
-        const top = positions[id] ?? 0;
+        const top = preparationRows.get(id) ?? positions[id] ?? 0;
+        if (preparationRows.has(id)) {
+          const progress = document.createElement('div');
+          progress.setAttribute('data-chat-preparation', '');
+          progress.getBoundingClientRect = () => mockEl.getBoundingClientRect();
+          mockEl.append(progress);
+        }
         mockEl.getBoundingClientRect = vi.fn().mockImplementation(() => ({
           top: top - internalScrollTop,
           bottom: top + 100 - internalScrollTop,
@@ -2628,6 +2635,7 @@ describe('ChatPane Scrolling Logic', () => {
       }
       return originalQuerySelector(selector);
     });
+    return preparationRows;
   }
 
   it('does not scroll when a new user turn starts without an assistant-visible target yet', async () => {
@@ -2751,13 +2759,20 @@ describe('ChatPane Scrolling Logic', () => {
     expect(targetEl.className).toContain('bg-blue-50/50');
   });
 
-  it('reserves response viewport and scrolls the new user turn to the top when an assistant placeholder appears', async () => {
+  it.each([
+    { scenario: 'an ordinary assistant placeholder', preparationTop: undefined, scrollHeight: 550, expectedScroll: 100 },
+    { scenario: 'a preparation row after a short prompt', preparationTop: 450, scrollHeight: 550, expectedScroll: 100 },
+    { scenario: 'a preparation row below the fold', preparationTop: 730, scrollHeight: 830, expectedScroll: 330 },
+  ])('reserves the response viewport and keeps the new user turn in view with $scenario', async ({ preparationTop, scrollHeight, expectedScroll }) => {
     wrapper = mountChatPane( {
       attachTo: document.body,
       global: { plugins: [router] },
     });
     const container = wrapper.find('[data-testid="scroll-container"]').element as HTMLElement;
-    setupScrollMock(container);
+    const preparationRows = setupScrollMock(container);
+    if (preparationTop !== undefined) {
+      preparationRows.set('a1', preparationTop);
+    }
 
     await flushPromises();
     await nextTick();
@@ -2765,7 +2780,7 @@ describe('ChatPane Scrolling Logic', () => {
     scrollTopSetterSpy.mockClear();
     container.scrollTop = 0;
     scrollTopSetterSpy.mockClear();
-    Object.defineProperty(container, 'scrollHeight', { configurable: true, value: 550 });
+    Object.defineProperty(container, 'scrollHeight', { configurable: true, value: scrollHeight });
 
     const assistantId = toMessageId({ raw: 'a1' });
     mockActiveMessages.value = [
@@ -2799,10 +2814,14 @@ describe('ChatPane Scrolling Logic', () => {
     await nextTick();
     await nextTick();
 
-    expect(scrollTopSetterSpy).toHaveBeenCalledWith(100);
+    expect(scrollTopSetterSpy).toHaveBeenCalledWith(expectedScroll);
     const reserve = wrapper.find('[data-testid="response-viewport-reserve"]');
-    expect(reserve.exists()).toBe(true);
-    expect((reserve.element as HTMLElement).style.height).toBe('50px');
+    if (scrollHeight === 550) {
+      expect(reserve.exists()).toBe(true);
+      expect((reserve.element as HTMLElement).style.height).toBe('50px');
+    } else {
+      expect(reserve.exists()).toBe(false);
+    }
   });
 
   it('keeps the response viewport reserve stable until the next send or branch change', async () => {

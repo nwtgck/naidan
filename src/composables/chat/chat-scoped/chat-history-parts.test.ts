@@ -47,6 +47,11 @@ vi.mock('@/logic/chat-settings-resolver', () => ({ resolveChatSettings: () => ({
 vi.mock('@/composables/useSettings', () => ({ useSettings: () => ({ settings: { value: { heavyContentAlertDismissed: state.heavyContentAlertDismissed } }, synchronizeModelBindingSettings: async () => 'synchronized' }) }));
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ showConfirm: state.confirm }) }));
 vi.mock('@/composables/chat/chat-scoped/chat-processing-abort', () => ({
+  stopProcessingForMessageEdit: async () => {
+    state.abort();
+    state.processing = false;
+    return true;
+  },
   abortProcessingForChat: () => {
     state.abort();
     state.processing = false;
@@ -197,6 +202,58 @@ describe('parts history branches', () => {
     expect(siblings[1]).toMatchObject({ parts: draft.parts, interruption: assistant.interruption });
     expect(chat.currentLeafId).toBe(siblings[1]!.id);
     expect(state.sent).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])('saves a user draft and keeps the streamed response on the original branch (still running=%s)', async running => {
+    const { chat, user, assistant } = fixture();
+    state.processing = true;
+    const write = beginMessageEditForChat({ chatId: chat.id, messageId: user.id })!;
+    const draft = copyMessageWithoutReplies({ message: user });
+    expect(state.abort).not.toHaveBeenCalled();
+    assistant.parts.push({ type: 'text', text: 'final chunk', completeness: 'complete' });
+    state.stored.set(chat.id, { root: chat.root, currentLeafId: chat.currentLeafId });
+    state.processing = running;
+    const expected = chatContentFingerprint({ content: chat });
+    await expect(commitMessageEditForChat({ chatId: chat.id, message: draft, action: 'save', write })).resolves.toBe(true);
+    expect(state.abort).toHaveBeenCalledTimes(running ? 1 : 0);
+    expect(state.sent).not.toHaveBeenCalled();
+    expect(readChatContentWrite({ write: state.save.mock.calls[0]![0].write, id: chat.id }).baseline).toBe(expected);
+    expect(chat.root.items).toHaveLength(2);
+    expect(chat.root.items[0]!.replies.items[0]!.parts.at(-1)).toMatchObject({ text: 'final chunk' });
+    expect(chat.currentLeafId).toBe(chat.root.items[1]!.id);
+  });
+
+  it('checks the edited prompt again after stopping the old request', async () => {
+    const { chat, user } = fixture();
+    state.processing = true;
+    const write = beginMessageEditForChat({ chatId: chat.id, messageId: user.id })!;
+    const draft = copyMessageWithoutReplies({ message: user });
+    state.abort.mockImplementationOnce(() => {
+      user.parts.length = 0;
+    });
+    await expect(commitMessageEditForChat({ chatId: chat.id, message: draft, action: 'save', write })).rejects.toThrow();
+    expect(state.abort).toHaveBeenCalledOnce();
+    expect(state.save).not.toHaveBeenCalled();
+  });
+
+  it.each(['source', 'branch', 'model'] as const)('does not stop or overwrite a changed %s when submitting a user draft', async change => {
+    const { chat, user } = fixture();
+    state.processing = true;
+    const write = beginMessageEditForChat({ chatId: chat.id, messageId: user.id })!;
+    const draft = copyMessageWithoutReplies({ message: user });
+    switch (change) {
+    case 'source': user.parts.length = 0;
+      break;
+    case 'branch': chat.currentLeafId = user.id;
+      break;
+    case 'model': chat.modelId = 'another-model';
+      break;
+    default: return change satisfies never;
+    }
+    await expect(commitMessageEditForChat({ chatId: chat.id, message: draft, action: 'send', write })).rejects.toThrow();
+    expect(state.abort).not.toHaveBeenCalled();
+    expect(state.sent).not.toHaveBeenCalled();
+    expect(state.save).not.toHaveBeenCalled();
   });
 
   it('user resend forwards attachment parts and chosen parameters', async () => {

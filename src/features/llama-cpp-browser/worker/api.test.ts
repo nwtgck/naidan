@@ -138,7 +138,7 @@ beforeEach(() => {
 it('shares idle memory collection between ports without exposing another port’s temporary allocation', async () => {
   const api = createWorkerApi();
   const publicFile = resolvedModelFixture({ modelId: 'user/local.gguf' }).directory.primaryFile;
-  const resource = { runtimeId: 'engine', resourceId: 'user/local.gguf', webGpu: { status: 'measured', trackedBytes: '120795955200' } } as const;
+  const resource = { runtimeId: 'engine', resourceId: 'user/local.gguf', cpuBytes: 2 ** 33, webGpu: { status: 'measured', trackedBytes: '120795955200' } } as const;
   readModelMemory.mockReturnValue([
     { ...resource, allocationId: 'public', files: [publicFile] },
     { ...resource, allocationId: 'private', files: [{ relativePath: publicFile.relativePath, file: publicFile.file, storageKind: 'temp', registrationRevision: 1, sourceScopeId: 'right-port', snapshotId: 'right-port:1' }] },
@@ -146,6 +146,7 @@ it('shares idle memory collection between ports without exposing another port’
   const other = await api.inspectRuntimeMemory({ sourceScopeId: 'other-port' });
   const owner = await api.inspectRuntimeMemory({ sourceScopeId: 'right-port' });
   expect(other?.memory?.allocations.map(allocation => allocation.allocationId)).toEqual(['public']);
+  expect(other?.memory?.allocations[0]?.cpuBytes).toBe(2 ** 33);
   expect(owner?.memory?.allocations.map(allocation => allocation.allocationId)).toEqual(['public', 'private']);
   expect(owner?.memory?.revision).toBe(other?.memory?.revision);
   expect(readModelMemory).toHaveBeenCalledTimes(1);
@@ -427,6 +428,10 @@ it.each(['target', 'different', 'private'] as const)('preserves ownership bounda
   expect(releaseLoadedModel).not.toHaveBeenCalled();
   expect(postMessage).not.toHaveBeenCalledWith({ kind: 'naidan-llama-cpp-runtime-stop' });
   const expiresAt = runtimeControlNow() + modelReleaseAdmissionMs;
+  if (kind === 'target') {
+    await expect(releasingPage.releaseLoadedModel({ modelId: target, sourceScopeId: firstId, expiresAt, idleOnly: true })).resolves.toBe('busy');
+    expect(cancelGeneration).not.toHaveBeenCalled();
+  }
   const released = releasingPage.releaseLoadedModel({ modelId: target, sourceScopeId: firstId, expiresAt });
   if (kind === 'target') {
     await vi.waitFor(() => expect(cancelGeneration).toHaveBeenCalledExactlyOnceWith({ generationId: 1 }));
@@ -577,7 +582,7 @@ it('reports Shared activity to other ports and only reads memory after the nativ
   joiningLifetime.abort();
 });
 
-it.each([true, false])('keeps a resource observer outside runtime ownership and privacy scope (observer stays %s)', async observerStays => {
+it.each([true, false])('retains shared models while a resource observer remains without widening its privacy scope (observer stays %s)', async observerStays => {
   const inferenceLifetime = new AbortController();
   const observerLifetime = new AbortController();
   using _cleanup = {
@@ -630,11 +635,22 @@ it.each([true, false])('keeps a resource observer outside runtime ownership and 
     expect(retire).not.toHaveBeenCalled();
   }
   inferenceLifetime.abort();
+  if (observerStays) {
+    await expect(observer.readResourceSnapshot()).resolves.toMatchObject({ resident: true, models: { modelIds: ['user/public'] } });
+    expect(release).not.toHaveBeenCalled();
+    expect(retire).not.toHaveBeenCalled();
+    const reloaded = new AbortController();
+    const returningPage = owner.forConnection({
+      connection: testConnection({ connectionId: 'reloaded-tab', lifetime: reloaded, isOwnerAlive: async () => true }),
+      purpose: 'resources',
+    });
+    observerLifetime.abort();
+    await expect(returningPage.readResourceSnapshot()).resolves.toMatchObject({ resident: true, models: { modelIds: ['user/public'] } });
+    expect(release).not.toHaveBeenCalled();
+    reloaded.abort();
+  }
   await vi.waitFor(() => expect(release).toHaveBeenCalledOnce());
   await vi.waitFor(() => expect(retire).toHaveBeenCalledOnce());
-  if (observerStays) {
-    expect(postMessage).toHaveBeenLastCalledWith({ kind: 'naidan-llama-cpp-runtime-activity', busy: false, resident: false });
-  }
 });
 
 it('closes the live session of a detached page before another page restarts the Shared runtime', async () => {

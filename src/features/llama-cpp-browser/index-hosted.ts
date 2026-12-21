@@ -1,3 +1,4 @@
+import { reportModelProgress } from '@/logic/browser-inference-progress';
 import { liveCommandSchema, liveInfoSchema, liveToolsSchema, type LiveResult, type LiveScope } from './live-types';
 import { llamaCppBrowserModelFiles } from './model-files';
 import { captureProjectorOptions, captureChatOptions, captureChatInputOptions, createOperationOptionsCapture } from './runtime/chat-options';
@@ -10,7 +11,7 @@ import { audioGenerationInputSchema } from '@/features/audio-generation/types';
 import { profileCapabilitiesSchema, resolveProfilePreference, type ProfileCapabilities, type ProfileState } from './runtime/profile-capabilities';
 import { defaultRuntimeOptions, parseRuntimeOptions } from '@/features/llama-cpp-browser/runtime/profile-policy';
 import { confirmMeasurementWorkerRelease, createLlamaCppWorkerClient } from '@/features/llama-cpp-browser/worker/client';
-import { DEFAULT_LLAMA_CPP_BROWSER_MODEL_PLACEMENT, getBrowserInferenceWorkerAvailability, getBrowserInferenceWorkerMode, getLlamaCppBrowserMaxResidentModelsPreference, getLlamaCppBrowserModelPlacementPreference, setBrowserInferenceWorkerActualMode, subscribeBrowserInferenceWorkerState } from '@/logic/browser-inference-worker-config';
+import { DEFAULT_LLAMA_CPP_BROWSER_MODEL_PLACEMENT, getBrowserInferenceMemoryLimits, getBrowserInferenceWorkerAvailability, getBrowserInferenceWorkerMode, getLlamaCppBrowserMaxResidentModelsPreference, getLlamaCppBrowserModelPlacementPreference, setBrowserInferenceWorkerActualMode, subscribeBrowserInferenceWorkerState } from '@/logic/browser-inference-worker-config';
 import { observeSharedInferenceWorkers } from '@/logic/shared-inference-worker-discovery';
 import type { createSharedLlamaResourceClient } from '@/features/llama-cpp-browser/worker/shared-resource-client';
 import { combineWorkerLoadedModels, combineWorkerModelActivity, isDiscoverableLlamaCppSharedWorkerName, llamaCppSharedMultiResidentRole, llamaCppSharedWorkerEngine, llamaCppSharedWorkerPageNamePrefix, llamaCppSharedWorkerRole, modelReleaseAdmissionMs, type AcceptedGenerateInput, type LlamaCppWorkerClient, type LlamaCppWorkerRoute, type ReleaseLoadedModelResult, type WorkerPrepareInput } from './worker/types';
@@ -25,9 +26,11 @@ import { performanceContextUsage, readTrialResidentMemory } from './performance/
 /** Capture concrete file resources and the limit before an operation waits for its lane. */
 function acceptModelRequest<T extends { modelId: string }>({ request, signal }: {
   request: T, signal: AbortSignal | undefined,
-}): Promise<T & { resolvedModel: ResolvedModel } & Pick<WorkerPrepareInput, 'maxResidentModels'>> {
+}): Promise<T & { resolvedModel: ResolvedModel } & Pick<WorkerPrepareInput, 'maxResidentModels' | 'memoryLimits'>> {
   const maxResidentModels = getLlamaCppBrowserMaxResidentModelsPreference();
-  const pending = resolveModel({ modelId: request.modelId, signal }).then(resolvedModel => ({ ...request, resolvedModel, ...(maxResidentModels === undefined ? {} : { maxResidentModels }) }));
+  const limits = getBrowserInferenceMemoryLimits();
+  const memoryLimits = limits === undefined ? undefined : { ...limits };
+  const pending = resolveModel({ modelId: request.modelId, signal }).then(resolvedModel => ({ ...request, resolvedModel, ...(memoryLimits === undefined ? {} : { memoryLimits }), ...(maxResidentModels === undefined ? {} : { maxResidentModels }) }));
   // A queued operation may not await its accepted resources immediately.
   void pending.catch(() => {});
   return pending;
@@ -254,8 +257,32 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
     }
   }
 
-  function progress({ progress }: { progress: Progress }): void {
-    publish({ next: { status: 'working', progress } });
+  function progress({ progress, audio = false, awaitingSession }: { progress: Progress, audio?: boolean, awaitingSession?: true }): void {
+    if (activeModelId !== undefined) {
+      const { phase, completed, total, gpuBytes } = progress;
+      reportModelProgress({
+        progress: {
+          engine: 'llamaCppBrowser',
+          resourceId: activeModelId,
+          phase: (() => {
+            switch (phase) {
+            case 'prefill': return phase;
+            case 'generating': return audio ? 'audio' : phase;
+            case 'decoding-audio': return 'audio';
+            case 'importing': case 'initializing': case 'loading': return 'loading';
+            default: return phase satisfies never;
+            }
+          })(),
+          completed,
+          total,
+          gpuBytes,
+          gpuPartial: progress.gpuPartial,
+          cpuBytes: progress.cpuBytes,
+          allocation: progress.allocation,
+        },
+      });
+    }
+    publish({ next: { status: 'working', progress, ...(awaitingSession && { awaitingSession }) } });
   }
 
   function stopAcceptedWork(): void {
@@ -509,6 +536,9 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
         } finally {
           signal?.removeEventListener('abort', forwardAbort);
           activeController = undefined;
+          if (activeModelId !== undefined) {
+            reportModelProgress({ progress: { engine: 'llamaCppBrowser', resourceId: activeModelId, phase: 'done', completed: 0, total: 0 } });
+          }
           activeModelId = undefined;
         }
       }
@@ -781,7 +811,7 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
         operation: async ({ worker, signal }) => {
         // Only the Worker knows whether weights/context actually need preparation.
           const request = await initialRequest;
-          progress({ progress: { phase: 'prefill', completed: 0, total: 0 } });
+          progress({ progress: { phase: 'prefill', completed: 0, total: 0 }, awaitingSession: true });
           const concreteOptions = await resolveGenerationOptions({ worker, options: request.options, signal: undefined });
           if (signal.aborted) {
             throw new LlamaCppBrowserError({ code: 'aborted' });
@@ -807,13 +837,13 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
             throw new LlamaCppBrowserError({ code: 'aborted' });
           }
           reportDedicatedInference({ worker });
-          return worker.generateAudio({ request: { ...request, options: concreteOptions }, onProgress: progress, cancellationSignal: signal, completionSignal, preview });
+          return worker.generateAudio({ request: { ...request, options: concreteOptions }, onProgress: ({ progress: value }) => progress({ progress: value, audio: true }), cancellationSignal: signal, completionSignal, preview });
         },
       });
     },
     async runGenerationOperation({ modelId, signal, operation, onProgress }) {
-      const reportOperation = ({ progress: value }: { progress: Progress }): void => {
-        progress({ progress: value });
+      const reportOperation = ({ progress: value, awaitingSession }: { progress: Progress, awaitingSession?: true }): void => {
+        progress({ progress: value, ...(awaitingSession && { awaitingSession }) });
         try {
           if (onProgress) {
             void Promise.resolve(onProgress({ progress: { ...value } })).catch(() => undefined);
@@ -896,7 +926,7 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
                   }
                   const request = await acceptedRequest;
                   local.signal.throwIfAborted();
-                  report({ progress: { phase: 'prefill', completed: 0, total: 0 } });
+                  reportOperation({ progress: { phase: 'prefill', completed: 0, total: 0 }, awaitingSession: true });
                   const concreteOptions = await resolveGenerationOptions({ worker, options: await requestOptions, signal: undefined });
                   if (local.signal.aborted) {
                     throw new LlamaCppBrowserError({ code: 'aborted' });
@@ -1173,12 +1203,15 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
     return completion.promise;
   }
 
-  async function releaseLoadedModel({ modelId }: { modelId: string }): Promise<ReleaseLoadedModelResult> {
+  async function releaseLoadedModel({ modelId, idleOnly }: { modelId: string, idleOnly?: true }): Promise<ReleaseLoadedModelResult> {
     const worker = client;
     if (!worker?.getLoadedModels?.()?.modelIds?.includes(modelId)) {
       return 'idle';
     }
     if (manualRelease) {
+      return 'busy';
+    }
+    if (idleOnly && (activeModelId === modelId || liveReservations > 0)) {
       return 'busy';
     }
     // An exact dedicated per-model route cannot own unrelated work. Retire its
@@ -1196,7 +1229,7 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
       // Admit the shared request now so it can reach a generation boundary.
       // New local work still observes this release in the lane's queue.
       laneReservations++;
-      const released = worker.releaseSharedLoadedModel({ modelId }).finally(() => {
+      const released = worker.releaseSharedLoadedModel({ modelId, ...(idleOnly && { idleOnly }) }).finally(() => {
         laneReservations--;
         if (laneReservations === 0) {
           onIdle();
@@ -1206,6 +1239,13 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
       queue = queue.then(() => released).then(() => {}, () => {});
       publishResourceStatus();
       return released;
+    }
+    const activity = worker.getModelActivity?.();
+    if (matchingWork === undefined && activeModelId !== undefined && worker.getSharedWorkerName?.() === undefined
+      && (activity?.loadingModelIds.length || activity?.runningModelIds.length) && worker.releaseLoadedModel) {
+      // The dedicated worker can service this request between weight loading
+      // and context creation, before the generation occupying the lane ends.
+      return worker.releaseLoadedModel({ modelId });
     }
     // Let unrelated work and scoped cleanup reach a safe model boundary.
     laneReservations++;
@@ -1223,7 +1263,7 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
       if (client !== worker) {
         return 'idle';
       }
-      const outcomes = await Promise.allSettled([worker.releaseSharedLoadedModel?.({ modelId }), worker.releaseLoadedModel?.({ modelId })]);
+      const outcomes = await Promise.allSettled([worker.releaseSharedLoadedModel?.({ modelId, ...(idleOnly && { idleOnly }) }), worker.releaseLoadedModel?.({ modelId })]);
       const results: (ReleaseLoadedModelResult | undefined)[] = [];
       for (const outcome of outcomes) {
         switch (outcome.status) {
@@ -1596,8 +1636,12 @@ export const llamaCppBrowserResources = {
   },
   getModelActivity() {
     const snapshots = getResourceWorkers().map(worker => worker.getModelActivity()).filter(snapshot => snapshot !== undefined);
-    const { loadingModelIds, runningModelIds } = combineWorkerModelActivity({ snapshots });
-    return { loadingModels: loadingModelIds.map(modelId => ({ resourceId: modelId, modelId })), runningResourceIds: runningModelIds };
+    const { loadingModelIds, runningModelIds, modelAllocations } = combineWorkerModelActivity({ snapshots });
+    return {
+      loadingModels: loadingModelIds.map(modelId => ({ resourceId: modelId, modelId })),
+      runningResourceIds: runningModelIds,
+      ...(modelAllocations && { modelAllocations }),
+    };
   },
   subscribe({ listener }) {
     if (resourceListeners.size === 0) {
@@ -1628,12 +1672,15 @@ export const llamaCppBrowserResources = {
       notifyResourceListeners();
     }
   },
-  async releaseModel({ resourceId }) {
+  async releaseModel({ resourceId, idleOnly }) {
     if (releasingResources) {
       return 'busy';
     }
-    const releases = await Promise.allSettled(getResourceWorkers().map(worker => worker.releaseLoadedModel({ modelId: resourceId })));
+    const releases = await Promise.allSettled(getResourceWorkers().map(worker => worker.releaseLoadedModel({ modelId: resourceId, ...(idleOnly && { idleOnly }) })));
     if (releases.some(result => result.status === 'rejected')) {
+      if (idleOnly && releases.every(result => result.status === 'fulfilled' || result.reason instanceof RuntimeControlTimeoutError)) {
+        return 'busy';
+      }
       return 'failed';
     }
     if (releases.some(result => result.status === 'fulfilled' && result.value === 'busy')) {

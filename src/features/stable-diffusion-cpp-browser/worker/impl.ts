@@ -1,3 +1,4 @@
+import { observeInferenceBuffers } from '@/logic/browser-inference-buffers';
 import { createRunPerformance } from './run-performance';
 import type { MeasurementOutcome } from './gpu-performance';
 import { createImageTrace, sanitizeImageLog, imageErrorContext, type ImageDiagnosticInput, type ImageDiagnosticListener } from '@/features/stable-diffusion-cpp-browser/diagnostics';
@@ -24,6 +25,8 @@ export function createImageWorker({ reportDiagnostic, reportPreview, reportModel
 }): WorkerServerApi<ImageWorker> & { releaseIdle(): Promise<void>; isFailed(): boolean } {
   let busy = false, failed = false, identity: string | undefined;
   let resourceId: string | undefined, contextLoaded = false;
+  let buffers: ImageWorkerModelActivity['buffers'];
+  let monitor: ReturnType<typeof observeInferenceBuffers>;
   let session: ReturnType<typeof createImageGenerationSession> | undefined;
   let observed: ReturnType<typeof observeImageGpu> | undefined, boundary: ReturnType<typeof installImageWebGpu> | undefined;
   let current: { request: Request, trace: ReturnType<typeof createImageTrace>, phase: Progress['phase'], latest: PreviewControl, cancelRequested: boolean,
@@ -50,6 +53,9 @@ export function createImageWorker({ reportDiagnostic, reportPreview, reportModel
         } else {
           activity = { loadingResourceId: busy ? resourceId : undefined };
         }
+      }
+      if (buffers && (activity.resourceId || activity.loadingResourceId)) {
+        activity.buffers = buffers;
       }
       reportModelActivity({ activity });
     } catch { /* Resource observers cannot interrupt inference. */ }
@@ -301,11 +307,21 @@ export function createImageWorker({ reportDiagnostic, reportPreview, reportModel
           if (core.pointerBytes !== profile.pointerBytes) {
             throw new Error('Image profile pointer width mismatch');
           }
+          monitor = observeInferenceBuffers({
+            core,
+            runtime: 'sd',
+            onChange({ buffers: value }) {
+              buffers = value;
+              notifyModelActivity();
+            },
+          });
           session = createImageGenerationSession({
+            observeManagerBuffers: monitor === undefined,
             core,
             helpers,
             reader: new FileReaderSync(),
             onModelLoaded() {
+              monitor?.flush();
               contextLoaded = true;
               notifyModelActivity();
             },
@@ -385,6 +401,11 @@ export function createImageWorker({ reportDiagnostic, reportPreview, reportModel
           observed?.dispose();
         }
         current = undefined;
+        if (failed) {
+          monitor?.stop();
+        } else {
+          monitor?.flush();
+        }
         busy = false;
         notifyModelActivity();
         // Explicitly close the per-run Comlink callback port without awaiting a
@@ -448,6 +469,9 @@ export function createImageWorker({ reportDiagnostic, reportPreview, reportModel
       }
       busy = true;
       try {
+        monitor?.stop();
+        monitor = undefined;
+        buffers = undefined;
         await session?.close();
         session = undefined;
         identity = undefined;

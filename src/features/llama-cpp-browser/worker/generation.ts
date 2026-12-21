@@ -238,7 +238,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     }
   };
   try {
-    session = await prepareGenerationSession({ request, onProgress, signal });
+    session = await prepareGenerationSession({ request: onNativeIdle ? { ...request, onNativeIdle } : request, onProgress, signal });
     if (measurementsEnabled) {
       measurements.counters.modelExecution = {
         kind: 'nativeArchitecture',

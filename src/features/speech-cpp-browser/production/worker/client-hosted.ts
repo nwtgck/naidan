@@ -1,3 +1,5 @@
+import { trackSpeechProduction } from '@/features/speech-cpp-browser/resources';
+import { speechBuffersEnvelopeSchema } from '@/features/speech-cpp-browser/worker/protocol';
 import configuration from 'virtual:speech-cpp-browser/config';
 import { speechHostedUnavailableReason } from '@/features/speech-cpp-browser/runtime/hosted-capability';
 import { speechError, SpeechRuntimeError } from '@/features/speech-cpp-browser/types';
@@ -27,6 +29,12 @@ export const runProductionWorker: RunProductionWorker = async ({ file, input, si
   const unsubscribeFailure = transport.subscribeFailure({
     listener: () => interrupted.reject(speechError({ code: 'runtime_failed', message: 'Speech production Worker failed' })),
   });
+  const meter = trackSpeechProduction();
+  const unsubscribeBuffers = subscribeWorkerNotifications({
+    endpoint: worker,
+    schema: speechBuffersEnvelopeSchema,
+    listener: ({ value }) => meter.update({ buffers: value.buffers }),
+  });
   const unsubscribeProgress = subscribeWorkerNotifications({
     endpoint: worker,
     schema: productionProgressSchema,
@@ -51,6 +59,8 @@ export const runProductionWorker: RunProductionWorker = async ({ file, input, si
     }
   } finally {
     signal.removeEventListener('abort', abort);
+    unsubscribeBuffers();
+    meter.close();
     unsubscribeProgress();
     unsubscribeFailure();
     transport.close();

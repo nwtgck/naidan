@@ -1,3 +1,4 @@
+import { browserInferenceBuffersSchema } from '@/01-models/browser-inference-resources';
 import { z } from 'zod';
 import { storedSpeechModelSourceSchema } from '@/features/speech-cpp-browser/model-source';
 import { speechFailureSchema, speechLoadSchema, speechWasmCapacitySchema, type SpeechWorker } from './protocol';
@@ -22,7 +23,7 @@ export const sharedSpeechInvalidatedSchema = z.object({ type: z.literal('naidan_
 export const sharedSpeechReleaseRequestSchema = z.object({ deadlineMs: z.number().int().positive().safe() }).strict();
 export const sharedSpeechReleaseResultSchema = z.enum(['idle', 'released', 'busy']);
 const workerInstanceId = z.uuid();
-export const sharedSpeechModelResourceSchema = z.object({ role: z.enum(sharedSpeechWorkerRoles), workerInstanceId, modelGeneration }).strict();
+export const sharedSpeechModelResourceSchema = z.object({ idleOnly: z.literal(true).optional(), role: z.enum(sharedSpeechWorkerRoles), workerInstanceId, modelGeneration }).strict();
 export const sharedSpeechModelResourceReleaseRequestSchema = sharedSpeechReleaseRequestSchema.extend({ request: sharedSpeechModelResourceSchema });
 export type SharedSpeechModelResource = z.infer<typeof sharedSpeechModelResourceSchema>;
 export const sharedSpeechResourceActivitySchema = z.object({
@@ -36,6 +37,8 @@ export const sharedSpeechResourceActivitySchema = z.object({
   recognitionLoadingModelGeneration: modelGeneration.optional(),
   dialogueRunningModelGeneration: modelGeneration.optional(),
   recognitionRunningModelGeneration: modelGeneration.optional(),
+  dialogueBuffers: browserInferenceBuffersSchema.optional(),
+  recognitionBuffers: browserInferenceBuffersSchema.optional(),
   dialogueWasmCapacityBytes: speechWasmCapacitySchema.optional(),
   recognitionWasmCapacityBytes: speechWasmCapacitySchema.optional(),
 }).strict();

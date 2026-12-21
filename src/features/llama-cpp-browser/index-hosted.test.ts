@@ -21,6 +21,7 @@ const resourceWorker = vi.hoisted(() => ({
   subscribeSharedRuntimeActivity: vi.fn<NonNullable<LlamaCppWorkerClient['subscribeSharedRuntimeActivity']>>(),
   inspectRuntimeMemory: vi.fn<NonNullable<LlamaCppWorkerClient['inspectRuntimeMemory']>>(),
   getLoadedModels: vi.fn<NonNullable<LlamaCppWorkerClient['getLoadedModels']>>(),
+  getModelActivity: vi.fn<NonNullable<LlamaCppWorkerClient['getModelActivity']>>(),
   getSharedWorkerName: vi.fn<NonNullable<LlamaCppWorkerClient['getSharedWorkerName']>>(),
   getDedicatedLoadedModels: vi.fn<NonNullable<LlamaCppWorkerClient['getDedicatedLoadedModels']>>(),
   releaseLoadedModel: vi.fn<NonNullable<LlamaCppWorkerClient['releaseLoadedModel']>>(),
@@ -372,6 +373,29 @@ Error: private prompt, private file and native details`),
 });
 
 describe('resident Worker reuse at the service boundary', () => {
+  it.each(['direct', 'scoped'] as const)('distinguishes %s host setup from the first Worker prefill even with identical counters', async kind => {
+    const request = { input: input(), onEvent: () => {}, signal: undefined };
+    worker.generate.mockImplementationOnce(async ({ onProgress }) => {
+      const progress = { phase: 'prefill', completed: 0, total: 0 } as const;
+      expect(service.getState()).toMatchObject({ status: 'working', progress, awaitingSession: true });
+      onProgress({ progress });
+      expect(service.getState()).toEqual({ status: 'working', progress });
+      return { content: '', reasoningContent: '', toolCalls: [], finishReason: 'stop' };
+    });
+    if (kind === 'direct') {
+      await service.generate(request);
+    } else {
+      await service.runGenerationOperation({
+        modelId: request.input.modelId,
+        signal: undefined,
+        operation: async ({ scope }) => {
+          await scope.generate(request);
+        },
+      });
+    }
+    expect(worker.generate).toHaveBeenCalledOnce();
+  });
+
   it('keeps a cleanly cancelled Worker and does not claim to reload on every request', async () => {
     worker.generate.mockRejectedValueOnce(new LlamaCppBrowserError({ code: 'aborted' }));
     const states: string[] = [];
@@ -646,6 +670,22 @@ describe('model-scoped worker routing', () => {
     await expect(resources.release()).resolves.toBe('released');
     expect(factory).toHaveBeenCalledTimes(2);
     expect(worker.dispose).toHaveBeenCalledTimes(2);
+  });
+
+  it('forwards a manual unload to a dedicated worker before another model finishes loading', async () => {
+    const { llamaCppBrowserResources: resources } = await import('./index-hosted');
+    const native = Promise.withResolvers<GenerationResult>();
+    worker.generate.mockReturnValueOnce(native.promise);
+    resourceWorker.getLoadedModels.mockReturnValue({ loadedModelCount: 1, modelIds: ['user/target'] });
+    resourceWorker.getModelActivity.mockReturnValue({ loadingModelIds: [input().modelId], runningModelIds: [] });
+    resourceWorker.releaseLoadedModel.mockResolvedValueOnce('released');
+    const generating = service.generate({ input: input(), onEvent: () => {}, signal: undefined });
+    await vi.waitFor(() => expect(worker.generate).toHaveBeenCalledOnce());
+    await expect(resources.releaseModel({ resourceId: 'user/target', idleOnly: true })).resolves.toBe('released');
+    expect(resourceWorker.releaseLoadedModel).toHaveBeenCalledExactlyOnceWith({ modelId: 'user/target' });
+    expect(worker.generate.mock.calls[0]?.[0].signal?.aborted).toBe(false);
+    native.resolve({ content: '', reasoningContent: '', toolCalls: [], finishReason: 'stop' });
+    await generating;
   });
 
   it('waits behind unrelated local inference before releasing only the requested model', async () => {

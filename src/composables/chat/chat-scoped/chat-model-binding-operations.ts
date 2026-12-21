@@ -11,7 +11,7 @@ import { chatContentFingerprint, readChatContentWrite } from '@/storage/service/
 import { useSettings } from '@/composables/useSettings';
 import { getLiveChatById, isProcessing, loadData, rootItems, synchronizeModelBindingContent } from '@/composables/chat/global/chat-core-singletons';
 import { resolveChatSettings } from '@/logic/chat-settings-resolver';
-import { findNodeInBranch } from '@/logic/chat-tree';
+import { findNodeInBranch, getChatBranchIterator } from '@/logic/chat-tree';
 import { temporaryModelFiles } from '@/logic/temporary-model-files';
 
 type BindingLane = {
@@ -188,6 +188,11 @@ export function assertChatContentWriteCurrent({ chat, write, bindingOperation }:
   if (expected.baseline !== chatContentFingerprint({ content: chat })) {
     throw new ChatContentBindingChangedError();
   }
+  assertChatContentWriteModel({ chat, write, bindingOperation });
+}
+
+function assertChatContentWriteModel({ chat, write, bindingOperation }: { chat: Chat | Readonly<Chat>, write: ChatContentWrite, bindingOperation: ChatModelBindingOperation | undefined }): void {
+  const expected = readChatContentWrite({ write, id: chat.id });
   if (expected.binding !== undefined) {
     const actual = readContentModelBinding({ chat });
     if (actual.groupId !== expected.binding.groupId || !sameLocalModelBinding({ left: actual, right: expected.binding })
@@ -195,8 +200,55 @@ export function assertChatContentWriteCurrent({ chat, write, bindingOperation }:
     ) {
       throw new ChatContentBindingChangedError();
     }
-    bindingOperation.captureModelSource({ endpoint: actual.endpoint, modelId: actual.modelId });
+    bindingOperation?.captureModelSource({ endpoint: actual.endpoint, modelId: actual.modelId });
   }
+}
+
+// Only user drafts may follow a streaming reply. Preserve the opening
+// prompt, selected branch and model while the assistant and its tools append.
+const userEdits = new WeakMap<ChatContentWrite, { messageId: MessageId, prompt: string, processing: boolean }>();
+
+function userEditPrompt({ chat, messageId }: { chat: Chat, messageId: MessageId }): string | undefined {
+  const path = Array.from(getChatBranchIterator({ chat }));
+  const end = path.findLastIndex(node => node.role === 'user');
+  if (end < 0 || !path.some(node => node.id === messageId && node.role === 'user')) {
+    return undefined;
+  }
+  const items = path.slice(0, end + 1).map(node => ({ ...node, replies: { items: [] } }));
+  return chatContentFingerprint({ content: { root: { items }, currentLeafId: path[end + 1]?.id } });
+}
+
+export function rememberUserEdit({ chat, messageId, write }: { chat: Chat, messageId: MessageId, write: ChatContentWrite }): void {
+  const prompt = userEditPrompt({ chat, messageId });
+  if (prompt !== undefined) {
+    userEdits.set(write, { messageId, prompt, processing: isProcessing({ chatId: chat.id }) });
+  }
+}
+
+export function checkUserEditBeforeStop({ chat, messageId, write }: { chat: Chat, messageId: MessageId, write: ChatContentWrite }): void {
+  const edit = userEdits.get(write);
+  if (!edit || edit.messageId !== messageId || userEditPrompt({ chat, messageId }) !== edit.prompt) {
+    throw new ChatContentBindingChangedError();
+  }
+  assertChatContentWriteModel({ chat, write, bindingOperation: undefined });
+  edit.processing = true;
+}
+
+// Called after synchronizing persisted history, including the final response
+// saved by another tab. Never replace a stale editor's original write token.
+export function resolveMessageEditWrite({ chat, messageId, write, bindingOperation }: {
+  chat: Chat, messageId: MessageId, write: ChatContentWrite, bindingOperation: ChatModelBindingOperation,
+}): ChatContentWrite {
+  const edit = userEdits.get(write);
+  if (edit?.processing) {
+    if (edit.messageId !== messageId || userEditPrompt({ chat, messageId }) !== edit.prompt) {
+      throw new ChatContentBindingChangedError();
+    }
+    assertChatContentWriteModel({ chat, write, bindingOperation: undefined });
+    return captureChatContentWrite({ chat, dependency: 'model', bindingOperation });
+  }
+  assertChatContentWriteCurrent({ chat, write, bindingOperation });
+  return write;
 }
 
 /** Refresh promoted/temporary owners before an admitted operation decides its model. */

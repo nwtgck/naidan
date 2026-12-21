@@ -252,6 +252,36 @@ wrapper.unmount();
     request.complete({ outcome: 'saved' });
   });
 
+  it('allows a user draft during generation and leaves the running response alone on cancel', async () => {
+    const chatId = toChatId({ raw: 'streaming-edit' });
+    const message: UserMessageNode = {
+      id: toMessageId({ raw: 'u' }),
+      role: 'user',
+      createdAt: 1,
+      lmParameters: undefined,
+      modelId: undefined,
+      replies: { items: [] },
+      parts: [{ type: 'text', text: 'question', completeness: 'complete' }],
+    };
+    const beginEdit = () => createChatContentWrite({ id: chatId, content: { root: { items: [message] }, currentLeafId: message.id }, binding: undefined, isCurrent: () => true });
+    const onEditDraft = vi.fn<(request: MessageEditSubmission) => void>();
+    const wrapper = mount(MessageItem, { props: { endpoint: undefined, chatId, message, beginEdit, isProcessing: true, onEditDraft } });
+    using _component = { [Symbol.dispose]: () => wrapper.unmount() };
+    await wrapper.get('[data-testid="edit-message-button"]').trigger('click');
+    expect(wrapper.get('[data-testid="edit-stops-processing"]').text()).toContain('Saving or sending');
+    await wrapper.get('[data-testid="edit-textarea"]').setValue('draft');
+    await wrapper.get('[data-testid="cancel-edit"]').trigger('click');
+    expect(onEditDraft).not.toHaveBeenCalled();
+    expect(wrapper.emitted('abort')).toBeUndefined();
+    await wrapper.get('[data-testid="edit-message-button"]').trigger('click');
+    expect(wrapper.get<HTMLTextAreaElement>('[data-testid="edit-textarea"]').element.value).toBe('question');
+    await wrapper.setProps({ isProcessing: false });
+    expect(wrapper.find('[data-testid="edit-stops-processing"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="cancel-edit"]').trigger('click');
+    await wrapper.setProps({ message: assistant({ parts: [], interruption: undefined }), isProcessing: true });
+    expect(wrapper.find('[data-testid="edit-message-button"]').exists()).toBe(false);
+  });
+
   it('restores a failed edit after returning to a message while its save was pending', async () => {
     const chatId = toChatId({ raw: 'pending-test' });
     const message = assistant({ parts: [{ type: 'text', text: 'original', completeness: 'complete' }], interruption: undefined });

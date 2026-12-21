@@ -17,8 +17,9 @@ import * as q2PlacementModule from './q2-placement';
 import * as loadedModelDescriptorModule from './loaded-model-descriptor';
 import type { PromptLookupMode } from '@/features/llama-cpp-browser/prompt-lookup-mode';
 import type { ModelFileSource } from '@/features/llama-cpp-browser/runtime/model-file-source';
-import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
-import { configureModelResidency, invalidateStoredModel, prepareSession, prepareGenerationSession, prepareAudioSession, prepareLiveSession, readNativeLoadedModels, releaseMediaSession, releaseNativeLoadedModel, releaseSession, releaseTemporarySourceScope } from './session';
+import { LlamaCppBrowserError, progressSchema, type Progress } from '@/features/llama-cpp-browser/types';
+import { configureModelResidency, invalidateStoredModel, prepareSession, prepareGenerationSession, prepareAudioSession, prepareLiveSession, readNativeLoadedModels, readNativeModelMemory, releaseMediaSession, releaseNativeLoadedModel, releaseSession, releaseTemporarySourceScope } from './session';
+import { readWorkerModelActivity } from './model-activity';
 import { subscribeWorkerLoadedModelsChanged } from './loaded-model-events';
 
 const host = vi.hoisted(() => ({ core: undefined as Core | undefined, directory: undefined as (Omit<ModelDirectory, 'files'> & { files: StoredModelFile[] }) | undefined, load: vi.fn<typeof loadProjector>(), loadAudio: vi.fn<typeof loadProjectorForBackend>() }));
@@ -126,6 +127,193 @@ describe('multiple native resident models', () => {
   });
 
   afterEach(() => vi.unstubAllGlobals());
+
+  it('unloads an older resident between loading weights and creating the context, then finishes a single progress bar', async () => {
+    const core = host.core!;
+    vi.mocked(core.api.llama_model_load_from_file).mockResolvedValueOnce(firstModel).mockResolvedValueOnce(secondModel);
+    await prepare({ modelId: 'A' });
+    const samples: { phase: string, completed: number, total: number }[] = [];
+    const onNativeIdle = vi.fn(async () => {
+      if (samples.at(-1)?.completed === 90) {
+        await releaseNativeLoadedModel({ modelId: 'A', sourceScopeId: undefined });
+      }
+    });
+    await prepareGenerationSession({
+      request: { ...inputFor({ modelId: 'B' }), onNativeIdle },
+      signal: undefined,
+      onProgress: ({ progress }) => samples.push(progress),
+    });
+    expect(core.api.llama_model_free).toHaveBeenCalledWith(firstModel);
+    expect(core.api.llama_model_free).not.toHaveBeenCalledWith(secondModel);
+    expect(readNativeLoadedModels({ sourceScopeId: undefined }).modelIds).toEqual(['B']);
+    const percentages = samples.map(sample => sample.completed);
+    expect(percentages).toEqual(percentages.toSorted((a, b) => a - b));
+    expect(samples.every(sample => sample.total === 100)).toBe(true);
+    expect(samples.filter(sample => sample.phase === 'loading').at(-1)?.completed).toBe(90);
+    expect(samples.at(-1)).toEqual({ phase: 'initializing', completed: 100, total: 100 });
+    expect(percentages.filter(percent => percent === 100)).toHaveLength(1);
+    const onProgress = vi.fn();
+    await prepareGenerationSession({ request: inputFor({ modelId: 'B' }), signal: undefined, onProgress });
+    expect(onProgress).not.toHaveBeenCalled();
+  });
+
+  it('reports native setup phases and throttled transfer counts only while initializing a chat context', async () => {
+    const core = host.core!;
+    const samples: Progress[] = [];
+    const events: string[] = [];
+    core.setContextProgress = vi.fn(async ({ pointer }) => {
+      events.push('attach-' + pointer);
+    });
+    vi.mocked(core.module.addFunction).mockImplementation((_callback, signature) => signature === 'vijj' ? 7 : 1);
+    vi.mocked(core.module.removeFunction).mockImplementation(pointer => {
+      if (pointer === 7) {
+        events.push('remove');
+      }
+    });
+    vi.mocked(core.api.llama_init_from_model).mockImplementationOnce(async () => {
+      events.push('initialize');
+      using clock = vi.spyOn(performance, 'now').mockReturnValue(performance.now());
+      const notify = vi.mocked(core.module.addFunction).mock.calls.find(([, signature]) => signature === 'vijj')![0];
+      notify(1, 0n, 0n);
+      notify(2, 0n, 0n);
+      notify(3, 0n, 0n);
+      notify(4, 0n, 8n << 30n);
+      notify(4, 1n << 30n, 8n << 30n);
+      clock.mockReturnValue(performance.now() + 160);
+      notify(4, 4n << 30n, 8n << 30n);
+      notify(4, 8n << 30n, 8n << 30n);
+      // The backend can retry with a smaller set of weights.
+      notify(4, 0n, 4n << 30n);
+      notify(23, 0n, 0n);
+      return firstContext;
+    });
+    await prepareGenerationSession({
+      request: inputFor({ modelId: 'A' }),
+      signal: undefined,
+      onProgress: ({ progress }) => samples.push(progress),
+    });
+    expect(events).toEqual(['attach-7', 'initialize', 'attach-0', 'remove']);
+    const details = samples.map(sample => progressSchema.parse(sample).chatPreparation);
+    expect(details.flatMap(detail => detail?.nativeStep ? [[detail.nativeStep, detail.fraction]] : [])).toEqual([
+      ['output', undefined], ['cache', undefined], ['graph', undefined], ['qwen4', 0], ['qwen4', 0.5], ['qwen4', 1], ['qwen4', 0],
+    ]);
+    expect(details.find(detail => detail?.checking)).toMatchObject({ stage: 'context', nativeStep: undefined, fraction: undefined });
+    expect(details.at(-1)).toBeUndefined();
+  });
+
+  it('does not install chat progress for a model-only load', async () => {
+    const core = host.core!;
+    core.setContextProgress = vi.fn(async () => {});
+    const samples: Progress[] = [];
+    await prepareSession({ request: inputFor({ modelId: 'A' }), signal: undefined, onProgress: ({ progress }) => samples.push(progress) });
+    expect(samples.length).toBeGreaterThan(0);
+    expect(samples.every(progress => !progress.chatPreparation)).toBe(true);
+    expect(core.setContextProgress).not.toHaveBeenCalled();
+    expect(host.load.mock.calls[0]?.[0].onProgress).toBeUndefined();
+  });
+
+  it.each([
+    { size: 7, remaining: ['B', 'C'] },
+    { size: 12, remaining: ['B', 'C'] },
+    { size: 12 + 1 / 2 ** 30, remaining: ['C'] },
+    { size: 32, remaining: ['C'] },
+  ])('applies the two-model limit before accounting for a $size GiB model against 16 GiB', async ({ size, remaining }) => {
+    using _profile = vi.spyOn(profileModule, 'resolveRuntimeProfile').mockResolvedValue('webgpu-wasm64-jspi');
+    const core = host.core!;
+    vi.mocked(core.api.llama_model_load_from_file).mockResolvedValueOnce(firstModel).mockResolvedValueOnce(secondModel).mockResolvedValueOnce(thirdModel);
+    core.readWebGpuMemory = ({ model }) => ({
+      status: 'measured',
+      trackedBytes: String((model === firstModel ? 5 : model === secondModel ? 4 : size) * 2 ** 30),
+    });
+    for (const modelId of ['A', 'B', 'C']) {
+      await prepareGenerationSession({
+        request: { ...inputFor({ modelId }), maxResidentModels: 2, memoryLimits: { gpuBytes: 16 * 2 ** 30 } },
+        signal: undefined,
+        onProgress: () => {},
+      });
+    }
+    expect(readNativeLoadedModels({ sourceScopeId: undefined }).modelIds).toEqual(remaining);
+    expect(core.api.llama_model_free).toHaveBeenNthCalledWith(1, firstModel);
+    expect(core.api.llama_model_free).not.toHaveBeenCalledWith(thirdModel);
+  });
+
+  it('uses measured GPU allocations at load boundaries, keeps an oversized new model and respects unlimited', async () => {
+    using _profile = vi.spyOn(profileModule, 'resolveRuntimeProfile').mockResolvedValue('webgpu-wasm64-jspi');
+    const core = host.core!;
+    vi.mocked(core.api.llama_model_load_from_file).mockResolvedValueOnce(firstModel).mockResolvedValueOnce(secondModel).mockResolvedValueOnce(thirdModel);
+    core.readWebGpuMemory = ({ model }) => ({
+      status: 'measured',
+      trackedBytes: String((model === firstModel ? 5 : model === secondModel ? 4 : 32) * 2 ** 30),
+    });
+    await prepare({ modelId: 'A' });
+    await prepareGenerationSession({ request: { ...inputFor({ modelId: 'B' }), memoryLimits: { gpuBytes: 'unlimited' } }, signal: undefined, onProgress: () => {} });
+    expect(core.api.llama_model_free).not.toHaveBeenCalled();
+    await prepare({ modelId: 'C', maxResidentModels: 'unlimited' });
+    expect(core.api.llama_model_free).toHaveBeenNthCalledWith(1, firstModel);
+    expect(core.api.llama_model_free).toHaveBeenNthCalledWith(2, secondModel);
+    expect(core.api.llama_model_free).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    { planned: 11, retry: false },
+    { planned: 32, retry: true },
+  ])('admits $planned GiB of CPU weights without reentering the loader (retry=$retry)', async ({ planned, retry }) => {
+    const core = host.core!;
+    const gib = 2 ** 30;
+    core.weightPlanSupported = true;
+    core.readHostMemory = ({ model }) => (model === firstModel ? 5 : planned) * gib;
+    await prepare({ modelId: 'A' });
+    let plan: ((...bytes: bigint[]) => number) | undefined;
+    vi.mocked(core.module.addFunction).mockImplementation((callback, signature) => {
+      if (signature === 'ijj') {
+        plan = callback;
+        return 9;
+      }
+      return 1;
+    });
+    vi.mocked(core.api.llama_model_load_from_file).mockImplementationOnce(async () => {
+      expect(plan?.(0n, BigInt(planned * gib))).toBe(retry ? 0 : 1);
+      expect(core.api.llama_model_free).not.toHaveBeenCalled();
+      return retry ? 0n : secondModel;
+    }).mockImplementationOnce(async () => {
+      expect(core.module.removeFunction).toHaveBeenCalledWith(9);
+      expect(core.setField).toHaveBeenCalledWith(expect.objectContaining({ field: 'bicore_weight_plan_callback', value: 0n }));
+      expect(core.api.llama_model_free).toHaveBeenCalledExactlyOnceWith(firstModel);
+      return secondModel;
+    });
+    const sourceScopeId = 'other-tab';
+    const onProgress = vi.fn(({ progress }: { progress: Progress }) => {
+      if (progress.allocation) {
+        expect(readWorkerModelActivity({ sourceScopeId }).modelAllocations).toEqual([{ resourceId: 'B', ...progress.allocation }]);
+      }
+    });
+    const prepared = await prepareGenerationSession({ request: { ...inputFor({ modelId: 'B' }), memoryLimits: { cpuBytes: 16 * gib } }, signal: undefined, onProgress });
+    expect(readNativeLoadedModels({ sourceScopeId }).modelAllocations).toContainEqual({ resourceId: 'B', ...prepared.modelAllocation });
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledTimes(retry ? 3 : 2);
+    expect(core.api.llama_model_free).toHaveBeenCalledTimes(retry ? 1 : 0);
+    expect(core.module.removeFunction).toHaveBeenCalledWith(9);
+    expect(readNativeModelMemory().map(entry => entry.cpuBytes)).toEqual(retry ? [planned * gib] : [5 * gib, planned * gib]);
+    expect(onProgress).toHaveBeenCalledWith({ progress: expect.objectContaining({ cpuBytes: planned * gib }) });
+  });
+
+  it('honors cancellation between the weight plan and eviction', async () => {
+    using _profile = vi.spyOn(profileModule, 'resolveRuntimeProfile').mockResolvedValue('webgpu-wasm64-jspi');
+    const core = host.core!;
+    core.weightPlanSupported = true;
+    core.readWebGpuMemory = () => ({ status: 'measured', trackedBytes: String(5 * 2 ** 30) });
+    await prepare({ modelId: 'A' });
+    const controller = new AbortController();
+    vi.mocked(core.api.llama_model_load_from_file).mockImplementationOnce(async () => {
+      const plan = vi.mocked(core.module.addFunction).mock.calls.find(([, signature]) => signature === 'ijj')?.[0];
+      expect(plan?.(32n << 30n, 0n)).toBe(0);
+      controller.abort();
+      return 0n;
+    });
+    await expect(prepare({ modelId: 'B', signal: controller.signal })).rejects.toThrow('aborted');
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledTimes(2);
+    expect(core.api.llama_model_free).not.toHaveBeenCalled();
+    expect(readNativeLoadedModels({ sourceScopeId: undefined }).modelIds).toEqual(['A']);
+  });
 
   it('reloads only the selected resident when its model memory preference changes', async () => {
     const core = host.core!;
@@ -288,7 +476,11 @@ describe('multiple native resident models', () => {
     const first = await prepareTemporary({ sourceScopeId: firstSourceScopeId, registrationRevision: 1, content: 'a' });
     const second = await prepareTemporary({ sourceScopeId: secondSourceScopeId, registrationRevision: 1, content: 'b' });
     expect(changes.mock.calls).toEqual([[{ loadedModelCount: 1, modelIds: [] }], [{ loadedModelCount: 2, modelIds: [] }]]);
-    expect(readNativeLoadedModels({ sourceScopeId: secondSourceScopeId })).toEqual({ loadedModelCount: 2, modelIds: ['temp/Models'] });
+    expect(readNativeLoadedModels({ sourceScopeId: secondSourceScopeId })).toEqual({
+      loadedModelCount: 2,
+      modelIds: ['temp/Models'],
+      modelAllocations: [{ resourceId: 'temp/Models', ...second.modelAllocation }],
+    });
     await expect(releaseNativeLoadedModel({ modelId: 'temp/Models', sourceScopeId: observerSourceScopeId })).resolves.toBe(false);
     expect((await prepareTemporary({ sourceScopeId: firstSourceScopeId, registrationRevision: 1, content: 'a' })).cache).toBe(first.cache);
     expect(core.api.llama_model_free).not.toHaveBeenCalled();
@@ -396,8 +588,10 @@ describe('multiple native resident models', () => {
     await prepare({ modelId: 'A' });
     const loads = vi.mocked(core.api.llama_model_load_from_file);
     loads.mockResolvedValueOnce(secondModel);
+    core.setContextProgress = vi.fn(async () => {});
     vi.mocked(core.api.llama_init_from_model).mockRejectedValueOnce(new WebAssembly.RuntimeError('native trap'));
     await expect(prepare({ modelId: 'B' })).rejects.toThrow('native trap');
+    expect(core.setContextProgress).toHaveBeenLastCalledWith({ pointer: 0n });
     expect(vi.mocked(core.api.llama_model_free).mock.calls).toEqual([[12n], [10n]]);
     expect(core.api.llama_backend_free).toHaveBeenCalledOnce();
     await prepare({ modelId: 'A' });
@@ -1298,6 +1492,56 @@ describe('preparing a conversation without generating one', () => {
 });
 
 describe('one-use synchronized initial memory proof', () => {
+  it('only queries the allocated context after a capacity retry and never repeats it on reuse', async () => {
+    const core = host.core!;
+    const query = vi.fn(async () => 'partial' as const);
+    core.newContextSequenceRemoval = query;
+    vi.mocked(core.api.llama_init_from_model).mockResolvedValueOnce(0n);
+    const input = { request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} };
+    const first = await prepareSession(input);
+    expect(first.prefillBatchTokens).toBe(128);
+    expect(first.cache.initialMemoryState).toBe('probe-cleared');
+    first.cache.initialMemoryState = 'unknown';
+    const next = await prepareSession(input);
+    expect(next.cache.initialMemoryState).toBe('unknown');
+    expect(next.sequenceRemoval).toBe('partial');
+    expect(core.api.llama_init_from_model).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledExactlyOnceWith({ context: firstContext });
+    expect(core.api.llama_memory_clear).toHaveBeenCalledExactlyOnceWith(21n, 0);
+    expect(core.api.llama_synchronize).toHaveBeenCalledOnce();
+    expect(core.api.llama_decode).not.toHaveBeenCalled();
+  });
+
+  it.each(['cancel', 'clear', 'synchronize'] as const)('discards an unverified new context on %s after the native query', async failure => {
+    const core = host.core!;
+    const controller = new AbortController();
+    core.newContextSequenceRemoval = async () => 'full-only';
+    const { api } = core;
+    switch (failure) {
+    case 'cancel': vi.mocked(api.llama_synchronize).mockImplementationOnce(async () => {
+      controller.abort();
+    });
+      break;
+    case 'clear': vi.mocked(api.llama_memory_clear).mockRejectedValueOnce(new Error('clear fixture'));
+      break;
+    case 'synchronize': vi.mocked(api.llama_synchronize).mockRejectedValueOnce(new Error('synchronize fixture'));
+      break;
+    default: {
+      const exhaustive: never = failure;
+      throw new Error(exhaustive);
+    }
+    }
+    const input = { request: request({ debug: 'off' }), onProgress: () => {} };
+    await expect(prepareSession({ ...input, signal: controller.signal })).rejects.toThrow(failure === 'cancel' ? 'aborted' : `${failure} fixture`);
+    expect(api.llama_free).toHaveBeenCalledExactlyOnceWith(firstContext);
+    expect(api.llama_init_from_model).toHaveBeenCalledOnce();
+    const next = await prepareSession({ ...input, signal: undefined });
+    expect(next.cache.initialMemoryState).toBe('probe-cleared');
+    expect(next.sequenceRemoval).toBe('full-only');
+    expect(api.llama_init_from_model).toHaveBeenCalledTimes(2);
+    expect(api.llama_decode).not.toHaveBeenCalled();
+  });
+
   it('publishes after probe cleanup and does not rearm a consumed proof on prepare', async () => {
     const first = await prepareSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
     expect(first.cache.initialMemoryState).toBe('probe-cleared');

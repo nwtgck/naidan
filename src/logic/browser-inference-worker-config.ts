@@ -1,4 +1,5 @@
-import type { BrowserInferenceWorkerEngine, BrowserInferenceWorkerMode, BrowserInferenceWorkerModes, LlamaCppBrowserModelPlacement, LlamaCppBrowserSettings } from '@/01-models/types';
+import { memoryLimitsSchema } from '@/01-models/browser-inference-memory';
+import type { BrowserInferenceMemoryLimits, BrowserInferenceWorkerEngine, BrowserInferenceWorkerMode, BrowserInferenceWorkerModes, LlamaCppBrowserModelPlacement, LlamaCppBrowserSettings } from '@/01-models/types';
 import { maxResidentModelsSchema } from '@/features/llama-cpp-browser/types';
 
 export const BROWSER_INFERENCE_WORKER_ENGINES = ['llamaCppBrowser', 'stableDiffusionCppBrowser', 'speechCppBrowser'] as const satisfies readonly BrowserInferenceWorkerEngine[];
@@ -15,6 +16,12 @@ type ActualWorkerMode = {
   readonly reason: BrowserInferenceWorkerUnavailableReason | undefined,
 };
 
+let preferredMemoryLimits: BrowserInferenceMemoryLimits | undefined;
+
+export function getBrowserInferenceMemoryLimits(): BrowserInferenceMemoryLimits | undefined {
+  return preferredMemoryLimits;
+}
+
 let preferredModes: BrowserInferenceWorkerModes = {};
 let preferredModelPlacement: LlamaCppBrowserModelPlacement | undefined;
 let preferredMaxResidentModels: LlamaCppBrowserSettings['maxResidentModels'];
@@ -29,11 +36,13 @@ function notify(): void {
   }
 }
 
-export function setBrowserInferenceWorkerPreferences({ modes, modelPlacement, maxResidentModels }: {
+export function setBrowserInferenceWorkerPreferences({ modes, modelPlacement, maxResidentModels, memoryLimits }: {
+  memoryLimits?: BrowserInferenceMemoryLimits,
   modes: BrowserInferenceWorkerModes | undefined,
   modelPlacement: LlamaCppBrowserModelPlacement | undefined,
   maxResidentModels?: LlamaCppBrowserSettings['maxResidentModels'],
 }): void {
+  preferredMemoryLimits = memoryLimitsSchema.safeParse(memoryLimits).data;
   preferredMaxResidentModels = maxResidentModelsSchema.safeParse(maxResidentModels).data;
   const nextModes = {
     llamaCppBrowser: modes?.llamaCppBrowser ?? 'dedicated',

@@ -36,6 +36,43 @@ function fixture() {
 }
 
 describe('new-context native sequence removal probe', () => {
+  it.each(['partial', 'full-only'] as const)('resets only metadata before synchronizing a fresh %s context', async removal => {
+    const { core, api, allocations, temporaryTokens } = fixture();
+    const query = vi.fn(async () => removal);
+    await expect(probeNewContextSequenceRemoval({ core: { ...core, newContextSequenceRemoval: query }, context })).resolves.toBe(removal);
+    expect(query).toHaveBeenCalledExactlyOnceWith({ context });
+    expect(api.llama_memory_clear).toHaveBeenCalledExactlyOnceWith(10n, 0);
+    expect(api.llama_synchronize).toHaveBeenCalledExactlyOnceWith(context);
+    expect(api.llama_memory_clear).toHaveBeenCalledBefore(api.llama_synchronize);
+    expect(api.llama_batch_get_one).not.toHaveBeenCalled();
+    expect(api.llama_decode).not.toHaveBeenCalled();
+    expect(api.llama_memory_seq_rm).not.toHaveBeenCalled();
+    expect(temporaryTokens.every(value => value === 255)).toBe(true);
+    expect(allocations.size).toBe(0);
+  });
+
+  it('keeps one full probe on unknown memory including the bounded rollback path', async () => {
+    const { core, api } = fixture();
+    api.llama_n_rs_seq.mockResolvedValueOnce(2);
+    const query = vi.fn(async () => undefined);
+    await expect(probeNewContextSequenceRemoval({ core: { ...core, newContextSequenceRemoval: query }, context })).resolves.toBe('bounded');
+    expect(query).toHaveBeenCalledOnce();
+    expect(api.llama_memory_clear.mock.calls).toEqual([[10n, 1], [10n, 1]]);
+    expect(api.llama_decode).toHaveBeenCalledOnce();
+    expect(api.llama_synchronize).toHaveBeenCalledOnce();
+  });
+
+  it('keeps cleanup and propagates a query trap without retrying decoder work', async () => {
+    const { core, api } = fixture();
+    const query = vi.fn(async () => {
+      throw new WebAssembly.RuntimeError('query trap');
+    });
+    await expect(probeNewContextSequenceRemoval({ core: { ...core, newContextSequenceRemoval: query }, context })).rejects.toThrow('query trap');
+    expect(api.llama_memory_clear).toHaveBeenCalledExactlyOnceWith(10n, 1);
+    expect(api.llama_synchronize).toHaveBeenCalledOnce();
+    expect(api.llama_decode).not.toHaveBeenCalled();
+  });
+
   it.each([
     { rollback: 0, removal: 1, expected: 'partial' },
     { rollback: 0, removal: 0, expected: 'full-only' },
@@ -62,7 +99,9 @@ describe('new-context native sequence removal probe', () => {
   it('does not probe a context without native memory', async () => {
     const { core, api, allocations } = fixture();
     api.llama_get_memory.mockResolvedValue(0n);
-    await expect(probeNewContextSequenceRemoval({ core, context })).resolves.toBe('none');
+    const query = vi.fn(async () => undefined);
+    await expect(probeNewContextSequenceRemoval({ core: { ...core, newContextSequenceRemoval: query }, context })).resolves.toBe('none');
+    expect(query).not.toHaveBeenCalled();
     expect(api.llama_decode).not.toHaveBeenCalled();
     expect(api.llama_memory_clear).not.toHaveBeenCalled();
     expect(allocations.size).toBe(0);

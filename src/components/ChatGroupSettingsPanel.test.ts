@@ -201,6 +201,26 @@ describe('ChatGroupSettingsPanel.vue', () => {
     expect(mockGroup.llamaCppBrowser?.mtp?.mode).toBe('disabled');
   });
 
+  it.each(['override', 'append'] as const)('restores the saved %s prompt when reopening settings', async behavior => {
+    mockCurrentGroup.value.systemPrompt = { behavior, content: 'Saved prompt' };
+    const wrapper = mount(ChatGroupSettingsPanel, { props: { fromChat: true }, global: { stubs: globalStubs } });
+    await flushPromises();
+    const editor = wrapper.get<HTMLTextAreaElement>('[data-testid="group-setting-system-prompt-textarea"]');
+    expect(editor.element.value).toBe('Saved prompt');
+    await editor.setValue('Updated prompt');
+    await editor.trigger('blur');
+    await flushPromises();
+    await wrapper.get('[data-testid="close-group-settings"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.emitted('close')).toHaveLength(1);
+    wrapper.unmount();
+    expect(mockCurrentGroup.value.systemPrompt).toEqual({ behavior, content: 'Updated prompt' });
+    const reopened = mount(ChatGroupSettingsPanel, { global: { stubs: globalStubs } });
+    await flushPromises();
+    expect(reopened.get<HTMLTextAreaElement>('[data-testid="group-setting-system-prompt-textarea"]').element.value).toBe('Updated prompt');
+    reopened.unmount();
+  });
+
   it('synchronizes credential-only external changes without discarding an unsaved prompt', async () => {
     mockGroup.endpoint = { type: 'openai', url: 'https://example.invalid/v1', httpHeaders: [['X-Custom', Secret.from({ value: 'before' })]] };
     mockGroup.systemPrompt = { behavior: 'override', content: 'original prompt' };

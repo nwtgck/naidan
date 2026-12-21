@@ -785,6 +785,7 @@ describe('Settings Mapping', () => {
         liveConversationModelId: undefined,
         translation: undefined,
         browserInferenceWorkers: undefined,
+        browserInferenceMemory: undefined,
         llamaCppBrowser: undefined,
         browserImageGeneration: undefined,
         naidanRpc: undefined,

@@ -1,3 +1,4 @@
+import { createPreparationProgress } from '@/features/llama-cpp-browser/worker/preparation-progress';
 import { logDiagnostic } from '@/features/llama-cpp-browser/debug-log';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
 import { defaultChatContextTokens, usesWebGpu, gpuProfilingProfile, LlamaCppBrowserError, type Progress } from '@/features/llama-cpp-browser/types';
@@ -31,13 +32,15 @@ type Retained = { request: WorkerPrepareInput, registration: ModelGraphRequestRe
 let retained: Retained | undefined;
 let releasing: Retained | undefined;
 
-export function readRegisteredGraphModel({ sourceScopeId }: { sourceScopeId: string | undefined }): { modelId: string | undefined } | undefined {
+export function readRegisteredGraphModel({ sourceScopeId }: { sourceScopeId: string | undefined }): { modelId: string | undefined, modelAllocation?: BrowserInferenceAllocationIdentity } | undefined {
   const current = retained ?? releasing;
   if (!current) {
     return undefined;
   }
   const { modelId, resolvedModel } = current.request;
-  return { modelId: canReportModelId({ files: resolvedModel.directory.files, sourceScopeId }) ? modelId : undefined };
+  return canReportModelId({ files: resolvedModel.directory.files, sourceScopeId })
+    ? { modelId, modelAllocation: current.session.modelAllocation }
+    : { modelId: undefined };
 }
 
 export function readRegisteredGraphMemory() {
@@ -106,7 +109,8 @@ async function sameFiles({ left, right }: { left: WorkerPrepareInput, right: Wor
 
 /** Resolve once per request. Disabled registries never enter this module, and a
  * failed matching override is never converted into native execution. */
-export async function prepareRegisteredGraph({ request, signal, onProgress, purpose }: {
+export async function prepareRegisteredGraph({ request, signal, onProgress, purpose, generation }: {
+  generation?: true,
   purpose: 'text' | 'vision' | 'audio' | 'live',
   request: WorkerPrepareInput, signal: AbortSignal | undefined, onProgress: ({ progress }: { progress: Progress }) => void,
 }): Promise<RegisteredGraphSession | undefined> {
@@ -171,7 +175,8 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
   }
   // This query reuses the native runtime without releasing its loaded model.
   // Inapplicable "unknown only" rules therefore do not destroy prompt caches.
-  const { core } = await prepareRuntime({ request, signal, onProgress });
+  const preparation = createPreparationProgress({ onProgress, ...(generation && { chat: { withProjector: false } }) });
+  const { core } = await prepareRuntime({ request, signal, onProgress: preparation.report });
   const boundary = bindModelGraphBoundary({ core });
   const selected = selectModelGraphRegistration({ registrations, architecture, nativeRecognized: boundary.architectureKnown({ name: architecture }) });
   if (!selected) {
@@ -225,7 +230,7 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
       threads: 1,
       maximumScratchBytes: usesWebGpu({ profile: request.options.profile }) ? 16 * 1024 ** 3 : 1024 ** 3,
       signal,
-      onWeightProgress: ({ loadedBytes, totalBytes }) => onProgress({ progress: { phase: 'loading', completed: loadedBytes, total: totalBytes } }),
+      onWeightProgress: ({ loadedBytes, totalBytes }) => preparation.report({ progress: { phase: 'loading', completed: loadedBytes, total: totalBytes } }),
     });
     signal?.throwIfAborted();
     const execution: RegisteredGraphSession['execution'] = { kind: 'registeredModelGraph', registrationId: selected.id, label: selected.label, architecture, format: definition.format, definitionSha256: selected.sourceSha256, nativeExtensionSha256: boundary.schemaSha256 };
@@ -277,6 +282,7 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
   if (result === undefined) {
     throw new Error('Registered graph preparation did not produce an owner');
   }
+  preparation.ready();
   notifyWorkerLoadedModelsChanged();
   return result;
 }

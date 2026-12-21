@@ -94,19 +94,21 @@ it('persists independent worker preferences and model placement through the norm
     },
   };
   const provider = new LocalStorageProvider();
+  const browserInferenceMemory = { gpuBytes: 16.5 * 2 ** 30, cpuBytes: 'unlimited' } as const;
   const browserInferenceWorkers = { llamaCppBrowser: 'shared', stableDiffusionCppBrowser: 'dedicated', speechCppBrowser: 'shared' } as const;
   await provider.saveSettings({
     settings: {
       ...DEFAULT_SETTINGS,
       endpoint: { type: 'llama_cpp_browser' },
       storageType: 'local',
-      experimental: { browserInferenceWorkers, llamaCppBrowser: { modelPlacement: 'per_model' } },
+      experimental: { browserInferenceWorkers, browserInferenceMemory, llamaCppBrowser: { modelPlacement: 'per_model' } },
     },
   });
   const raw = localStorage.getItem(settingsKey)!;
-  expect(JSON.parse(raw).experimental).toStrictEqual({ browserInferenceWorkers, llamaCppBrowser: { modelPlacement: 'per_model' } });
+  expect(JSON.parse(raw).experimental).toStrictEqual({ browserInferenceWorkers, browserInferenceMemory, llamaCppBrowser: { modelPlacement: 'per_model' } });
   const reopened = new LocalStorageProvider();
   const restored = await reopened.loadSettings();
+  expect(restored?.experimental?.browserInferenceMemory).toStrictEqual(browserInferenceMemory);
   expect(restored?.experimental?.browserInferenceWorkers).toStrictEqual(browserInferenceWorkers);
   expect(restored?.experimental?.llamaCppBrowser?.modelPlacement).toBe('per_model');
   await reopened.saveSettings({ settings: restored! });
@@ -135,6 +137,7 @@ it('leaves default inference preferences absent after rewriting an older setting
     throw new Error('Expected persisted settings');
   }
   expect(restored.experimental?.browserInferenceWorkers).toBeUndefined();
+  expect(restored.experimental?.browserInferenceMemory).toBeUndefined();
   expect(restored.experimental?.llamaCppBrowser?.modelPlacement).toBeUndefined();
   expect(restored.experimental?.llamaCppBrowser?.maxResidentModels).toBeUndefined();
   expect(restored.experimental?.llamaCppBrowser?.architectureOptimizations).toBeUndefined();

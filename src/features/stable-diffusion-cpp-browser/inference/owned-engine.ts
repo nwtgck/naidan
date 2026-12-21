@@ -1,3 +1,5 @@
+import type { BrowserInferenceBuffers } from '@/01-models/browser-inference-resources';
+import { reportModelProgress } from '@/logic/browser-inference-progress';
 import type { ImageClient } from '@/features/stable-diffusion-cpp-browser/worker/types';
 import type { BrowserInferenceResourceControl, BrowserInferenceResourceReleaseResult } from '@/01-models/browser-inference-resources';
 import { getImageResourceMemory, type ImageResourceMemory } from '@/features/stable-diffusion-cpp-browser/engine-state';
@@ -44,6 +46,7 @@ export function createOwnedImageEngine({ createClient }: {
   let lastResourceStatus: ReturnType<BrowserInferenceResourceControl['getStatus']> = 'idle';
   let lastLoadedModelResourceId: string | undefined;
   let lastLoadingResourceId: string | undefined, lastRunningResourceId: string | undefined;
+  let lastBuffers: BrowserInferenceBuffers | undefined;
   let lastWasmCapacityBytes: number | undefined;
 
   function getLoadedModelResourceId(): string | undefined {
@@ -63,8 +66,9 @@ export function createOwnedImageEngine({ createClient }: {
     }
     const status = getResourceStatus();
     const resourceId = getLoadedModelResourceId();
-    const { loadingResourceId, runningResourceId, wasmCapacityBytes } = client?.getNativeModelActivity?.() ?? {};
-    if (status !== lastResourceStatus || resourceId !== lastLoadedModelResourceId || loadingResourceId !== lastLoadingResourceId || runningResourceId !== lastRunningResourceId || wasmCapacityBytes !== lastWasmCapacityBytes) {
+    const { loadingResourceId, runningResourceId, wasmCapacityBytes, buffers } = client?.getNativeModelActivity?.() ?? {};
+    if (status !== lastResourceStatus || resourceId !== lastLoadedModelResourceId || loadingResourceId !== lastLoadingResourceId || runningResourceId !== lastRunningResourceId || wasmCapacityBytes !== lastWasmCapacityBytes || buffers !== lastBuffers) {
+      lastBuffers = buffers;
       lastResourceStatus = status;
       lastLoadedModelResourceId = resourceId;
       lastLoadingResourceId = loadingResourceId;
@@ -219,7 +223,24 @@ export function createOwnedImageEngine({ createClient }: {
           const result = await client.generate({
             request,
             signal: AbortSignal.any([signal, owner.stop.signal]),
-            onProgress,
+            onProgress({ event }) {
+              const activity = client?.getNativeModelActivity?.();
+              const resourceId = activity?.loadingResourceId ?? activity?.resourceId;
+              if (resourceId !== undefined) {
+                reportModelProgress({
+                  progress: {
+                    engine: 'stableDiffusionCppBrowser',
+                    resourceId,
+                    phase: event.phase === 'runtime' || event.phase === 'model' ? 'loading' : 'image',
+                    completed: event.step,
+                    total: event.steps,
+                    gpuBytes: event.gpuBytes,
+                    cpuBytes: event.cpuBytes,
+                  },
+                });
+              }
+              onProgress({ event });
+            },
             onPreview,
             onDiagnostic,
           });
@@ -312,8 +333,8 @@ export function createOwnedImageEngine({ createClient }: {
     };
   }
 
-  async function releaseResources({ resourceId }: { resourceId: string | undefined }): Promise<BrowserInferenceResourceReleaseResult> {
-    if (releasingResources) {
+  async function releaseResources({ resourceId, idleOnly }: { resourceId: string | undefined, idleOnly?: true }): Promise<BrowserInferenceResourceReleaseResult> {
+    if (releasingResources || (idleOnly && reservation)) {
       return 'busy';
     }
     const source = client;
@@ -326,7 +347,7 @@ export function createOwnedImageEngine({ createClient }: {
       if (source?.getLoadedModelResourceId?.() !== resourceId || releaseModel === undefined) {
         return 'idle';
       }
-      perform = () => releaseModel({ resourceId });
+      perform = () => releaseModel({ resourceId, ...(idleOnly && { idleOnly }) });
     }
     if (perform === undefined) {
       return reservation ? 'released' : 'idle';
@@ -365,23 +386,25 @@ export function createOwnedImageEngine({ createClient }: {
         : { loadedModelCount: 1, models: [{ resourceId, role: 'image' }] };
     },
     getModelActivity() {
-      const { loadingResourceId, runningResourceId } = client?.getNativeModelActivity?.() ?? {};
+      const { resourceId, loadingResourceId, runningResourceId, buffers } = client?.getNativeModelActivity?.() ?? {};
+      const id = loadingResourceId ?? resourceId;
+      const measured = buffers && id ? { buffers: [{ resourceId: id, ...buffers }] } : undefined;
       if (loadingResourceId !== undefined) {
-        return { loadingModels: [{ resourceId: loadingResourceId, role: 'image' }] };
+        return { ...measured, loadingModels: [{ resourceId: loadingResourceId, role: 'image' }] };
       }
-      return runningResourceId === undefined ? undefined : { runningResourceIds: [runningResourceId] };
+      return runningResourceId === undefined ? measured : { ...measured, runningResourceIds: [runningResourceId] };
     },
     subscribe({ listener }) {
       if (resourceListeners.size === 0) {
         lastResourceStatus = getResourceStatus();
         lastLoadedModelResourceId = getLoadedModelResourceId();
-        ({ loadingResourceId: lastLoadingResourceId, runningResourceId: lastRunningResourceId, wasmCapacityBytes: lastWasmCapacityBytes } = client?.getNativeModelActivity?.() ?? {});
+        ({ loadingResourceId: lastLoadingResourceId, runningResourceId: lastRunningResourceId, wasmCapacityBytes: lastWasmCapacityBytes, buffers: lastBuffers } = client?.getNativeModelActivity?.() ?? {});
       }
       resourceListeners.add(listener);
       return () => resourceListeners.delete(listener);
     },
     release: () => releaseResources({ resourceId: undefined }),
-    releaseModel: ({ resourceId }) => releaseResources({ resourceId }),
+    releaseModel: ({ resourceId, idleOnly }) => releaseResources({ resourceId, idleOnly }),
     async readMemorySnapshot() {
       const status = getResourceStatus();
       switch (status) {

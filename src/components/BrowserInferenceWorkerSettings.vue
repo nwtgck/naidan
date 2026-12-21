@@ -16,6 +16,7 @@ import {
 } from '@/logic/browser-inference-worker-config';
 import { lazyStrings } from '@/strings';
 import RadioButton from './RadioButton.vue';
+import ModelActivitySettings from './ModelActivitySettings.vue';
 
 type SettingChange =
   | { kind: 'modes', modes: BrowserInferenceWorkerModes }
@@ -331,5 +332,6 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
         <p :role="limitSaveFailed ? 'alert' : undefined" :aria-hidden="!limitSaveFailed" :tw-class="['col-start-1 row-start-1 leading-relaxed text-amber-700 dark:text-amber-400', !limitSaveFailed && 'invisible']" data-testid="browser-inference-resident-model-limit-save-failed">{{ lazyStrings.BrowserInferenceWorkerSettings__could_not_save_inference_settings() }}</p>
       </div>
     </fieldset>
+    <div tw-class="mt-3 rounded-xl border border-gray-100 dark:border-gray-800 sm:ml-12"><ModelActivitySettings memory-only /></div>
   </div>
 </template>

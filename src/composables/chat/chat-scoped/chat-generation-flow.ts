@@ -85,7 +85,7 @@ import { idToRaw } from '@/01-models/ids';
 import {
   useChatOrganization,
 } from '@/composables/chat/ui/useChatOrganization';
-import { assertChatContentWriteCurrent, captureChatContentWrite, captureChatLocalModelAdmission, hasChatLocalModelPreparation, acquireChatModelBindingOperation, beginChatModelBindingGeneration, synchronizeChatModelBindingAdmission, type ChatModelBindingOperation } from './chat-model-binding-operations';
+import { resolveMessageEditWrite, captureChatContentWrite, captureChatLocalModelAdmission, hasChatLocalModelPreparation, acquireChatModelBindingOperation, beginChatModelBindingGeneration, synchronizeChatModelBindingAdmission, type ChatModelBindingOperation } from './chat-model-binding-operations';
 import { confirmTemporaryAttachments, persistMessageAttachment, stageEditedAttachmentFiles } from './message-edit-attachments';
 
 type EditedUserTurn = { message: UserMessageNode, write: ChatContentWrite };
@@ -253,10 +253,9 @@ async function sendMessageWithBindingOperation({ targetChat, content, parentId, 
 
   const normalizedAttachments = edit?.message.parts.filter(part => part.type === 'attachment').map(part => part.attachment) ?? attachments ?? [];
   const mutableChat = getLiveChat({ chat: targetChat });
-  const write = edit?.write ?? captureChatContentWrite({ chat: mutableChat, dependency: 'model', bindingOperation });
-  if (edit) {
-    assertChatContentWriteCurrent({ chat: mutableChat, write, bindingOperation });
-  }
+  const write = edit
+    ? resolveMessageEditWrite({ chat: mutableChat, messageId: edit.message.id, write: edit.write, bindingOperation })
+    : captureChatContentWrite({ chat: mutableChat, dependency: 'model', bindingOperation });
   chatRuntimeStore.startTask({ key: { kind: 'process', chatId: mutableChat.id } });
   registerLiveInstance({ chat: mutableChat });
 

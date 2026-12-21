@@ -1,7 +1,7 @@
 import { logFailure } from '@/features/llama-cpp-browser/debug-log';
 import { LlamaCppBrowserError, type Progress } from '@/features/llama-cpp-browser/types';
 
-type NumericProgress = Omit<Progress, 'phase'> & { phase: 'prefill' | 'generating' };
+type NumericProgress = Omit<Progress, 'phase' | 'chatPreparation' | 'gpuBytes' | 'cpuBytes' | 'gpuPartial' | 'allocation'> & { phase: 'prefill' | 'generating' };
 
 /** Progress is a replaceable snapshot, not a content delta. Keep at most one
  * callback per phase in flight and one latest unsent snapshot across phases.

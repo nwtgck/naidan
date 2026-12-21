@@ -28,14 +28,14 @@ import {
   sendMessageToTargetChat,
 } from '@/composables/chat/chat-scoped/chat-generation-flow';
 import {
-  abortProcessingForChat,
+  abortProcessingForChat, stopProcessingForMessageEdit,
 } from '@/composables/chat/chat-scoped/chat-processing-abort';
 import type { ChatId, ChatGroupId, MessageId } from '@/01-models/ids';
 import { cloneToolConfigs } from '@/features/tools/tool-config';
 import {
   useChatNavigation,
 } from '@/composables/chat/ui/useChatNavigation';
-import { assertChatContentWriteCurrent, captureChatContentWrite, acquireChatModelBindingOperation, synchronizeChatModelBindingAdmission, withChatModelBindingOperation, type ChatModelBindingOperation } from './chat-model-binding-operations';
+import { assertChatContentWriteCurrent, checkUserEditBeforeStop, rememberUserEdit, resolveMessageEditWrite, captureChatContentWrite, acquireChatModelBindingOperation, synchronizeChatModelBindingAdmission, withChatModelBindingOperation, type ChatModelBindingOperation } from './chat-model-binding-operations';
 import { confirmNewTemporaryAttachments, stageEditedAttachmentFiles } from './message-edit-attachments';
 
 export type MessageEditAction = 'save' | 'send';
@@ -50,10 +50,21 @@ export type MessageEditSubmission = {
 
 export function beginMessageEditForChat({ chatId, messageId }: { chatId: ChatId, messageId: MessageId }): ChatContentWrite | undefined {
   const chat = getLiveChatById({ chatId });
-  if (chat === null || findNodeInBranch({ items: chat.root.items, targetId: messageId }) === null) {
+  if (chat === null) {
     return undefined;
   }
-  return captureChatContentWrite({ chat, dependency: 'model', bindingOperation: undefined });
+  const node = findNodeInBranch({ items: chat.root.items, targetId: messageId });
+  if (!node) {
+    return undefined;
+  }
+  const write = captureChatContentWrite({ chat, dependency: 'model', bindingOperation: undefined });
+  switch (node.role) {
+  case 'user': rememberUserEdit({ chat, messageId, write });
+    break;
+  case 'assistant': case 'system': case 'tool': break;
+  default: throw new Error(String(node satisfies never));
+  }
+  return write;
 }
 
 export async function commitMessageEditForChat({ chatId, message, action, write }: {
@@ -61,8 +72,19 @@ export async function commitMessageEditForChat({ chatId, message, action, write 
 }): Promise<boolean> {
   const draft = copyMessageWithoutReplies({ message });
   const targetChat = getLiveChatById({ chatId });
-  if (targetChat === null || isProcessing({ chatId })) {
+  if (targetChat === null) {
     return false;
+  }
+  if (isProcessing({ chatId })) {
+    switch (draft.role) {
+    case 'user': break;
+    case 'assistant': case 'system': case 'tool': return false;
+    default: throw new Error(String(draft satisfies never));
+    }
+    checkUserEditBeforeStop({ chat: targetChat, messageId: draft.id, write });
+    if (!await stopProcessingForMessageEdit({ chatId })) {
+      return false;
+    }
   }
   switch (action) {
   case 'send':
@@ -85,7 +107,7 @@ export async function commitMessageEditForChat({ chatId, message, action, write 
       if (chat === null || isProcessing({ chatId })) {
         return false;
       }
-      assertChatContentWriteCurrent({ chat, write, bindingOperation });
+      const currentWrite = resolveMessageEditWrite({ chat, messageId: draft.id, write, bindingOperation });
       const original = findNodeInBranch({ items: chat.root.items, targetId: draft.id });
       if (!original) {
         throw new ChatContentBindingChangedError();
@@ -97,7 +119,7 @@ export async function commitMessageEditForChat({ chatId, message, action, write 
       const newAttachmentFiles = stageEditedAttachmentFiles({ messages: [sibling] });
       await updateChatContent({
         id: chatId,
-        write,
+        write: currentWrite,
         newAttachmentFiles,
         updater: ({ current }) => {
           const items = current && insertEditedSibling({ items: current.root.items, sourceId: draft.id, sibling });

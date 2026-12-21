@@ -16,6 +16,7 @@ import type { DeletionPlan, DeletionResult } from '@/features/llama-cpp-browser/
 import type { Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import { z } from 'zod';
 import { profileCapabilitiesSchema, type ProfileCapabilities } from '@/features/llama-cpp-browser/runtime/profile-capabilities';
+import { memoryLimitsSchema } from '@/01-models/browser-inference-memory';
 import { generateInputSchema, maxResidentModelsSchema, measurementSamplingSeedSchema, profileSchema, runtimeOptionsSchema } from '@/features/llama-cpp-browser/types';
 import type { WorkerProxy, WorkerCapability } from '@/utils/worker-transport';
 import type { ModelDirectoryInput, GenerateInput, GenerationResult, GenerationCallback, GenerationEvent, LocalModel, Progress, RuntimeOptions } from '@/features/llama-cpp-browser/types';
@@ -44,14 +45,22 @@ export const sharedRuntimeStopSchema = z.strictObject({ kind: z.literal('naidan-
 export const sharedLiveStopSchema = z.strictObject({ kind: z.literal('naidan-llama-cpp-live-stop'), sessionId: z.string().min(1).max(128) });
 export const sharedRuntimeActivitySchema = z.strictObject({ kind: z.literal('naidan-llama-cpp-runtime-activity'), busy: z.boolean(), resident: z.boolean().optional() });
 export const workerRuntimeModelIdsSchema = z.array(z.string().max(4096)).max(512);
+const modelAllocationsSchema = z.array(z.strictObject({
+  resourceId: z.string().min(1).max(4096),
+  runtimeId: z.string().min(1).max(64),
+  allocationId: z.string().min(1).max(64),
+})).max(512);
 export const workerLoadedModelsSchema = z.strictObject({
   loadedModelCount: z.number().int().nonnegative(),
   modelIds: workerRuntimeModelIdsSchema.optional(),
+  modelAllocations: modelAllocationsSchema.optional(),
 });
 export type WorkerLoadedModels = z.infer<typeof workerLoadedModelsSchema>;
 
 export function combineWorkerLoadedModels({ snapshots }: { snapshots: readonly WorkerLoadedModels[] }): WorkerLoadedModels {
+  const modelAllocations = snapshots.flatMap(snapshot => snapshot.modelAllocations ?? []);
   return {
+    ...(modelAllocations.length && { modelAllocations }),
     loadedModelCount: snapshots.reduce((count, snapshot) => count + snapshot.loadedModelCount, 0),
     modelIds: snapshots.every(snapshot => snapshot.modelIds !== undefined)
       ? [...new Set(snapshots.flatMap(snapshot => snapshot.modelIds ?? []))]
@@ -61,13 +70,16 @@ export function combineWorkerLoadedModels({ snapshots }: { snapshots: readonly W
 
 export const workerLoadedModelsNoticeSchema = z.strictObject({ kind: z.literal('naidan-llama-cpp-loaded-models'), models: workerLoadedModelsSchema });
 export const workerModelActivitySchema = z.strictObject({
+  modelAllocations: modelAllocationsSchema.max(1).optional(),
   loadingModelIds: z.array(z.string().max(4096)).max(1),
   runningModelIds: z.array(z.string().max(4096)).max(1),
 });
 export type WorkerModelActivity = z.infer<typeof workerModelActivitySchema>;
 
 export function combineWorkerModelActivity({ snapshots }: { snapshots: readonly WorkerModelActivity[] }): WorkerModelActivity {
+  const modelAllocations = snapshots.flatMap(snapshot => snapshot.modelAllocations ?? []);
   return {
+    ...(modelAllocations.length && { modelAllocations }),
     loadingModelIds: [...new Set(snapshots.flatMap(snapshot => snapshot.loadingModelIds))],
     runningModelIds: [...new Set(snapshots.flatMap(snapshot => snapshot.runningModelIds))],
   };
@@ -80,7 +92,7 @@ export const sharedResourceSnapshotSchema = z.strictObject({ resident: z.boolean
 export type SharedResourceSnapshot = z.infer<typeof sharedResourceSnapshotSchema>;
 export const sharedProfileSnapshotSchema = sharedResourceSnapshotSchema.omit({ resident: true }).extend({ capabilities: profileCapabilitiesSchema });
 export type SharedProfileSnapshot = z.infer<typeof sharedProfileSnapshotSchema>;
-const workerMemoryAllocationSchema = z.strictObject({ allocationId: z.string().min(1).max(64), resourceId: z.string().min(1).max(4096), webGpu: webGpuBufferCapacitySchema });
+const workerMemoryAllocationSchema = z.strictObject({ cpuBytes: z.number().int().nonnegative().safe().optional(), allocationId: z.string().min(1).max(64), resourceId: z.string().min(1).max(4096), webGpu: webGpuBufferCapacitySchema });
 export const workerRuntimeMemorySchema = workerLoadedModelsSchema.extend({
   wasmCapacityBytes: z.number().int().nonnegative(),
   runtimeProfiles: z.array(profileSchema).max(1),
@@ -92,7 +104,7 @@ export const workerRuntimeMemorySchema = workerLoadedModelsSchema.extend({
 });
 export type WorkerRuntimeMemory = z.infer<typeof workerRuntimeMemorySchema>;
 export type ClientRuntimeMemory = WorkerRuntimeMemory & { runtimes?: readonly WorkerRuntimeMemory[] };
-export const releaseLoadedModelRequestSchema = z.strictObject({ modelId: z.string().min(1).max(4096), sourceScopeId: z.string().min(1).max(256).optional(), expiresAt: z.number().positive() });
+export const releaseLoadedModelRequestSchema = z.strictObject({ modelId: z.string().min(1).max(4096), sourceScopeId: z.string().min(1).max(256).optional(), expiresAt: z.number().positive(), idleOnly: z.literal(true).optional() });
 export const releaseLoadedModelResultSchema = z.enum(['released', 'idle', 'busy']);
 export type ReleaseLoadedModelResult = z.infer<typeof releaseLoadedModelResultSchema>;
 // Keep the safe-boundary wait shorter than the transport acknowledgement timeout.
@@ -144,7 +156,7 @@ const workerMeasurementSchema = z.object({
   error: 'Qwen4 decode comparisons require a fresh production GPU Profile text measurement.',
 });
 
-const workerGenerateBaseSchema = generateInputSchema.extend({ options: runtimeOptionsSchema.extend({ profile: profileSchema }), measurement: workerMeasurementSchema.optional(), assetBaseURL: z.url().optional(), resolvedModel: workerResolvedModelSchema, modelGraphRegistrations: modelGraphRequestRegistrationsSchema.optional(), maxResidentModels: maxResidentModelsSchema.optional() }).strict();
+const workerGenerateBaseSchema = generateInputSchema.extend({ options: runtimeOptionsSchema.extend({ profile: profileSchema }), measurement: workerMeasurementSchema.optional(), assetBaseURL: z.url().optional(), resolvedModel: workerResolvedModelSchema, modelGraphRegistrations: modelGraphRequestRegistrationsSchema.optional(), maxResidentModels: maxResidentModelsSchema.optional(), memoryLimits: memoryLimitsSchema.optional() }).strict();
 export const workerGenerateInputSchema = workerGenerateBaseSchema.refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' })
   .refine(request => !request.measurement?.gpuProfileProduction || request.options.profile === 'webgpu-wasm64-jspi-gpu-profile', {
     path: ['measurement', 'gpuProfileProduction'],
@@ -161,7 +173,7 @@ export const workerGenerateInputSchema = workerGenerateBaseSchema.refine(request
   });
 export type WorkerGenerateInput = z.infer<typeof workerGenerateInputSchema>;
 
-const workerPrepareBaseSchema = workerGenerateBaseSchema.pick({ modelId: true, imageInput: true, options: true, debug: true, assetBaseURL: true, resolvedModel: true, modelGraphRegistrations: true, maxResidentModels: true }).strict();
+const workerPrepareBaseSchema = workerGenerateBaseSchema.pick({ modelId: true, imageInput: true, options: true, debug: true, assetBaseURL: true, resolvedModel: true, modelGraphRegistrations: true, maxResidentModels: true, memoryLimits: true }).strict();
 export const workerPrepareInputSchema = workerPrepareBaseSchema.refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' });
 export type WorkerPrepareInput = z.infer<typeof workerPrepareInputSchema>;
 export const workerPrepareCallSchema = workerPrepareBaseSchema.extend({ generationId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' });
@@ -170,14 +182,14 @@ export type WorkerPrepareCall = z.infer<typeof workerPrepareCallSchema>;
 export const workerGenerateCallSchema = workerGenerateInputSchema.safeExtend({ generationId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) });
 export type WorkerGenerateCall = z.infer<typeof workerGenerateCallSchema>;
 
-const workerAudioBaseSchema = audioGenerationInputSchema.extend({ options: runtimeOptionsSchema.extend({ profile: profileSchema }), assetBaseURL: z.url().optional(), resolvedModel: workerResolvedModelSchema, modelGraphRegistrations: modelGraphRequestRegistrationsSchema.optional(), maxResidentModels: maxResidentModelsSchema.optional() }).strict();
+const workerAudioBaseSchema = audioGenerationInputSchema.extend({ options: runtimeOptionsSchema.extend({ profile: profileSchema }), assetBaseURL: z.url().optional(), resolvedModel: workerResolvedModelSchema, modelGraphRegistrations: modelGraphRequestRegistrationsSchema.optional(), maxResidentModels: maxResidentModelsSchema.optional(), memoryLimits: memoryLimitsSchema.optional() }).strict();
 export const workerAudioInputSchema = workerAudioBaseSchema.refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' });
 export type WorkerAudioInput = z.infer<typeof workerAudioInputSchema>;
 export const workerAudioCallSchema = workerAudioBaseSchema.extend({ generationId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict().refine(request => request.modelId === request.resolvedModel.modelId, { path: ['resolvedModel', 'modelId'], error: 'Resolved model does not match the requested modelId' });
 export type WorkerAudioCall = z.infer<typeof workerAudioCallSchema>;
 
-export type AcceptedGenerateInput = GenerateInput & { resolvedModel: ResolvedModel } & Pick<WorkerPrepareInput, 'maxResidentModels'>;
-export type AcceptedAudioInput = AudioGenerationInput & { resolvedModel: ResolvedModel } & Pick<WorkerPrepareInput, 'maxResidentModels'>;
+export type AcceptedGenerateInput = GenerateInput & { resolvedModel: ResolvedModel } & Pick<WorkerPrepareInput, 'maxResidentModels' | 'memoryLimits'>;
+export type AcceptedAudioInput = AudioGenerationInput & { resolvedModel: ResolvedModel } & Pick<WorkerPrepareInput, 'maxResidentModels' | 'memoryLimits'>;
 
 type ModelWorkerCall<T extends object> = WorkerCapability<T, typeof FILE_SYSTEM_HANDLE_CLONING_REQUIRES_SUCCESSFUL_RUNTIME_FEATURE_DETECTION> | PortableModelRequest<T>;
 export type PortableLiveCall = {
@@ -199,7 +211,7 @@ export interface LlamaCppWorkerApi {
   probeProfiles(): Promise<ProfileCapabilities>;
   readLoadedModels({ sourceScopeId }: { sourceScopeId: string | undefined }): Promise<WorkerLoadedModels>;
   inspectRuntimeMemory({ sourceScopeId }: { sourceScopeId: string | undefined }): Promise<WorkerRuntimeMemory | undefined>;
-  releaseLoadedModel({ modelId, sourceScopeId, expiresAt }: { modelId: string, sourceScopeId: string | undefined, expiresAt: number }): Promise<ReleaseLoadedModelResult>;
+  releaseLoadedModel({ modelId, sourceScopeId, expiresAt, idleOnly }: { modelId: string, sourceScopeId: string | undefined, expiresAt: number, idleOnly?: true }): Promise<ReleaseLoadedModelResult>;
   verifyStorage({ probeId }: { probeId: string }): Promise<boolean>;
   release(): Promise<void>;
   cancelGeneration({ generationId }: { generationId: number }): Promise<void>;
@@ -234,7 +246,7 @@ export interface LlamaCppWorkerClient {
   subscribeModelResources?({ listener }: { listener(): void }): void;
   inspectRuntimeMemory?(): Promise<ClientRuntimeMemory | undefined>;
   releaseLoadedModel?({ modelId }: { modelId: string }): Promise<ReleaseLoadedModelResult>;
-  releaseSharedLoadedModel?({ modelId }: { modelId: string }): Promise<ReleaseLoadedModelResult>;
+  releaseSharedLoadedModel?({ modelId, idleOnly }: { modelId: string, idleOnly?: true }): Promise<ReleaseLoadedModelResult>;
   getDedicatedLoadedModels?(): WorkerLoadedModels | undefined;
   listModelEntries({ signal }: { signal: AbortSignal | undefined }): Promise<LocalModel[]>;
   importModel({ file, onProgress, signal }: { file: File, onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined }): Promise<LocalModel>;

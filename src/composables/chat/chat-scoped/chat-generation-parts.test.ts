@@ -2,7 +2,7 @@ import { openChatLocalModelInput } from '@/composables/chat/chat-scoped/chat-loc
 import { createChatContentWrite, readChatContentWrite, chatContentFingerprint, type ChatContentModelBinding } from '@/storage/service/chat-content-binding';
 import type { StorageService } from '@/storage/service';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { reactive, toRaw } from 'vue';
+import { reactive, shallowReactive, toRaw } from 'vue';
 import { z } from 'zod';
 import type { LmProvider } from '@/01-models/lm';
 import type { AssistantMessageNode, Chat, MessageNode, ToolMessageNode, Settings } from '@/01-models/types';
@@ -57,7 +57,9 @@ vi.mock('@/composables/chat/global/chat-core-singletons', () => ({
   updateChatContent: state.save,
   updateChatMeta: state.metadata,
   isProcessing: ({ chatId }: { chatId: ChatId }) => state.active.has(chatId),
+  contextCompactRuntime: { getActiveContextCompaction: vi.fn() },
   chatRuntimeStore: {
+    hasExternalGeneration: () => false,
     activeGenerations: state.active,
     getActiveGeneration: ({ chatId }: { chatId: ChatId }) => state.active.get(chatId),
     setActiveGeneration: ({ chatId, generation }: { chatId: ChatId, generation: { controller: AbortController, chat: Chat } }) => state.active.set(chatId, generation),
@@ -78,8 +80,7 @@ vi.mock('@/features/llama-cpp-browser/model-recovery/availability', () => ({ ins
 vi.mock('@/features/lm/providerFactory', () => ({ loadLmProvider: state.loadProvider }));
 vi.mock('@/features/llama-cpp-browser/composables/local-model-launch-session', () => ({ assertLocalModelLaunchReady: state.localPreparation }));
 vi.mock('@/composables/chat/chat-scoped/chat-model-flow', () => ({ fetchAvailableModelIdsForChat: state.fetchModelIds }));
-vi.mock('@/composables/chat/chat-scoped/chat-title-flow', () => ({ generateChatTitleForChat: state.title }));
-vi.mock('@/composables/chat/chat-scoped/chat-processing-abort', () => ({ abortProcessingForChat: vi.fn() }));
+vi.mock('@/composables/chat/chat-scoped/chat-title-flow', () => ({ generateChatTitleForChat: state.title, abortTitleGenerationForChat: vi.fn() }));
 vi.mock('@/composables/chat/chat-scoped/chat-image-flow', () => ({ handleImageGenerationForChat: vi.fn() }));
 vi.mock('@/logic/chat-settings-resolver', () => ({ resolveChatSettings: () => ({ endpoint: state.endpointType === 'llama_cpp_browser' ? { type: 'llama_cpp_browser' } : { type: 'openai', url: state.configured ? 'https://example.invalid' : '' }, modelId: state.resolvedModelId, lmParameters: undefined, systemPromptMessages: [], autoTitleEnabled: state.autoTitle, sources: { endpoint: 'global', modelId: 'global' } }) }));
 vi.mock('@/features/tools/factory', () => ({ getEnabledTools: async () => state.tools }));
@@ -97,6 +98,7 @@ vi.mock('@/composables/chat/ui/useChatOrganization', () => ({ useChatOrganizatio
 vi.mock('@/storage/service', async () => ({ ChatContentBindingChangedError: (await import('@/storage/service/chat-content-binding')).ChatContentBindingChangedError, storageService: { getModelLaunch: vi.fn<StorageService['getModelLaunch']>().mockReturnValue(undefined), createChatContentWrite: state.captureWrite, captureSettingsStorage: () => () => true, loadChatContentWithoutAttachments: async () => null, notify: state.notify, getFile: vi.fn(), saveFile: state.saveAttachment, canPersistBinary: true } }));
 
 import { generateResponseForAssistant, regenerateMessageForChat, sendMessageToTargetChat } from './chat-generation-flow';
+import { beginMessageEditForChat, commitMessageEditForChat } from './chat-history-flow';
 import { captureChatContentWrite, withChatModelBindingFinalization } from './chat-model-binding-operations';
 
 function createChat(): { chat: Chat, assistant: AssistantMessageNode } {
@@ -277,6 +279,50 @@ describe('chat generation flow with message parts', () => {
     await finalization;
     expect(committed).toHaveBeenCalledOnce();
     expect(state.active.size).toBe(0);
+  });
+
+  it('waits for the old generation to drain and sends the new user branch with the latest persisted reply', async () => {
+    const { chat, assistant } = createChat();
+    const user = chat.root.items[0]!;
+    if (user.role !== 'user') {
+      throw new Error('Expected user');
+    }
+    const controller = new AbortController();
+    state.active = shallowReactive(state.active);
+    state.active.set(chat.id, { controller, chat });
+    const write = beginMessageEditForChat({ chatId: chat.id, messageId: user.id })!;
+    expect(controller.signal.aborted).toBe(false);
+    state.save.mockImplementation(async ({ updater }) => {
+      const next = await updater({ current: { root: chat.root, currentLeafId: chat.currentLeafId } });
+      Object.assign(chat, next);
+      return next;
+    });
+    state.provider = {
+      listModelIds: async () => ['m'],
+      chat: ({ signal }) => createChatGenerationStream({
+        signal,
+        run: async ({ writer }) => {
+          await writer.text({ type: 'text', text: 'new answer' });
+          return { type: 'finished', next: 'user' };
+        },
+      }),
+    };
+    const pending = commitMessageEditForChat({
+      chatId: chat.id,
+      write,
+      action: 'send',
+      message: { ...user, parts: [{ type: 'text', text: 'revised', completeness: 'complete' }] },
+    });
+    expect(controller.signal.aborted).toBe(true);
+    expect(state.save).not.toHaveBeenCalled();
+    assistant.parts.push({ type: 'text', text: 'old answer', completeness: 'partial' });
+    state.active.delete(chat.id);
+    await expect(pending).resolves.toBe(true);
+    await withChatModelBindingFinalization({ chatId: chat.id, operation: async () => {} });
+    expect(chat.root.items).toHaveLength(2);
+    expect(chat.root.items[0]!.replies.items[0]!.parts[0]).toMatchObject({ text: 'old answer' });
+    expect(chat.root.items[1]!.parts[0]).toMatchObject({ text: 'revised' });
+    expect(chat.root.items[1]!.replies.items[0]!.parts[0]).toMatchObject({ text: 'new answer' });
   });
 
   it('sends a structured edit on a new sibling without flattening its parts', async () => {
