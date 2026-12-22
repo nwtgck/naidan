@@ -1,3 +1,4 @@
+import { createSharedInferenceWorkerLifetime } from '@/logic/shared-inference-worker-lifetime';
 import { acceptSharedWorkerConnection } from '@/utils/shared-worker-connection';
 import { advertiseSharedInferenceWorker } from '@/logic/shared-inference-worker-discovery';
 import { createSharedImageOwner } from './shared-owner';
@@ -8,16 +9,19 @@ const scope = self as unknown as EventTarget & { close(): void };
 const runtimeId = crypto.randomUUID();
 const lifetime = new AbortController();
 let announce: (() => void) | undefined;
-const owner = createSharedImageOwner({
-  shutdown() {
+const workerLifetime = createSharedInferenceWorkerLifetime({
+  close() {
     lifetime.abort();
     scope.close();
   },
+});
+const owner = createSharedImageOwner({
+  shutdown: workerLifetime.shutdown,
   onInferenceSettled: () => announce?.(),
 });
 scope.addEventListener('connect', event => {
   for (const port of (event as MessageEvent<unknown>).ports) {
-    acceptSharedWorkerConnection<SharedImageResourceWorker>({
+    const connection = acceptSharedWorkerConnection<SharedImageResourceWorker>({
       port,
       engine: sharedImageWorkerEngine,
       roles: [sharedImageWorkerRole, sharedImageResourceRole],
@@ -33,6 +37,7 @@ scope.addEventListener('connect', event => {
         return api;
       },
     });
+    workerLifetime.track({ connection });
   }
 });
 

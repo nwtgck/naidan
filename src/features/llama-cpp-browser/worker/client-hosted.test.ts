@@ -1,3 +1,4 @@
+import { forceStopInferenceWorkers, inferenceWorkerState } from '@/logic/browser-inference-worker-lifetime';
 vi.mock('../model-graph/request-settings', () => ({ readModelGraphRequestSettings: vi.fn(async () => []) }));
 import { installHandleCloneProbe } from '@/utils/worker-capability-probe.test-support';
 import { TEST_ONLY as capabilityTest, wrapWorkerRemote } from '@/utils/worker-transport';
@@ -126,7 +127,45 @@ function connectedMixedClient({ measurement }: { measurement: true | undefined }
   };
 }
 
+it('physically terminates a dedicated worker during generation and discards the disposed client', async () => {
+  const engine = 'llamaCppBrowser';
+  transport.remote.generate.mockReturnValueOnce(new Promise(() => {}));
+  const client = createLlamaCppWorkerClient();
+  const run = client.generate({ request: generationInput(), onEvent: () => {}, onProgress: () => {}, signal: undefined });
+  const failed = expect(run).rejects.toThrow();
+  await waitForCall({ received: () => transport.remote.generate.mock.calls.length > 0 });
+  expect(inferenceWorkerState({ engine })).toBe('running');
+  await forceStopInferenceWorkers({ engine });
+  await failed;
+  expect(client.canReuse()).toBe(false);
+  expect(TestWorker.instances[0]!.terminate).toHaveBeenCalledOnce();
+  expect(TestWorker.instances).toHaveLength(1);
+  expect(inferenceWorkerState({ engine })).toBe('stopped');
+});
+
 describe('Shared route with a Dedicated fallback', () => {
+  it('replaces a stopped fallback on demand when the SharedWorker was unavailable', async () => {
+    vi.stubGlobal('crypto', webcrypto);
+    vi.stubGlobal('SharedWorker', class {});
+    openSharedConnection.mockRejectedValueOnce(new Error('Unavailable'));
+    const client = createLlamaCppWorkerClient({
+      route: { type: 'shared', modelId: undefined, residency: 'multiple', fileAccess: 'snapshot-opfs' },
+    });
+    await using _cleanup = {
+      async [Symbol.asyncDispose]() {
+        await client.dispose();
+      },
+    };
+    const capabilities = { recommended: 'cpu-wasm32', profiles: [{ profile: 'cpu-wasm32', status: 'available' }] };
+    transport.remote.probeProfiles.mockResolvedValue(capabilities);
+    await expect(client.probeProfiles({ signal: undefined })).resolves.toEqual(capabilities);
+    await forceStopInferenceWorkers({ engine: 'llamaCppBrowser' });
+    expect(TestWorker.instances[0]?.terminate).toHaveBeenCalledOnce();
+    expect(TestWorker.instances).toHaveLength(1);
+    await expect(client.probeProfiles({ signal: undefined })).resolves.toEqual(capabilities);
+    expect(TestWorker.instances).toHaveLength(2);
+  });
+
   it('stops only the matching Shared live session without invalidating queued Shared inference', async () => {
     const { client, endpoint, remote, result } = connectedMixedClient({ measurement: undefined });
     await using _cleanup = {
@@ -1219,9 +1258,11 @@ it.each(['generation-abort', 'release-ack'] as const)('recovers an abandoned Sha
   openSharedConnection.mockRejectedValueOnce(new Error('Old Worker has not answered'));
   await expect(confirmMeasurementWorkerRelease({ signal: undefined })).rejects.toThrow('has not answered');
   expect(sessionStorage.getItem(key)).toBe(address);
-  const close = vi.fn();
+  const recovery = new AbortController();
+  const close = vi.fn(() => recovery.abort());
   const stop = vi.fn(() => recovered.promise);
   openSharedConnection.mockResolvedValueOnce({
+    signal: recovery.signal,
     close,
     call: ({ operation }: { operation: ({ remote }: { remote: { stopAndReleaseRuntime: typeof stop } }) => Promise<unknown> }) =>
       operation({ remote: { stopAndReleaseRuntime: stop } }),
@@ -1251,8 +1292,10 @@ it('recovers a previously abandoned private address loaded from the tab session'
     },
   };
   const acknowledge = vi.fn(async () => {});
-  const close = vi.fn();
+  const recovery = new AbortController();
+  const close = vi.fn(() => recovery.abort());
   openSharedConnection.mockResolvedValueOnce({
+    signal: recovery.signal,
     call: ({ operation }: { operation: ({ remote }: { remote: { stopAndReleaseRuntime: typeof acknowledge } }) => Promise<unknown> }) =>
       operation({ remote: { stopAndReleaseRuntime: acknowledge } }),
     close,

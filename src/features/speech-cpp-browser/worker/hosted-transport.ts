@@ -1,4 +1,6 @@
+import { registerInferenceWorker } from '@/logic/browser-inference-worker-lifetime';
 import { getBrowserInferenceWorkerActualMode, getBrowserInferenceWorkerMode, setBrowserInferenceWorkerActualMode, setBrowserInferenceWorkerAvailability } from '@/logic/browser-inference-worker-config';
+import { trackSharedInferenceWorker } from '@/logic/shared-inference-worker-lifetime';
 import { openSharedWorkerConnection, SharedWorkerConnectionError, sharedWorkerStartupTimeoutMs, type SharedWorkerConnection } from '@/utils/shared-worker-connection';
 import { postWorkerNotification, releaseWorkerRemote, subscribeWorkerNotifications, workerTransfer, type WorkerRemote } from '@/utils/worker-transport';
 import { storedSpeechModelSource } from '@/features/speech-cpp-browser/model-source';
@@ -46,6 +48,26 @@ export type SpeechWorkerTransport<Api> = {
 export function createDedicatedSpeechTransport<Api>({ worker, wrap, cancel }: { worker: Worker, wrap: () => WorkerRemote<Api>, cancel: () => void }): SpeechWorkerTransport<Api> {
   try {
     const remote = wrap();
+    const stopped = new AbortController();
+    let closed = false;
+    function close(): void {
+      if (closed) {
+        return;
+      }
+      closed = true;
+      unregister();
+      try {
+        void Promise.resolve(releaseWorkerRemote({ remote })).catch(() => undefined);
+      } catch { /* Physical termination always follows. */ }
+      worker.terminate();
+    }
+    const unregister = registerInferenceWorker({
+      engine: sharedSpeechWorkerEngine,
+      stop() {
+        stopped.abort();
+        close();
+      },
+    });
     return {
       endpoint: worker,
       remote: remote as Api,
@@ -53,16 +75,13 @@ export function createDedicatedSpeechTransport<Api>({ worker, wrap, cancel }: { 
       isolated: true,
       fallbackReason: undefined,
       cancel,
-      close() {
-        try {
-          void Promise.resolve(releaseWorkerRemote({ remote })).catch(() => undefined);
-        } catch { /* Physical termination always follows. */ }
-        worker.terminate();
-      },
+      close,
       subscribeFailure({ listener }) {
+        stopped.signal.addEventListener('abort', listener, { once: true });
         worker.addEventListener('error', listener);
         worker.addEventListener('messageerror', listener);
         return () => {
+          stopped.signal.removeEventListener('abort', listener);
           worker.removeEventListener('error', listener);
           worker.removeEventListener('messageerror', listener);
         };
@@ -112,7 +131,7 @@ export async function openSpeechHostedTransport<Api>({ dedicated, shared }: { de
         setBrowserInferenceWorkerAvailability({ engine: sharedSpeechWorkerEngine, availability: { status: 'available' } });
         return reportActiveTransport({ transport, current: { mode: 'shared', reason: undefined }, requestedMode: mode });
       } catch (error) {
-        if (error instanceof SharedWorkerConnectionError && (error.reason === 'closed' || error.reason === 'startup-timeout')) {
+        if (error instanceof SharedWorkerConnectionError && (error.reason === 'closed' || error.reason === 'retired' || error.reason === 'startup-timeout')) {
           throw error;
         }
         reason = 'startup-failed';
@@ -320,6 +339,7 @@ export async function openSharedSpeechResourceBinding({ name }: { name: string }
   }
   const worker = createSpeechSharedWorker({ role: sharedSpeechResourceRole, isolated: false });
   const connection = await openSharedWorkerConnection<SharedSpeechResourcesWorker>(worker);
+  trackSharedInferenceWorker({ engine: sharedSpeechWorkerEngine, connection });
   const { close, resourceControl } = createSharedSpeechBinding({ connection, sharedWorkerName: worker.sharedWorkerName, role: sharedSpeechResourceRole });
   return { close, resourceControl, signal: connection.signal };
 }
@@ -327,6 +347,7 @@ export async function openSharedSpeechResourceBinding({ name }: { name: string }
 export async function openSharedSpeechDialogueTransport({ isolated }: { isolated: boolean }): Promise<SpeechWorkerTransport<SpeechWorker>> {
   const worker = createSpeechSharedWorker({ role: 'dialogue', isolated });
   const connection = await openSharedWorkerConnection<SharedDialogueWorker>(worker);
+  trackSharedInferenceWorker({ engine: sharedSpeechWorkerEngine, connection });
   const binding = createSharedSpeechBinding({ connection, sharedWorkerName: worker.sharedWorkerName, role: 'dialogue' });
   return {
     ...binding,
@@ -384,6 +405,7 @@ export async function openSharedSpeechDialogueTransport({ isolated }: { isolated
 export async function openSharedSpeechRecognitionTransport({ isolated }: { isolated: boolean }): Promise<SpeechWorkerTransport<SpeechRecognitionWorker>> {
   const worker = createSpeechSharedWorker({ role: 'recognition', isolated });
   const connection = await openSharedWorkerConnection<SharedRecognitionWorker>(worker);
+  trackSharedInferenceWorker({ engine: sharedSpeechWorkerEngine, connection });
   const binding = createSharedSpeechBinding({ connection, sharedWorkerName: worker.sharedWorkerName, role: 'recognition' });
   return {
     ...binding,

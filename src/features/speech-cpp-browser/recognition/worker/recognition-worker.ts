@@ -1,7 +1,7 @@
 import { createSpeechBuffers } from '@/features/speech-cpp-browser/worker/buffers';
 import { postWorkerNotification, type WorkerServerApi } from '@/utils/worker-transport';
 import { speechError, speechFailure } from '@/features/speech-cpp-browser/types';
-import { loadSpeechCore } from '@/features/speech-cpp-browser/worker/core-loader';
+import { loadSpeechCore, loadSpeechModel } from '@/features/speech-cpp-browser/worker/core-loader';
 import { createSpeechLoadReporter, createSpeechLoadObservation } from '@/features/speech-cpp-browser/worker/load-progress';
 import { recognitionAudioSchema, recognitionLoadProgressSchema, recognitionProgressSchema, speechLoadSchema, type SpeechRecognitionWorker } from './protocol';
 import { openNativeSpeechRecognitionModel } from './native-model';
@@ -42,16 +42,19 @@ export function createSpeechRecognitionWorker({ onBuffers, endpoint }: { onBuffe
             postWorkerNotification({ endpoint: endpoint(), schema: recognitionLoadProgressSchema, value: { type: 'naidan_recognition_load_v1', progress } });
           },
         });
-        const loading = (async () => {
-          const loaded = await loadSpeechCore({ artifact, baseUrl, onProgress: report });
-          meter.attach({ core: loaded.core });
-          observer?.({ event: { kind: 'stage', stage: 'runtime_integrity_verified', state: 'completed', durationMilliseconds: undefined, heapBytes: undefined, details: { wasmSha256: artifact.wasmSha256, schemaSha256: artifact.schemaSha256 } } });
-          const readBlob = createSpeechBlobReader();
-          model = await openNativeSpeechRecognitionModel({ ...loaded, file, signal: lifetime.signal, readBlob, onProgress: report, investigation: observer });
-          return model;
-        })();
+        const loading = loadSpeechModel({
+          signal: lifetime.signal,
+          async open({ devices }) {
+            const loaded = await loadSpeechCore({ artifact, baseUrl, devices, onProgress: report });
+            meter.attach({ core: loaded.core });
+            observer?.({ event: { kind: 'stage', stage: 'runtime_integrity_verified', state: 'completed', durationMilliseconds: undefined, heapBytes: undefined, details: { wasmSha256: artifact.wasmSha256, schemaSha256: artifact.schemaSha256 } } });
+            const readBlob = createSpeechBlobReader();
+            return openNativeSpeechRecognitionModel({ ...loaded, file, signal: lifetime.signal, readBlob, onProgress: report, investigation: observer });
+          },
+        });
         active = loading;
         const loaded = await loading;
+        model = loaded;
         meter.flush();
         completed = true;
         active = undefined;

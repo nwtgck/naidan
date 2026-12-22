@@ -1,3 +1,4 @@
+import { createWebGpuNavigator, webGpuFacade as facade } from '@/utils/webgpu-device-lifetime';
 import { adaptDispatchShader, type DispatchShader } from './webgpu-dispatch-shader';
 
 const axes = ['x', 'y', 'z'] as const;
@@ -31,32 +32,6 @@ function planDispatch({ grid, limit }: { grid: Grid, limit: number }): Chunk[] {
     }
   }
   return chunks;
-}
-
-/** Keep native receivers for WebIDL brand checks, accessors, event properties
- * and unwrapped methods. Only this facade is changed, never browser prototypes. */
-function facade<T extends object>({ target, overrides }: { target: T, overrides: Partial<T> }): T {
-  const methods = new Map<PropertyKey, { original: unknown, bound: unknown }>();
-  return new Proxy(target, {
-    get(_target, key) {
-      if (Object.prototype.hasOwnProperty.call(overrides, key)) {
-        return Reflect.get(overrides, key);
-      }
-      const value: unknown = Reflect.get(target, key, target);
-      if (typeof value !== 'function') {
-        return value;
-      }
-      let entry = methods.get(key);
-      if (!entry || entry.original !== value) {
-        entry = { original: value, bound: value.bind(target) };
-        methods.set(key, entry);
-      }
-      return entry.bound;
-    },
-    set(_target, key, value) {
-      return Reflect.set(target, key, value, target);
-    },
-  });
 }
 
 type Variant = { pipeline: GPUComputePipeline, groups: WeakMap<GPUBindGroup, Map<number, GPUBindGroup>> };
@@ -264,37 +239,9 @@ export function createCoreWebGpuNavigator({ navigator, report, observeDevice }: 
   navigator: Pick<Navigator, 'gpu'> | undefined, report: ({ axis, count, limit, chunks }: { axis: DispatchSplit['axis'], count: DispatchSplit['count'], limit: DispatchSplit['limit'], chunks: DispatchSplit['chunks'] }) => void,
   observeDevice?: ({ device, adapter, gpu }: { device: GPUDevice, adapter?: GPUAdapter, gpu: GPU }) => GPUDevice,
 }): Pick<Navigator, 'gpu'> | undefined {
-  if (!navigator?.gpu) {
-    return navigator;
-  }
-  const gpu = navigator.gpu;
-  // Snapshot the entry point before a caller installs this scoped facade into
-  // its dedicated Worker. Looking it up again would recurse into that hook.
-  const requestAdapter = gpu.requestAdapter.bind(gpu);
-  return facade({
-    target: navigator,
-    overrides: {
-      gpu: facade({
-        target: gpu,
-        overrides: {
-          async requestAdapter(options) {
-            const adapter = await requestAdapter(options);
-            if (!adapter) {
-              return adapter;
-            }
-            return facade({
-              target: adapter,
-              overrides: {
-                async requestDevice(descriptor) {
-                  const device = await adapter.requestDevice(descriptor);
-                  return wrapDevice({ device: observeDevice ? observeDevice({ device, adapter, gpu }) : device, report });
-                },
-              },
-            });
-          },
-        },
-      }),
-    },
+  return createWebGpuNavigator({
+    navigator,
+    observeDevice: ({ device, adapter, gpu }) => wrapDevice({ device: observeDevice ? observeDevice({ device, adapter, gpu }) : device, report }),
   });
 }
 

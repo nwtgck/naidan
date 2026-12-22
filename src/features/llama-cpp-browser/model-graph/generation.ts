@@ -377,8 +377,10 @@ export async function generateWithRegisteredGraph({ request, signal, onEvent, on
       }
     };
     switch (outcome) {
-    case 'completed': break;
-    case 'aborted': case 'failed': await releaseOwner();
+    // Every new request resets the sequence before prefill. A cooperative
+    // stop can reuse the weights once the per-request cleanup succeeded.
+    case 'completed': case 'aborted': break;
+    case 'failed': await releaseOwner();
       break;
     default: {
       const exhaustive: never = outcome;

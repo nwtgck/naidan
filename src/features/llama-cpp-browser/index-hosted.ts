@@ -1,4 +1,5 @@
 import { reportModelProgress } from '@/logic/browser-inference-progress';
+import { captureInferenceWorkerStop } from '@/logic/browser-inference-worker-lifetime';
 import { liveCommandSchema, liveInfoSchema, liveToolsSchema, type LiveResult, type LiveScope } from './live-types';
 import { llamaCppBrowserModelFiles } from './model-files';
 import { captureProjectorOptions, captureChatOptions, captureChatInputOptions, createOperationOptionsCapture } from './runtime/chat-options';
@@ -319,7 +320,8 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
     }
     }
     const epoch = profileEpoch;
-    const stopSignal = manualStop.signal;
+    const workerStop = captureInferenceWorkerStop({ engine: llamaCppSharedWorkerEngine });
+    const stopSignal = AbortSignal.any([manualStop.signal, workerStop]);
     const acceptedWorker = client;
     const sharedStopSignal = acceptedWorker?.captureSharedRuntimeStop?.();
     const release = manualRelease?.catch(() => {});
@@ -508,7 +510,7 @@ function createWorkerLane({ route, onIdle }: { route: LlamaCppWorkerRoute | unde
           client = undefined;
           invalidateProfiles();
         }
-        const code = controller.signal.aborted ? 'aborted' : errorCode({ error });
+        const code = controller.signal.aborted || workerStop.aborted ? 'aborted' : errorCode({ error });
         switch (code) {
         case 'aborted':
           publish({ next: { status: 'idle' } });

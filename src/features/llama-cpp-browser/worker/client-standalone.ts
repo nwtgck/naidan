@@ -1,3 +1,4 @@
+import { registerInferenceWorker } from '@/logic/browser-inference-worker-lifetime';
 import { verifySharedStorage } from '@/features/llama-cpp-browser/runtime/shared-storage-probe';
 import { createStandaloneWorker } from 'virtual:file-protocol-standalone/worker/llama-cpp-browser';
 import { createStandaloneWorkerSession, disposeStandaloneWorkerSession, STANDALONE_WORKER_CLEANUP_TIMEOUT_MS } from '@/features/file-protocol-standalone/worker/standalone-worker-session';
@@ -69,6 +70,7 @@ export function createLlamaCppWorkerClient({ route }: { route?: LlamaCppWorkerRo
       },
     });
     ready.subscribeDisposed({ listener: dispose });
+    ready.subscribeDisposed({ listener: registerInferenceWorker({ engine: 'llamaCppBrowser', stop: dispose }) });
     await verifySharedStorage({ verify: ({ probeId }) => session.remote.verifyStorage({ probeId }), signal: lifetime.signal });
     if (route && (route.residency !== 'single' || route.fileAccess !== 'default')) {
       lifetime.signal.throwIfAborted();

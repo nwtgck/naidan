@@ -1,5 +1,6 @@
 // @vitest-environment node
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { forceStopInferenceWorkers, inferenceWorkerState } from '@/logic/browser-inference-worker-lifetime';
 import type { WorkerRemote } from '@/utils/worker-transport';
 import { createQ8DiagnosticClientSession } from './q8-diagnostic-client-session';
 import type { Q8DiagnosticClient, Q8DiagnosticWorkerApi, Q8DiagnosticWorkerResult } from './q8-diagnostic-worker-types';
@@ -40,6 +41,19 @@ describe('dedicated Q8 diagnostic Worker lifetime', () => {
     test.worker.dispatchEvent(new MessageEvent('message', { data: { kind: 'naidan-q8-kernel-progress', progress } }));
     expect(test.onProgress).toHaveBeenCalledOnce();
     await expect(test.client.run({ signal: undefined, timeoutMs: 1000, onProgress: test.onProgress })).rejects.toThrow('already been used');
+  });
+
+  it('includes an active GPU diagnostic in the llama.cpp Force stop action', async () => {
+    const test = setup();
+    using _cleanup = { [Symbol.dispose]: test.client.dispose };
+    const result = test.client.run({ signal: undefined, timeoutMs: 1000, onProgress: test.onProgress });
+    const rejected = expect(result).rejects.toMatchObject({ name: 'AbortError' });
+    await Promise.resolve();
+    expect(test.run).toHaveBeenCalledOnce();
+    await forceStopInferenceWorkers({ engine: 'llamaCppBrowser' });
+    await rejected;
+    expect(test.disposeTransport).toHaveBeenCalledOnce();
+    expect(inferenceWorkerState({ engine: 'llamaCppBrowser' })).toBe('stopped');
   });
 
   it('terminates before settling an abort without waiting for native execution', async () => {

@@ -48,6 +48,7 @@ jobs:
           git add -- src/strings/messages
           if git diff --cached --quiet; then
             echo 'changed=false' >> "$GITHUB_OUTPUT"
+            echo 'String messages are already packed. No branch was created.' >> "$GITHUB_STEP_SUMMARY"
           else
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
@@ -65,4 +66,10 @@ jobs:
           git commit -m 'chore: repack independent string messages'
           gh auth setup-git
           git push origin "HEAD:refs/heads/$branch"
-          printf 'Repacked branch `%s`\n' "$branch" >> "$GITHUB_STEP_SUMMARY"
+          repo_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          base=$(jq -nr --arg name "$GITHUB_REF_NAME" '$name | split("/") | map(@uri) | join("/")')
+          {
+            printf '### Repacked string messages\n\n'
+            printf '**[Create a pull request](%s/compare/%s...%s?quick_pull=1)** into the selected branch.\n\n' "$repo_url" "$base" "$branch"
+            printf 'Browse [`%s`](%s/tree/%s)\n' "$branch" "$repo_url" "$branch"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,3 +1,4 @@
+import { createWebGpuDeviceLifetime } from '@/utils/webgpu-device-lifetime';
 import { createSpeechBuffers } from '@/features/speech-cpp-browser/worker/buffers';
 import type { AudioProgressCallback } from '@/01-models/audio-inference';
 import { speechError, speechFailure } from '@/features/speech-cpp-browser/types';
@@ -15,6 +16,7 @@ export function createProductionWorker({ signal, onProgress }: {
   return {
     async run({ ...request }) {
       const meter = createSpeechBuffers({});
+      const devices = createWebGpuDeviceLifetime();
       try {
         if (started) {
           throw speechError({ code: 'invalid_state', message: 'A production Worker handles a single request' });
@@ -45,7 +47,7 @@ export function createProductionWorker({ signal, onProgress }: {
           },
         });
         onProgress({ value: { phase: 'loading', completed: 0, total } });
-        const { core, helpers } = await loadSpeechCore({ artifact, baseUrl, onProgress: reportLoad });
+        const { core, helpers } = await loadSpeechCore({ artifact, baseUrl, devices, onProgress: reportLoad });
         meter.attach({ core });
         signal.throwIfAborted();
         const output = await runNativeAudio({
@@ -76,6 +78,7 @@ export function createProductionWorker({ signal, onProgress }: {
         return { kind: 'failed', failure: speechFailure({ error }) };
       } finally {
         meter.stop();
+        devices.destroy();
       }
     },
   };

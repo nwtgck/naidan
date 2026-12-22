@@ -163,8 +163,9 @@ describe('registered graph generation with real CPU execution and native samplin
     expect(result.content).toBe('');
   });
 
-  it('cancels from a delivery callback and releases the partially updated owner', async () => {
+  it('cancels from a delivery callback and resets the same owner for the next request', async () => {
     const request = await prepare(), controller = new AbortController();
+    const owner = current;
     const summaries: Diagnostic[] = [];
     await expect(generateWithRegisteredGraph({
       request,
@@ -178,9 +179,21 @@ describe('registered graph generation with real CPU execution and native samplin
         throw new Error('fallback');
       },
     })).rejects.toThrow();
-    expect(calls.release).toHaveBeenCalledOnce();
-    expect(current).toBeUndefined();
+    expect(calls.release).not.toHaveBeenCalled();
+    expect(current).toBe(owner);
     expect(summaries[0]?.performance?.outcome).toBe('aborted');
+    const result = await generateWithRegisteredGraph({
+      request,
+      signal: undefined,
+      onEvent: async () => {},
+      onProgress() {},
+      onSummary: undefined,
+      native: async () => {
+        throw new Error('Unexpected native fallback');
+      },
+    });
+    expect(result.finishReason).toBe('length');
+    expect(current).toBe(owner);
   });
 
   it('preserves callback errors and does not deliver again during cleanup', async () => {

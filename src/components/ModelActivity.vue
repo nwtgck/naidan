@@ -194,7 +194,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
           <span tw-class="flex min-w-0 items-center gap-1 text-[11px] font-medium leading-4 text-gray-600 dark:text-gray-300">
             <span tw-class="relative">
               <LayersIcon aria-hidden="true" tw-class="h-3.5 w-3.5 text-blue-500 dark:text-blue-400" />
-              <span v-if="active" data-testid="memory-active-dot" tw-class="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-emerald-500 ring-1 ring-white dark:bg-emerald-400 dark:ring-gray-900" />
+              <span v-if="embedded && active" data-testid="memory-active-dot" tw-class="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-emerald-500 ring-1 ring-white dark:bg-emerald-400 dark:ring-gray-900" />
             </span>
             <span v-if="embedded" tw-class="truncate">{{ lazyStrings.ModelActivity__memory() }}</span>
             <span v-else :key="loadedCount" class="model-count">{{ loadedCount }}<template v-if="expanded">{{ ' ' + (loadedCount === 1 ? lazyStrings.ModelActivity__model() : lazyStrings.ModelActivity__models()) }}</template></span>

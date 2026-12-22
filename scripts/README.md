@@ -25,9 +25,9 @@ npm run strings:repack
 - `strings:repack` moves pending `9999-<nanoid>` groups to numbered groups
   of up to 200 keys and preserves the message definitions. The manual
   **Repack string messages** workflow runs this command with networking disabled
-  and pushes a branch when files change. The run summary identifies the branch
-  to use when opening a pull request. Opening that pull request starts the
-  existing CI checks on the repacking branch.
+  and pushes a branch when files change. The run summary links to that branch
+  and a pull request form targeting the branch selected for the run.
+  Opening the pull request starts the existing CI checks on the repacking branch.
   If an interrupted repack reports a recovery directory, compare its `input-*`
   backups with the current message groups and recover any edits before removing
   the recovery directory and rerunning the command.

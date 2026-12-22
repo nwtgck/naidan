@@ -111,6 +111,22 @@ it('hides an empty indicator, shows measured bytes in the collapsed sidebar and 
   expect(wrapper.find('button').exists()).toBe(false);
 });
 
+it.each([
+  { surface: 'expanded sidebar', expanded: true, selector: false },
+  { surface: 'collapsed sidebar', expanded: false, selector: false },
+  { surface: 'model selector', expanded: true, selector: true },
+])('shows the activity dot only in the model selector and keeps status accessible in the $surface', async ({ expanded, selector }) => {
+  loadedLm();
+  engines.llama.getStatus.mockReturnValue('busy');
+  engines.llama.getModelActivity.mockReturnValue({ runningResourceIds: ['private/A:Q4'] });
+  using pane = mountActivity({ expanded, selector });
+  await flushPromises();
+  const trigger = pane.wrapper.get(selector ? '[data-testid="model-selector-memory"]' : '[data-testid="sidebar-model-memory"]');
+  expect(trigger.find('[data-testid="memory-active-dot"]').exists()).toBe(selector);
+  expect(trigger.attributes('aria-label')).toContain('Running');
+  expect(trigger.attributes('title')).toContain('Running');
+});
+
 it('preserves the selector on back and submits settings through the same panel without native selects', async () => {
   loadedLm();
   settings.value.experimental = { llamaCppBrowser: { contextTokens: 8192 }, browserInferenceMemory: { cpuBytes: 3 * gibibyte } };

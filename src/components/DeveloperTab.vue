@@ -7,6 +7,7 @@ import { CpuIcon, FlaskConicalIcon, RefreshCwIcon, ScrollTextIcon, SearchCheckIc
 import ModelGraphDefinitionRegistryPanel from '@/features/llama-cpp-browser/model-graph/components/ModelGraphDefinitionRegistryPanel.vue';
 import ExperimentalFeaturesSettings from './ExperimentalFeaturesSettings.vue';
 import ActionButton from './ActionButton.vue';
+import DeveloperInferenceWorkers from './DeveloperInferenceWorkers.vue';
 import DeveloperOpenStateLinks from './DeveloperOpenStateLinks.vue';
 import DeveloperDataDeletionPanel from '@/features/data-deletion/components/DeveloperDataDeletionPanel.vue';
 import DeveloperCspDiagnostics from './DeveloperCspDiagnostics.vue';
@@ -101,6 +102,8 @@ defineExpose({
           <h3 tw-class="flex items-center gap-2 text-sm font-medium text-gray-700 dark:text-gray-200"><FlaskConicalIcon aria-hidden="true" tw-class="h-4 w-4 shrink-0 text-amber-500 dark:text-amber-400" />{{ lazyStrings.DeveloperTab__experimental_features() }}</h3>
           <ExperimentalFeaturesSettings />
         </section>
+
+        <DeveloperInferenceWorkers />
 
         <section tw-class="space-y-3 border-t border-gray-200/70 pt-5 dark:border-gray-800">
           <h3 tw-class="text-sm font-medium text-gray-700 dark:text-gray-200">{{ lazyStrings.DeveloperTab__debug_and_testing() }}</h3>

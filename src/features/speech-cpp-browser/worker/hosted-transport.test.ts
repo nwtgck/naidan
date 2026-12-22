@@ -1,7 +1,9 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { wrapWorkerRemote } from '@/utils/worker-transport';
+import { forceStopInferenceWorkers, inferenceWorkerState } from '@/logic/browser-inference-worker-lifetime';
 import { getBrowserInferenceWorkerActualMode, setBrowserInferenceWorkerPreferences } from '@/logic/browser-inference-worker-config';
-import { openSharedSpeechDialogueTransport, openSharedSpeechRecognitionTransport, openSharedSpeechResourceBinding, openSpeechHostedTransport, recordSpeechWorkerTransport } from './hosted-transport';
+import { createDedicatedSpeechTransport, openSharedSpeechDialogueTransport, openSharedSpeechRecognitionTransport, openSharedSpeechResourceBinding, openSpeechHostedTransport, recordSpeechWorkerTransport } from './hosted-transport';
 import type { SharedDialogueWorker } from './shared-protocol';
 
 const attach = vi.hoisted(() => vi.fn());
@@ -41,6 +43,27 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   setBrowserInferenceWorkerPreferences({ modes: undefined, modelPlacement: undefined });
+});
+
+it('terminates all dedicated speech transports and interrupts their outstanding calls once', async () => {
+  const engine = 'speechCppBrowser';
+  const terminate = vi.fn();
+  const failed = vi.fn();
+  function open() {
+    const worker = Object.assign(new EventTarget(), { terminate, postMessage: vi.fn() });
+    const transport = createDedicatedSpeechTransport<object>({ worker: worker as unknown as Worker, wrap: () => wrapWorkerRemote<object>({ endpoint: worker }), cancel: vi.fn() });
+    transport.subscribeFailure({ listener: failed });
+    return transport;
+  }
+  const first = open(), second = open();
+  expect(inferenceWorkerState({ engine })).toBe('running');
+  await forceStopInferenceWorkers({ engine });
+  expect(terminate).toHaveBeenCalledTimes(2);
+  expect(failed).toHaveBeenCalledTimes(2);
+  first.close();
+  second.close();
+  expect(terminate).toHaveBeenCalledTimes(2);
+  expect(inferenceWorkerState({ engine })).toBe('stopped');
 });
 
 it('uses the same named worker for both normal speech roles and isolated instances for investigations', async () => {

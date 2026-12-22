@@ -13,6 +13,9 @@ const harness = vi.hoisted(() => ({
   fail: false,
   transportGate: undefined as Promise<void> | undefined,
 }));
+// The client factories below stay cached across vi.resetModules(). Keep the
+// real page registry shared between them and each fresh service instance.
+vi.mock('@/logic/browser-inference-worker-lifetime', importOriginal => importOriginal());
 vi.mock('@/features/llama-cpp-browser/worker/client', async () => {
   const hosted = await import('./worker/client-hosted');
   const standalone = await import('./worker/client-standalone');
@@ -182,6 +185,24 @@ for (const mode of ['hosted', 'standalone'] as const) {
       harness.generationGate = undefined;
       await measure();
       expect(harness.events.indexOf('terminate:0')).toBeLessThan(harness.events.indexOf('create:1'));
+    });
+
+    it('cancels pending and queued turns on Force stop and creates a new worker only on the next request', async () => {
+      const { forceStopInferenceWorkers, inferenceWorkerState } = await import('@/logic/browser-inference-worker-lifetime');
+      const chat = () => service.generate({ input: input(), onEvent: () => {}, signal: undefined });
+      harness.generationGate = new Promise(() => {});
+      const running = expect(chat()).rejects.toThrow('aborted');
+      await vi.waitFor(() => expect(harness.events).toContain('generate:0:chat'));
+      expect(inferenceWorkerState({ engine: 'llamaCppBrowser' })).toBe('running');
+      const queued = expect(chat()).rejects.toThrow('aborted');
+      await forceStopInferenceWorkers({ engine: 'llamaCppBrowser' });
+      await running;
+      await queued;
+      expect(harness.workers[0]?.terminate).toHaveBeenCalledOnce();
+      expect(harness.workers).toHaveLength(1);
+      harness.generationGate = undefined;
+      await chat();
+      expect(harness.events).toContain('generate:1:chat');
     });
 
     it('rejects a measurement while unrelated chat owns the worker without terminating it', async () => {

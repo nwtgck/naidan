@@ -17,6 +17,21 @@ beforeEach(() => {
 const request: WorkerPrepareInput = { modelId: 'user/fixture', resolvedModel: resolvedModelFixture({ modelId: 'user/fixture' }), options: { profile: 'cpu-wasm32' } };
 
 describe('registered graph runtime retirement', () => {
+  it('preserves the graph only for a cooperative stop, even when a trap races cancellation', async () => {
+    const signal = AbortSignal.abort();
+    const input: WorkerGenerateInput = { ...request, messages: [{ role: 'user', content: 'hello' }], temperature: 0, topP: 1, presencePenalty: 0, frequencyPenalty: 0, stop: [] };
+    const run = () => generateWithRegisteredGraph({ request: input, signal, onEvent() {}, onProgress() {}, onSummary: undefined, native: vi.fn() });
+    calls.generate.mockRejectedValueOnce(signal.reason);
+    await expect(run()).rejects.toBe(signal.reason);
+    expect(calls.releaseGraph).not.toHaveBeenCalled();
+    expect(calls.releaseRuntime).not.toHaveBeenCalled();
+    const trap = new WebAssembly.RuntimeError('trap');
+    calls.generate.mockRejectedValueOnce(trap);
+    await expect(run()).rejects.toBe(trap);
+    expect(calls.releaseGraph).toHaveBeenCalledOnce();
+    expect(calls.releaseRuntime).toHaveBeenCalledWith({ releaseRuntime: true });
+  });
+
   it('keeps the graph and runtime when no idle model can make room', async () => {
     const original = new ResidentModelLimitError();
     calls.prepare.mockRejectedValueOnce(original);

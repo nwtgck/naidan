@@ -348,6 +348,12 @@ export function createSharedImageOwner({ shutdown, onInferenceSettled }: { shutd
           const accepted = resident;
           operation.worker = accepted.worker;
           const result = await accepted.worker.generate({ ...request, sessionId: accepted.residentSessionId }, report);
+          if ('cancelled' in result && !result.modelResident) {
+            // A stopped load has already closed its native session and device.
+            // The next port must receive a fresh owner, even for the same files.
+            resident = undefined;
+            return result;
+          }
           if (!connection.signal.aborted) {
             residentSessionIdsByConnection.set(connection, accepted.residentSessionId);
           }
