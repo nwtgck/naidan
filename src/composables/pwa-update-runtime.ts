@@ -2,25 +2,26 @@ import { usePWAUpdate } from '@/composables/usePWAUpdate';
 import { useGlobalEvents } from '@/composables/useGlobalEvents';
 import { ensureStrings } from '@/strings';
 import { createPWAUpdateController } from '@/logic/pwa/update-controller';
-import { reloadPWAPage } from '@/logic/pwa/reload-page';
+import { startPWAUpdateReloads } from '@/logic/pwa/update-reloads';
 import { startPWAOfflineAssetRuntime } from './pwa-offline-asset-runtime';
 
 let runtime: { dispose: () => void } | undefined;
 
 /** Called only by PWAManager after Sidebar and the chat surface can paint. */
 export function startPWAUpdateRuntime(): void {
-  if (runtime || !('serviceWorker' in navigator) || (import.meta.env.DEV && !__BUILD_MODE_IS_TEST__)) {
+  const reloads = startPWAUpdateReloads();
+  if (runtime || !reloads) {
     return;
   }
   const { setUpdateState } = usePWAUpdate();
   const { addInfoEvent, addErrorEvent, addEvent } = useGlobalEvents();
   let disposed = false;
-  const baseUrl = new URL(import.meta.env.BASE_URL, document.baseURI);
+  const { baseUrl } = reloads;
   const offlineAssets = startPWAOfflineAssetRuntime({ serviceWorkers: navigator.serviceWorker, baseUrl, buildId: __PWA_BUILD_ID__ });
   const controller = createPWAUpdateController({
     platform: {
       serviceWorkers: navigator.serviceWorker,
-      reload: () => reloadPWAPage({ location: window.location, history: window.history }),
+      reload: reloads.reload,
     },
     pageBuildId: __PWA_BUILD_ID__,
     baseUrl,
@@ -56,6 +57,7 @@ export function startPWAUpdateRuntime(): void {
       disposed = true;
       offlineAssets.dispose();
       controller.dispose();
+      reloads.dispose();
     },
   };
 }

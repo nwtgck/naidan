@@ -3,6 +3,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { mount, flushPromises } from '@vue/test-utils';
 import FileExplorer from './FileExplorer.vue';
+import FileExplorerModal from './FileExplorerModal.vue';
+import { useFileExplorerModal } from '@/features/file-explorer/composables/useFileExplorerModal';
 import FileExplorerModelView from './FileExplorerModelView.vue';
 import EditorV4 from '@/features/editor-v4/components/EditorV4.vue';
 import type { FileExplorerRemoteMount, FileExplorerWorkerClient } from '@/features/file-explorer/worker/types';
@@ -758,7 +760,23 @@ Ada,98
       prepareGgufMetadataRewrite: vi.fn(),
     };
     vi.mocked(createFileExplorerWorkerClient).mockResolvedValueOnce(client);
-    const wrapper = tracked(mountExplorer(root, { initialPath: ['folder'] }));
+    activeRoot = root;
+    const { openFileExplorer, closeFileExplorer, isFileExplorerOpen } = useFileExplorerModal();
+    using _modal = { [Symbol.dispose]: closeFileExplorer };
+    openFileExplorer({
+      options: {
+        kind: 'native-directory',
+        title: root.name,
+        rootName: root.name,
+        readOnly: root.readOnly,
+        handle: {} as FileSystemDirectoryHandle,
+        initialPath: ['folder'],
+      },
+    });
+    const dispose = vi.spyOn(client, 'dispose');
+    const wrapper = tracked(mount(defineComponent({
+      render: () => isFileExplorerOpen.value ? h(FileExplorerModal) : undefined,
+    }), { attachTo: document.body, global: { stubs: { Teleport: true } } }));
     await flushPromises();
     const preview = wrapper.get('[data-testid="preview-panel"]');
     const entry = wrapper.get('[data-testid="entry-item-scores.csv"]');
@@ -828,6 +846,23 @@ Ada,98
     expect(wrapper.get('[data-testid="breadcrumb-current"]').text()).toBe('folder');
     expect(wrapper.text()).toContain('1 selected');
     expect(document.activeElement).toBe(open.element);
+
+    await open.trigger('click');
+    const cell = `${view} [data-testid="delimited-cell-button"]`;
+    await vi.waitFor(() => expect(wrapper.find(cell).exists()).toBe(true));
+    await wrapper.get(cell).trigger('click');
+    await wrapper.get<HTMLTextAreaElement>(`${view} [data-testid="delimited-cell-input"]`).setValue('Edited');
+    const close = wrapper.get('[data-testid="file-explorer-modal-close"]');
+    await close.trigger('click');
+    await wrapper.get('[data-testid="file-view-leave-cancel"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get(view).text()).toContain('Edited');
+    expect(dispose).not.toHaveBeenCalled();
+    await close.trigger('click');
+    await wrapper.get('[data-testid="file-view-leave-discard"]').trigger('click');
+    await flushPromises();
+    expect(isFileExplorerOpen.value).toBe(false);
+    expect(dispose).toHaveBeenCalledOnce();
   });
 
   it('offers the file view alongside the browser views before a file has been selected', async () => {
@@ -1845,6 +1880,81 @@ Ada,98
     expect(read.mock.calls.filter(([{ path }]) => path === '/binary-objects/b2')).toHaveLength(1);
   });
 
+  it.each([
+    { oldResult: 'success', finishFirst: 'old', latestResult: 'success' },
+    { oldResult: 'failure', finishFirst: 'old', latestResult: 'success' },
+    { oldResult: 'success', finishFirst: 'latest', latestResult: 'success' },
+    { oldResult: 'failure', finishFirst: 'latest', latestResult: 'success' },
+    { oldResult: 'success', finishFirst: 'old', latestResult: 'failure' },
+  ])('keeps the latest read after revisiting a column ($oldResult from old read, $finishFirst finishes first, $latestResult from latest)', async ({ oldResult, finishFirst, latestResult }) => {
+    const docs = root.addDir('docs');
+    docs.addDir('notes');
+    docs.addFile('before.txt');
+    const client = await createMockWorkerClient();
+    const readDirectory = client.readDirectory;
+    const oldRead = Promise.withResolvers<void>();
+    const newRead = Promise.withResolvers<void>();
+    let docsReads = 0;
+    vi.spyOn(client, 'readDirectory').mockImplementation(async ({ path }) => {
+      const response = await readDirectory({ path });
+      if (path !== '/docs') {
+        return response;
+      }
+      docsReads += 1;
+      if (docsReads === 1) {
+        await oldRead.promise;
+        if (oldResult === 'failure') {
+          throw new Error('Old column read failed');
+        }
+      } else {
+        await newRead.promise;
+        if (latestResult === 'failure') {
+          throw new Error('Latest column read failed');
+        }
+      }
+      return response;
+    });
+    vi.mocked(createFileExplorerWorkerClient).mockResolvedValueOnce(client);
+    const wrapper = tracked(mountExplorer(root, { initialPath: ['docs', 'notes'], initialViewMode: 'column' }));
+    await flushPromises();
+    expect(docsReads).toBe(1);
+
+    await wrapper.get('[data-testid="breadcrumb-0"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="breadcrumb-current"]').text()).toBe('root');
+    docs.addFile('after.txt');
+    await wrapper.get('[data-testid="breadcrumb-bar"]').trigger('dblclick');
+    const path = wrapper.get('[data-testid="path-input"]');
+    await path.setValue('/docs/notes');
+    await path.trigger('keydown', { key: 'Enter' });
+    await flushPromises();
+    expect(docsReads).toBe(2);
+    const pane = wrapper.findAll('[data-testid="file-explorer-column-pane"]')[1]!;
+    expect(pane.attributes('aria-busy')).toBe('true');
+
+    if (finishFirst === 'old') {
+      oldRead.resolve();
+      await flushPromises();
+      expect(pane.attributes('aria-busy')).toBe('true');
+      expect(pane.find('[data-testid="entry-item-before.txt"]').exists()).toBe(false);
+      newRead.resolve();
+    } else {
+      newRead.resolve();
+      await flushPromises();
+      expect(pane.get('[data-testid="entry-item-after.txt"]').isVisible()).toBe(true);
+      oldRead.resolve();
+    }
+    await flushPromises();
+    expect(pane.attributes('aria-busy')).toBe('false');
+    if (latestResult === 'success') {
+      expect(pane.get('[data-testid="entry-item-after.txt"]').isVisible()).toBe(true);
+      expect(pane.get('[data-testid="entry-item-notes"]').classes()).toContain('bg-blue-500');
+    } else {
+      expect(pane.find('[data-testid="entry-item-before.txt"]').exists()).toBe(false);
+      expect(pane.find('[data-testid="entry-item-after.txt"]').exists()).toBe(false);
+    }
+  });
+
   it('reveals the selected file column when switching back to column view', async () => {
     const widths = vi.spyOn(Element.prototype, 'scrollWidth', 'get').mockImplementation(function (this: Element) {
       return this.getAttribute('data-testid') === 'file-explorer-column-scroll' ? 900 : 0;
@@ -1866,6 +1976,73 @@ Ada,98
     const selected = wrapper.get('[data-testid="entry-item-file.txt"]');
     expect(selected.classes()).toContain('bg-blue-500');
     expect(wrapper.get('[data-testid="file-explorer-column-scroll"]').element.scrollLeft).toBe(900);
+  });
+
+  it.each([
+    { pane: 1, name: 'b.txt', keyboard: true, source: '/docs/b.txt' },
+    { pane: 1, name: 'b.txt', keyboard: false, source: '/docs/b.txt' },
+    { pane: 0, name: 'a.txt', keyboard: false, source: '/a.txt' },
+  ])('column view copies $source instead of a previous icon selection (keyboard: $keyboard)', async ({ pane, name, keyboard, source }) => {
+    root.addFile('a.txt');
+    const docs = root.addDir('docs');
+    docs.addFile('a.txt');
+    docs.addFile('b.txt', 5, 'Bravo');
+    const client = await createMockWorkerClient();
+    const copy = vi.spyOn(client, 'copyEntries').mockResolvedValue(undefined);
+    vi.mocked(createFileExplorerWorkerClient).mockResolvedValueOnce(client);
+    const wrapper = tracked(mountExplorer(root, { initialPath: ['docs'], initialViewMode: 'icon' }));
+    await flushPromises();
+    await wrapper.get('[data-testid="entry-item-a.txt"]').trigger('click');
+    await wrapper.get('[data-testid="view-column"]').trigger('click');
+    await flushPromises();
+
+    const explorer = wrapper.get('[data-testid="file-explorer"]');
+    const item = wrapper.findAll('[data-testid="file-explorer-column-pane"]')[pane]!.get(`[data-testid="entry-item-${name}"]`);
+    if (keyboard) {
+      await item.trigger('click');
+      await vi.waitFor(() => {
+        expect(wrapper.get('[data-testid="preview-panel"]').text()).toContain('Bravo');
+      });
+      await explorer.trigger('keydown', { key: 'c', ctrlKey: true });
+    } else {
+      await item.trigger('contextmenu', { clientX: 50, clientY: 50 });
+      document.body.querySelector<HTMLButtonElement>('[data-testid="context-menu-copy"]')!.click();
+    }
+    await explorer.trigger('keydown', { key: 'v', ctrlKey: true });
+    await flushPromises();
+    expect(copy).toHaveBeenCalledWith({ sourcePaths: [source], targetDirectoryPath: '/docs' });
+  });
+
+  it.each([
+    { scenario: 'no selection', pane: 1, selected: false, filter: '' },
+    { scenario: 'ancestor', pane: 0, selected: true, filter: '' },
+    { scenario: 'hidden selection', pane: 1, selected: true, filter: 'b.txt' },
+    { scenario: 'hidden target', pane: 1, selected: true, filter: 'a.txt' },
+  ])('column view does not leave a keyboard delete target after a preview click ($scenario)', async ({ pane, selected, filter }) => {
+    root.addFile('b.txt');
+    const docs = root.addDir('docs');
+    docs.addFile('a.txt');
+    docs.addFile('b.txt');
+    const wrapper = tracked(mountExplorer(root, { initialPath: ['docs'], initialViewMode: 'icon' }));
+    await flushPromises();
+    if (selected) {
+      await wrapper.get('[data-testid="entry-item-a.txt"]').trigger('click');
+    }
+    if (filter) {
+      await wrapper.get('[data-testid="search-toggle"]').trigger('click');
+      await wrapper.get('[data-testid="filter-input"]').setValue(filter);
+    }
+    await wrapper.get('[data-testid="view-column"]').trigger('click');
+    await flushPromises();
+    const panes = wrapper.findAll('[data-testid="file-explorer-column-pane"]');
+    await panes[pane]!.get('[data-testid="entry-item-b.txt"]').trigger('click');
+    if (filter) {
+      await wrapper.get('[data-testid="filter-input"]').setValue('');
+    }
+    mockShowConfirm.mockClear();
+    await wrapper.get('[data-testid="file-explorer"]').trigger('keydown', { key: 'Delete' });
+    await flushPromises();
+    expect(mockShowConfirm).not.toHaveBeenCalled();
   });
 
   it('column view keeps scroll ownership axis-specific', async () => {

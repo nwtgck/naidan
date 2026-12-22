@@ -33,16 +33,16 @@ async function readProjectorMetadata({ file, signal }: { file: GgufMetadataFile,
 
 export type ResidentProjector = { pointer: MtmdContext, debug: 'off' | 'on', purpose: 'chat' | 'audio', visionStorage: Readonly<VisionBf16StorageObservation> | undefined, release: () => Promise<void> };
 
-export async function loadProjector({ core, model, file, profile, debug, signal, visionBf16Storage, observation, mountDirectory, fileAccess }: {
+export async function loadProjector({ core, model, file, profile, debug, signal, visionBf16Storage, observation, mountDirectory, fileAccess, onProgress }: {
   core: Core, model: LlamaModel, file: ModelFile, profile: LlamaCppProfile, debug: 'off' | 'on', signal: AbortSignal | undefined, visionBf16Storage: VisionBf16Storage | undefined, observation: 'enabled' | 'disabled',
-  mountDirectory?: string, fileAccess?: ModelFileAccessMode,
+  mountDirectory?: string, fileAccess?: ModelFileAccessMode, onProgress?: ({ fraction }: { fraction: number }) => void,
 }): Promise<ResidentProjector> {
-  return loadProjectorForBackend({ core, model, file, profile, debug, signal, backend: 'profile', purpose: 'chat', visionBf16Storage, observation, ...(mountDirectory === undefined ? {} : { mountDirectory }), ...(fileAccess === undefined ? {} : { fileAccess }) });
+  return loadProjectorForBackend({ core, model, file, profile, debug, signal, backend: 'profile', purpose: 'chat', visionBf16Storage, observation, ...(onProgress && { onProgress }), ...(mountDirectory === undefined ? {} : { mountDirectory }), ...(fileAccess === undefined ? {} : { fileAccess }) });
 }
 
-export async function loadProjectorForBackend({ core, model, file, profile, debug, signal, backend, purpose, visionBf16Storage, observation, mountDirectory, fileAccess }: {
+export async function loadProjectorForBackend({ core, model, file, profile, debug, signal, backend, purpose, visionBf16Storage, observation, mountDirectory, fileAccess, onProgress }: {
   core: Core, model: LlamaModel, file: ModelFile, profile: LlamaCppProfile, debug: 'off' | 'on', signal: AbortSignal | undefined, backend: AudioBackend, purpose: 'chat' | 'audio', visionBf16Storage: VisionBf16Storage | undefined, observation: 'enabled' | 'disabled',
-  mountDirectory?: string, fileAccess?: ModelFileAccessMode,
+  mountDirectory?: string, fileAccess?: ModelFileAccessMode, onProgress?: ({ fraction }: { fraction: number }) => void,
 }): Promise<ResidentProjector> {
   const checkCancelled = (): void => {
     if (signal?.aborted) {
@@ -82,6 +82,7 @@ export async function loadProjectorForBackend({ core, model, file, profile, debu
   let trace: ReturnType<typeof createProjectorTrace> | undefined;
   const allocations: bigint[] = [];
   let pointer: MtmdContext | 0n = 0n;
+  let progressPointer: number | bigint | undefined;
   let nativeReleaseFailure: { error: unknown } | undefined;
   const release = async (): Promise<void> => {
     if (nativeReleaseFailure) {
@@ -104,6 +105,9 @@ export async function loadProjectorForBackend({ core, model, file, profile, debu
     let failure: { error: unknown } | undefined;
     try {
       try {
+        if (progressPointer !== undefined) {
+          core.module.removeFunction(progressPointer);
+        }
         for (const allocation of allocations.reverse()) {
           core.free({ pointer: allocation });
         }
@@ -199,6 +203,29 @@ export async function loadProjectorForBackend({ core, model, file, profile, debu
     }
     core.setField({ name: 'mtmd_context_params', pointer: params, field: 'cb_eval', value: trace ? BigInt(trace.pointer) : 0n });
     core.setField({ name: 'mtmd_context_params', pointer: params, field: 'cb_eval_user_data', value: 0n });
+    if (onProgress) {
+      // mtmd reports each encoder independently. Once it restarts, there is
+      // no trustworthy denominator for the combined companion. Keep the
+      // completed part of the bar and signal that preparation continues.
+      let last = 0;
+      let lastSent = -Infinity;
+      let restarted = false;
+      progressPointer = core.module.addFunction((fraction: number) => {
+        if (!restarted && Number.isFinite(fraction) && fraction >= 0 && fraction <= 1) {
+          const now = performance.now();
+          restarted = fraction < last;
+          if (restarted || fraction === 1 || now - lastSent >= 150) {
+            lastSent = now;
+            try {
+              onProgress({ fraction: restarted ? 1 : fraction });
+            } catch { /* A progress observer cannot interrupt a native load. */ }
+          }
+          last = fraction;
+        }
+        return 1;
+      }, core.pointerBytes === 8 ? 'ifj' : 'ifi');
+      core.setField({ name: 'mtmd_context_params', pointer: params, field: 'progress_callback', value: BigInt(progressPointer) });
+    }
     const path = core.utf8({ text: mountPath });
     allocations.push(path);
     checkCancelled();

@@ -86,8 +86,8 @@ export function nativeVaeTile({ modelVersion, requested, policy, enabled }: {
 /** One immutable model composition per worker. Only per-image allocations are
  * freed between successful runs; the client retires the worker on composition
  * changes, forced cancellation or failure. Graceful cancellation waits for native cleanup. A native trap is never followed by a free. */
-export function createImageGenerationSession({ core, helpers, reader, onModelLoaded }: {
-  core: Core, helpers: Pick<HostHelpers, 'mountReadOnlyFile'>, reader: SyncBlobReader, onModelLoaded?: () => void,
+export function createImageGenerationSession({ core, helpers, reader, onModelLoaded, observeManagerBuffers = true }: {
+  core: Core, helpers: Pick<HostHelpers, 'mountReadOnlyFile'>, reader: SyncBlobReader, onModelLoaded?: () => void, observeManagerBuffers?: boolean,
 }) {
   if (core.pointerBytes !== 4 && core.pointerBytes !== 8) {
     throw new Error('Unsupported native pointer width');
@@ -548,6 +548,44 @@ export function createImageGenerationSession({ core, helpers, reader, onModelLoa
     try {
       onModelLoaded?.();
     } catch { /* Resource observers cannot interrupt inference. */ }
+    // Older runtimes only expose the idle manager snapshot. It overlaps
+    // live GGML buffers and must never be added to the observer totals.
+    if (!observeManagerBuffers) {
+      return;
+    }
+    try {
+      // The context is ready, and no generation call is in flight. Only read
+      // buffer counters, never tensors, heap capacity or registered file sizes.
+      const read = optionalImageFunction({ core, name: 'sd_ctx_get_memory_info' });
+      if (read && !core.busy) {
+        const record = 'sd_memory_info_t';
+        const memory = core.allocRecord(record);
+        try {
+          const size = core.recordSize(record);
+          if (await read(context, memory, BigInt(size)) === 1 && Number(core.getField(record, memory, 'version')) === 1
+            && Number(core.getField(record, memory, 'struct_size')) === size && Number(core.getField(record, memory, 'saturated')) === 0) {
+            const gpuBytes = Number(core.getField(record, memory, 'manager_device_buffer_bytes'));
+            const cpuBytes = Number(core.getField(record, memory, 'manager_host_buffer_bytes'));
+            if (Number.isSafeInteger(gpuBytes) && gpuBytes >= 0 && Number.isSafeInteger(cpuBytes) && cpuBytes >= 0) {
+              notify({ event: { phase: 'model', step: 1, steps: 1, gpuBytes, cpuBytes } });
+            }
+          }
+        } catch (error) {
+          poisoned ||= core.busy || imageErrorContext({ error }).errorType === 'wasm-trap';
+          throw error;
+        } finally {
+          if (!poisoned) {
+            core.free(memory);
+          }
+        }
+      }
+    } catch (error) {
+      if (poisoned || core.busy || imageErrorContext({ error }).errorType === 'wasm-trap') {
+        poisoned = true;
+        throw error;
+      }
+      // Older runtimes may not expose these optional counters.
+    }
   }
   async function generate({ run: { ...run } }: { run: Run }): Promise<(ImagePixels & { modelVersion: string, uniformOutput: boolean, sampling?: ImageGenerationSampling }) | CancelledResult> {
     if (closed || failed || poisoned || active) {

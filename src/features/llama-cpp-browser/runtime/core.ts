@@ -15,6 +15,8 @@ import type { ModelGraphNativeExports } from '@/features/llama-cpp-browser/model
 import type { Q8DiagnosticFunctions } from 'llama-cpp-browser-core/llama-cpp/api/extensions';
 import { attachVisionBf16Diagnostics } from './vision-bf16-diagnostics';
 import { attachWebGpuMemoryReader } from './webgpu-memory';
+import { attachQwen4RowPreparation } from './qwen4-rows';
+import { attachNewContextSequenceRemoval } from './sequence-removal';
 import { attachModelMemoryPlacementReader } from './model-memory-placement';
 import { attachModelOutputColumnPlacementReader } from './model-output-column-placement';
 import type { LlamaCppBrowserMemoryPolicy } from '@/01-models/llama-cpp-browser-memory-policy';
@@ -310,6 +312,55 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     }
     return value as LlamaConstant<Name>;
   }
+  const setContextProgress = (() => {
+    const name = 'bicore_llama_set_context_progress_v1';
+    const setter = schema.functions.find(fn => fn.name === name);
+    const parameter = setter?.parameters[0];
+    const callback = schema.callbacks?.find(entry => entry.name === parameter?.abiType.callback);
+    const stage = callback?.parameters[0];
+    if (!setter || setter.returnKind !== 'void' || setter.parameters.length !== 1
+      || parameter?.kind !== 'pointer' || parameter.abiType.bits !== pointerBytes * 8
+      || callback?.returnKind !== 'void' || callback.parameters.length !== 3
+      || stage?.kind !== 'unsigned' || stage.abiType.bits !== 32
+      || !callback.parameters.slice(1).every(param => param.kind === 'u64' && param.abiType.bits === 64)
+      || !hasExport({ name }) || typeof module.addFunction !== 'function' || typeof module.removeFunction !== 'function') {
+      return undefined;
+    }
+    return ({ pointer }: { pointer: bigint }) => calls.invoker.void({ name, args: [pointer] });
+  })();
+  const weightPlanSupported = (() => {
+    const layout = records.get('llama_model_params')?.fields.find(entry => entry.name === 'bicore_weight_plan_callback');
+    const callback = schema.callbacks?.find(entry => entry.name === 'llama_bicore_weight_plan_callback');
+    return layout?.kind === 'pointer' && layout.size === pointerBytes && layout.abiType.callback === callback?.name
+      && callback?.returnKind === 'boolean' && callback.parameters.length === 2
+      && callback.parameters.every(param => param.kind === 'u64' && param.abiType.bits === 64);
+  })();
+  const readHostMemory = (() => {
+    const name = 'bicore_llama_get_host_memory_v1';
+    const fn = schema.functions.find(entry => entry.name === name);
+    if (!fn || fn.returnKind !== 'signed' || fn.parameters.length !== 3 || !hasExport({ name })
+      || fn.parameters.some(param => param.kind !== 'pointer')
+      || !schema.callbackMetadata.getters.some(getter => getter.name === name && getter.export === fn.export)) {
+      return undefined;
+    }
+    return ({ model, context }: { model: LlamaModel, context: LlamaContext | 0n }): number | undefined => {
+      assertIdle();
+      const pointer = tryAlloc({ bytes: 8 });
+      if (pointer === undefined) {
+        return undefined;
+      }
+      try {
+        if (calls.callSync({ name, args: [model, context, pointer] }) !== 1) {
+          return undefined;
+        }
+        const cell = bytes({ pointer, length: 8 });
+        const size = Number(new DataView(cell.buffer, cell.byteOffset, cell.byteLength).getBigUint64(0, true));
+        return Number.isSafeInteger(size) ? size : undefined;
+      } finally {
+        free({ pointer });
+      }
+    };
+  })();
   const setModelMemoryPolicy = (() => {
     const name = 'llama_model_params';
     const policy = 'bicore_memory_policy';
@@ -484,15 +535,20 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
     recordSize,
     fieldLayout,
     expertStorageRecovery,
+    prepareQwen4Rows: attachQwen4RowPreparation({ schema, module, invoker: calls.invoker }),
+    newContextSequenceRemoval: attachNewContextSequenceRemoval({ schema, module, invoker: calls.invoker }),
     decodeWithSampler,
     qwen4Pair,
     qwen4Window,
     qwen4ModelOptimization,
     contextInitializationAbortSupported,
+    setContextProgress,
     setModelMemoryPolicy,
     readModelMemoryPlacement: attachModelMemoryPlacementReader({ schema, module, call: calls.call, tryAlloc, bytes, free }),
     readModelOutputColumnPlacement: attachModelOutputColumnPlacementReader({ schema, module, callSync: calls.callSync, tryAlloc, bytes, free }),
     visionBf16Diagnostics: attachVisionBf16Diagnostics({ schema, module, invoker: calls.invoker, assertIdle, alloc, bytes, free }),
+    weightPlanSupported,
+    readHostMemory,
     readWebGpuMemory: attachWebGpuMemoryReader({ schema, module, callSync: calls.callSync, assertIdle, tryAlloc, bytes, free }),
     hasFunction({ name }: { name: string }): boolean {
       return schema.functions.some(fn => fn.name === name);

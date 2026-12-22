@@ -9,19 +9,17 @@ import { toChatGroupId, toChatId } from '@/01-models/ids';
 class MockFileSystemFileHandle {
   kind = 'file' as const;
 
-  constructor(public name: string, private content: string = '') {}
+  constructor(public name: string, private content: Blob = new Blob()) {}
 
-  getFile() {
-    return Promise.resolve({
-      text: () => Promise.resolve(this.content),
-    });
+  getFile(): Promise<File> {
+    return Promise.resolve(new File([this.content], this.name));
   }
 
   createWritable() {
     return Promise.resolve({
-      write: (data: string) => {
-        this.content = data;
-        Promise.resolve();
+      write: (data: BlobPart) => {
+        this.content = new Blob([data]);
+        return Promise.resolve();
       },
       close: () => Promise.resolve(),
     });

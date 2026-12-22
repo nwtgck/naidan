@@ -118,16 +118,52 @@ export function parseLlamaCppBrowserErrorMessage({ message }: { message: string 
   return parsed.success ? { code: parsed.data, summary, details: newline < 0 ? undefined : message.slice(newline + 1, newline + 1 + maximumErrorDetailsLength) } : undefined;
 }
 
-export const progressSchema = z.object({
-  phase: z.enum(['importing', 'initializing', 'loading', 'prefill', 'generating', 'decoding-audio']),
+const chatPreparationStageSchema = z.enum(['runtime', 'weights', 'projector', 'context']);
+const chatPreparationSchema = z.strictObject({
+  startedAt: z.number().finite(),
+  stageStartedAt: z.number().finite(),
+  stage: chatPreparationStageSchema,
+  nativeStep: z.enum(['output', 'cache', 'graph', 'qwen4']).optional(),
+  finished: z.array(z.strictObject({ stage: chatPreparationStageSchema, durationMs: z.number().nonnegative().finite() })).max(4),
+  withProjector: z.boolean(),
+  fraction: z.number().min(0).max(1).optional(),
+  checking: z.boolean(),
+  retrying: z.boolean(),
+});
+export type ChatPreparation = z.infer<typeof chatPreparationSchema>;
+
+const progressAmounts = {
+  chatPreparation: chatPreparationSchema.optional(),
+  allocation: z.strictObject({ runtimeId: z.string().min(1).max(64), allocationId: z.string().min(1).max(64) }).optional(),
+  cpuBytes: z.number().int().nonnegative().safe().optional(),
+  gpuPartial: z.boolean().optional(),
+  gpuBytes: z.number().int().nonnegative().safe().optional(),
   completed: z.number().nonnegative().finite(),
   total: z.number().nonnegative().finite(),
-}).strict();
+};
+// Older workers and saved diagnostics have no stage or unit. Keep the high-rate
+// text and audio events numeric, with stage details only during preparation.
+export const progressSchema = z.discriminatedUnion('phase', [
+  z.strictObject({ phase: z.enum(['importing', 'prefill', 'generating', 'decoding-audio']), ...progressAmounts }),
+  z.strictObject({
+    phase: z.literal('initializing'),
+    ...progressAmounts,
+    stage: z.enum(['runtime', 'model-files', 'projector', 'context', 'context-retry', 'context-check', 'lookahead']).optional(),
+  }).refine(value => value.stage === undefined || (value.completed === 0 && value.total === 0)),
+  z.strictObject({
+    phase: z.literal('loading'),
+    ...progressAmounts,
+    unit: z.literal('bytes').optional(),
+  }).refine(value => value.unit === undefined ||
+    (Number.isSafeInteger(value.completed) && Number.isSafeInteger(value.total) && value.total > 0 && value.completed <= value.total)),
+]);
 export type Progress = z.infer<typeof progressSchema>;
 export type EngineState =
   | { status: 'unavailable' }
   | { status: 'idle' }
-  | { status: 'working', progress: Progress }
+  // The host can reserve a chat request before the Worker knows whether it
+  // needs a new model. A real Worker prefill can also start with 0 / 0.
+  | { status: 'working', progress: Progress, awaitingSession?: true }
   | { status: 'error', code: ErrorCode };
 export const toolCallSchema = z.object({ id: z.string(), type: z.literal('function'), function: z.object({ name: z.string(), arguments: z.string() }).strict() }).strict();
 const chatMessageSchema = z.object({

@@ -164,8 +164,12 @@ export function useModelLaunchChat({ chat, resolved }: {
       ...(imageInput.value === undefined ? {} : { imageInput: imageInput.value }),
       signal: controller.signal,
       onProgress: ({ progress }) => {
-      // Operation-local, not the engine's global progress: another chat may own
-      // the lane, or this card may already have changed target/storage.
+        // Memory reports also arrive after context setup. The engine handles
+        // those separately, so keep the current step on the launch card.
+        if (progress.allocation) {
+          return;
+        }
+        // Another chat may own the lane, or this card may have changed target.
         if (!disposed && !controller.signal.aborted && isStorageCurrent() && warmupKey === key && warmup.value === 'loading') {
           warmupProgress.value = progress;
         }

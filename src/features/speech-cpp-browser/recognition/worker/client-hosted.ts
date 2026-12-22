@@ -1,3 +1,5 @@
+import type { BrowserInferenceBuffers } from '@/01-models/browser-inference-resources';
+import { speechBuffersEnvelopeSchema } from '@/features/speech-cpp-browser/worker/protocol';
 import configuration from 'virtual:speech-cpp-browser/config';
 import { postWorkerNotification, subscribeWorkerNotifications, workerTransfer, wrapWorkerRemote } from '@/utils/worker-transport';
 import { SpeechRuntimeError, speechError, speechFailure, type SpeechFailure } from '@/features/speech-cpp-browser/types';
@@ -8,7 +10,7 @@ import { speechInvestigationEnvelopeSchema } from '@/features/speech-cpp-browser
 import { createDedicatedSpeechTransport, openSharedSpeechRecognitionTransport, openSpeechHostedTransport, recordSpeechWorkerTransport, speechTransportNeedsRebind, type BoundSpeechWorkerTransport } from '@/features/speech-cpp-browser/worker/hosted-transport';
 import { createSpeechResourceOwner } from '@/features/speech-cpp-browser/resources';
 
-type WorkerState = BoundSpeechWorkerTransport<SpeechRecognitionWorker> & { file: File, modelGeneration: number, lifetime: AbortController, unsubscribe: (() => void)[], wasmCapacityBytes?: number, investigationCleanup?: () => void };
+type WorkerState = BoundSpeechWorkerTransport<SpeechRecognitionWorker> & { file: File, modelGeneration: number, lifetime: AbortController, unsubscribe: (() => void)[], buffers?: BrowserInferenceBuffers, wasmCapacityBytes?: number, investigationCleanup?: () => void };
 
 export function createSpeechRecognitionClient({ observers }: { observers: SpeechRecognitionObservers }): SpeechRecognitionClient {
   switch (configuration.kind) {
@@ -43,6 +45,7 @@ export function createSpeechRecognitionClient({ observers }: { observers: Speech
     role: 'recognition',
     hasSharedControl: () => target?.resourceControl !== undefined && !target.lifetime.signal.aborted,
     getModelState: () => target?.resourceControl?.getModelCount() ?? (state.model === undefined ? undefined : target?.modelGeneration),
+    getBuffers: () => target?.buffers,
     getWasmCapacityBytes: () => target?.wasmCapacityBytes,
     getModelActivity() {
       switch (state.phase) {
@@ -226,6 +229,17 @@ export function createSpeechRecognitionClient({ observers }: { observers: Speech
 
         if (current.resourceControl !== undefined) {
           current.unsubscribe.push(current.resourceControl.subscribe({ listener: resource.refresh }));
+        } else {
+          current.unsubscribe.push(subscribeWorkerNotifications({
+            endpoint: current.endpoint,
+            schema: speechBuffersEnvelopeSchema,
+            listener({ value }) {
+              if (target === current) {
+                current.buffers = value.buffers;
+                resource.refresh();
+              }
+            },
+          }));
         }
         current.unsubscribe.push(subscribeWorkerNotifications({
           endpoint: current.endpoint,

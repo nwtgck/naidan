@@ -1,8 +1,10 @@
+import { nextTick, ref } from 'vue';
 import { toChatId } from '@/01-models/ids';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const {
   mockNotify,
+  mockProcessing,
   mockAbortTitleGeneration,
   mockGetActiveGeneration,
   mockDeleteActiveGeneration,
@@ -11,6 +13,7 @@ const {
   mockActiveGenerations,
 } = vi.hoisted(() => ({
   mockNotify: vi.fn(),
+  mockProcessing: vi.fn(),
   mockAbortTitleGeneration: vi.fn(),
   mockGetActiveGeneration: vi.fn(),
   mockDeleteActiveGeneration: vi.fn(),
@@ -26,6 +29,7 @@ vi.mock('@/storage/service', () => ({
 }));
 
 vi.mock('@/composables/chat/global/chat-core-singletons', () => ({
+  isProcessing: mockProcessing,
   chatRuntimeStore: {
     activeGenerations: mockActiveGenerations,
     getActiveGeneration: mockGetActiveGeneration,
@@ -41,7 +45,7 @@ vi.mock('@/composables/chat/chat-scoped/chat-title-flow', () => ({
   abortTitleGenerationForChat: mockAbortTitleGeneration,
 }));
 
-import { abortProcessingForChat } from './chat-processing-abort';
+import { abortProcessingForChat, stopProcessingForMessageEdit } from './chat-processing-abort';
 
 describe('abortProcessingForChat', () => {
   beforeEach(() => {
@@ -88,6 +92,31 @@ describe('abortProcessingForChat', () => {
         timestamp: expect.any(Number),
       },
     });
+  });
+
+  it('stops compaction as soon as its controller is registered and waits for the task to finish', async () => {
+    const processing = ref(true);
+    const ready = ref(false);
+    const abort = vi.fn();
+    mockProcessing.mockImplementation(() => processing.value);
+    mockGetActiveContextCompaction.mockImplementation(() => ready.value ? { abort } : undefined);
+    const pending = stopProcessingForMessageEdit({ chatId: toChatId({ raw: 'compact' }) });
+    expect(abort).not.toHaveBeenCalled();
+    ready.value = true;
+    await nextTick();
+    expect(abort).toHaveBeenCalledOnce();
+    processing.value = false;
+    await expect(pending).resolves.toBe(true);
+    expect(mockNotify).not.toHaveBeenCalled();
+  });
+
+  it('keeps the draft if another tab never confirms the stop', async () => {
+    mockProcessing.mockReturnValue(true);
+    mockHasExternalGeneration.mockReturnValue(true);
+    const pending = stopProcessingForMessageEdit({ chatId: toChatId({ raw: 'other-tab' }) });
+    expect(mockNotify).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await expect(pending).resolves.toBe(false);
   });
 
   it('requests abort for external generations even without a local controller', () => {

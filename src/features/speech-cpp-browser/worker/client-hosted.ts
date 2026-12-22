@@ -1,3 +1,5 @@
+import type { BrowserInferenceBuffers } from '@/01-models/browser-inference-resources';
+import { speechBuffersEnvelopeSchema } from '@/features/speech-cpp-browser/worker/protocol';
 import configuration from 'virtual:speech-cpp-browser/config';
 import { postWorkerNotification, subscribeWorkerNotifications, wrapWorkerRemote } from '@/utils/worker-transport';
 import { SpeechRuntimeError, speechError, speechFailure, type SpeechState, type SpeechPushResult, type SpeechFailure } from '@/features/speech-cpp-browser/types';
@@ -9,7 +11,7 @@ import { speechHostedUnavailableReason } from '@/features/speech-cpp-browser/run
 import { createSpeechResourceOwner } from '@/features/speech-cpp-browser/resources';
 import { createDedicatedSpeechTransport, openSharedSpeechDialogueTransport, openSpeechHostedTransport, recordSpeechWorkerTransport, speechTransportNeedsRebind, type BoundSpeechWorkerTransport } from './hosted-transport';
 
-type WorkerState = BoundSpeechWorkerTransport<SpeechWorker> & { file: File, modelGeneration: number, controller: AbortController, unsubscribe: (() => void)[], wasmCapacityBytes?: number, investigationCleanup?: () => void };
+type WorkerState = BoundSpeechWorkerTransport<SpeechWorker> & { file: File, modelGeneration: number, controller: AbortController, unsubscribe: (() => void)[], buffers?: BrowserInferenceBuffers, wasmCapacityBytes?: number, investigationCleanup?: () => void };
 
 /** Lazy hosted Worker; microphone PCM is bounded before it reaches Comlink. */
 export function createSpeechClient({ observers }: { observers: SpeechObservers }): SpeechClient {
@@ -39,6 +41,7 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
     role: 'dialogue',
     hasSharedControl: () => workerState?.resourceControl !== undefined && !workerState.controller.signal.aborted,
     getModelState: () => workerState?.resourceControl?.getModelCount() ?? (state.model === undefined ? undefined : workerState?.modelGeneration),
+    getBuffers: () => workerState?.buffers,
     getWasmCapacityBytes: () => workerState?.wasmCapacityBytes,
     getModelActivity() {
       switch (state.phase) {
@@ -309,6 +312,17 @@ export function createSpeechClient({ observers }: { observers: SpeechObservers }
       try {
         if (target.resourceControl !== undefined) {
           target.unsubscribe.push(target.resourceControl.subscribe({ listener: resource.refresh }));
+        } else {
+          target.unsubscribe.push(subscribeWorkerNotifications({
+            endpoint: target.endpoint,
+            schema: speechBuffersEnvelopeSchema,
+            listener({ value }) {
+              if (workerState === target) {
+                target.buffers = value.buffers;
+                resource.refresh();
+              }
+            },
+          }));
         }
         target.unsubscribe.push(subscribeWorkerNotifications({
           endpoint: target.endpoint,

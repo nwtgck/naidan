@@ -32,6 +32,20 @@ describe('native call adaptation', () => {
     expect(core.contextInitializationAbortSupported).toBe(true);
   });
 
+  it('registers context progress only on supporting Wasm builds', async () => {
+    expect(!!core.setContextProgress).toBe(core.hasFunction({ name: 'bicore_llama_set_context_progress_v1' }));
+    if (core.setContextProgress) {
+      const pointer = core.module.addFunction(() => 0, 'vijj');
+      await using _callback = {
+        async [Symbol.asyncDispose]() {
+          await core.setContextProgress?.({ pointer: 0n });
+          core.module.removeFunction(pointer);
+        },
+      };
+      await core.setContextProgress({ pointer: BigInt(pointer) });
+    }
+  });
+
   it('exposes output placement only when the installed Wasm declares the capability', () => {
     expect(typeof core.readModelOutputColumnPlacement === 'function').toBe(core.hasFunction({ name: 'llama_model_get_output_column_placement' }));
   });

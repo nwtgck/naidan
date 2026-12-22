@@ -1,3 +1,5 @@
+import { createQwen4Rows } from './qwen4-rows';
+import { preferSingleToken } from './qwen4-single-token';
 import { captureVisionStorageObservation } from '@/features/llama-cpp-browser/runtime/vision-bf16-storage-schema';
 import { createGenerationSpeedTracker } from './generation-speed';
 import { gpuProfilingProfile } from '@/features/llama-cpp-browser/types';
@@ -113,7 +115,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       case 'audio-info': case 'audio-reference': case 'audio-input': case 'audio-prompt': case 'audio-frame': case 'audio-output':
       case 'media-encode': case 'media-decode': case 'model-resolve': case 'model-load': case 'projector-trace': case 'projector-load':
       case 'image-decode': case 'image-tokenize': case 'image-evaluate': case 'session': case 'cache-prepare': case 'cache-probe':
-      case 'prefill': case 'template': case 'tokenize': case 'sampler-create': case 'reasoning-state':
+      case 'prefill': case 'template': case 'tokenize': case 'sampler-create': case 'qwen4-rows': case 'reasoning-state':
       case 'grammar-switch': case 'native-sample': case 'reasoning-accept': case 'reasoning-replay': case 'token-render':
       case 'partial-parse': case 'stream-emit': case 'final-parse': case 'event-loop-yield':
       case 'worker-operation': case 'worker-callback': case 'worker-rpc': case 'worker-error': case 'worker-messageerror':
@@ -134,7 +136,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       case 'audio-info': case 'audio-reference': case 'audio-input': case 'audio-prompt': case 'audio-frame': case 'audio-output':
       case 'media-encode': case 'media-decode': case 'model-resolve': case 'model-load': case 'projector-trace': case 'projector-load':
       case 'image-decode': case 'image-tokenize': case 'image-evaluate': case 'session': case 'cache-prepare': case 'cache-probe':
-      case 'cache-checkpoint': case 'prefill': case 'template': case 'tokenize': case 'sampler-create': case 'reasoning-state':
+      case 'cache-checkpoint': case 'prefill': case 'template': case 'tokenize': case 'sampler-create': case 'qwen4-rows': case 'reasoning-state':
       case 'grammar-switch': case 'native-sample': case 'reasoning-accept': case 'reasoning-replay': case 'token-render':
       case 'partial-parse': case 'stream-emit': case 'final-parse': case 'cleanup': case 'event-loop-yield':
       case 'worker-operation': case 'worker-callback': case 'worker-rpc': case 'worker-error': case 'worker-messageerror':
@@ -238,12 +240,14 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
     }
   };
   try {
-    session = await prepareGenerationSession({ request, onProgress, signal });
+    session = await prepareGenerationSession({ request: onNativeIdle ? { ...request, onNativeIdle } : request, onProgress, signal });
     if (measurementsEnabled) {
       measurements.counters.modelExecution = {
         kind: 'nativeArchitecture',
         qwen4Optimization: session.qwen4Optimization,
       };
+    }
+    if (measurementsEnabled || session.deferredQwen4Rows?.allowSingleToken) {
       // A runtime may choose placement while initializing the context.
       try {
         measurements.counters.modelMemoryPlacement = await session.core.readModelMemoryPlacement?.({ model: session.model });
@@ -288,6 +292,13 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
   let prefillOutputs: ReturnType<typeof createPrefillOutputs> | undefined;
   let verification: ReturnType<typeof createPromptLookupVerification> | undefined;
   let discardDecodePair: (({ sampled }: { sampled: number }) => Promise<void>) | undefined;
+  const rows = session.deferredQwen4Rows && createQwen4Rows({
+    core,
+    context,
+    model,
+    ...session.deferredQwen4Rows,
+    counters: measurements.counters,
+  });
   let pairContextFailed = false;
   let qwen4Window: ReturnType<typeof createQwen4DecodeWindow> | undefined;
   const allocations: bigint[] = [];
@@ -371,6 +382,10 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
   };
   try {
     checkCancelled();
+    if (rows) {
+      await rows.inspect();
+      checkCancelled();
+    }
     if (graphCounters) {
       await graphCounters.capture({ point: 'before' });
     }
@@ -658,9 +673,25 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
         return;
       }
       setStage({ value: 'cache-checkpoint' });
+      const standardSwaWindow = (() => {
+        switch (nativeMemoryKind) {
+        case 'attention': return session.standardSwaCheckpointWindow;
+        case 'none': case 'hybrid': case 'recurrent': return undefined;
+        default: {
+          const exhaustive: never = nativeMemoryKind;
+          throw new Error(String(exhaustive));
+        }
+        }
+      })();
       // The pointer is published only after the native writer has finished.
       // Cancellation cannot free a buffer while that writer still owns it.
-      cache.checkpoint = await capturePromptCheckpoint({ core, context, tokens: cache.tokens, observer: checkpointObservation });
+      cache.checkpoint = await capturePromptCheckpoint({
+        core,
+        context,
+        tokens: cache.tokens,
+        observer: checkpointObservation,
+        standardSwaWindow,
+      });
       checkCancelled();
     };
     await captureAtBoundary({ offset: reusedTokens });
@@ -942,8 +973,33 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       measurements.counters.promptLookup = verification?.counters ?? { enabled: false, batches: 0, proposed: 0, accepted: 0, discarded: 0 };
     }
     const pairSampler = activeChatSampler.pairSampler;
-    const nativePair = qwen4DecodeMode !== 't1-only' && session.retireQwen4PairContext && !multimodal && !request.tools?.length
-      && !verification && pairSampler !== undefined ? core.qwen4Pair : undefined;
+    const eligiblePair = qwen4DecodeMode !== 't1-only' && session.retireQwen4PairContext && !multimodal && !request.tools?.length
+      && !verification && pairSampler !== undefined && (!rows || rows.available) ? core.qwen4Pair : undefined;
+    // With no new prefill, the previous sample can still own lazy device
+    // logits. Preserve that result until a normal decode supersedes it.
+    const preserveCachedLogits = rows?.needsPreparation && reusedTokens === tokenCount;
+    const singleToken = eligiblePair && maximum >= 3 && (preserveCachedLogits || (optimizedDecode
+      && (rows?.preferSingleToken ?? session.preferQwen4SingleToken)
+      && preferSingleToken({ request, promptTokens: tokenCount, reusedTokens })));
+    let nativePair = singleToken ? undefined : eligiblePair;
+    if (nativePair && pairSampler !== undefined && rows?.needsPreparation && maximum >= 3) {
+      // Capacity reads remain cheap. The first sample must never be followed
+      // by a long pause for a GPU upload that we could have made beforehand.
+      checkCancelled();
+      onProgress({ progress: { phase: 'initializing', stage: 'lookahead', completed: 0, total: 0 } });
+      checkCancelled();
+      setStage({ value: 'qwen4-rows' });
+      if (!await rows.activate({ sampler: pairSampler })) {
+        nativePair = undefined;
+      }
+      checkCancelled();
+      setStage({ value: 'sampler-create' });
+      progress({ phase: 'generating', completed: 0, total: maximum });
+      checkCancelled();
+    }
+    if (singleToken && measurementsEnabled) {
+      measurements.counters.qwen4DecodePolicy = 'single-token';
+    }
     const nativeWindow = qwen4DecodeMode !== 'pair-only' && nativePair && request.presencePenalty === 0
       && request.frequencyPenalty === 0 && request.measurement?.promptLookup === undefined ? core.qwen4Window : undefined;
     const rankedWindow = request.temperature === 0 ? undefined : nativeWindow?.ranked;
@@ -1479,7 +1535,7 @@ async function generateInternal({ input: { request, onEvent, onProgress, signal,
       await cleanup();
     } finally {
       try {
-        if ((pairContextFailed || qwen4Window?.contextFailed) && session.retireQwen4PairContext) {
+        if ((pairContextFailed || rows?.contextFailed || qwen4Window?.contextFailed) && session.retireQwen4PairContext) {
           graphCounters = undefined;
           try {
             await session.retireQwen4PairContext();

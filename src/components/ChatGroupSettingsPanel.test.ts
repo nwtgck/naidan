@@ -19,7 +19,7 @@ import { useCurrentChatState } from '@/composables/chat/ui/useCurrentChatState';
 import { useSettings } from '@/composables/useSettings';
 import { useConfirm } from '@/composables/useConfirm';
 import { idToRaw, toChatGroupId, toProviderProfileId, toVolumeId, type VolumeId } from '@/01-models/ids';
-import type { VolumeAccess } from '@/01-models/volume-access';
+import type { VolumeAccess } from '@/storage/service/volume-access';
 import { applyScopedSettingChangesToChatGroup } from '@/logic/scoped-setting-changes';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { BROWSER_PROVIDED_LM_MODEL_ID } from '@/features/prompt-api';
@@ -199,6 +199,26 @@ describe('ChatGroupSettingsPanel.vue', () => {
     await flushPromises();
     expect(mockGroup.llamaCppBrowser?.multimodalInput).toBeUndefined();
     expect(mockGroup.llamaCppBrowser?.mtp?.mode).toBe('disabled');
+  });
+
+  it.each(['override', 'append'] as const)('restores the saved %s prompt when reopening settings', async behavior => {
+    mockCurrentGroup.value.systemPrompt = { behavior, content: 'Saved prompt' };
+    const wrapper = mount(ChatGroupSettingsPanel, { props: { fromChat: true }, global: { stubs: globalStubs } });
+    await flushPromises();
+    const editor = wrapper.get<HTMLTextAreaElement>('[data-testid="group-setting-system-prompt-textarea"]');
+    expect(editor.element.value).toBe('Saved prompt');
+    await editor.setValue('Updated prompt');
+    await editor.trigger('blur');
+    await flushPromises();
+    await wrapper.get('[data-testid="close-group-settings"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.emitted('close')).toHaveLength(1);
+    wrapper.unmount();
+    expect(mockCurrentGroup.value.systemPrompt).toEqual({ behavior, content: 'Updated prompt' });
+    const reopened = mount(ChatGroupSettingsPanel, { global: { stubs: globalStubs } });
+    await flushPromises();
+    expect(reopened.get<HTMLTextAreaElement>('[data-testid="group-setting-system-prompt-textarea"]').element.value).toBe('Updated prompt');
+    reopened.unmount();
   });
 
   it('synchronizes credential-only external changes without discarding an unsaved prompt', async () => {

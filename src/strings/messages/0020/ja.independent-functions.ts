@@ -75,7 +75,7 @@ export const llamaCppPerformance__checking_profiling_support = (): string => "GP
 
 export const llamaCppPerformance__clear_selection = (): string => "選択を解除";
 
-export const llamaCppPerformance__compare_qwen4_optimization = (): string => 'Qwen4最適化のオン・オフを比較';
+export const llamaCppPerformance__compare_qwen4_optimization = (): string => 'Qwen4 の最適化';
 
 export const llamaCppPerformance__completed_trials = (): string => "終了した試行";
 
@@ -171,7 +171,7 @@ export const llamaCppPerformance__open_speed_investigation = (): string => "速�
 
 export const llamaCppPerformance__operation_diagnostic = (): string => "演算配置の情報を収集";
 
-export const llamaCppPerformance__operation_diagnostic_help = (): string => "2トークンの診断を別に追加します。演算の種類・形状を記録し、対応するbicoreではバッファの場所・WebGPU対応可否も取得します。演算別の所要時間や正確なCPU/GPU使用率は測りません。診断の速度は通常の集計から除外します。";
+export const llamaCppPerformance__operation_diagnostic_help = (): string => "最大2トークンの診断を別に行い、演算の種類・形状と、取得できる場合はバッファの場所・WebGPU 対応状況を記録します。この診断では Qwen4 の先読みを使いません。速度集計からは除外し、演算別の所要時間や正確な CPU・GPU 使用率は測りません。";
 
 export const llamaCppPerformance__output_preview = (): string => "出力プレビュー（直近の一部）";
 
@@ -207,10 +207,12 @@ export const llamaCppPerformance__profiling_requires_hosted_mode = (): string =>
 
 export const llamaCppPerformance__profiling_runtime_not_installed = (): string => "現在のランタイムにはGPU診断版が含まれていません。診断用プロファイルを含むbrowser-inference-coreの成果物に更新すると利用できます。";
 
-export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "通常のテキスト比較では、チャットの既定のサンプリング設定を使い、両方の計測で乱数シードをそろえます。";
+export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "通常のテキスト比較では、チャットの既定のサンプリング設定を使い、両方の計測で乱数シードをそろえます。Qwen4 最適化がオンでも、先読みを使うかどうかは入力や実行条件によって変わります。";
 
-export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'off' | 'fallback' }) {
+export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'using-placement' | 'using-single-token' | 'using-lookahead' | 'off' | 'fallback' }) {
   return {
+    'option-on': 'オン',
+    'option-off': 'オフ',
     'checking': 'Qwen4 最適化の設定を確認中…',
     'planned-on': 'Qwen4 最適化はオンです（対応モデルのみ）',
     'planned-off': '今回の計測では Qwen4 最適化はオフです',
@@ -218,6 +220,9 @@ export function llamaCppPerformance__qwen4_optimization_status({ state }: { stat
     'compare-off-first': 'Qwen4 最適化を比較（オフ → オン）',
     'compare-on-first': 'Qwen4 最適化を比較（オン → オフ）',
     'using': 'このモデルでは Qwen4 最適化が有効です',
+    'using-placement': 'Qwen4 のモデル最適化はオンです。この診断では先読みを使いません。',
+    'using-single-token': 'Qwen4 最適化はオンです。先読みせずに1トークンずつ生成する方式を選びました。',
+    'using-lookahead': 'Qwen4 最適化はオンです。先読みを使いました。',
     'off': 'Qwen4 最適化はオフ',
     'fallback': 'Qwen4 の通常経路',
   }[state];

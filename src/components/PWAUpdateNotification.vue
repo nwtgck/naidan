@@ -53,7 +53,7 @@ defineExpose({
   >
     <div v-if="status !== 'idle' && isSidebarOpen" tw-class="px-4 pb-3">
       <button
-        :disabled="!canUpdate"
+        :disabled="!canUpdate || message === undefined"
         :aria-busy="status === 'applying'"
         @click="applyUpdate"
         type="button"
@@ -67,7 +67,7 @@ defineExpose({
           <RotateCwIcon tw-class="w-3.5 h-3.5 transition-all duration-500 group-hover:rotate-180" />
         </div>
 
-        <span role="status" aria-live="polite" tw-class="tracking-widest uppercase opacity-90 group-hover:opacity-100 transition-opacity">{{ message }}</span>
+        <span role="status" aria-live="polite" tw-class="min-w-0 text-balance [overflow-wrap:anywhere] opacity-90 group-hover:opacity-100 transition-opacity">{{ message }}</span>
       </button>
       <p v-if="status === 'preparing' && canUpdate" tw-class="mt-1.5 text-[10px] leading-relaxed text-gray-500 dark:text-gray-400" data-testid="pwa-online-update-warning">
         {{ lazyStrings.PWAUpdateNotification__temporary_online_update() }}
@@ -77,10 +77,6 @@ defineExpose({
 </template>
 
 <style scoped>
-.tracking-widest {
-  letter-spacing: 0.1em;
-}
-
 @keyframes pulse-subtle {
   0%, 100% {
     opacity: 0.2;

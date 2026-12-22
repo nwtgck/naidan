@@ -157,6 +157,8 @@ export function createGenerationPerformance({ enabled, now }: { enabled: boolean
     prefillBatchTokens: undefined as number | undefined,
     runtimeAssetBaseURL: undefined as string | undefined,
     decodedTokens: 0,
+    qwen4Rows: undefined as PerformanceSummary['qwen4Rows'],
+    qwen4DecodePolicy: undefined as PerformanceSummary['qwen4DecodePolicy'],
     qwen4DecodePair: undefined as PerformanceSummary['qwen4DecodePair'],
     qwen4DecodeWindow: undefined as PerformanceSummary['qwen4DecodeWindow'],
     promptLookup: undefined as PerformanceSummary['promptLookup'],
@@ -224,7 +226,7 @@ export function createGenerationPerformance({ enabled, now }: { enabled: boolean
       case 'audio-info': case 'audio-reference': case 'audio-input': case 'audio-prompt': case 'audio-frame': case 'audio-output':
       case 'media-encode': case 'media-decode': case 'model-resolve': case 'model-load': case 'projector-trace': case 'projector-load':
       case 'image-decode': case 'image-tokenize': case 'image-evaluate': case 'session': case 'cache-prepare': case 'cache-probe':
-      case 'cache-checkpoint': case 'prefill': case 'template': case 'tokenize': case 'prefill-decode': case 'sampler-create':
+      case 'cache-checkpoint': case 'prefill': case 'template': case 'tokenize': case 'prefill-decode': case 'sampler-create': case 'qwen4-rows':
       case 'reasoning-state': case 'grammar-switch': case 'reasoning-accept': case 'reasoning-replay':
       case 'token-render': case 'partial-parse': case 'stream-emit': case 'final-parse': case 'cleanup': case 'event-loop-yield':
       case 'worker-operation': case 'worker-callback': case 'worker-rpc': case 'worker-error': case 'worker-messageerror': break;

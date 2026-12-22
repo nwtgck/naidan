@@ -1,3 +1,4 @@
+import { browserInferenceBuffersSchema } from '@/01-models/browser-inference-resources';
 import type { ImageDiagnosticListener } from '@/features/stable-diffusion-cpp-browser/diagnostics';
 import type { WorkerProxy } from '@/utils/worker-transport';
 import type { Request, Progress, WorkerResult, CancelControl, PreviewFrame, PreviewControl, PreviewSettings } from '@/features/stable-diffusion-cpp-browser/types';
@@ -23,9 +24,10 @@ export const sharedImageWorkerProbeSchema = z.object({
 export const imageResourceReleaseSchema = z.enum(['released', 'idle', 'busy']);
 const modelResourceIdSchema = z.uuid();
 export const imageResourceInspectRequestSchema = z.object({ resourceId: modelResourceIdSchema }).strict();
-export const imageResourceReleaseRequestSchema = z.object({ resourceId: modelResourceIdSchema.optional(), deadlineAt: z.number().int().nonnegative() }).strict();
+export const imageResourceReleaseRequestSchema = z.object({ idleOnly: z.literal(true).optional(), resourceId: modelResourceIdSchema.optional(), deadlineAt: z.number().int().nonnegative() }).strict();
 export const sharedImageEngineBusyMessage = 'Image engine is busy';
 const imageModelActivityFields = {
+  buffers: browserInferenceBuffersSchema.optional(),
   resourceId: modelResourceIdSchema.optional(),
   loadingResourceId: modelResourceIdSchema.optional(),
   runningResourceId: modelResourceIdSchema.optional(),
@@ -56,7 +58,7 @@ export const sharedImageResourcesReleasedSchema = z.object({
 export type SharedImageResourceWorker = {
   getResourceActivity(): Promise<z.infer<typeof sharedImageActivitySchema>>;
   inspectResourceMemory({ resourceId }: { resourceId: string }): Promise<ImageResourceMemory | undefined>;
-  releaseResources({ resourceId, deadlineAt }: { resourceId: string | undefined, deadlineAt: number }): Promise<z.infer<typeof imageResourceReleaseSchema>>;
+  releaseResources({ resourceId, deadlineAt, idleOnly }: { resourceId: string | undefined, deadlineAt: number, idleOnly?: true }): Promise<z.infer<typeof imageResourceReleaseSchema>>;
 };
 export type SharedImageWorker = Omit<ImageWorker, 'generate'> & SharedImageResourceWorker & {
   // eslint-disable-next-line local-rules-named-args/require-named-args -- Comlink callbacks must be transferred as top-level arguments.
@@ -78,7 +80,7 @@ export interface ImageClient {
   getLoadedModelResourceId?(): string | undefined;
   getNativeModelActivity?(): ImageWorkerModelActivity | undefined;
   releaseResources?(): Promise<z.infer<typeof imageResourceReleaseSchema> | 'failed'>;
-  releaseModel?({ resourceId }: { resourceId: string }): Promise<z.infer<typeof imageResourceReleaseSchema> | 'failed'>;
+  releaseModel?({ resourceId, idleOnly }: { resourceId: string, idleOnly?: true }): Promise<z.infer<typeof imageResourceReleaseSchema> | 'failed'>;
   cancel(): void;
   // eslint-disable-next-line local-rules-named-args/require-named-args -- The named options object is optional for existing callers.
   release(options?: { reason?: ImageReleaseReason }): void;

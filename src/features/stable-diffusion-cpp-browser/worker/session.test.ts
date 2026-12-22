@@ -224,21 +224,24 @@ function enableSnapshotGetters({ h }: { h: ReturnType<typeof harness> }) {
   });
   h.api.sd_ctx_get_memory_info = vi.fn(async (_context: bigint, pointer: bigint) => {
     h.fields.set(`sd_memory_info_t:${pointer}:version`, 1);
+    h.fields.set(`sd_memory_info_t:${pointer}:manager_device_buffer_bytes`, 123n);
+    h.fields.set(`sd_memory_info_t:${pointer}:manager_host_buffer_bytes`, 45n);
     h.fields.set(`sd_memory_info_t:${pointer}:struct_size`, 1024);
     return 1 as const;
   });
   h.api.sd_ctx_get_params = vi.fn(async () => 1 as const);
 }
 
-it('observes only an idle loaded session, never native callbacks, closed sessions or an unobserved run', async () => {
+it('reports buffers once after loading and only inspects an idle session on demand', async () => {
   const h = harness({ pointerBytes: 8, outcome: 'success', channels: 3 });
   enableSnapshotGetters({ h });
+  const onProgress = vi.fn();
   const session = createImageGenerationSession(h), callbacks: Promise<ImageEngineInspection>[] = [];
   expect(await session.inspectEngine()).toEqual({ status: 'unavailable', reason: 'not-loaded' });
   await session.generate({
     run: {
       request: requestFixture(),
-      onProgress: vi.fn(),
+      onProgress,
       onLog() {
         callbacks.push(session.inspectEngine());
       },
@@ -248,12 +251,13 @@ it('observes only an idle loaded session, never native callbacks, closed session
     expect(await pending).toEqual({ status: 'unavailable', reason: 'busy' });
   }
   expect(h.api.sd_ctx_get_runtime_info).not.toHaveBeenCalled();
-  expect(h.api.sd_ctx_get_memory_info).not.toHaveBeenCalled();
+  expect(h.api.sd_ctx_get_memory_info).toHaveBeenCalledOnce();
+  expect(onProgress).toHaveBeenCalledWith({ event: { phase: 'model', step: 1, steps: 1, gpuBytes: 123, cpuBytes: 45 } });
   expect(await session.inspectEngine()).toMatchObject({ status: 'ready', snapshot: { modelVersion: 'Z-Image' } });
   await session.close();
   expect(await session.inspectEngine()).toEqual({ status: 'unavailable', reason: 'released' });
   expect(h.api.sd_ctx_get_runtime_info).toHaveBeenCalledOnce();
-  expect(h.api.sd_ctx_get_memory_info).toHaveBeenCalledOnce();
+  expect(h.api.sd_ctx_get_memory_info).toHaveBeenCalledTimes(2);
 });
 
 it('snapshots the run callback bindings before awaiting native work', async () => {

@@ -156,14 +156,14 @@ export function observeImageSharedResources({ local, hasSharedWorkerConnection }
     }
   }
 
-  async function releaseObserved({ resourceId }: { resourceId: string | undefined }): Promise<BrowserInferenceResourceReleaseResult> {
+  async function releaseObserved({ resourceId, idleOnly }: { resourceId: string | undefined, idleOnly?: true }): Promise<BrowserInferenceResourceReleaseResult> {
     const connection = observation?.connection;
     if (!connection || (resourceId !== undefined && observation?.activity?.resourceId !== resourceId)) {
       return 'idle';
     }
     const deadlineAt = Date.now() + sharedWorkerStartupTimeoutMs;
     try {
-      const pending = connection.call({ operation: ({ remote }) => remote.releaseResources({ resourceId, deadlineAt }) }).then(value => imageResourceReleaseSchema.parse(value));
+      const pending = connection.call({ operation: ({ remote }) => remote.releaseResources({ resourceId, deadlineAt, ...(idleOnly && { idleOnly }) }) }).then(value => imageResourceReleaseSchema.parse(value));
       return await withTimeout<BrowserInferenceResourceReleaseResult>({ pending, fallback: 'failed' });
     } catch {
       return 'failed';
@@ -258,11 +258,14 @@ export function observeImageSharedResources({ local, hasSharedWorkerConnection }
     },
     getModelActivity() {
       const localActivity = local.getModelActivity?.();
-      const { loadingResourceId, runningResourceId } = observation?.activity ?? {};
+      const { resourceId, loadingResourceId, runningResourceId, buffers } = observation?.activity ?? {};
+      const id = loadingResourceId ?? resourceId;
+      const measured = buffers && id ? { buffers: [...(localActivity?.buffers ?? []), { resourceId: id, ...buffers }] } : undefined;
       if (loadingResourceId === undefined && runningResourceId === undefined) {
-        return localActivity;
+        return measured ? { ...localActivity, ...measured } : localActivity;
       }
       return {
+        ...(measured ?? (localActivity?.buffers && { buffers: localActivity.buffers })),
         loadingModels: [...(localActivity?.loadingModels ?? []), ...(loadingResourceId === undefined ? [] : [{ resourceId: loadingResourceId, role: 'image' as const }])],
         runningResourceIds: [...new Set([...(localActivity?.runningResourceIds ?? []), ...(runningResourceId === undefined ? [] : [runningResourceId])])],
       };
@@ -296,11 +299,11 @@ export function observeImageSharedResources({ local, hasSharedWorkerConnection }
       const results = Object.values(await promiseAllKeyed({ local: local.release(), shared: releaseObserved({ resourceId: undefined }) }));
       return results.includes('failed') ? 'failed' : results.includes('busy') ? 'busy' : results.includes('released') ? 'released' : 'idle';
     },
-    async releaseModel({ resourceId }) {
+    async releaseModel({ resourceId, idleOnly }) {
       if (observation?.activity?.resourceId === resourceId) {
-        return releaseObserved({ resourceId });
+        return releaseObserved({ resourceId, idleOnly });
       }
-      return local.releaseModel?.({ resourceId }) ?? 'idle';
+      return local.releaseModel?.({ resourceId, ...(idleOnly && { idleOnly }) }) ?? 'idle';
     },
     inspectMemory: () => readMemory({ manual: true }),
     readMemorySnapshot: () => readMemory({ manual: false }),

@@ -2001,6 +2001,7 @@ function handleModalKeydown({ event }: { event: KeyboardEvent }) {
           <div v-if="settings.providerProfiles?.length" tw-class="max-w-sm space-y-2"><span class="scoped-field-label">{{ lazyStrings.ChatSettingsPanel__quick_profile_switcher() }}</span><SettingsSelect data-testid="chat-setting-profile-select" v-model="selectedProviderProfileId" :options="profileChoices" :label="lazyStrings.ChatSettingsPanel__quick_profile_switcher()" @update:model-value="handleQuickProviderProfileChange" /></div>
           <EndpointPresetButtons :endpoint="effectiveEndpoint" test-id-prefix="chat-endpoint-preset" @apply="preset => applyPreset({ preset })" />
         </div></SettingsCollapse>
+        <!-- Start the editor session with the loaded draft, including when a previous save delays a switch. -->
         <section><SystemPromptSettingsEditor
           v-model="localSettings.systemPrompt"
           :title="lazyStrings.ChatSettingsPanel__chat_system_prompt()"
@@ -2017,7 +2018,7 @@ function handleModalKeydown({ event }: { event: KeyboardEvent }) {
           :type-to-replace-placeholder="lazyStrings.ChatSettingsPanel__start_typing_to_replace()"
           :replace-placeholder="lazyStrings.ChatSettingsPanel__enter_instructions_for_this_chat()"
           :append-placeholder="lazyStrings.ChatSettingsPanel__enter_instructions_to_append()"
-          :reset-key="currentChatId ? idToRaw({ id: currentChatId }) : ''"
+          :reset-key="editingChatId ? idToRaw({ id: editingChatId }) : ''"
           test-id-prefix="chat-setting-system-prompt"
           :rows="4"
           @save="saveChangesFromUi"

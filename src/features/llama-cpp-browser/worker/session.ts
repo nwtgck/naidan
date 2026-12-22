@@ -1,3 +1,6 @@
+import { createPreparationProgress } from './preparation-progress';
+import { supportsSingleTokenDevice, supportsSingleTokenModel, supportsSingleTokenPlacement } from './qwen4-single-token';
+import { readGpuRequests } from '@/features/llama-cpp-browser/runtime/webgpu-request-diagnostics';
 import { sameModelFile } from './model-file-identity';
 import { fileBackedRowsCapability } from '@/features/llama-cpp-browser/runtime/file-backed-rows';
 import { createModelFileDiagnostics } from '@/features/llama-cpp-browser/runtime/model-file-diagnostics';
@@ -16,6 +19,7 @@ import type { Core } from "@/features/llama-cpp-browser/runtime/core";
 import type { LlamaContext, LlamaMemory, LlamaModel, LlamaModelPathTable, LlamaRecordAllocation, LlamaVocabulary, MtmdContext } from '@/features/llama-cpp-browser/runtime/native-handles';
 import { mountReadOnlyFile } from "@/features/llama-cpp-browser/runtime/read-only-file";
 import { createModelReadCache } from "@/features/llama-cpp-browser/runtime/model-read-cache";
+import { memoryBudgets, memoryEvictions } from '@/01-models/browser-inference-memory';
 import { LlamaCppBrowserError, ResidentModelLimitError, chatContextTokensSchema, defaultChatContextTokens, defaultMaxResidentModels, errorCode, mayUseQwen4Optimization, usesWebGpu, type LlamaCppProfile, type Progress, type RuntimeOptions } from "@/features/llama-cpp-browser/types";
 import { loadRuntime } from "@/features/llama-cpp-browser/runtime/load-runtime";
 import { resolveRuntimeProfile } from "@/features/llama-cpp-browser/runtime/detect-profile";
@@ -41,7 +45,9 @@ export type PromptCache = { tokens: number[], validity: 'valid' | 'invalid', che
 };
 
 type SwaCacheMode = NonNullable<WorkerGenerateInput['measurement']>['swaCacheMode'];
-type ResidentChatMetadata = { requestedContextTokens: number, vocab: LlamaVocabulary, contextTokens: number, memory: LlamaMemory, nativeRollbackTokens: number, prefillBatchTokens: number, prefillMicrobatch?: { requested: DiagnosticMicrobatchWidth, effective: number }, promptLookupCandidates?: PromptLookupCandidateLimit, retireQwen4PairContext?: () => Promise<void> };
+type ResidentChatMetadata = {
+  deferredQwen4Rows?: { prepare: NonNullable<Core['prepareQwen4Rows']>, allowSingleToken: boolean },
+  preferQwen4SingleToken?: true, standardSwaCheckpointWindow?: number, requestedContextTokens: number, vocab: LlamaVocabulary, contextTokens: number, memory: LlamaMemory, nativeRollbackTokens: number, prefillBatchTokens: number, prefillMicrobatch?: { requested: DiagnosticMicrobatchWidth, effective: number }, promptLookupCandidates?: PromptLookupCandidateLimit, retireQwen4PairContext?: () => Promise<void> };
 type RetainedModelReads = {
   shardOrdinal: number,
   counters: Readonly<ReturnType<typeof createModelReadCache>['counters']>,
@@ -63,9 +69,15 @@ const releasingResidents = new Set<ResidentModel>();
 export function readNativeLoadedModels({ sourceScopeId }: { sourceScopeId: string | undefined }): WorkerLoadedModels {
   const slots = [singleSlot, mediaSlot, ...modelSlots.values()].flatMap(({ resident }) => resident ? [resident] : []);
   const residents = [...new Set([...slots, ...releasingResidents])];
+  const visible = residents.filter(({ files }) => canReportModelId({ files, sourceScopeId }));
+  // Shared clients need the same identities even while a busy worker cannot
+  // sample native memory. Never report another connection's temporary files.
   return {
     loadedModelCount: residents.length,
-    modelIds: [...new Set(residents.filter(({ files }) => canReportModelId({ files, sourceScopeId })).map(({ modelId }) => modelId))],
+    modelIds: [...new Set(visible.map(({ modelId }) => modelId))],
+    ...(sourceScopeId !== undefined && visible.length > 0 && {
+      modelAllocations: visible.map(({ modelId, modelAllocation }) => ({ resourceId: modelId, ...modelAllocation })),
+    }),
   };
 }
 
@@ -85,19 +97,8 @@ export function readNativeModelMemory() {
     if (resident === undefined) {
       return [];
     }
-    let webGpu: BrowserInferenceWebGpuBufferCapacity;
-    if (!usesWebGpu({ profile })) {
-      webGpu = { status: 'not_used' };
-    } else if (core.readWebGpuMemory === undefined) {
-      webGpu = { status: 'unsupported' };
-    } else {
-      try {
-        webGpu = core.readWebGpuMemory({ model: resident.model, context: resident.context, hasProjector: resident.projector !== undefined });
-      } catch {
-        webGpu = { status: 'unavailable' };
-      }
-    }
-    return [{ ...resident.modelAllocation, resourceId: resident.modelId, files: resident.files, webGpu }];
+    const { cpu, webGpu } = residentMemory({ core, profile, resident });
+    return [{ ...resident.modelAllocation, resourceId: resident.modelId, files: resident.files, webGpu, ...(cpu === undefined ? {} : { cpuBytes: cpu }) }];
   });
 }
 
@@ -362,7 +363,7 @@ function hasResidentForModel({ modelId, sourceScopeId }: { modelId: string, sour
   return false;
 }
 
-type SessionRequest = Pick<WorkerGenerateInput, 'modelId' | 'imageInput' | 'options' | 'assetBaseURL' | 'debug' | 'measurement' | 'resolvedModel' | 'maxResidentModels' | 'tools'>;
+type SessionRequest = { onNativeIdle?: import('./idle-model-release').IdleModelReleaseBoundary } & Pick<WorkerGenerateInput, 'modelId' | 'imageInput' | 'options' | 'assetBaseURL' | 'debug' | 'measurement' | 'resolvedModel' | 'maxResidentModels' | 'memoryLimits' | 'tools'>;
 
 function readSourceScopeId({ resolvedModel }: { resolvedModel: SessionRequest['resolvedModel'] }): string | undefined {
   const primaryFile = resolvedModel.directory.primaryFile;
@@ -424,6 +425,142 @@ export async function makeRoomForResidentModel({ request, replaceMatchingNativeM
   checkCancelled();
 }
 
+function residentMemory({ core, profile, resident }: { core: Core, profile: LlamaCppProfile, resident: ResidentModel }) {
+  let webGpu: BrowserInferenceWebGpuBufferCapacity;
+  if (!usesWebGpu({ profile })) {
+    webGpu = { status: 'not_used' };
+  } else if (core.readWebGpuMemory === undefined) {
+    webGpu = { status: 'unsupported' };
+  } else {
+    try {
+      webGpu = core.readWebGpuMemory({ model: resident.model, context: resident.context, hasProjector: resident.projector !== undefined });
+    } catch {
+      webGpu = { status: 'unavailable' };
+    }
+  }
+  let cpu: number | undefined;
+  try {
+    cpu = core.readHostMemory?.({ model: resident.model, context: resident.context });
+  } catch { /* An unavailable counter is not a zero-byte model. */ }
+  const bytes = 'trackedBytes' in webGpu ? Number(webGpu.trackedBytes) : undefined;
+  const gpu = Number.isSafeInteger(bytes) ? bytes : undefined;
+  return { webGpu, gpu, cpu };
+}
+
+function residentCandidates({ slot, core, profile }: { slot: ResidentSlot, core: Core, profile: LlamaCppProfile }) {
+  if (!retainsMultipleModels()) {
+    return [];
+  }
+  return [...modelSlots].flatMap(([key, candidate]) => {
+    if (candidate === slot || !candidate.resident) {
+      return [];
+    }
+    const { gpu, cpu } = residentMemory({ core, profile, resident: candidate.resident });
+    return [{ key, candidate, gpu, cpu, lastUsed: residentUseOrder.get(candidate) ?? 0, protected: false }];
+  });
+}
+
+type Candidate = ReturnType<typeof residentCandidates>[number];
+
+function sessionBudgets({ request }: { request: SessionRequest }) {
+  const deviceMemory = typeof navigator === 'undefined' ? undefined : Reflect.get(navigator, 'deviceMemory');
+  return memoryBudgets({ limits: request.memoryLimits, deviceMemory });
+}
+
+function selectVictims({ budgets, candidates, gpu, cpu }: {
+  budgets: ReturnType<typeof memoryBudgets>, candidates: Candidate[], gpu: number | undefined, cpu: number | undefined,
+}) {
+  return memoryEvictions({
+    models: candidates,
+    budgets: { gpu: budgets.gpu - (gpu ?? 0), cpu: budgets.cpu - (cpu ?? 0) },
+  });
+}
+
+async function evict({ victims }: { victims: Candidate[] }) {
+  for (const { key, candidate } of victims) {
+    if (modelSlots.get(key) === candidate) {
+      modelSlots.delete(key);
+      await releaseSlot({ slot: candidate });
+    }
+  }
+}
+
+// The callback runs inside the loader. Use only cached facts here. Unwind
+// before freeing any native object, then reuse the mounted files and parameters.
+async function loadWithWeightPlan({ core, profile, slot, request, params, load, checkCancelled }: {
+  core: Core, profile: LlamaCppProfile, slot: ResidentSlot, request: SessionRequest,
+  params: LlamaRecordAllocation<'llama_model_params'>, load: () => Promise<LlamaModel | 0n>, checkCancelled: () => void,
+}) {
+  if (!core.weightPlanSupported || request.measurement || !retainsMultipleModels()) {
+    return load();
+  }
+  const budgets = sessionBudgets({ request });
+  if (budgets.gpu === Infinity && budgets.cpu === Infinity) {
+    return load();
+  }
+  const candidates = residentCandidates({ slot, core, profile });
+  if (!candidates.some(model => (model.gpu && budgets.gpu !== Infinity) || (model.cpu && budgets.cpu !== Infinity))) {
+    return load();
+  }
+  let victims: Candidate[] = [];
+  const callback = core.module.addFunction((webgpu: bigint, host: bigint) => {
+    if (!Number.isSafeInteger(Number(webgpu)) || !Number.isSafeInteger(Number(host))) {
+      return 1;
+    }
+    victims = selectVictims({ budgets, candidates, gpu: Number(webgpu), cpu: Number(host) });
+    return victims.length ? 0 : 1;
+  }, 'ijj');
+  const field = 'bicore_weight_plan_callback';
+  let result: LlamaModel | 0n;
+  try {
+    core.setField({ name: 'llama_model_params', pointer: params, field, value: BigInt(callback) });
+    result = await load();
+  } finally {
+    core.module.removeFunction(callback);
+  }
+  if (result !== 0n || !victims.length) {
+    return result;
+  }
+  checkCancelled();
+  core.setField({ name: 'llama_model_params', pointer: params, field, value: 0n });
+  await evict({ victims });
+  checkCancelled();
+  // Exactly one retry, even if the incoming model alone exceeds a target.
+  return load();
+}
+
+// Actual allocations may differ after placement fallback or context creation.
+async function accountLoadedModel({ request, slot, onProgress }: {
+  request: SessionRequest, slot: ResidentSlot, onProgress: ({ progress }: { progress: Progress }) => void,
+}): Promise<void> {
+  const source = runtime;
+  const resident = slot.resident;
+  if (!source || !resident || request.measurement) {
+    return;
+  }
+  const { core, profile } = source;
+  const { gpu, cpu, webGpu } = residentMemory({ core, profile, resident });
+  if (gpu === undefined && cpu === undefined) {
+    return;
+  }
+  // The weights already have an identity, but the model does not enter the
+  // reusable inventory until context and projector setup have also succeeded.
+  setWorkerModelActivity({ model: request.resolvedModel, phase: 'loading', allocation: resident.modelAllocation });
+  const candidates = residentCandidates({ slot, core, profile });
+  await evict({ victims: selectVictims({ budgets: sessionBudgets({ request }), candidates, gpu, cpu }) });
+  onProgress({
+    progress: {
+      phase: 'loading',
+      completed: 1,
+      total: 1,
+      gpuBytes: gpu,
+      cpuBytes: cpu,
+      gpuPartial: webGpu.status === 'partial',
+      allocation: resident.modelAllocation,
+    },
+  });
+}
+
 function findNativeModelSlot({ request }: { request: SessionRequest }): { key: string, slot: ResidentSlot } | undefined {
   const sourceScopeId = readSourceScopeId({ resolvedModel: request.resolvedModel });
   const key = modelSlotKey({ resolvedModel: request.resolvedModel, sourceScopeId });
@@ -448,7 +585,7 @@ export async function releaseModelSession({ request }: { request: SessionRequest
 }
 
 type ProjectorPolicy = 'load-if-present' | 'defer' | 'disabled';
-type SessionPurpose = { kind: 'chat', projector: ProjectorPolicy } | { kind: 'audio', contextTokens: number, audioBackend: AudioBackend } | { kind: 'live', contextTokens: number };
+type SessionPurpose = { kind: 'chat', projector: ProjectorPolicy, progress: ReturnType<typeof createPreparationProgress> } | { kind: 'audio', contextTokens: number, audioBackend: AudioBackend } | { kind: 'live', contextTokens: number };
 type SessionPreparation = {
   projector: 'absent' | 'deferred' | 'retained' | 'loaded' | 'reused',
   releasedTextContext: boolean,
@@ -484,7 +621,7 @@ export async function prepareSession({ request, onProgress, signal }: {
 /** A text-only request needs the LM, not the image encoder. Inspect all history
  * parts, not just the latest message; text resembling an image marker is text. */
 export async function prepareGenerationSession({ request, onProgress, signal }: {
-  request: WorkerGenerateInput, onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined,
+  request: WorkerGenerateInput & SessionRequest, onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined,
 }) {
   const needsProjector = request.messages.some(message => typeof message.content !== 'string' && message.content.some(part => {
     switch (part.type) {
@@ -512,17 +649,22 @@ export async function prepareGenerationSession({ request, onProgress, signal }: 
     }
     }
   })();
-  return prepareChatSession({ request, onProgress, signal, projector });
+  return prepareChatSession({ request, onProgress, signal, projector, generation: true });
 }
 
-async function prepareChatSession({ request, onProgress, signal, projector }: {
+async function prepareChatSession({ request, onProgress, signal, projector, generation }: {
   request: SessionRequest, onProgress: ({ progress }: { progress: Progress }) => void, signal: AbortSignal | undefined,
-  projector: ProjectorPolicy,
+  projector: ProjectorPolicy, generation?: true,
 }) {
-  const session = await prepareResidentSession({ request, onProgress, signal, purpose: { kind: 'chat', projector } });
+  const preparation = createPreparationProgress({
+    onProgress,
+    ...(generation && !request.measurement && { chat: { withProjector: projector === 'load-if-present' && !!request.resolvedModel?.directory.projectorFile } }),
+  });
+  const session = await prepareResidentSession({ request, onProgress: preparation.report, signal, purpose: { kind: 'chat', projector, progress: preparation } });
   if (session.sequenceRemoval === undefined || session.chatMetadata === undefined) {
     throw new LlamaCppBrowserError({ code: 'runtime-error' });
   }
+  preparation.ready();
   return { ...session, sequenceRemoval: session.sequenceRemoval, ...session.chatMetadata };
 }
 
@@ -627,7 +769,10 @@ export async function prepareRuntime({ request, onProgress, signal }: {
   const gpuProfileProduction = request.measurement?.gpuProfileProduction;
   if (!runtime || runtime.profile !== profile || runtime.assetBaseURL !== request.assetBaseURL || runtime.gpuProfileProduction !== gpuProfileProduction) {
     await releaseSession({ releaseRuntime: true });
-    onProgress({ progress: { phase: "initializing", completed: 0, total: 0 } });
+    onProgress({ progress: { phase: 'initializing', stage: 'runtime', completed: 0, total: 0 } });
+    if (signal?.aborted) {
+      throw new LlamaCppBrowserError({ code: 'aborted', cause: signal.reason });
+    }
     const schedule = gpuProfileProduction === undefined ? {} : { gpuProfileProduction };
     runtime = { profile, requestedProfile: request.options.profile, assetBaseURL: request.assetBaseURL, ...schedule, core: await loadRuntime({ profile, assetBaseURL: request.assetBaseURL, ...schedule }) };
     beginMemoryDiagnostics({ core: runtime.core, profile });
@@ -771,6 +916,13 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   slot: ResidentSlot,
   beforeLoad: (() => Promise<void>) | undefined,
 }) {
+  const chatProgress = (() => {
+    switch (purpose.kind) {
+    case 'chat': return purpose.progress;
+    case 'audio': case 'live': return undefined;
+    default: return purpose satisfies never;
+    }
+  })();
   const checkCancelled = (): void => {
     if (signal?.aborted) {
       const { resident } = slot;
@@ -885,6 +1037,8 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   }
   checkCancelled();
   if (!slot.resident) {
+    onProgress({ progress: { phase: 'initializing', stage: 'model-files', completed: 0, total: 0 } });
+    checkCancelled();
     setWorkerModelActivity({ model: request.resolvedModel, phase: 'loading' });
     sampleMemoryDiagnostics({ core, checkpoint: 'before-model-load' });
     const fileRows = fileBackedRowsCapability({ core });
@@ -1016,6 +1170,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
       onProgress({ progress: { phase: "loading", completed: 0, total: 1 } });
       checkCancelled();
       logDiagnostic({ diagnostic: { event: 'operation-start', stage: 'model-load', profile, modelFileCount: weights.length, fileBackedRowsAvailable: Boolean(fileRows) } });
+      let load: () => Promise<LlamaModel | 0n>;
       if (weights.length > 1 || storage === 'fallback' || outputColumnLimit !== undefined) {
         const pointers = core.alloc({ bytes: weights.length * core.pointerBytes });
         allocations.push(pointers);
@@ -1038,12 +1193,12 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         const pathTable = address as LlamaModelPathTable;
         switch (storage) {
         case 'automatic':
-          model = boundedOutputLoader && outputColumnLimit !== undefined
-            ? await boundedOutputLoader({ paths: pathTable, count: weights.length, params, maximumOutputColumns: outputColumnLimit })
-            : await api.llama_model_load_from_splits(pathTable, BigInt(weights.length), params);
+          load = () => boundedOutputLoader && outputColumnLimit !== undefined
+            ? boundedOutputLoader({ paths: pathTable, count: weights.length, params, maximumOutputColumns: outputColumnLimit })
+            : api.llama_model_load_from_splits(pathTable, BigInt(weights.length), params);
           break;
         case 'fallback':
-          model = await expertStorageRecovery!.reload({ paths: pathTable, count: weights.length, params });
+          load = () => expertStorageRecovery!.reload({ paths: pathTable, count: weights.length, params });
           break;
         default: {
           const exhaustive: never = storage;
@@ -1051,8 +1206,13 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         }
         }
       } else {
-        model = await api.llama_model_load_from_file(path, params);
+        load = () => api.llama_model_load_from_file(path, params);
       }
+      // Never enter a second native call from a weight/progress callback.
+      // Drain manual unloads only between completed Wasm operations.
+      await request.onNativeIdle?.({ beforeRelease: undefined });
+      checkCancelled();
+      model = await loadWithWeightPlan({ core, profile, slot, request, params, load, checkCancelled });
       checkCancelled();
       if (model === 0n) {
         logDiagnostic({ diagnostic: { event: 'native-error', stage: 'model-load', profile, failureKind: 'native-model-load-failed' } });
@@ -1168,6 +1328,12 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     throw new LlamaCppBrowserError({ code: "runtime-error" });
   }
   checkCancelled();
+  if (current !== resident) {
+    await request.onNativeIdle?.({ beforeRelease: undefined });
+    checkCancelled();
+    await accountLoadedModel({ request, slot, onProgress });
+    checkCancelled();
+  }
   if (request.measurement) {
     current.descriptor ??= await readLoadedModelDescriptor({ core, model: current.model });
     logDiagnostic({ diagnostic: { event: 'native-info', loadedModelDescriptor: current.descriptor } });
@@ -1237,10 +1403,25 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     && requestedPromptLookup === undefined && request.measurement?.observation === undefined
     && q2Placement === undefined && swaCacheMode === undefined ? optionalContextField({ core, field: 'bicore_qwen4_pair' }) : undefined;
   const wantsQwen4Pair = pairField?.kind === 'boolean' && pairField.size === 1;
-  // Tool-enabled generation does not enter the native pair path. Avoid the
-  // resident PLE upload in a new tool context, while reusing a compatible
-  // pair context and its prompt cache if tools are added to a later turn.
-  const deferPairForTools = memoryPolicy === 'speed-priority' && Boolean(request.tools?.length);
+  // Reserve the recurrent slot from the first turn, including tool turns,
+  // only when the runtime can postpone the separate multi-GB row upload.
+  // Leave explicit probes and all other layouts on their existing path.
+  let deferRows: Core['prepareQwen4Rows'];
+  if (wantsQwen4Pair && core.prepareQwen4Rows && profile === 'webgpu-wasm64-jspi'
+    && memoryPolicy === 'speed-priority' && requestedChatContext === 32768 && requestedMicrobatch === undefined
+    && request.measurement?.qwen4DecodeMode === undefined && !request.measurement?.gpuProfileProduction
+    && core.readModelMemoryPlacement && core.decodeWithSampler && core.qwen4Window?.ranked) {
+    try {
+      if (supportsSingleTokenDevice({ metadata: readGpuRequests({ core })?.metadata })) {
+        current.descriptor ??= await readLoadedModelDescriptor({ core, model: current.model });
+        if (supportsSingleTokenModel({ descriptor: current.descriptor })) {
+          deferRows = core.prepareQwen4Rows;
+        }
+      }
+    } catch { /* Missing evidence keeps the existing tool-context policy. */ }
+    checkCancelled();
+  }
+  const deferPairForTools = !deferRows && memoryPolicy === 'speed-priority' && Boolean(request.tools?.length);
   const initializeQwen4Pair = wantsQwen4Pair && !deferPairForTools;
   const reuseQwen4Pair = wantsQwen4Pair && (!deferPairForTools || current.contextQwen4Pair === true);
   const changedContext = purpose.kind === 'chat' && (current.chatMetadata?.requestedContextTokens !== requestedChatContext
@@ -1292,9 +1473,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     }
   })();
   if (useProjector && directory.projectorFile && (!current.projector || current.projector.debug !== debug || storageChanged)) {
-    // Weight loading is complete, but companion/context setup has no measured
-    // denominator. Do not keep advertising a completed load percentage here.
-    onProgress({ progress: { phase: "initializing", completed: 0, total: 0 } });
+    onProgress({ progress: { phase: 'initializing', stage: 'projector', completed: 0, total: 0 } });
     checkCancelled();
     if (!current.projector && current.context !== 0n && current.contextProjector === 'absent') {
       await releaseResidentContext({ core, current });
@@ -1309,7 +1488,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     const file = directory.projectorFile;
     const projectorSource = { ...(slot.mountDirectory === undefined ? {} : { mountDirectory: slot.mountDirectory }), fileAccess: fileAccessMode };
     switch (purpose.kind) {
-    case 'chat': case 'live': current.projector = await loadProjector({ core, model: current.model, file, profile, debug, signal, visionBf16Storage: request.options.visionBf16Storage, observation: request.measurement !== undefined || debug === 'on' ? 'enabled' : 'disabled', ...projectorSource });
+    case 'chat': case 'live': current.projector = await loadProjector({ ...(chatProgress?.projectorProgress && { onProgress: chatProgress.projectorProgress }), core, model: current.model, file, profile, debug, signal, visionBf16Storage: request.options.visionBf16Storage, observation: request.measurement !== undefined || debug === 'on' ? 'enabled' : 'disabled', ...projectorSource });
       break;
     case 'audio': current.projector = await loadProjectorForBackend({ core, model: current.model, file, profile, debug, signal, backend: purpose.audioBackend, purpose: 'audio', visionBf16Storage: undefined, observation: 'disabled', ...projectorSource });
       break;
@@ -1323,13 +1502,15 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   checkCancelled();
   if (current.context === 0n) {
     const started = performance.now();
-    onProgress({ progress: { phase: "initializing", completed: 0, total: 0 } });
-    checkCancelled();
     switch (storage) {
     case 'automatic':
+      onProgress({ progress: { phase: 'initializing', stage: 'context', completed: 0, total: 0 } });
+      checkCancelled();
       logDiagnostic({ diagnostic: { event: "context-start", profile } });
       break;
     case 'fallback':
+      onProgress({ progress: { phase: 'initializing', stage: 'context-retry', completed: 0, total: 0 } });
+      checkCancelled();
       logDiagnostic({ diagnostic: { event: 'context-retry', profile, reason: 'optional-expert-storage-allocation' } });
       break;
     default: {
@@ -1445,12 +1626,23 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         && readContextUint32({ core, params: cp, field: 'n_rs_seq' }) === 0;
       if (qwen4PairEnabled) {
         core.setField({ name: 'llama_context_params', pointer: cp, field: 'bicore_qwen4_pair', value: 1 });
+        if (deferRows) {
+          core.setField({ name: 'llama_context_params', pointer: cp, field: 'bicore_qwen4_defer_rows', value: 1 });
+        }
       }
       const wantsInitializationAbort = memoryPolicy === 'speed-priority' && signal !== undefined;
       if (qwen4PairEnabled && wantsInitializationAbort && !core.contextInitializationAbortSupported) {
         logDiagnostic({ diagnostic: { event: 'native-info', stage: 'session', details: 'The runtime does not expose a compatible context initialization abort callback.' } });
       }
+      const contextProgress = chatProgress?.contextProgress;
+      const setProgress = core.setContextProgress;
+      let firstAttempt = true;
       while (true) {
+        if (!firstAttempt) {
+          onProgress({ progress: { phase: 'initializing', stage: 'context-retry', completed: 0, total: 0 } });
+          checkCancelled();
+        }
+        firstAttempt = false;
         core.setField({ name: "llama_context_params", pointer: cp, field: "n_batch", value: configuredPrefillBatchTokens });
         core.setField({ name: "llama_context_params", pointer: cp, field: "n_ctx", value: requested });
         let retry = false;
@@ -1463,12 +1655,32 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
             core.setField({ name: 'llama_context_params', pointer: cp, field: 'abort_callback', value: BigInt(initializationAbort) });
             core.setField({ name: 'llama_context_params', pointer: cp, field: 'abort_callback_data', value: 0n });
           }
-          if (storage === 'automatic' && expertStorageRecovery) {
-            const result = await expertStorageRecovery.initialize({ model: current.model, params: cp });
-            current.context = result.context;
-            retry = result.retry;
-          } else {
-            current.context = await api.llama_init_from_model(current.model, cp);
+          let progressPointer: number | bigint | undefined;
+          if (setProgress && contextProgress) {
+            progressPointer = core.module.addFunction((code: number, done: bigint, total: bigint) => {
+              contextProgress({ code, done, total });
+              return 0;
+            }, 'vijj');
+          }
+          try {
+            if (setProgress && progressPointer !== undefined) {
+              await setProgress({ pointer: BigInt(progressPointer) });
+              checkCancelled();
+            }
+            if (storage === 'automatic' && expertStorageRecovery) {
+              const result = await expertStorageRecovery.initialize({ model: current.model, params: cp });
+              current.context = result.context;
+              retry = result.retry;
+            } else {
+              current.context = await api.llama_init_from_model(current.model, cp);
+            }
+          } finally {
+            // This callback belongs to the serialized native call, not the
+            // returned context. Detach it before recycling the table entry.
+            if (setProgress && progressPointer !== undefined) {
+              await setProgress({ pointer: 0n });
+              core.module.removeFunction(progressPointer);
+            }
           }
           if (initializationAbort !== undefined && current.context !== 0n) {
             const context = current.context;
@@ -1524,6 +1736,9 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
             core.setField({ name: 'llama_context_params', pointer: cp, field: 'n_outputs_max', value: defaultOutputs });
             if (qwen4PairEnabled) {
               core.setField({ name: 'llama_context_params', pointer: cp, field: 'bicore_qwen4_pair', value: 0 });
+              if (deferRows) {
+                core.setField({ name: 'llama_context_params', pointer: cp, field: 'bicore_qwen4_defer_rows', value: 0 });
+              }
               qwen4PairEnabled = false;
             }
             defaultOutputs = undefined;
@@ -1558,7 +1773,12 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
       }
       try {
         switch (purpose.kind) {
-        case 'chat': current.sequenceRemoval = await probeNewContextSequenceRemoval({ core, context: current.context });
+        // Keep this inside new-context creation, before any warmup, state
+        // restore or decode. Only initialization, callbacks and reads precede it.
+        case 'chat':
+          onProgress({ progress: { phase: 'initializing', stage: 'context-check', completed: 0, total: 0 } });
+          checkCancelled();
+          current.sequenceRemoval = await probeNewContextSequenceRemoval({ core, context: current.context });
           break;
         case 'audio': case 'live': break;
         default: {
@@ -1607,6 +1827,33 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
           }
         } : undefined;
         current.chatMetadata = { requestedContextTokens: requestedChatContext!, vocab, contextTokens, memory, nativeRollbackTokens, prefillBatchTokens: Math.min(configuredPrefillBatchTokens, nativeBatchTokens), ...(canVerify && { promptLookupCandidates }), ...(retireQwen4PairContext && { retireQwen4PairContext }) };
+        const allowSingleToken = current.sequenceRemoval === 'full-only' && contextTokens === 32768 && current.chatMetadata.prefillBatchTokens === 512;
+        if (retireQwen4PairContext && deferRows) {
+          // Placement can change during a later request on this same context.
+          current.chatMetadata.deferredQwen4Rows = { prepare: deferRows, allowSingleToken };
+        } else if (retireQwen4PairContext && allowSingleToken && profile === 'webgpu-wasm64-jspi' && (memoryPolicy === 'speed-priority' || memoryPolicy === 'balanced')
+          && core.readModelMemoryPlacement && core.decodeWithSampler && core.qwen4Window?.ranked) {
+          try {
+            if (supportsSingleTokenDevice({ metadata: readGpuRequests({ core })?.metadata })) {
+              current.descriptor ??= await readLoadedModelDescriptor({ core, model: current.model });
+              if (supportsSingleTokenModel({ descriptor: current.descriptor })) {
+                const placement = await core.readModelMemoryPlacement({ model: current.model });
+                if (placement?.requestedPolicy === memoryPolicy && supportsSingleTokenPlacement({ placement })) {
+                  current.chatMetadata.preferQwen4SingleToken = true;
+                }
+              }
+            }
+          } catch { /* Missing placement evidence keeps the standard decode path. */ }
+          checkCancelled();
+        }
+        // The native window length alone does not distinguish standard SWA
+        // from chunked or symmetric attention. Muse Glimmer declares the
+        // standard mask. Use the loaded architecture, never the filename.
+        if (swaCacheMode === 'compact' && current.descriptor?.architecture === 'muse-glimmer'
+          && current.sequenceRemoval === 'partial' && nativeRollbackTokens === 0
+          && current.slidingWindow > 0 && await api.llama_n_seq_max(current.context) === 1) {
+          current.chatMetadata.standardSwaCheckpointWindow = current.slidingWindow;
+        }
         if (requestedMicrobatch !== undefined && effectiveMicrobatch !== undefined) {
           current.chatMetadata.prefillMicrobatch = { requested: requestedMicrobatch, effective: effectiveMicrobatch };
         }
@@ -1645,6 +1892,12 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   checkCancelled();
   if (swaCacheMode !== undefined) {
     logDiagnostic({ diagnostic: { event: 'native-info', stage: 'session', slidingWindowTokens: current.slidingWindow } });
+  }
+  if (current !== resident && current.context !== 0n) {
+    await request.onNativeIdle?.({ beforeRelease: undefined });
+    checkCancelled();
+    await accountLoadedModel({ request, slot, onProgress });
+    checkCancelled();
   }
   current.census?.reset();
   const projector: MtmdContext | 0n = useProjector ? current.projector?.pointer ?? 0n : 0n;

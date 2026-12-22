@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { getBrowserInferenceWorkerActualMode, setBrowserInferenceWorkerActualMode, setBrowserInferenceWorkerPreferences } from '@/logic/browser-inference-worker-config';
 import type { observeSharedInferenceWorkers } from '@/logic/shared-inference-worker-discovery';
-import { createSpeechResourceOwner, speechCppBrowserResources, type SharedSpeechModelCount } from './resources';
+import { createSpeechResourceOwner, speechCppBrowserResources, trackSpeechProduction, type SharedSpeechModelCount } from './resources';
 import type { SharedSpeechModelResource } from './worker/shared-protocol';
 
 const { observeWorkers, openResourceBinding } = vi.hoisted(() => ({ observeWorkers: vi.fn<typeof observeSharedInferenceWorkers>(), openResourceBinding: vi.fn() }));
@@ -154,15 +154,30 @@ it('discovers both speech roles from the resource panel before the page uses spe
   void cleanup;
 });
 
+it('removes short-lived speech buffers without adding an unloadable resident', () => {
+  const meter = trackSpeechProduction();
+  using cleanup = { [Symbol.dispose]: meter.close };
+  const buffers = { gpuBytes: 24000, cpuBytes: 1024 };
+  meter.update({ buffers });
+  const activity = speechCppBrowserResources.getModelActivity?.();
+  const resourceId = activity?.runningModels?.[0]?.resourceId;
+  expect(resourceId).toBeDefined();
+  expect(activity?.buffers).toContainEqual({ resourceId, ...buffers });
+  expect(speechCppBrowserResources.getLoadedModels?.()?.models).not.toContainEqual({ resourceId });
+  meter.close();
+  expect(speechCppBrowserResources.getModelActivity?.()?.buffers).toBeUndefined();
+  void cleanup;
+});
+
 it('aggregates idle Wasm capacity across unique shared roles and dedicated runtimes', async () => {
   const workerInstanceId = '00000000-0000-4000-8000-000000000001';
   let connected = true;
   const initial = { workerInstanceId, revision: 1, running: false, loadedModelCount: 2, dialogueModelGeneration: 1, recognitionModelGeneration: 2, dialogueWasmCapacityBytes: 65536, recognitionWasmCapacityBytes: 131072 };
   const first = { sharedWorkerName: 'speech', snapshot: initial };
-  let second: SharedSpeechModelCount = { sharedWorkerName: 'speech', snapshot: { ...initial, revision: 2, recognitionWasmCapacityBytes: 196608 } };
+  let second: SharedSpeechModelCount = { sharedWorkerName: 'speech', snapshot: { ...initial, revision: 2, recognitionWasmCapacityBytes: 196608, recognitionBuffers: { gpuBytes: 123, cpuBytes: 456 } } };
   const firstOwner = createSpeechResourceOwner({ role: 'dialogue', getStatus: () => 'idle', hasSharedControl: () => connected, getModelState: () => first, getModelActivity: () => ({}), stopAndRelease: async () => 'idle', stopAndReleaseSharedModel: async () => 'idle' });
   const secondOwner = createSpeechResourceOwner({ role: 'recognition', getStatus: () => 'idle', hasSharedControl: () => connected, getModelState: () => second, getModelActivity: () => ({}), stopAndRelease: async () => 'idle', stopAndReleaseSharedModel: async () => 'idle' });
-  const dedicatedOwner = createSpeechResourceOwner({ role: 'recognition', getStatus: () => connected ? 'resident' : 'idle', hasSharedControl: () => false, getModelState: () => 1, getModelActivity: () => ({}), getWasmCapacityBytes: () => 262144, stopAndRelease: async () => 'idle', stopAndReleaseSharedModel: async () => 'idle' });
+  const dedicatedOwner = createSpeechResourceOwner({ role: 'recognition', getStatus: () => connected ? 'resident' : 'idle', hasSharedControl: () => false, getModelState: () => 1, getModelActivity: () => ({}), getBuffers: () => ({ gpuBytes: 70, cpuBytes: 90 }), getWasmCapacityBytes: () => 262144, stopAndRelease: async () => 'idle', stopAndReleaseSharedModel: async () => 'idle' });
   using cleanup = {
     [Symbol.dispose]() {
       connected = false;
@@ -174,6 +189,9 @@ it('aggregates idle Wasm capacity across unique shared roles and dedicated runti
   firstOwner.refresh();
   secondOwner.refresh();
   dedicatedOwner.refresh();
+  const usage = speechCppBrowserResources.getModelActivity?.()?.buffers;
+  expect(usage).toHaveLength(2);
+  expect(usage).toEqual(expect.arrayContaining([expect.objectContaining({ gpuBytes: 123, cpuBytes: 456 }), expect.objectContaining({ gpuBytes: 70, cpuBytes: 90 })]));
   await expect(speechCppBrowserResources.readMemorySnapshot?.()).resolves.toEqual({ wasmCapacityBytes: 524288 });
   second = { ...second, snapshot: { ...initial, revision: 3, running: true, recognitionRunningModelGeneration: 2, recognitionWasmCapacityBytes: undefined } };
   secondOwner.refresh();

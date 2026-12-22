@@ -98,7 +98,8 @@ import type { ChatId } from '@/01-models/ids';
 import { idToRaw, toMessageId } from '@/01-models/ids';
 import type { ChatGroupId, MessageId } from '@/01-models/ids';
 
-// Lazily load modals and panels that are only shown on-demand, but prefetch them when idle.
+// Only chats in a group can open this panel. Fetch it on first use.
+const ChatGroupSettingsPanel = defineAsyncComponent(() => import('./ChatGroupSettingsPanel.vue'));
 const ChatSettingsPanel = defineAsyncComponentAndLoadOnMounted({ loader: () => import('./ChatSettingsPanel.vue') });
 // Lazily load modals and panels that are only shown on-demand, but prefetch them when idle.
 const ChatTitleDialog = defineAsyncComponentAndLoadOnMounted({ loader: () => import('./ChatTitleDialog.vue') });
@@ -657,6 +658,11 @@ const composerLayout = useChatComposerLayout({
 });
 
 const showChatSettings = ref(false);
+const chatGroupSettingsPanel = ref<InstanceType<typeof ChatGroupSettingsPanel>>();
+const settingsChatGroupId = ref<ChatGroupId>();
+watch([() => chat.value?.id, () => chatGroup.value?.id], () => {
+  settingsChatGroupId.value = undefined;
+}, { flush: 'sync' });
 const showHistoryModal = ref(false);
 const showTitleDialog = ref(false);
 const generatedTitleHistory = ref<string[]>([]);
@@ -1066,15 +1072,33 @@ async function scrollAnchorToTop({ target, behavior, offset }: { target: ChatPan
   return true;
 }
 
-async function scrollUserTurnToTop({ userTurnId, behavior }: { userTurnId: MessageId, behavior: ScrollBehavior }) {
+async function scrollUserTurnToTop({ userTurnId, response, behavior }: { userTurnId: MessageId, response: ChatPaneScrollTarget, behavior: ScrollBehavior }) {
+  const anchorId = `message-${idToRaw({ id: userTurnId })}`;
+  // Preserve the normal top alignment for short turns. For a long prompt,
+  // include the first preparation row above the floating composer in this
+  // same scroll. Later progress updates must never pull a reader back down.
+  const viewport = container.value;
+  const reply = (() => {
+    switch (response.kind) {
+    case 'message': return viewport?.querySelector(`#${response.anchorId}`);
+    case 'process_sequence': case 'tool_group': return undefined;
+    default: return response satisfies never;
+    }
+  })();
+  let offset = 0;
+  const preparation = reply?.querySelector('[data-chat-preparation]');
+  if (viewport && preparation) {
+    const prompt = viewport.querySelector(`#${anchorId}`);
+    const visibleHeight = viewport.clientHeight - composerLayout.bottomPaddingPx.value;
+    if (prompt && visibleHeight > 0) {
+      const height = preparation.getBoundingClientRect().bottom - prompt.getBoundingClientRect().top;
+      offset = Math.min(0, visibleHeight - height);
+    }
+  }
   return scrollAnchorToTop({
-    target: {
-      kind: 'message',
-      anchorId: `message-${idToRaw({ id: userTurnId })}`,
-      messageId: userTurnId,
-    },
+    target: { kind: 'message', anchorId, messageId: userTurnId },
     behavior,
-    offset: 0,
+    offset,
   });
 }
 
@@ -1978,7 +2002,7 @@ watch(
       };
       await nextTick();
       await waitForPaint({ frames: 2 });
-      const didScroll = await scrollUserTurnToTop({ userTurnId: action.userTurnId, behavior: 'smooth' });
+      const didScroll = await scrollUserTurnToTop({ userTurnId: action.userTurnId, response: action.target, behavior: 'smooth' });
       if (didScroll) {
         autoScroll.markAssistantAutoScrolled({
           chatId: snapshot.chatId,
@@ -2034,6 +2058,7 @@ watch(
       :is-chat-wesh-terminal-open="isChatWeshTerminalOpen"
       @jump-origin="jumpToOrigin"
       @edit-title="showTitleDialog = true"
+      @open-chat-group-settings="settingsChatGroupId = chatGroup?.id"
       @update:show-chat-settings="showChatSettings = $event"
       @fork-last-message="handleForkLastMessage"
       @move-to-group="groupId => handleMoveToGroup({ groupId })"
@@ -2063,6 +2088,12 @@ watch(
       <button v-if="chatLocalModel.operation.value !== undefined || modelLaunch.homeOriginId.value !== undefined || showLocalModelPreparation" type="button" :disabled="chatLocalModel.operation.value?.phase === 'cancelling' || chatLocalModel.operation.value?.phase === 'committing'" data-testid="back-to-model-selection" tw-class="inline-flex min-h-9 shrink-0 items-center gap-1.5 rounded-lg px-1 text-xs text-gray-500 dark:text-gray-400 hover:bg-gray-100 dark:hover:bg-gray-800 hover:text-gray-800 dark:hover:text-gray-200 transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-blue-500 disabled:opacity-50" @click="chatLocalModel.operation.value !== undefined ? chatLocalModel.cancel() : modelLaunch.visible.value ? modelLaunch.returnToHome() : localModelLaunch.homeOriginId.value !== undefined ? localModelLaunch.back() : chooseModelFilesAgain()"><ArrowLeftIcon aria-hidden="true" tw-class="h-3.5 w-3.5" />{{ chatLocalModel.operation.value !== undefined ? lazyStrings.SHARED__cancel() : showLocalModelPreparation && localModelLaunch.homeOriginId.value === undefined ? lazyStrings.ChatPane__choose_model_files_again() : lazyStrings.BrowserModelPreparation__back_to_model_selection() }}</button>
       <LlamaCppBrowserModelLaunchPrivacy appearance="compact" :file-source="modelLaunch.visible.value ? 'hugging-face' : 'local'" tw-class="ml-auto" />
     </div>
+
+    <Teleport to="body">
+      <div v-if="settingsChatGroupId && settingsChatGroupId === chatGroup?.id" tw-class="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-2 backdrop-blur-[2px] md:p-6" @click.self="chatGroupSettingsPanel?.closeDialog()">
+        <ChatGroupSettingsPanel ref="chatGroupSettingsPanel" from-chat @close="settingsChatGroupId = undefined" />
+      </div>
+    </Teleport>
 
     <!-- Chat Settings Panel -->
     <ChatSettingsPanel

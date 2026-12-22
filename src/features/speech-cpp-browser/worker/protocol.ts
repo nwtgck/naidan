@@ -1,8 +1,11 @@
+import { browserInferenceBuffersSchema } from '@/01-models/browser-inference-resources';
 import { z } from 'zod';
 import type { SpeechFrame, SpeechState, SpeechStartOptions } from '@/features/speech-cpp-browser/types';
 import { speechArtifactSchema, type SpeechArtifact } from '@/features/speech-cpp-browser/artifacts';
 import { exactObject } from '@/utils/exact-object';
 import { speechInvestigationContextSchema, type SpeechInvestigationContext } from './investigation-context';
+
+export const speechBuffersEnvelopeSchema = z.strictObject({ type: z.literal('naidan_speech_buffers_v1'), buffers: browserInferenceBuffersSchema });
 
 export const speechStartSchema = z.object({ inputSampleRate: z.number(), maxSeconds: z.number(), language: z.string(), persona: z.string().optional(), name: z.string().optional(), seed: z.number().optional() });
 

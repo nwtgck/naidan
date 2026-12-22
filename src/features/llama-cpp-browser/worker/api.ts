@@ -104,7 +104,15 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
       ids.add(graph.modelId);
     }
     const modelIds = workerRuntimeModelIdsSchema.safeParse([...ids]);
-    return { loadedModelCount: native.loadedModelCount + (graph === undefined ? 0 : 1), modelIds: modelIds.success ? modelIds.data : undefined };
+    const modelAllocations = native.modelAllocations ?? [];
+    if (scope !== undefined && graph?.modelId !== undefined && graph.modelAllocation) {
+      modelAllocations.push({ resourceId: graph.modelId, ...graph.modelAllocation });
+    }
+    return {
+      loadedModelCount: native.loadedModelCount + (graph === undefined ? 0 : 1),
+      modelIds: modelIds.success ? modelIds.data : undefined,
+      ...(modelIds.success && modelAllocations.length > 0 && modelAllocations.length <= 512 && { modelAllocations }),
+    };
   }
   const graphRouter = async ({ request }: { request: WorkerPrepareInput }) => {
     if (request.modelGraphRegistrations?.length && !modelGraphs) {
@@ -112,12 +120,30 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
     }
     return modelGraphs;
   };
+  const idleReleaseHandlers: Pick<Parameters<IdleModelRelease['run']>[0], 'release' | 'recover'> = {
+    async release({ target }) {
+      if (modelGraphs?.readRegisteredGraphModel({ sourceScopeId: target.sourceScopeId })?.modelId === target.modelId) {
+        return 'after-generation';
+      }
+      sampledMemory = undefined;
+      return await releaseNativeLoadedModel({ ...target, deferFailureCleanup: true }) ? 'released' : 'idle';
+    },
+    recover: () => releaseSession({ releaseRuntime: true }),
+  };
   const prepareRoutedSession = async ({ request, signal, onProgress }: { request: Parameters<typeof prepareSession>[0]['request'], signal: Parameters<typeof prepareSession>[0]['signal'], onProgress: Parameters<typeof prepareSession>[0]['onProgress'] }) => {
     const router = await graphRouter({ request });
     if (await router?.prepare({ request, signal, onProgress, purpose: 'text' })) {
       return;
     }
-    await prepareSession({ request, signal, onProgress });
+    if (idleModelRelease && request.resolvedModel && !request.measurement) {
+      return idleModelRelease.run({
+        model: request.resolvedModel,
+        signal,
+        generate: ({ boundary }) => prepareSession({ request: { ...request, onNativeIdle: boundary }, signal, onProgress }),
+        ...idleReleaseHandlers,
+      });
+    }
+    return prepareSession({ request, signal, onProgress });
   };
   const generateRouted = async ({ request, signal, onEvent, onProgress, onSummary }: { request: Parameters<typeof generate>[0]['request'], signal: Parameters<typeof generate>[0]['signal'], onEvent: Parameters<typeof generate>[0]['onEvent'], onProgress: Parameters<typeof generate>[0]['onProgress'], onSummary: Parameters<typeof generate>[0]['onSummary'] }) => {
     const router = await graphRouter({ request });
@@ -139,14 +165,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
         model: request.resolvedModel,
         signal,
         generate: ({ boundary }) => generate({ ...input, onNativeIdle: boundary }),
-        async release({ target }) {
-          if (modelGraphs?.readRegisteredGraphModel({ sourceScopeId: target.sourceScopeId })?.modelId === target.modelId) {
-            return 'after-generation';
-          }
-          sampledMemory = undefined;
-          return await releaseNativeLoadedModel({ ...target, deferFailureCleanup: true }) ? 'released' : 'idle';
-        },
-        recover: () => releaseSession({ releaseRuntime: true }),
+        ...idleReleaseHandlers,
       });
     };
     return router ? router.generateWithRegisteredGraph({ request, signal, onEvent, onProgress, onSummary, native }) : native();
@@ -482,12 +501,16 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
           runtimeId: getMemoryRuntimeId(),
           revision: memoryRevision,
           allocations: sampledMemory.allocations.filter(({ resourceId, files }) => visible.has(resourceId) && canReportModelId({ files, sourceScopeId }))
-            .map(({ allocationId, resourceId, webGpu }) => ({ allocationId, resourceId, webGpu })),
+            .map(({ allocationId, resourceId, webGpu, cpuBytes }) => ({ allocationId, resourceId, webGpu, ...(cpuBytes === undefined ? {} : { cpuBytes }) })),
         },
       };
     },
     async releaseLoadedModel({ modelId, sourceScopeId, expiresAt }) {
       const target = releaseLoadedModelRequestSchema.parse({ modelId, sourceScopeId, expiresAt });
+      if (active && idleModelRelease && !useCoordinatedReads) {
+        const result = await idleModelRelease.enqueue({ ...target, sourceScopeId: target.sourceScopeId, signal: active.controller.signal });
+        return !result || result === 'after-generation' ? 'busy' : result;
+      }
       if (isBusy() || target.expiresAt <= runtimeControlNow()) {
         return 'busy';
       }
@@ -702,8 +725,10 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
                 progressQueue.send({ progress: { ...acceptedProgress, phase: acceptedProgress.phase } });
                 break;
               case 'importing': case 'initializing': case 'loading': case 'decoding-audio':
-                // Preserve immediate native loading progress. Only the high-rate
-                // text-evaluation/generation snapshots use the bounded mailbox.
+                // A new phase can also arrive outside the numeric queue.
+                // A late prefill acknowledgement must not replay stale
+                // progress over deferred lookahead preparation.
+                progressQueue.discardPending();
                 events.send({
                   operation: () => {
                     if (!controller.signal.aborted) {
@@ -713,7 +738,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
                 });
                 break;
               default: {
-                const exhaustive: never = acceptedProgress.phase;
+                const exhaustive: never = acceptedProgress;
                 throw new Error(String(exhaustive));
               }
               }

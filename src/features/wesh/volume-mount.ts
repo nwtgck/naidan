@@ -1,5 +1,5 @@
 import type { Mount } from '@/01-models/types';
-import type { VolumeAccess } from '@/01-models/volume-access';
+import type { VolumeAccess } from '@/storage/service/volume-access';
 import type { WeshDirectoryMount, WeshManagedDirectoryMount } from './types';
 
 /** Incomplete stored copies never become ordinary writable mounts. */

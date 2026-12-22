@@ -198,6 +198,8 @@ export const requestSchema = z.object({
   gpuBudgetMiB: z.number().int().min(512).max(Math.floor(Number.MAX_SAFE_INTEGER / 1024 ** 2)).optional(),
 }).refine(value => value.gpuBudgetMiB === undefined || getProfileConfiguration({ profile: value.artifact.profile }).memory64 || value.gpuBudgetMiB <= 4095, { path: ['gpuBudgetMiB'], message: 'The Wasm32 memory accounting budget must be below 4 GiB' }).refine(value => value.parameters.bf16WeightType !== 'bf16' || value.artifact.bf16WeightRetention === true, { path: ['parameters', 'bf16WeightType'], message: 'Retaining BF16 weights requires an updated image runtime' });
 export const progressSchema = z.object({
+  gpuBytes: z.number().int().nonnegative().safe().optional(),
+  cpuBytes: z.number().int().nonnegative().safe().optional(),
   phase: z.enum(['runtime', 'model', 'sampling', 'decoding', 'encoding']),
   step: z.number().int().nonnegative(),
   steps: z.number().int().nonnegative(),

@@ -72,7 +72,7 @@ export function useTranslationSession({ service, inspectModel }: {
             break;
           case 'decoding-audio': break;
           default: {
-            const exhaustive: never = next.phase;
+            const exhaustive: never = next;
             throw new Error(String(exhaustive));
           }
           }

@@ -115,7 +115,7 @@ async function exportSession(): Promise<void> {
     if (!await view.flushDraft() || !await view.composition.flush()) {
       throw new Error(await ensureStrings.imageGeneration__saving_required());
     }
-    const snapshot = await storageService.captureImageGenerationExport({ store, sessionId: session.id });
+    const snapshot = await storageService.captureImageGenerationExport({ store, sessionId: session.id, signal: abort.signal });
     abort.signal.throwIfAborted();
     const archive = createImageGenerationArchive({ snapshot, exportedAt: Date.now() });
     await downloadReadableStream({ stream: archive.stream, filename: `naidan-session-${idToRaw({ id: session.id })}.zip`, size: undefined, signal: abort.signal });

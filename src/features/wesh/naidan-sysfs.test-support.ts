@@ -367,13 +367,16 @@ function createSidebarItems(): SidebarItem[] {
 
 export async function createMountedNaidanSysfsWesh({
   visibility,
+  mainContent,
 }: {
   visibility: NaidanSysfsVisibility,
+  mainContent?: ChatContent,
 }): Promise<Wesh> {
   return createMountedNaidanSysfsWeshWithCurrentChat({
     visibility,
     currentChatId: 'chat-1',
     currentChatGroupId: 'chat-group-1',
+    mainContent,
   });
 }
 
@@ -381,10 +384,12 @@ export async function createMountedNaidanSysfsWeshWithCurrentChat({
   visibility,
   currentChatId,
   currentChatGroupId,
+  mainContent,
 }: {
   visibility: NaidanSysfsVisibility,
   currentChatId: string,
   currentChatGroupId: string | undefined,
+  mainContent?: ChatContent | undefined,
 }): Promise<Wesh> {
   const rootHandle = new MockFileSystemDirectoryHandle({ name: 'root' });
   const wesh = new Wesh({
@@ -404,7 +409,7 @@ export async function createMountedNaidanSysfsWeshWithCurrentChat({
           'chat-3': individualChatMetadata,
         },
         contentById: {
-          'chat-1': mainChatContent,
+          'chat-1': mainContent ?? mainChatContent,
           'chat-2': siblingChatContent,
           'chat-3': individualChatContent,
         },

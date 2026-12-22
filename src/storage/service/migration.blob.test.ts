@@ -50,19 +50,17 @@ describe('Storage Migration - Blob rescue via switchProvider', () => {
     };
 
     function createMockFile(name: string) {
-      let content = '{}';
+      let content = new Blob(['{}']);
       return {
         kind: 'file',
         name,
         createWritable: vi.fn().mockResolvedValue({
-          write: vi.fn().mockImplementation(async (data) => {
-            content = data;
+          write: vi.fn().mockImplementation(async (data: BlobPart) => {
+            content = new Blob([data]);
           }),
           close: vi.fn().mockResolvedValue(undefined),
         }),
-        getFile: vi.fn().mockImplementation(async () => ({
-          text: async () => content,
-        })),
+        getFile: vi.fn().mockImplementation(async () => new File([content], name)),
       };
     }
 

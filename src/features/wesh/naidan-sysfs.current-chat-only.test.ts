@@ -1,7 +1,12 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { renderChatMetadataMarkdown } from './naidan-sysfs/render/metadata-markdown';
-import { createMountedNaidanSysfsWesh, executeInWesh, mainChatMetadata } from './naidan-sysfs.test-support';
+import { createMountedNaidanSysfsWesh, executeInWesh, mainChatContent, mainChatMetadata } from './naidan-sysfs.test-support';
+import { rgCommandDefinition } from './commands/rg/definition';
 import type { Wesh } from './index';
+
+beforeAll(async () => {
+  await rgCommandDefinition.load();
+});
 
 describe('naidan sysfs current_chat_only', () => {
   let wesh: Wesh;
@@ -61,5 +66,36 @@ metadata.md
     expect(restricted.stdout.text).toBe('');
     expect(restricted.stderr.text).toBe('ls: /sys/fs/naidan/chat-groups/chat-group-1/chats: Permission denied: /sys/fs/naidan/chat-groups/chat-group-1/chats\n');
     expect(restricted.result.exitCode).toBe(2);
+  });
+
+  it('finds the end of a generated current-chat message beyond its estimated size', async () => {
+    const content = structuredClone(mainChatContent);
+    const prefix = 'first-match';
+    const suffix = 'last-match';
+    content.root.items[0]!.parts = [{
+      type: 'text',
+      text: [prefix, ...Array<string>(400).fill('one filler line'), suffix].join('\n'),
+      completeness: 'complete',
+    }];
+    const currentChat = await createMountedNaidanSysfsWesh({ visibility: 'current_chat_only', mainContent: content });
+    const path = '/sys/fs/naidan/current-chat/content-md/1-user-Ku1rA1B2c3D4e5F6g7H8.md';
+    const handle = await currentChat.vfs.open({
+      path,
+      flags: { access: 'read', creation: 'never', truncate: 'preserve', append: 'preserve' },
+      mode: undefined,
+    });
+    try {
+      expect(await handle.stat()).toMatchObject({ type: 'file', size: 4096 });
+    } finally {
+      await handle.close();
+    }
+    expect(await currentChat.vfs.tryReadBlobEfficiently({ path })).toMatchObject({ kind: 'fallback_required' });
+
+    for (const marker of [prefix, suffix]) {
+      const search = await executeInWesh({ wesh: currentChat, script: `rg ${marker} ${path}` });
+      expect(search.stderr.text).toBe('');
+      expect(search.result.exitCode).toBe(0);
+      expect(search.stdout.text).toBe(`${marker}\n`);
+    }
   });
 });

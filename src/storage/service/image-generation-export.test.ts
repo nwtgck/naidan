@@ -6,6 +6,8 @@ import { vi } from 'vitest';
 import { idToRaw, toImageGenerationTagId } from '@/01-models/ids';
 import * as service from './image-generation';
 import { collectImageGenerationSessionMetadata } from './image-generation-export';
+import { StorageService } from './index';
+import { OPFSStorageProvider } from './opfs-storage';
 import { loadImageGenerationComposition } from './image-generation/composition';
 import { createImageGenerationStorageHarness, generationRunFixture, generationSessionFixture, generationAssetFixture, generationDraftFixture } from './image-generation/index.test-support';
 
@@ -58,6 +60,32 @@ it('captures canonical metadata plus all input, result and preview references wi
   expect(catalog).not.toContain('unrelated-private-tag');
   const run = await snapshot.metadata.find(entry => entry.path === 'runs/aa/run-aa.json')!.blob.text();
   expect(run).toContain('running'); // Partial runs remain exportable, never fabricated as completed.
+});
+
+it('does not open another image after cancellation during a session export read', async () => {
+  vi.stubGlobal('BroadcastChannel', undefined);
+  const storage = new StorageService();
+  await storage.init({ type: 'opfs' });
+  const { store, session } = await setup();
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const blob = new Blob(['PNG'], { type: 'image/png' });
+  using getFile = vi.spyOn(OPFSStorageProvider.prototype, 'getFile').mockResolvedValue(blob).mockImplementationOnce(async () => {
+    entered.resolve();
+    await release.promise;
+    return blob;
+  });
+  const abort = new AbortController();
+  const request = { store, sessionId: session.id, signal: abort.signal };
+  const finished = storage.captureImageGenerationExport(request).catch((error: unknown) => error);
+
+  await Promise.race([entered.promise, finished]);
+  abort.abort();
+  release.resolve();
+  const result = await finished;
+
+  expect(getFile).toHaveBeenCalledTimes(1);
+  expect(result).toBe(abort.signal.reason);
 });
 
 it('retains a snapshot even if the original file changes afterwards', async () => {

@@ -617,6 +617,37 @@ describe('File Explorer bounded reads and writes', () => {
     await expect(directory.getDirectoryHandle('project')).rejects.toMatchObject({ name: 'NotFoundError' });
   });
 
+  it('does not commit a Save As when its parent is replaced after reserving the name', async () => {
+    const root = new MockFileSystemDirectoryHandle({ name: 'work' });
+    const original = await root.getDirectoryHandle('folder', { create: true });
+    const replacement = new MockFileSystemDirectoryHandle({ name: 'folder' });
+    const other = await replacement.getFileHandle('copy.txt', { create: true });
+    const open = original.getFileHandle.bind(original);
+    vi.spyOn(original, 'getFileHandle').mockImplementation(async (name, options) => {
+      const reserved = await open(name, options);
+      if (options?.create) {
+        other.lastModified = reserved.lastModified;
+        vi.spyOn(root, 'getDirectoryHandle').mockResolvedValue(replacement);
+      }
+      return reserved;
+    });
+    await using session = await prepareSession({
+      root: { kind: 'native-directory', rootName: 'work', handle: root, readOnly: false },
+    });
+    using job = createJobChannel();
+    await expect(session.worker.saveFileForView({
+      request: {
+        sessionId: session.sessionId,
+        target: { kind: 'create', directoryPath: '/folder', name: 'copy.txt' },
+        blob: new Blob(['copy']),
+      },
+      port: job.port,
+    })).rejects.toMatchObject({ name: 'InvalidModificationError' });
+    expect((await (await open('copy.txt')).getFile()).size).toBe(0);
+    expect(await replacement.getFileHandle('copy.txt')).toBe(other);
+    expect((await other.getFile()).size).toBe(0);
+  });
+
   it('preserves an empty Save As destination after a failed write', async () => {
     const directory = new MockFileSystemDirectoryHandle({ name: 'work' });
     const open = directory.getFileHandle.bind(directory);

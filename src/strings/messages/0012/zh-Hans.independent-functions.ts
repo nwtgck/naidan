@@ -202,7 +202,7 @@ export const PWAUpdateNotification__applying_update = (): string => '正在应�
 
 export const PWAUpdateNotification__preparing_update = (): string => '发现更新 — 正在准备…';
 
-export const PWAUpdateNotification__reload_to_update = (): string => '重新加载以更新';
+export const PWAUpdateNotification__reload_to_update = (): string => '重新加载所有 Naidan 标签页以更新';
 
 export const PWAUpdateNotification__temporary_online_update = (): string => "通过网络立即切换到新版。离线使用可能会暂时不可用。";
 

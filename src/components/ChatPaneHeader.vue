@@ -49,6 +49,7 @@ const emit = defineEmits<{
   (e: 'edit-title'): void,
   (e: 'update:show-chat-settings', value: boolean): void,
   (e: 'fork-last-message'): void,
+  (e: 'open-chat-group-settings'): void,
   (e: 'move-to-group', groupId: ChatGroupId | null): void,
   (e: 'toggle-outline'): void,
   (e: 'print'): void,
@@ -147,6 +148,14 @@ watch([headerWidth, hasMessages, showInlineRename, showForkButton, showMoveButto
   }
   (returnToMoveTrigger ? moveTriggerRef.value : moreTriggerRef.value)?.focus();
 });
+
+function openChatGroupSettings() {
+  if (showMoreMenu.value) {
+    showMoreMenu.value = false;
+    moreTriggerRef.value?.focus();
+  }
+  emit('open-chat-group-settings');
+}
 
 function openChatSettingsFromMenu() {
   emit('update:show-chat-settings', true);
@@ -457,6 +466,10 @@ defineExpose({
             <Settings2Icon tw-class="h-4 w-4 shrink-0 text-gray-400 group-hover:text-blue-600 dark:group-hover:text-blue-400" aria-hidden="true" />
             <span>{{ lazyStrings.ChatPaneHeader__chat_settings() }}</span>
           </button>
+          <button v-if="chatGroupBadge" @click="openChatGroupSettings" tw-class="group flex min-h-9 w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium leading-5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-400/40 text-gray-700 hover:bg-gray-100 hover:text-blue-600 dark:text-gray-200 dark:hover:bg-blue-400/10 dark:hover:text-blue-400" data-testid="open-chat-group-settings-button">
+            <FolderIcon tw-class="h-4 w-4 shrink-0 text-gray-400 group-hover:text-blue-600 dark:group-hover:text-blue-400" aria-hidden="true" />
+            <span>{{ lazyStrings.ChatPaneHeader__chat_group_settings() }}</span>
+          </button>
           <button v-if="!showInlineRename" @click="emitOverflowAction({ action: 'rename' })" tw-class="group flex min-h-9 w-full items-center gap-2.5 rounded-lg px-3 py-2 text-left text-[13px] font-medium leading-5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-400/40 text-gray-700 hover:bg-gray-100 hover:text-blue-600 dark:text-gray-200 dark:hover:bg-blue-400/10 dark:hover:text-blue-400" data-testid="overflow-edit-title-button">
             <PencilIcon tw-class="h-4 w-4 shrink-0 text-gray-400 group-hover:text-blue-600 dark:group-hover:text-blue-400" aria-hidden="true" />
             <span>{{ lazyStrings.ChatPaneHeader__edit_chat_title() }}</span>
@@ -605,15 +618,16 @@ defineExpose({
       </MessageActionsMenu>
     </div>
     <div v-if="chat && showModelRow" :tw-class="['flex h-5 min-w-0 items-center gap-2 text-[11px] leading-4', wideLayout ? 'col-span-1 col-start-1 row-start-2' : 'col-span-2']" data-testid="chat-header-model-row">
-      <div
-        v-if="chatGroupBadge"
-        :tw-class="['flex min-w-0 shrink items-center gap-1 text-gray-500 dark:text-gray-400', wideLayout ? 'max-w-[180px]' : 'max-w-12']"
+      <button
+        v-if="chatGroupBadge" type="button" aria-haspopup="dialog" @click="openChatGroupSettings"
+        :aria-label="[lazyStrings.ChatPaneHeader__chat_group_settings(), chatGroupBadge.name].join(' · ')"
+        :tw-class="['flex min-w-0 shrink items-center gap-1 rounded px-1 py-0.5 text-gray-500 transition-colors hover:bg-gray-100 hover:text-blue-600 focus-visible:outline-blue-500 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-blue-400', wideLayout ? 'max-w-[180px]' : 'max-w-12']"
         :title="lazyStrings.ChatPaneHeader__group_name({ groupName: chatGroupBadge.name })"
         data-testid="chat-group-badge"
       >
         <FolderIcon tw-class="h-3 w-3 shrink-0" aria-hidden="true" />
         <span tw-class="truncate">{{ chatGroupBadge.name }}</span>
-      </div>
+      </button>
       <span v-if="chatGroupBadge" tw-class="h-3 w-px shrink-0 bg-gray-200 dark:bg-gray-700" aria-hidden="true" />
       <button
         ref="modelTriggerRef"

@@ -201,6 +201,28 @@ describe('Shared route with a Dedicated fallback', () => {
     finishShared?.();
   });
 
+  it('dispatches a dedicated unload without replacing the in-flight loading operation', async () => {
+    const { client, result } = connectedMixedClient({ measurement: undefined });
+    const native = Promise.withResolvers<typeof result>();
+    await using _cleanup = {
+      async [Symbol.asyncDispose]() {
+        native.resolve(result);
+        await client.dispose();
+      },
+    };
+    transport.remote.generate.mockReturnValueOnce(native.promise);
+    const generating = client.generate({ request: { ...generationInput(), options: { profile: 'webgpu-wasm64-jspi' } }, onEvent: () => {}, onProgress: () => {}, signal: undefined });
+    await vi.waitFor(() => expect(transport.remote.generate).toHaveBeenCalledOnce());
+    TestWorker.instances[0]!.dispatchEvent(new MessageEvent('message', {
+      data: { kind: 'naidan-llama-cpp-loaded-models', models: { loadedModelCount: 1, modelIds: ['user/other'] } },
+    }));
+    transport.remote.releaseLoadedModel.mockResolvedValueOnce('released');
+    await expect(client.releaseLoadedModel?.({ modelId: 'user/other' })).resolves.toBe('released');
+    expect(transport.remote.cancelGeneration).not.toHaveBeenCalled();
+    native.resolve(result);
+    await expect(generating).resolves.toEqual(result);
+  });
+
   it('releases a Dedicated-only resident without calling its unresponsive Shared peer', async () => {
     const { client, remote, result } = connectedMixedClient({ measurement: undefined });
     await using _cleanup = {

@@ -16,7 +16,7 @@ import { errorCode, errorCodeSchema, profileSchema } from './types';
 import { errorDetails, maximumErrorDetailsLength, recordNativeErrorContext } from './error-details';
 import { maxPromptLookupReplayTokens, promptLookupCandidateLimits, promptLookupModes } from './prompt-lookup-mode';
 
-const stageSchema = z.enum(['audio-info', 'audio-reference', 'audio-input', 'audio-prompt', 'audio-frame', 'audio-output', 'media-encode', 'media-decode', 'model-resolve', 'model-load', 'projector-trace', 'projector-load', 'image-decode', 'image-tokenize', 'image-evaluate', 'session', 'cache-prepare', 'cache-probe', 'cache-checkpoint', 'prefill', 'template', 'tokenize', 'prefill-decode', 'sampler-create',
+const stageSchema = z.enum(['audio-info', 'audio-reference', 'audio-input', 'audio-prompt', 'audio-frame', 'audio-output', 'media-encode', 'media-decode', 'model-resolve', 'model-load', 'projector-trace', 'projector-load', 'image-decode', 'image-tokenize', 'image-evaluate', 'session', 'cache-prepare', 'cache-probe', 'cache-checkpoint', 'prefill', 'template', 'tokenize', 'prefill-decode', 'sampler-create', 'qwen4-rows',
   'reasoning-state', 'grammar-switch', 'native-sample', 'reasoning-accept', 'reasoning-replay',
   'token-render', 'partial-parse', 'stream-emit', 'generation-decode', 'generation-overlap', 'final-parse', 'cleanup', 'event-loop-yield',
   'worker-operation', 'worker-callback', 'worker-rpc', 'worker-error', 'worker-messageerror']);
@@ -179,6 +179,12 @@ export const diagnosticSchema = z.object({
     }).strict()).max(64).optional(),
     sampledTokens: z.number().int().nonnegative(),
     decodedTokens: z.number().int().nonnegative(),
+    qwen4Rows: z.object({
+      initial: z.enum(['failed', 'deferred', 'ready', 'unavailable']),
+      preparation: z.enum(['failed', 'ready', 'unavailable', 'unsupported-sampler', 'cancelled', 'busy']).optional(),
+      placementBefore: modelMemoryPlacementSchema.optional(),
+    }).strict().optional(),
+    qwen4DecodePolicy: z.literal('single-token').optional(),
     qwen4DecodePair: z.strictObject({
       attempts: z.number().int().nonnegative(),
       tickets: z.number().int().nonnegative(),
@@ -442,6 +448,7 @@ const stageDescriptions = {
   template: 'applying the native chat template',
   tokenize: 'tokenizing the prompt',
   'prefill-decode': 'evaluating the prompt tokens',
+  'qwen4-rows': 'preparing Qwen4 lookahead rows',
   'sampler-create': 'creating the native sampling and grammar state',
   'reasoning-state': 'reading the native reasoning state',
   'grammar-switch': 'attaching or detaching the grammar sampler',

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import JSZip from 'jszip';
 import { Wesh } from '@/features/wesh/index';
 import { createTextShellSource } from '@/features/wesh/shell/source';
@@ -437,6 +437,30 @@ describe('wesh zip and unzip', () => {
     const archiveHandle = await rootHandle.getFileHandle('archive.zip');
     const archive = await JSZip.loadAsync(await (await archiveHandle.getFile()).arrayBuffer());
     expect(await archive.file('payload.txt')?.async('string')).toBe('payload\n');
+  });
+
+  it.each([1, 2])('preserves an existing file at temporary path #%i and removes earlier temporary files', async collision => {
+    await writeFile({ path: 'payload.txt', data: 'payload' });
+    const open = wesh.vfs.open.bind(wesh.vfs);
+    const paths: string[] = [];
+    using _open = vi.spyOn(wesh.vfs, 'open').mockImplementation(async options => {
+      if (options.flags.creation === 'always') {
+        paths.push(options.path);
+        if (paths.length === collision) {
+          await writeFile({ path: options.path, data: 'existing' });
+        }
+      }
+      return open(options);
+    });
+
+    const attempted = await execute({ script: 'zip -q out.zip payload.txt', stdinText: '' });
+
+    expect(attempted.result.exitCode).not.toBe(0);
+    expect(paths).toHaveLength(collision);
+    await expect(readFile({ path: paths[collision - 1]! })).resolves.toBe('existing');
+    if (collision === 2) {
+      await expect(wesh.vfs.lstat({ path: paths[0]! })).rejects.toMatchObject({ name: 'NotFoundError' });
+    }
   });
 
   it('reports an existing archive directory as an invalid zip structure', async () => {

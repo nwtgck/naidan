@@ -147,3 +147,265 @@ export const workflow__workflows = (): string => "ワークフロー";
 export const workflow__write_file = (): string => "ファイルに保存";
 
 export const workflow__written_files = (): string => "この実行で保存したファイルです。ダウンロードには、結果を最初に開いた時点の内容が含まれます。";
+
+export const AppSidebar__new_studio_session = (): string => '新しいセッション';
+
+export const AudioDrama__acting_direction = (): string => '演技の指示';
+
+export const AudioDrama__add = (): string => '追加';
+
+export const AudioDrama__add_line = (): string => '台詞を追加';
+
+export const AudioDrama__calmly = (): string => '落ち着いて';
+
+export const AudioDrama__cast = (): string => '登場人物';
+
+export const AudioDrama__character = (): string => '登場人物';
+
+export const AudioDrama__character_number = ({ number }: { number: number }): string => `登場人物 ${number}`;
+
+export const AudioDrama__cheerfully = (): string => '明るく';
+
+export const AudioDrama__choose_a_new_voice = (): string => '声を決め直す';
+
+export const AudioDrama__choose_automatically = (): string => '自動で決める';
+
+export const AudioDrama__choose_matching_model = (): string => 'まとめて生成する場合は Drama 3、台詞ごとに生成する場合は音声合成モデルを選択してください。';
+
+export const AudioDrama__choose_voices_for = ({ names }: { names: string }): string => `${names} に保存した声を割り当ててください。`;
+
+export const AudioDrama__confused = (): string => '戸惑って';
+
+export const AudioDrama__could_not_mix_lines = (): string => '台詞をつなげませんでした。音声と台本の長さをご確認ください。';
+
+export const AudioDrama__delete_line = (): string => '台詞を削除';
+
+export const AudioDrama__direction = (): string => '演出';
+
+export const AudioDrama__direction_for_line = ({ number }: { number: number }): string => `台詞 ${number} の演技の指示`;
+
+export const AudioDrama__download_and_generate = (): string => 'ダウンロードして生成';
+
+export const AudioDrama__edited = (): string => '変更あり';
+
+export const AudioDrama__enter_a_line = (): string => '台詞を入力…';
+
+export const AudioDrama__first_sixteen_characters = (): string => 'Drama 3 で使えるのは最初の16人までです。台詞の登場人物を変更してください。';
+
+export const AudioDrama__forcefully = (): string => '力強く';
+
+export const AudioDrama__generate_all = (): string => '全体を生成';
+
+export const AudioDrama__generate_line = (): string => 'この台詞を生成';
+
+export const AudioDrama__generating = (): string => '生成中…';
+
+export const AudioDrama__generating_audio = (): string => '音声を生成中';
+
+export const AudioDrama__go_to_line = (): string => '台詞の位置へ移動';
+
+export const AudioDrama__last_generated_audio = (): string => '再生・保存には前回生成した音声を使います。新しい台詞や変更はまだ反映されていません。';
+
+export const AudioDrama__laughing = (): string => '笑いながら';
+
+export const AudioDrama__line = ({ number }: { number: number }): string => `台詞 ${number}`;
+
+export const AudioDrama__line_by_line = (): string => '台詞ごとに生成';
+
+export const AudioDrama__line_count = ({ count }: { count: number }): string => `${count} 台詞`;
+
+export const AudioDrama__loading_session = (): string => 'セッションを読み込み中…';
+
+export const AudioDrama__model_selects_the_voice = (): string => 'モデルが声を選択';
+
+export const AudioDrama__move_down = (): string => '下へ移動';
+
+export const AudioDrama__move_up = (): string => '上へ移動';
+
+export const AudioDrama__name = (): string => '名前';
+
+export const AudioDrama__new_script = (): string => '新しい台本';
+
+export const AudioDrama__no_reference = (): string => '参照音声なし';
+
+export const AudioDrama__pause_after_line = ({ number }: { number: number }): string => `台詞 ${number} の後の間`;
+
+export const AudioDrama__play_line = (): string => 'この台詞を再生';
+
+export const AudioDrama__preparing_voice = (): string => '声を準備中…';
+
+export const AudioDrama__preview_voice = (): string => '声を試聴';
+
+export const AudioDrama__regenerate = (): string => '再生成';
+
+export const AudioDrama__save_a_voice_first = (): string => '「音声生成」で声を保存してから、登場人物に割り当ててください。';
+
+export const AudioDrama__save_audio = (): string => '音声を保存';
+
+export const AudioDrama__script = (): string => '台本';
+
+export const AudioDrama__script_voice = (): string => 'この台本の声';
+
+export const AudioDrama__seconds = ({ seconds }: { seconds: string }): string => `${seconds} 秒`;
+
+export const AudioDrama__select_a_speech_model = (): string => '対応する音声モデルを選択してください。';
+
+export const AudioDrama__select_voice = (): string => '声を選択';
+
+export const AudioDrama__slowly = (): string => 'ゆっくりと';
+
+export const AudioDrama__stop_preview = (): string => '試聴を停止';
+
+export const AudioDrama__surprised = (): string => '驚いて';
+
+export const AudioDrama__timeline = (): string => 'タイムライン';
+
+export const AudioDrama__use_a_line_or_sample = (): string => '台詞を参照音声に使います。適した台詞がない場合は、例文で声を作ります。';
+
+export const AudioDrama__use_this_voice = (): string => 'この台詞の声を登場人物に設定';
+
+export const AudioDrama__voice_for = ({ name }: { name: string }): string => `${name}の声`;
+
+export const AudioDrama__whisper = (): string => 'ささやいて';
+
+export const AudioDrama__whole_script = (): string => 'まとめて生成';
+
+export const AudioTarget__compute_with = (): string => '計算先';
+
+export const AudioTarget__connect_in_rpc_settings = (): string => 'Naidan RPC の設定で、選んだ端末に接続してください。';
+
+export const AudioTarget__connection_unavailable = (): string => 'Naidan RPC の接続先が見つかりません';
+
+export const AudioTarget__could_not_check_permissions = (): string => '選んだ端末の権限を確認できませんでした。モデル一覧を更新して、もう一度お試しください。';
+
+export const AudioTarget__could_not_load_models = (): string => 'モデル一覧を取得できませんでした。接続と権限を確認してから更新してください。';
+
+export const AudioTarget__input_sent_to_selected_device = (): string => '実行時に、入力内容を選んだ端末に送信します。';
+
+export const AudioTarget__loading_models = (): string => 'モデル一覧を取得中…';
+
+export const AudioTarget__local_audio_unavailable_in_portable_html = (): string => 'ポータブルHTML版ではこの端末で音声を処理できません。Naidan RPC を使うか、ホスト版を開いてください。';
+
+export const AudioTarget__no_models_available = (): string => '選んだ端末に、この処理に使えるモデルがありません。';
+
+export const AudioTarget__not_allowed_on_selected_device = (): string => '選んだ端末ではこの処理が許可されていません。相手側の Naidan RPC 設定で権限を確認し、モデル一覧を更新してください。';
+
+export const AudioTarget__refresh_models = (): string => 'モデル一覧を更新';
+
+export const AudioTarget__this_device = (): string => 'この端末';
+
+export const DramaScriptDialog__actor_voice = ({ name, voice }: { name: string; voice: string }): string => `${name}（${voice}）`;
+
+export const DramaScriptDialog__apply_to_script = (): string => '台本に反映';
+
+export const DramaScriptDialog__applying_replaces_takes = (): string => '今の台本に反映すると生成結果がリセットされます。残す場合は「新しい台本で開く」を選んでください。';
+
+export const DramaScriptDialog__bulk_edit = (): string => 'まとめて編集';
+
+export const DramaScriptDialog__close = (): string => '閉じる';
+
+export const DramaScriptDialog__copied = (): string => 'コピーしました';
+
+export const DramaScriptDialog__copy = (): string => 'コピー';
+
+export const DramaScriptDialog__copy_manually = (): string => '選択した台本を手動でコピーしてください。';
+
+export const DramaScriptDialog__edit_entire_script = (): string => '台本をまとめて編集';
+
+export const DramaScriptDialog__edit_raw_drama_3 = (): string => 'Drama 3 の原文を編集';
+
+export const DramaScriptDialog__edit_script_formats = (): string => 'JSONL・JSON・YAML・Drama 3 の原文を編集';
+
+export const DramaScriptDialog__example_line = (): string => '{"speaker":"ミナ","text":"聞こえる？","instructions":"ささやいて","pause":0.5}';
+
+export const DramaScriptDialog__generate_per_line = (): string => '台詞ごとに生成';
+
+export const DramaScriptDialog__generate_together = (): string => 'まとめて生成';
+
+export const DramaScriptDialog__keep_cues_in_speaker_lines = (): string => '話者タグで台詞を分けます。演出は本文内に残ります。';
+
+export const DramaScriptDialog__line_count = ({ count }: { count: number }): string => `${count} 台詞`;
+
+export const DramaScriptDialog__open_as_new_script = (): string => '新しい台本で開く';
+
+export const DramaScriptDialog__script_data = (): string => '台本データ';
+
+export const DramaScriptDialog__script_formats = (): string => 'JSONL・JSON・YAML・Drama 3 の原文';
+
+export const DramaScriptDialog__speaker_and_text_help = (): string => (
+  'speaker は登場人物、text は台詞です。同じ名前の台詞は同じ役に割り当てます。演技の指示は instructions、台詞の後の間は pause で秒数を指定できます。'
+);
+
+export const DramaScriptDialog__speaker_number = ({ name, number }: { name: string; number: number }): string => `${name}（話者 ${number}）`;
+
+export const ExportOptions__check_subtitle_times = (): string => '各字幕の開始時間と終了時間を確認してください。';
+
+export const ExportOptions__could_not_export_file = (): string => 'ファイルを書き出せませんでした。';
+
+export const ExportOptions__export = (): string => '書き出す';
+
+export const ExportOptions__file_name = (): string => 'ファイル名';
+
+export const ExportOptions__plain_text = (): string => 'テキスト';
+
+export const LlamaCppBrowserGenerationPreferences__disabled = (): string => "無効";
+
+export const LlamaCppBrowserGenerationPreferences__image_input = (): string => "画像入力";
+
+export const LlamaCppBrowserGenerationPreferences__inherit = ({ value }: { value: string | undefined }): string => value === undefined ? "継承" : "継承: " + value;
+
+export const LlamaCppBrowserGenerationPreferences__mtp_support_is_pending = (): string => "チャットでの MTP 対応は準備中です。設定は保存されます。";
+
+export const LlamaCppBrowserGenerationPreferences__multi_token_prediction = (): string => "複数トークン予測（MTP）";
+
+export const LlamaCppBrowserGenerationPreferences__when_available = (): string => "利用できる場合に使う";
+
+export const LlamaCppBrowserGlobalGenerationPreferences__could_not_save = (): string => "設定を保存できませんでした。";
+
+export const MediaSessions__delete_session = (): string => 'セッションを削除';
+
+export const MediaSessions__delete_session_and_its_contents = ({ name }: { name: string }): string => `「${name}」とその内容を削除しますか？この操作は元に戻せません。`;
+
+export const MediaSessions__sessions = (): string => 'セッション';
+
+export const MediaSource__change = (): string => '変更';
+
+export const MediaSource__choose_file = (): string => 'ファイルを選択';
+
+export const MediaSource__drop_an_audio_file = (): string => '音声ファイルをドロップ';
+
+export const MediaSource__drop_an_audio_or_video_file = (): string => "音声または動画ファイルをドロップ";
+
+export const MediaSource__drop_here = (): string => 'ここにドロップ';
+
+export const NaidanRpcTab__audio_enhancement = (): string => '音声修復提供';
+
+export const NaidanRpcTab__speech_recognition = (): string => '音声認識提供';
+
+export const NaidanRpcTab__speech_synthesis = (): string => '音声合成提供';
+
+export const NaidanRpcTab__voice_conversation = (): string => '音声対話提供';
+
+export const Narration__add = (): string => '追加';
+
+export const Narration__add_reference_audio_or_gguf = (): string => '参照音声・声の GGUF を追加';
+
+export const Narration__advanced_settings = (): string => '詳細設定';
+
+export const Narration__audio_generation = (): string => '音声生成';
+
+export const Narration__built_in_voice = (): string => 'モデル内蔵の声';
+
+export const Narration__character_count = ({ count }: { count: number }): string => String(count) + ' 文字';
+
+export const Narration__choose_a_reference_file = (): string => '参照ファイルを選択してください。';
+
+export const Narration__choose_reference_file_again = (): string => '再び生成するには、参照ファイルを選び直してください。';
+
+export const Narration__clear_text = (): string => '文章をクリア';
+
+export const Narration__create_a_new_voice = (): string => '新しい声を作る';
+
+export const Narration__download_and_generate = (): string => 'ダウンロードして生成';
+
+export const Narration__downloading_model = (): string => 'モデルを取得中';

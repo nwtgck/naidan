@@ -5,7 +5,7 @@ import { mapRemoteWeshWorkerExecutionEventToClientEvent, mapWeshMountsToWorkerMo
 import { createWeshWorker } from '@/features/wesh/worker/impl';
 import { MockFileSystemDirectoryHandle } from '@/features/wesh/mocks/InMemoryFileSystem';
 import { toVolumeId } from '@/01-models/ids';
-import type { VolumeAccess } from '@/01-models/volume-access';
+import type { VolumeAccess } from '@/storage/service/volume-access';
 import type { WeshMount } from '@/features/wesh/types';
 import { openWorkflowShell } from './wesh';
 

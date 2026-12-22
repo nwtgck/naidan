@@ -36,6 +36,9 @@ vi.mock('@/components/ChatPane.vue', async () => {
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { ensureAllStringsForTest } from '@/strings/utils.test-support';
 import { storageService } from '@/storage/service';
+import * as sessionExport from '@/features/image-generation/session/export';
+import * as streamDownload from '@/utils/stream-download';
+import type { ImageGenerationExportSnapshot } from '@/storage/service/image-generation-export';
 import * as persistence from '@/storage/service/image-generation';
 import { deleteImageGenerationAsset } from '@/storage/service/image-generation-curation';
 import ImageGenerationCurationActions from '@/features/image-generation/components/ImageGenerationCurationActions.vue';
@@ -64,9 +67,9 @@ import { createImageGenerationQueryWorker } from '@/features/image-generation/se
 import { generationQueryResultSchema } from '@/features/image-generation/session/query-worker/types';
 import { useImageGenerationWorkspace, type ImageGenerationWorkspaceView } from './use-image-generation-workspace';
 
-const mocks = vi.hoisted(() => ({ remove: vi.fn(), confirm: vi.fn(), publish: vi.fn(), subscribe: vi.fn(), getFile: vi.fn(), storage: 'opfs' as StorageType, query: vi.fn() }));
+const mocks = vi.hoisted(() => ({ remove: vi.fn(), confirm: vi.fn(), publish: vi.fn(), subscribe: vi.fn(), getFile: vi.fn(), captureExport: vi.fn<typeof storageService.captureImageGenerationExport>(), storage: 'opfs' as StorageType, query: vi.fn() }));
 vi.mock('@/composables/useConfirm', () => ({ useConfirm: () => ({ showConfirm: mocks.confirm }) }));
-vi.mock('@/storage/service', () => ({ storageService: { subscribeLocalModelPromotions: vi.fn(() => () => {}), deleteImageGenerationOutput: mocks.remove, publishImageGeneration: mocks.publish, getCurrentType: () => mocks.storage, subscribeToChanges: mocks.subscribe, getFile: mocks.getFile } }));
+vi.mock('@/storage/service', () => ({ storageService: { subscribeLocalModelPromotions: vi.fn(() => () => {}), captureImageGenerationExport: mocks.captureExport, deleteImageGenerationOutput: mocks.remove, publishImageGeneration: mocks.publish, getCurrentType: () => mocks.storage, subscribeToChanges: mocks.subscribe, getFile: mocks.getFile } }));
 vi.mock('@/features/image-generation/session/query-worker/client', () => ({ createImageGenerationQueryClient: () => ({ query: mocks.query, async dispose() {} }) }));
 type Publication = Parameters<typeof storageService.publishImageGeneration>[0];
 type Listener = Parameters<typeof storageService.subscribeToChanges>[0]['listener'];
@@ -499,6 +502,64 @@ describe('Image Generation composition and lifetime', () => {
 });
 
 describe('Image Generation component connections', () => {
+  it.each(['cancel', 'unmount'] as const)('passes export capture cancellation from %s without starting an archive or download', async action => {
+    const fixture = await ready();
+    await fixture.view.newSession({ preserveDraft: false });
+    await fixture.view.flushDraft();
+    vi.spyOn(generationComposition, 'useImageGenerationWorkspace').mockReturnValueOnce(fixture.view);
+    const router = createRouter({ history: createMemoryHistory(), routes: [{ path: '/', component: ImageGeneration, props: { generation: fixture.generation, active: true } }] });
+    await router.push('/');
+    await router.isReady();
+    const finish = Promise.withResolvers<ImageGenerationExportSnapshot>();
+    mocks.captureExport.mockReturnValueOnce(finish.promise);
+    using archive = vi.spyOn(sessionExport, 'createImageGenerationArchive');
+    using download = vi.spyOn(streamDownload, 'downloadReadableStream');
+    const surface = mount(RouterView, { global: { plugins: [router] } });
+    let mounted = true;
+    try {
+      await flushPromises();
+      const exportButton = surface.findAll('button').find(button => button.text() === 'Export session');
+      expect(exportButton).toBeDefined();
+      await exportButton!.trigger('click');
+      await flushPromises();
+      expect(mocks.captureExport).toHaveBeenCalledExactlyOnceWith({
+        store: fixture.view.store.value,
+        sessionId: fixture.view.currentSession.value!.id,
+        signal: expect.any(AbortSignal),
+      });
+      const { signal } = mocks.captureExport.mock.lastCall![0];
+      expect(signal.aborted).toBe(false);
+
+      switch (action) {
+      case 'cancel': {
+        const cancelButton = surface.findAll('button').find(button => button.text() === 'Cancel');
+        expect(cancelButton).toBeDefined();
+        await cancelButton!.trigger('click');
+        break;
+      }
+      case 'unmount':
+        surface.unmount();
+        mounted = false;
+        break;
+      default: action satisfies never;
+      }
+      expect(signal.aborted).toBe(true);
+      finish.resolve({ metadata: [], binaries: [] });
+      await flushPromises();
+      expect(archive).not.toHaveBeenCalled();
+      expect(download).not.toHaveBeenCalled();
+      if (mounted) {
+        expect(surface.text()).toContain('Export cancelled.');
+      }
+    } finally {
+      if (mounted) {
+        surface.unmount();
+      }
+      finish.resolve({ metadata: [], binaries: [] });
+      await flushPromises();
+    }
+  });
+
   it('renders the existing editor, saves favorites from the gallery and opens selected-image details', async () => {
     const fixture = await ready();
     fixture.generation.parameters.value.prompt = '夜景の候補';

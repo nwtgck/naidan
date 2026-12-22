@@ -68,6 +68,7 @@ const PreparingChatActions = defineComponent({
     return () => h(ChatSidebarActionsView, { expanded: isSidebarOpen.value, contentReady: false, interaction: 'preparing', groupContext: undefined });
   },
 });
+const ModelActivity = defineAsyncComponent(() => import('./ModelActivity.vue'));
 const ChatSidebar = sidebarComponent({ loader: () => import('@/components/ChatSidebar.vue'), owner: 'chat' });
 const ChatSidebarActions = defineAsyncComponent({
   loader: () => import('@/components/ChatSidebarActions.vue'),
@@ -215,13 +216,14 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
       </div>
     </div>
 
-    <div :tw-class="['shrink-0 border-t border-gray-100 bg-gray-50/30 dark:border-gray-800 dark:bg-black/20', target === 'chat' ? 'space-y-3' : 'space-y-1', isSidebarOpen ? 'p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))]' : 'px-1 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))]']" data-testid="sidebar-footer">
+    <ModelActivity v-if="featuresActive" :expanded="isSidebarOpen" />
+    <div :tw-class="['shrink-0 space-y-1 border-t border-gray-100 bg-gray-50/30 dark:border-gray-800 dark:bg-black/20', isSidebarOpen ? 'px-2 pt-1 pb-[calc(0.5rem+env(safe-area-inset-bottom))]' : 'px-1 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))]']" data-testid="sidebar-footer">
       <RouterLink v-if="target !== 'chat' && target !== 'pending'" :to="chatReturnPath" :title="lazyStrings.AppSidebar__back_to_chats()" :aria-label="lazyStrings.AppSidebar__back_to_chats()" :tw-class="['flex items-center gap-2 rounded-xl p-2 text-xs font-medium text-gray-500 transition-colors hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-blue-500 dark:text-gray-400 dark:hover:bg-gray-800', { 'justify-center': !isSidebarOpen }]" data-testid="sidebar-back"><ArrowLeftIcon aria-hidden="true" tw-class="h-4 w-4 shrink-0" /><span v-if="isSidebarOpen">{{ lazyStrings.AppSidebar__back_to_chats() }}</span></RouterLink>
-      <!-- Reserve the existing two-line model trigger while its controller loads. -->
-      <div v-if="target === 'chat'" :hidden="!isSidebarOpen" tw-class="relative min-h-[62px] px-1" data-testid="sidebar-model-controls">
+      <!-- Reserve the compact two-line trigger while its controller loads. -->
+      <div v-if="target === 'chat'" :hidden="!isSidebarOpen" tw-class="relative min-h-11 px-1" data-testid="sidebar-model-controls">
         <ChatSidebarModelControls v-if="featuresActive" :expanded="isSidebarOpen" @vue:mounted="modelControlsReady = true" />
-        <div v-if="!modelControlsReady" aria-hidden="true" tw-class="absolute inset-0 flex animate-pulse flex-col gap-1 px-4 py-2.5 motion-reduce:animate-none" data-testid="sidebar-model-preparing">
-          <div tw-class="flex h-4 items-center"><span tw-class="h-2 w-20 rounded bg-gray-100 dark:bg-gray-800/60" /></div>
+        <div v-if="!modelControlsReady" aria-hidden="true" tw-class="absolute inset-0 flex animate-pulse flex-col justify-center px-3 py-1 motion-reduce:animate-none" data-testid="sidebar-model-preparing">
+          <div tw-class="flex h-3.5 items-center"><span tw-class="h-2 w-20 rounded bg-gray-100 dark:bg-gray-800/60" /></div>
           <div tw-class="flex h-5 items-center"><span tw-class="h-2 w-2/3 rounded bg-gray-100 dark:bg-gray-800/60" /></div>
         </div>
       </div>

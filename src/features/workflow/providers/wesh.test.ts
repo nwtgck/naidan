@@ -1,6 +1,6 @@
 import { beforeEach, it, expect, vi } from 'vitest';
 import type { WeshWorkerClient } from '@/features/wesh/worker/types';
-import type { VolumeAccess } from '@/01-models/volume-access';
+import type { VolumeAccess } from '@/storage/service/volume-access';
 import { toVolumeId } from '@/01-models/ids';
 import { createWorkflowTestFileSystem } from '@/storage/service/workflow-files.test-support';
 import { openWorkflowShell } from './wesh';

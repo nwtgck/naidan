@@ -1,3 +1,4 @@
+import { createSpeechBuffers } from '@/features/speech-cpp-browser/worker/buffers';
 import type { AudioProgressCallback } from '@/01-models/audio-inference';
 import { speechError, speechFailure } from '@/features/speech-cpp-browser/types';
 import { loadSpeechCore } from '@/features/speech-cpp-browser/worker/core-loader';
@@ -13,6 +14,7 @@ export function createProductionWorker({ signal, onProgress }: {
   let started = false;
   return {
     async run({ ...request }) {
+      const meter = createSpeechBuffers({});
       try {
         if (started) {
           throw speechError({ code: 'invalid_state', message: 'A production Worker handles a single request' });
@@ -44,6 +46,7 @@ export function createProductionWorker({ signal, onProgress }: {
         });
         onProgress({ value: { phase: 'loading', completed: 0, total } });
         const { core, helpers } = await loadSpeechCore({ artifact, baseUrl, onProgress: reportLoad });
+        meter.attach({ core });
         signal.throwIfAborted();
         const output = await runNativeAudio({
           file,
@@ -71,6 +74,8 @@ export function createProductionWorker({ signal, onProgress }: {
         return workerTransfer({ value: { kind: 'completed' as const, output }, transferables: [output.samples.buffer] });
       } catch (error) {
         return { kind: 'failed', failure: speechFailure({ error }) };
+      } finally {
+        meter.stop();
       }
     },
   };

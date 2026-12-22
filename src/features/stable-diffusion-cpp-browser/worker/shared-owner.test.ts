@@ -294,6 +294,8 @@ it('only stops the selected Shared model, including while another model replaces
   await expect(first.api.releaseResources(releaseRequest({ resourceId: firstResourceId }))).resolves.toBe('idle');
   expect(mocks.cancel).not.toHaveBeenCalled();
 
+  await expect(first.api.releaseResources({ ...releaseRequest({ resourceId: loaded[1]! }), idleOnly: true })).resolves.toBe('busy');
+  expect(mocks.cancel).not.toHaveBeenCalled();
   const releasing = first.api.releaseResources(releaseRequest({ resourceId: loaded[1]! }));
   await vi.waitFor(() => expect(mocks.cancel).toHaveBeenCalledOnce());
   native.resolve(result);
@@ -402,7 +404,29 @@ it('allows a late observer to measure the exact idle Shared resource without bin
   void settle;
 });
 
-it('accepts resource observers only while an inference port owns the worker', async () => {
+it('retains a resident image through a producer reload until the last observing tab leaves', async () => {
+  const shutdown = vi.fn();
+  const owner = createSharedImageOwner({ shutdown });
+  using producer = attach({ owner, connectionId: 'producer' });
+  const resourceId = crypto.randomUUID();
+  await producer.api.generate(managedRequest(), vi.fn());
+  mocks.reportModelActivity?.({ activity: { resourceId } });
+  using observer = connectionFixture({ connectionId: 'observer' });
+  const resources = owner.createObserverApi({ connection: observer.connection });
+  producer.detach();
+  await expect(resources.getResourceActivity()).resolves.toMatchObject({ active: false, resourceId });
+  expect(mocks.release).not.toHaveBeenCalled();
+  using reloaded = connectionFixture({ connectionId: 'reloaded' });
+  const returningPage = owner.createObserverApi({ connection: reloaded.connection });
+  observer.detach();
+  await expect(returningPage.getResourceActivity()).resolves.toMatchObject({ resourceId });
+  expect(shutdown).not.toHaveBeenCalled();
+  reloaded.detach();
+  await vi.waitFor(() => expect(shutdown).toHaveBeenCalledOnce());
+  expect(mocks.release).toHaveBeenCalledOnce();
+});
+
+it('rejects an observer before inference starts and retires the empty worker on disconnect', async () => {
   const shutdown = vi.fn(), onInferenceSettled = vi.fn();
   const owner = createSharedImageOwner({ shutdown, onInferenceSettled });
   using observer = connectionFixture({ connectionId: 'observer' });

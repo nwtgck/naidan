@@ -923,6 +923,7 @@ defineExpose({
                 @update:model="m => editImageParams.model = m"
               />
             </div>
+            <p v-if="isProcessing && draft.role === 'user' && !isSavingEdit" data-testid="edit-stops-processing" tw-class="px-3 pb-3 text-xs text-gray-500 dark:text-gray-400">{{ lazyStrings.MessageItem__saving_or_sending_stops_the_current_operation() }}</p>
             <p v-if="editFailure" role="alert" tw-class="px-3 pb-3 text-sm text-gray-600 dark:text-gray-300">{{ editFailure === 'chat_changed' ? lazyStrings.HistoryManipulationModal__chat_changed_your_edits_are_kept() : lazyStrings.MessagePartsEditor__could_not_apply_the_edit_your_draft_is_kept() }}</p>
           </MessagePartsEditor>
         </fieldset>
@@ -1017,7 +1018,7 @@ defineExpose({
               :is-image-response="isImageResponse"
               :is-user="isUser"
               :is-generating="isGenerating"
-              :can-edit="props.beginEdit !== undefined && !isProcessing && !isMessageEditPending({ chatId, messageId: message.id })"
+              :can-edit="props.beginEdit !== undefined && (isUser || !isProcessing) && !isMessageEditPending({ chatId, messageId: message.id })"
               v-model:show-extensions="showExtensions"
               :speech-text="speechText"
               :display-content="displayContent"
