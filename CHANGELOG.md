@@ -27,6 +27,38 @@ See changelog-unreleased/AGENTS.md for instructions.
 Do not add entries directly here during ordinary development.
 -->
 
+## [0.83.0] - 2026-12-22
+
+### Added
+
+- Open the current chat group’s settings from the group name or the chat header menu and see which settings the chat overrides.
+- See measured GPU and CPU memory in the sidebar and model picker. Open the summary to check model activity, loading progress and text generation speed where available, unload models or adjust settings. Unload models individually or in bulk, including while another model is loading. Unloading a running model stops its current task.
+- Set separate GPU and CPU memory targets for browser models alongside the worker model count limit. If loading a model would exceed a target, Naidan unloads older unused models first and lets the new model continue loading.
+- See overall progress and the current step in the assistant message while a llama.cpp chat model gets ready. Expand the details for elapsed time, step timings and individual loading percentages when available. Waiting for a reply is shown separately.
+
+### Changed
+
+- Choose the global setting, turn Qwen4 optimization on or off, or compare these choices in llama.cpp browser diagnostics. Comparisons recognize Qwen4 and qwen4exp names, including those separated by underscores. Matching choices run once. Optional operation placement checks run without Qwen4 lookahead and stay out of speed comparisons. Results distinguish the requested setting from the model's reported optimization.
+- Model launch and llama.cpp browser diagnostics now show the current preparation step, including context retries and cache checks. Weight loading shows a percentage when the total is known. Registered model graphs also show how much weight data has been processed.
+- Short text prompts with Qwen4 optimization enabled can now use one-token decoding to avoid the cost of lookahead in llama.cpp browser chat. This applies to the Qwen4 35B Q4_K_M model on supported Apple GPUs using default sampling and the balanced or speed-priority memory policy. When a short prompt is reused in full, regeneration can also use this path.
+- With a compatible runtime and speed priority, Qwen4 can keep the same model context when tools are turned off and defer loading additional GPU weights until lookahead is needed. Tool-enabled requests continue to use ordinary decoding.
+- Applying a PWA update now asks all open tabs of the same Naidan app to reload.
+  Save work in every tab first, including any in-memory conversations you want to keep.
+- Edit a user message while the chat is busy. Saving or sending the edit stops the current operation and creates a new branch. Cancelling the edit leaves the operation running.
+- Keep shared models loaded across a tab reload or closure while another Naidan tab remains connected to the same worker. Models that rely on temporary files from the closed tab are released.
+
+### Fixed
+
+- Find matches throughout generated chat messages with `rg` in Wesh, including text beyond the initial 4 KiB.
+- Open the Connection tab instead of a blank Settings panel when a URL names an unknown tab.
+- Keep File Explorer columns up to date when you leave and return to a folder while an earlier directory read is still pending.
+- Stop loading additional images after cancelling an image generation session ZIP export.
+- Keep existing files when Wesh `zip` or `unzip` cannot create a temporary file because its name is already in use.
+- Fix File Explorer copying, downloading, or deleting previously selected files instead of the intended files after switching to column view.
+- If the browser reports an error while registering a folder copied to unencrypted browser storage, Naidan now checks whether the save succeeded. Retrying registration no longer undoes a later rename.
+- Restore the saved text when reopening chat or chat group system prompt settings in Replace or Append mode.
+- Inspect the files of an inherited local model in the model picker. Choosing a different quantization overrides the model for the current chat and leaves the chat group unchanged.
+
 ## [0.82.0] - 2026-12-20
 
 ### Added
@@ -1508,7 +1540,8 @@ Do not add entries directly here during ordinary development.
 - Concurrent responses in different chats and synchronization between browser tabs.
 - Browser-local conversation storage, data import/export, standalone browser downloads, and a local HTTP-server executable.
 
-[Unreleased]: https://github.com/nwtgck/naidan/compare/v0.82.0...develop
+[Unreleased]: https://github.com/nwtgck/naidan/compare/v0.83.0...develop
+[0.83.0]: https://github.com/nwtgck/naidan/compare/v0.82.0...v0.83.0
 [0.82.0]: https://github.com/nwtgck/naidan/compare/v0.81.0...v0.82.0
 [0.81.0]: https://github.com/nwtgck/naidan/compare/v0.80.0...v0.81.0
 [0.80.0]: https://github.com/nwtgck/naidan/compare/v0.79.0...v0.80.0
