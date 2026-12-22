@@ -71,6 +71,35 @@ function fixture({ pointerBytes }: { pointerBytes: 4 | 8 }) {
 }
 
 describe('projector callback ownership', () => {
+  it.each([4, 8] as const)('throttles chat encoder progress with %i-byte pointers and stops counting when a second encoder starts', async pointerBytes => {
+    const f = fixture({ pointerBytes });
+    const samples: number[] = [];
+    f.api.mtmd_init_from_file.mockImplementationOnce(async () => {
+      using clock = vi.spyOn(performance, 'now').mockReturnValue(10);
+      const [notify, signature] = vi.mocked(f.core.module.addFunction).mock.calls[0]!;
+      expect(signature).toBe(pointerBytes === 8 ? 'ifj' : 'ifi');
+      expect(f.fields.get('progress_callback')).toBe(7n);
+      expect(notify(0, 0)).toBe(1);
+      notify(0.1, 0);
+      clock.mockReturnValue(200);
+      notify(0.5, 0);
+      notify(0.1, 0);
+      notify(1, 0);
+      return 500n;
+    });
+    const projector = await loadProjector({ core: f.core, model, file: f.file, profile: 'cpu-wasm32', debug: 'off', signal: undefined, visionBf16Storage: undefined, observation: 'disabled', onProgress: ({ fraction }) => samples.push(fraction) });
+    await using _projector = { [Symbol.asyncDispose]: () => projector.release() };
+    expect(samples).toEqual([0, 0.5, 1]);
+    expect(f.removeFunction).toHaveBeenCalledExactlyOnceWith(7);
+  });
+
+  it('detaches chat encoder progress when initialization fails', async () => {
+    const f = fixture({ pointerBytes: 8 });
+    f.api.mtmd_init_from_file.mockRejectedValueOnce(new Error('failed'));
+    await expect(loadProjector({ core: f.core, model, file: f.file, profile: 'cpu-wasm32', debug: 'off', signal: undefined, visionBf16Storage: undefined, observation: 'disabled', onProgress: () => {} })).rejects.toThrow();
+    expect(f.removeFunction).toHaveBeenCalledExactlyOnceWith(7);
+  });
+
   it('forwards a host tail capability during loading and disposes its cache afterward', async () => {
     const f = fixture({ pointerBytes: 4 });
     const size = 100000;
@@ -182,6 +211,7 @@ describe('projector callback ownership', () => {
 it.each(['cpu', 'profile'] as const)('applies the explicit %s audio backend independently of a WebGPU backbone', async backend => {
   const f = fixture({ pointerBytes: 8 });
   const projector = await loadProjectorForBackend({ core: f.core, model, file: f.file, profile: 'webgpu-wasm64-jspi', debug: 'off', signal: undefined, backend, visionBf16Storage: undefined, observation: 'disabled', purpose: 'audio' });
+  expect(f.addFunction).not.toHaveBeenCalled();
   expect(f.fields.get('use_gpu')).toBe(backend === 'profile' ? 1 : 0);
   expect(f.fields.get('n_threads')).toBe(1);
   await projector.release();

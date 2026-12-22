@@ -218,10 +218,10 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
         }
         connectedSharedName = name;
         stopSharedRuntime = () => stopSharedRuntimeOnConnection({ connection });
-        releaseSharedLoadedModel = async ({ modelId }) => {
+        releaseSharedLoadedModel = async ({ modelId, idleOnly }) => {
           const expiresAt = runtimeControlNow() + modelReleaseAdmissionMs;
           return releaseLoadedModelResultSchema.parse(await waitForRuntimeControl({
-            result: connection.call({ operation: ({ remote }) => remote.releaseLoadedModel({ modelId, sourceScopeId: undefined, expiresAt }) }),
+            result: connection.call({ operation: ({ remote }) => remote.releaseLoadedModel({ modelId, sourceScopeId: undefined, expiresAt, ...(idleOnly && { idleOnly }) }) }),
           }));
         };
         let activityRevision = 0;
@@ -512,8 +512,8 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
       await stopSharedRuntime();
       measuredRuntimeUnconfirmed = false;
     },
-    async releaseSharedLoadedModel({ modelId }) {
-      return sharedLoadedModels?.modelIds?.includes(modelId) ? (await releaseSharedLoadedModel?.({ modelId })) ?? 'idle' : 'idle';
+    async releaseSharedLoadedModel({ modelId, idleOnly }) {
+      return sharedLoadedModels?.modelIds?.includes(modelId) ? (await releaseSharedLoadedModel?.({ modelId, ...(idleOnly && { idleOnly }) })) ?? 'idle' : 'idle';
     },
     async releaseLoadedModel({ modelId }) {
       return dedicated?.getLoadedModels?.()?.modelIds?.includes(modelId) ? (await dedicated.releaseLoadedModel?.({ modelId })) ?? 'idle' : 'idle';

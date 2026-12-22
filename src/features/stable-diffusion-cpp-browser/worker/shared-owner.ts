@@ -46,7 +46,7 @@ export function createSharedImageOwner({ shutdown, onInferenceSettled }: { shutd
   }
 
   function getActivity({ receiver }: { receiver: SharedWorkerServerConnection }): Awaited<ReturnType<SharedImageWorker['getResourceActivity']>> {
-    const { resourceId, loadingResourceId, runningResourceId, wasmCapacityBytes } = resident?.activity ?? {};
+    const { resourceId, loadingResourceId, runningResourceId, wasmCapacityBytes, buffers } = resident?.activity ?? {};
     const currentUsesResident = generation !== undefined && generation.worker === resident?.worker;
     return {
       type: 'naidan-image-shared-activity-v1',
@@ -54,6 +54,7 @@ export function createSharedImageOwner({ shutdown, onInferenceSettled }: { shutd
       resourceId,
       loadingResourceId: currentUsesResident ? loadingResourceId : undefined,
       runningResourceId: currentUsesResident ? runningResourceId : undefined,
+      ...(buffers && (resourceId || currentUsesResident && loadingResourceId) ? { buffers } : {}),
       ...(wasmCapacityBytes === undefined ? {} : { wasmCapacityBytes }),
     };
   }
@@ -230,8 +231,9 @@ export function createSharedImageOwner({ shutdown, onInferenceSettled }: { shutd
       },
       async releaseResources({ resourceId: requestedResourceId, deadlineAt: requestedDeadlineAt, ...unhandled }) {
         connection.signal.throwIfAborted();
-        const { resourceId, deadlineAt } = imageResourceReleaseRequestSchema.parse({ resourceId: requestedResourceId, deadlineAt: requestedDeadlineAt, ...unhandled });
-        if (resourceRelease !== undefined) {
+        const { resourceId, deadlineAt, idleOnly } = imageResourceReleaseRequestSchema.parse({ resourceId: requestedResourceId, deadlineAt: requestedDeadlineAt, ...unhandled });
+        // Inference can start after another tab decided this model was idle.
+        if (resourceRelease !== undefined || (idleOnly && generation)) {
           return 'busy';
         }
         const blocked = modelReleaseBlocked({ resourceId });
@@ -247,12 +249,29 @@ export function createSharedImageOwner({ shutdown, onInferenceSettled }: { shutd
     };
   }
 
+  function retireIfUnowned(): void {
+    if (retired || closingWithoutOwners || residentSessionIdsByConnection.size > 0) {
+      return;
+    }
+    // An attached tab can keep a resident model through a producer reload.
+    // A document without a completed port handshake cannot retain the cache.
+    if (resourceObservers.size > 0 && resident?.activity.resourceId) {
+      return;
+    }
+    closingWithoutOwners = true;
+    revokeResourceObservers();
+    retireWithoutOwnersWhenIdle();
+  }
+
   function createObserverApi({ connection }: { connection: SharedWorkerServerConnection }): WorkerServerApi<SharedImageResourceWorker> {
-    if (retired || closingWithoutOwners || residentSessionIdsByConnection.size === 0) {
+    if (retired || closingWithoutOwners || (residentSessionIdsByConnection.size === 0 && resourceObservers.size === 0)) {
       throw new Error('No running image worker to observe');
     }
     resourceObservers.add(connection);
-    connection.signal.addEventListener('abort', () => resourceObservers.delete(connection), { once: true });
+    connection.signal.addEventListener('abort', () => {
+      resourceObservers.delete(connection);
+      retireIfUnowned();
+    }, { once: true });
     return createResourcesApi({ connection });
   }
 
@@ -414,12 +433,7 @@ export function createSharedImageOwner({ shutdown, onInferenceSettled }: { shutd
       if (generation?.connection === connection) {
         api.cancel({ control: { type: 'naidan-image-cancel-v1', runId: generation.runId } });
       }
-      // A document can keep the physical Worker alive without completing a port handshake.
-      if (!retired && residentSessionIdsByConnection.size === 0) {
-        closingWithoutOwners = true;
-        revokeResourceObservers();
-        retireWithoutOwnersWhenIdle();
-      }
+      retireIfUnowned();
     }, { once: true });
     return api;
   }

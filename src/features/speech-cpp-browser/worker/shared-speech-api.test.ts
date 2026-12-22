@@ -31,12 +31,12 @@ function createConnection({ connectionId, isOwnerAlive }: { connectionId: string
   };
 }
 
-it('observes and releases recognition without retaining the worker after its last inference connection closes', async () => {
+it.each(['manual', 'disconnect'] as const)('keeps observed speech models until unload or the last tab leaves (%s)', async mode => {
   const releaseModel = vi.fn(async () => {});
   const announce = vi.fn();
   const advertiseResources = vi.fn<({ signal }: { signal: AbortSignal }) => () => void>(() => announce);
   stubs.dialogue.mockReturnValue({ api: { releaseModel: async () => {} } });
-  stubs.recognition.mockReturnValue({ api: { loadModel: async () => ({ kind: 'loaded', model: recognitionInfo }), releaseModel }, readWasmCapacityBytes: () => 65536 });
+  stubs.recognition.mockReturnValue({ api: { loadModel: async () => ({ kind: 'loaded', model: recognitionInfo }), releaseModel }, readBuffers: () => ({ gpuBytes: 98765, cpuBytes: 4000 }), readWasmCapacityBytes: () => 65536 });
   const artifact = { profile: 'webgpu-wasm32-jspi', modulePath: 'core.js', wasmPath: 'core.wasm', helpersPath: 'host.js', schemaSha256: 'a'.repeat(64), wasmSha256: 'b'.repeat(64), wasmBytes: 8 } as const;
   const baseUrl = 'https://example.test/';
   const shared = createSharedSpeechApi({ artifact, baseUrl, advertiseResources, retireRuntime: undefined });
@@ -59,13 +59,27 @@ it('observes and releases recognition without retaining the worker after its las
 
   const resources = shared.openResources({ connection: observer.connection });
   const activity = await resources.getResourceActivity();
-  expect(activity).toMatchObject({ loadedModelCount: 1, recognitionModelGeneration: result.modelGeneration, recognitionWasmCapacityBytes: 65536 });
+  expect(activity).toMatchObject({ loadedModelCount: 1, recognitionModelGeneration: result.modelGeneration, recognitionWasmCapacityBytes: 65536, recognitionBuffers: { gpuBytes: 98765, cpuBytes: 4000 } });
   expect(announce).toHaveBeenCalledOnce();
   dialogue.connection.revoke({ reason: 'retired' });
   expect(observer.connection.signal.aborted).toBe(false);
   expect(advertisement?.signal.aborted).toBe(false);
   await expect(resources.getResourceActivity()).resolves.toEqual(activity);
   expect(releaseModel).not.toHaveBeenCalled();
+  if (mode === 'disconnect') {
+    first.connection.revoke({ reason: 'retired' });
+    await expect(resources.getResourceActivity()).resolves.toEqual(activity);
+    expect(releaseModel).not.toHaveBeenCalled();
+    expect(advertisement?.signal.aborted).toBe(false);
+    using reloaded = createConnection({ connectionId: 'reloaded', isOwnerAlive: async () => true });
+    const returningPage = shared.openResources({ connection: reloaded.connection });
+    observer.connection.revoke({ reason: 'retired' });
+    await expect(returningPage.getResourceActivity()).resolves.toEqual(activity);
+    reloaded.connection.revoke({ reason: 'retired' });
+    await vi.waitFor(() => expect(releaseModel).toHaveBeenCalledOnce());
+    expect(advertisement?.signal.aborted).toBe(true);
+    return;
+  }
   await expect(resources.releaseModelResource({
     deadlineMs: Date.now() + 3000,
     request: { workerInstanceId: activity.workerInstanceId, role: 'recognition', modelGeneration: result.modelGeneration },
@@ -91,7 +105,7 @@ it('drains an unowned native model even after its observer left and waits before
   const announce = vi.fn();
   const advertiseResources = vi.fn<({ signal }: { signal: AbortSignal }) => () => void>(() => announce);
   stubs.dialogue.mockReturnValue({ api: { releaseModel: async () => {} } });
-  stubs.recognition.mockReturnValue({ api: { loadModel, transcribe: () => running.promise, releaseModel }, readWasmCapacityBytes: () => undefined, cancel });
+  stubs.recognition.mockReturnValue({ api: { loadModel, transcribe: () => running.promise, releaseModel }, readBuffers: () => undefined, readWasmCapacityBytes: () => undefined, cancel });
   const artifact = { profile: 'webgpu-wasm32-jspi', modulePath: 'core.js', wasmPath: 'core.wasm', helpersPath: 'host.js', schemaSha256: 'a'.repeat(64), wasmSha256: 'b'.repeat(64), wasmBytes: 8 } as const;
   const baseUrl = 'https://example.test/';
   const shared = createSharedSpeechApi({ artifact, baseUrl, advertiseResources, retireRuntime: undefined });
@@ -139,7 +153,7 @@ it.each([{ releaseFailed: false }, { releaseFailed: true }])('clears an unowned 
   const loadModel = vi.fn(async () => ({ kind: 'loaded', model: recognitionInfo }));
   const retireRuntime = vi.fn();
   stubs.dialogue.mockReturnValue({ api: { releaseModel: async () => {} } });
-  stubs.recognition.mockReturnValue({ api: { loadModel, releaseModel }, readWasmCapacityBytes: () => undefined });
+  stubs.recognition.mockReturnValue({ api: { loadModel, releaseModel }, readBuffers: () => undefined, readWasmCapacityBytes: () => undefined });
   const artifact = { profile: 'webgpu-wasm32-jspi', modulePath: 'core.js', wasmPath: 'core.wasm', helpersPath: 'host.js', schemaSha256: 'a'.repeat(64), wasmSha256: 'b'.repeat(64), wasmBytes: 8 } as const;
   const baseUrl = 'https://example.test/';
   const shared = createSharedSpeechApi({ artifact, baseUrl, advertiseResources: () => () => {}, retireRuntime });
@@ -185,7 +199,7 @@ it('only revokes a departed dialogue owner after its queued PCM has settled', as
       state = { ...state, phase: 'completed' };
       onState?.({ state });
     });
-    return { api: { loadModel, start, cancel }, getState: () => state, waitForInput: async () => {}, readWasmCapacityBytes: () => undefined };
+    return { api: { loadModel, start, cancel }, getState: () => state, waitForInput: async () => {}, readBuffers: () => undefined, readWasmCapacityBytes: () => undefined };
   });
   stubs.recognition.mockReturnValue({});
 
@@ -224,7 +238,7 @@ it('returns the native recognition failure over the wire without publishing a mo
   stubs.dialogue.mockReturnValue({});
   const failure = { code: 'invalid_model', message: 'Unsupported tensor layout', nativeStatus: 17, nativeInput: 'model' } as const;
   const loadModel = vi.fn(async () => ({ kind: 'failed', failure }));
-  stubs.recognition.mockReturnValue({ api: { loadModel } });
+  stubs.recognition.mockReturnValue({ api: { loadModel }, readBuffers: () => undefined });
   const artifact = { profile: 'webgpu-wasm32-jspi', modulePath: 'core.js', wasmPath: 'core.wasm', helpersPath: 'host.js', schemaSha256: 'a'.repeat(64), wasmSha256: 'b'.repeat(64), wasmBytes: 8 } as const;
   const baseUrl = 'https://example.test/';
   const shared = createSharedSpeechApi({ artifact, baseUrl, advertiseResources: undefined, retireRuntime: undefined });
@@ -247,6 +261,7 @@ it('preserves a contending recognition binding and delivers native failure befor
   stubs.recognition.mockReturnValue({
     api: { loadModel: async () => ({ kind: 'loaded', model: recognitionInfo }), transcribe, releaseModel },
     getModel: () => recognitionInfo,
+    readBuffers: () => undefined,
     readWasmCapacityBytes: () => undefined,
     cancel() {},
   });
@@ -290,6 +305,7 @@ it('drains recognition owned by another tab before releasing resources and keeps
   stubs.recognition.mockReturnValue({
     api: { loadModel: async () => ({ kind: 'loaded', model: recognitionInfo }), transcribe, releaseModel },
     getModel: () => recognitionInfo,
+    readBuffers: () => undefined,
     readWasmCapacityBytes,
     cancel,
   });
@@ -350,8 +366,8 @@ it('stops and releases only the requested shared model from a connection using t
   const closeGate = Promise.withResolvers<void>();
   const dialogueCancel = vi.fn(), recognitionCancel = vi.fn();
   const dialogueRelease = vi.fn(async () => {}), recognitionRelease = vi.fn(() => closeGate.promise);
-  stubs.dialogue.mockReturnValue({ api: { loadModel: async () => {}, start: async () => {}, stop: async () => {}, cancel: dialogueCancel, releaseModel: dialogueRelease }, readWasmCapacityBytes: () => undefined });
-  stubs.recognition.mockReturnValue({ api: { loadModel: async () => ({ kind: 'loaded', model: recognitionInfo }), transcribe: () => running.promise, releaseModel: recognitionRelease }, readWasmCapacityBytes: () => undefined, cancel: recognitionCancel });
+  stubs.dialogue.mockReturnValue({ api: { loadModel: async () => {}, start: async () => {}, stop: async () => {}, cancel: dialogueCancel, releaseModel: dialogueRelease }, readBuffers: () => undefined, readWasmCapacityBytes: () => undefined });
+  stubs.recognition.mockReturnValue({ api: { loadModel: async () => ({ kind: 'loaded', model: recognitionInfo }), transcribe: () => running.promise, releaseModel: recognitionRelease }, readBuffers: () => undefined, readWasmCapacityBytes: () => undefined, cancel: recognitionCancel });
   const artifact = { profile: 'webgpu-wasm32-jspi', modulePath: 'core.js', wasmPath: 'core.wasm', helpersPath: 'host.js', schemaSha256: 'a'.repeat(64), wasmSha256: 'b'.repeat(64), wasmBytes: 8 } as const;
   const baseUrl = 'https://example.test/';
   const shared = createSharedSpeechApi({ artifact, baseUrl, advertiseResources: undefined, retireRuntime: undefined });
@@ -386,6 +402,8 @@ it('stops and releases only the requested shared model from a connection using t
     expect(dialogueCancel).not.toHaveBeenCalled();
     await expect(dialogue.getResourceActivity()).resolves.toMatchObject({ recognitionRunningModelGeneration: r.modelGeneration });
 
+    await expect(dialogue.releaseModelResource({ request: { ...resource, idleOnly: true }, deadlineMs: Date.now() + 3000 })).resolves.toBe('busy');
+    expect(recognitionCancel).not.toHaveBeenCalled();
     releasing = dialogue.releaseModelResource({ request: resource, deadlineMs: Date.now() + 3000 });
     await vi.waitFor(() => expect(recognitionCancel).toHaveBeenCalledOnce());
     expect(dialogueCancel).not.toHaveBeenCalled();

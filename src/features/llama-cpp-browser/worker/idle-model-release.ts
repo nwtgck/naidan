@@ -2,7 +2,7 @@ import { LlamaCppBrowserError } from '@/features/llama-cpp-browser/types';
 import { canReportModelId, type WorkerResolvedModel } from './model-transport-schema';
 import { runtimeControlNow, type ReleaseLoadedModelResult } from './types';
 
-type ReleaseTarget = { modelId: string, sourceScopeId: string };
+type ReleaseTarget = { modelId: string, sourceScopeId: string | undefined };
 type BoundaryResult = ReleaseLoadedModelResult | 'after-generation';
 export type IdleModelReleaseBoundary = ({ beforeRelease }: { beforeRelease: (() => Promise<void>) | undefined }) => Promise<void> | undefined;
 type PendingRelease = {
@@ -15,7 +15,7 @@ type PendingRelease = {
 export function createIdleModelRelease() {
   let current: { model: WorkerResolvedModel, pending: Set<PendingRelease> } | undefined;
 
-  function enqueue({ modelId, sourceScopeId, expiresAt, signal }: { modelId: string, sourceScopeId: string, expiresAt: number, signal: AbortSignal }): Promise<BoundaryResult> | undefined {
+  function enqueue({ modelId, sourceScopeId, expiresAt, signal }: { modelId: string, sourceScopeId: string | undefined, expiresAt: number, signal: AbortSignal }): Promise<BoundaryResult> | undefined {
     const generation = current;
     if (!generation || (generation.model.modelId === modelId && canReportModelId({ files: generation.model.directory.files, sourceScopeId }))) {
       return;

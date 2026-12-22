@@ -228,17 +228,18 @@ it('subscribes to diagnostic notifications only while an explicit operation is a
   };
   await client.loadModel({ file: new File([], 'model.gguf') });
   const listeners = transport.listeners.get(transport.assigned.get(remote)!)!;
-  expect(listeners.size).toBe(2);
+  // State, PCM and buffer samples stay subscribed independently of diagnostics.
+  expect(listeners.size).toBe(3);
   emitState({ remote, phase: 'ready', model: info });
   const options = { inputSampleRate: 24000, maxSeconds: 10, language: 'ja', persona: undefined, name: undefined, seed: undefined };
   await client.start({ options });
-  expect(listeners.size).toBe(2);
+  expect(listeners.size).toBe(3);
   await client.stop({ mode: 'finish' });
   emitState({ remote, phase: 'ready', model: info });
   await client.start({ options, investigation: { operationId: 'diagnostic', source: 'investigation' } });
-  expect(listeners.size).toBe(3);
+  expect(listeners.size).toBe(4);
   await client.stop({ mode: 'finish' });
-  expect(listeners.size).toBe(2);
+  expect(listeners.size).toBe(3);
   void cleanup;
 });
 

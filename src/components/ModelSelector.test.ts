@@ -386,7 +386,87 @@ it('keeps the first-use hint visible until the download starts and omits progres
   expect(value.wrapper.get('[data-testid="model-selector-trigger"]').text()).toBe('Qwen speech');
 });
 
-it('refreshes the picker’s model inventory when its File Explorer closes', async () => {
+it('opens the exact inherited model without overriding it, even while the stored list is filtered', async () => {
+  const modelId = 'hf.co/owner/Model-GGUF:Q8_0';
+  const writeText = vi.fn<typeof navigator.clipboard.writeText>().mockResolvedValue(undefined);
+  vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+  using value = fixture({
+    props: {
+      allowClear: true,
+      surface: 'composer',
+      inheritedModel: { id: modelId, source: { label: 'Chat group', description: 'From chat group' } },
+      models: ['hf.co/owner/Model-GGUF:Q4_K_M', modelId].map(id => ({ id, label: id, description: undefined, availability: 'local' })),
+    },
+    slots: undefined,
+  });
+  await value.open();
+  await value.get({ testId: 'model-selector-filter' }).setValue('Q4_K_M');
+  const row = value.get({ testId: 'model-selector-inherited-row' });
+  expect(row.get('[data-testid="model-selector-clear-metadata"]').text()).toContain('Chat group');
+  const toggle = row.get('[data-testid="model-selector-stored-variant-details"]');
+  expect(toggle.attributes('aria-expanded')).toBe('false');
+  await toggle.trigger('click');
+  expect(toggle.attributes('aria-expanded')).toBe('true');
+  expect(row.find('[data-testid="model-selector-stored-model-files"]').exists()).toBe(true);
+  await row.get('[data-testid="model-selector-copy-model-id"]').trigger('click');
+  expect(writeText).toHaveBeenCalledExactlyOnceWith(modelId);
+  await toggle.trigger('click');
+  expect(row.find('[data-testid="model-selector-stored-model-files"]').exists()).toBe(false);
+  expect(value.wrapper.emitted('update:modelValue')).toBeUndefined();
+  expect(value.get({ testId: 'model-selector-dropdown' }).attributes('open')).toBeDefined();
+  await value.wrapper.setProps({ modelValue: 'hf.co/owner/Model-GGUF:Q4_K_M' });
+  await row.get('[data-testid="model-selector-clear"]').trigger('click');
+  expect(value.wrapper.emitted('update:modelValue')).toEqual([[undefined]]);
+});
+
+it('overrides the inherited model only when choosing a different quantization of that model', async () => {
+  const id = 'hf.co/owner/Model-GGUF:Q8_0';
+  const alternative = 'hf.co/owner/Model-GGUF:Q4_K_M';
+  const other = 'host/Models/owner/Model-GGUF:Q6_K';
+  using value = fixture({
+    props: {
+      allowClear: true,
+      surface: 'composer',
+      inheritedModel: { id, source: { label: 'Chat group', description: 'From chat group' } },
+      models: [alternative, id, other].map(model => ({ id: model, label: model, description: undefined, availability: 'local' })),
+    },
+    slots: undefined,
+  });
+  await value.open();
+  await value.get({ testId: 'model-selector-filter' }).setValue('Q6_K');
+  const row = value.get({ testId: 'model-selector-inherited-row' });
+  const picker = row.get('[data-testid="model-selector-stored-variant"]');
+  expect(picker.text()).toBe('Q8_0');
+  await picker.trigger('click');
+  expect(document.querySelector('[data-open="true"] [data-testid="settings-select-option-' + other + '"]')).toBeNull();
+  await value.get({ testId: 'settings-select-option-' + id }).trigger('click');
+  expect(value.wrapper.emitted('update:modelValue')).toBeUndefined();
+  await picker.trigger('click');
+  await value.get({ testId: 'settings-select-option-' + alternative }).trigger('click');
+  expect(value.wrapper.emitted('update:modelValue')).toEqual([[alternative]]);
+  expect(document.querySelector('[data-testid="model-selector-dropdown"]')).toBeNull();
+});
+
+it('only offers stored file details for inherited models in the local inventory', async () => {
+  using value = fixture({
+    props: {
+      allowClear: true,
+      inheritedModel: { id: 'remote', source: undefined },
+      models: [{ id: 'remote', label: 'Remote', description: undefined, availability: 'remote' }],
+    },
+    slots: undefined,
+  });
+  await value.open();
+  const popup = value.get({ testId: 'model-selector-dropdown' });
+  expect(popup.find('[data-testid="model-selector-inherited-row"]').exists()).toBe(false);
+  await value.wrapper.setProps({ inheritedModel: { id: 'stored/parakeet', source: undefined } });
+  expect(popup.find('[data-testid="model-selector-inherited-row"]').exists()).toBe(false);
+  await value.wrapper.setProps({ models });
+  const row = value.get({ testId: 'model-selector-inherited-row' });
+  expect(row.find('[data-testid="model-selector-stored-variant-details"]').exists()).toBe(true);
+});
+
+it.each([false, true])('refreshes the picker’s model inventory when its File Explorer closes (inherited: %s)', async inherited => {
   const modelId = '~user/model';
   const relativePath = 'model.gguf';
   const primary = { storageKind: 'temp' as const, relativePath, file: new File([], relativePath), registrationRevision: 1 };
@@ -410,18 +490,22 @@ it('refreshes the picker’s model inventory when its File Explorer closes', asy
   const refreshAfterFileExplorer = vi.fn();
   using value = fixture({
     props: {
-      modelValue: modelId,
+      modelValue: inherited ? undefined : modelId,
+      allowClear: inherited,
+      inheritedModel: inherited ? { id: modelId, source: { label: 'Global', description: 'From global settings' } } : undefined,
       models: [{ id: modelId, label: modelId, description: undefined, availability: 'local' }],
       refreshAfterFileExplorer,
     },
     slots: undefined,
   });
   await value.open();
-  await value.get({ testId: 'model-selector-stored-variant-details' }).trigger('click');
+  const row = value.get({ testId: inherited ? 'model-selector-inherited-row' : 'model-selector-stored-variant-group' });
+  await row.get('[data-testid="model-selector-stored-variant-details"]').trigger('click');
   await flushPromises();
   await value.get({ testId: 'model-selector-open-model-folders' }).trigger('click');
   await flushPromises();
   expect(isFileExplorerOpen.value).toBe(true);
+  expect(value.wrapper.emitted('update:modelValue')).toBeUndefined();
   expect(refreshAfterFileExplorer).not.toHaveBeenCalled();
   closeFileExplorer();
   expect(refreshAfterFileExplorer).toHaveBeenCalledOnce();

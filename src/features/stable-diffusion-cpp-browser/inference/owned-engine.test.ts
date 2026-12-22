@@ -37,6 +37,30 @@ it('is lazy and prevents concurrent native work before it starts', async () => {
   b.dispose();
 });
 
+it('reports current device and host bytes for the same image model while loading, running and resident', async () => {
+  const { a, b, args, engine, raw, gate, output } = fixture();
+  const resourceId = '00000000-0000-4000-8000-000000000001';
+  const buffers = { gpuBytes: 2 ** 33, cpuBytes: 65536 };
+  raw.getNativeModelActivity = () => ({ loadingResourceId: resourceId, buffers });
+  const pending = a.generate(args);
+  expect(engine.resources.getModelActivity?.()).toEqual({
+    loadingModels: [{ resourceId, role: 'image' }],
+    buffers: [{ resourceId, ...buffers }],
+  });
+  raw.getNativeModelActivity = () => ({ resourceId, runningResourceId: resourceId, buffers });
+  expect(engine.resources.getModelActivity?.()).toEqual({
+    runningResourceIds: [resourceId],
+    buffers: [{ resourceId, ...buffers }],
+  });
+  raw.getNativeModelActivity = () => ({ resourceId, buffers });
+  gate.resolve(output);
+  await pending;
+  expect(engine.resources.getModelActivity?.()).toEqual({ buffers: [{ resourceId, ...buffers }] });
+  expect(raw.inspectEngine).not.toHaveBeenCalled();
+  a.dispose();
+  b.dispose();
+});
+
 it('switches a cold benchmark to a Dedicated client without giving up the page reservation', async () => {
   const { engine, a, b, factory, raw, args, gate, output } = fixture();
   const first = a.generate(args);

@@ -177,7 +177,9 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
     if (retired || active || live || closingLive || releasing || manualRelease) {
       return;
     }
-    if (inferenceConnections.size === 0) {
+    // Resource ports keep the cache alive across a producer reload without
+    // gaining an inference binding or access to that producer's private files.
+    if (connections.size === 0) {
       if (runtimeUsed) {
         void releaseRuntime().catch(() => {});
       } else if (wasObserved) {
@@ -369,7 +371,7 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
     return completion.promise;
   }
 
-  async function releaseVisibleLoadedModel({ modelId, connection, expiresAt }: { modelId: string, connection: SharedWorkerServerConnection, expiresAt: number }): Promise<ReleaseLoadedModelResult> {
+  async function releaseVisibleLoadedModel({ modelId, connection, expiresAt, idleOnly }: { modelId: string, connection: SharedWorkerServerConnection, expiresAt: number, idleOnly: true | undefined }): Promise<ReleaseLoadedModelResult> {
     const sourceScopeId = connection.connectionId;
     releaseLoadedModelRequestSchema.parse({ modelId, sourceScopeId, expiresAt });
     const deadline = Math.min(expiresAt, runtimeControlNow() + modelReleaseAdmissionMs);
@@ -414,6 +416,9 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
       }
       const work = active;
       const session = live;
+      if (idleOnly && (session || targetsModel({ model: work?.cancelableModel }))) {
+        return 'busy';
+      }
       if (session && !targetsModel({ model: session.model })) {
         return 'busy';
       }
@@ -464,7 +469,7 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
   }
 
   function forConnection({ connection, purpose }: { connection: SharedWorkerServerConnection, purpose?: 'resources' }): WorkerServerApi<LlamaCppSharedWorkerApi> {
-    if (retired || (purpose !== undefined && inferenceConnections.size === 0)) {
+    if (retired || (purpose !== undefined && connections.size === 0)) {
       throw new LlamaCppBrowserError({ code: 'worker-failed' });
     }
     connections.add(connection);
@@ -511,9 +516,9 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
         connection.signal.throwIfAborted();
         return retired || isBusy() ? undefined : api.inspectRuntimeMemory({ sourceScopeId: connection.connectionId });
       },
-      releaseLoadedModel({ modelId, expiresAt }) {
+      releaseLoadedModel({ modelId, expiresAt, idleOnly }) {
         connection.signal.throwIfAborted();
-        return releaseVisibleLoadedModel({ modelId, connection, expiresAt });
+        return releaseVisibleLoadedModel({ modelId, connection, expiresAt, idleOnly });
       },
       async stopAndReleaseRuntime({ expiresAt }) {
         connection.signal.throwIfAborted();

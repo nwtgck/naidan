@@ -118,7 +118,26 @@ export function parseLlamaCppBrowserErrorMessage({ message }: { message: string 
   return parsed.success ? { code: parsed.data, summary, details: newline < 0 ? undefined : message.slice(newline + 1, newline + 1 + maximumErrorDetailsLength) } : undefined;
 }
 
+const chatPreparationStageSchema = z.enum(['runtime', 'weights', 'projector', 'context']);
+const chatPreparationSchema = z.strictObject({
+  startedAt: z.number().finite(),
+  stageStartedAt: z.number().finite(),
+  stage: chatPreparationStageSchema,
+  nativeStep: z.enum(['output', 'cache', 'graph', 'qwen4']).optional(),
+  finished: z.array(z.strictObject({ stage: chatPreparationStageSchema, durationMs: z.number().nonnegative().finite() })).max(4),
+  withProjector: z.boolean(),
+  fraction: z.number().min(0).max(1).optional(),
+  checking: z.boolean(),
+  retrying: z.boolean(),
+});
+export type ChatPreparation = z.infer<typeof chatPreparationSchema>;
+
 export const progressSchema = z.object({
+  chatPreparation: chatPreparationSchema.optional(),
+  allocation: z.strictObject({ runtimeId: z.string().min(1).max(64), allocationId: z.string().min(1).max(64) }).optional(),
+  cpuBytes: z.number().int().nonnegative().safe().optional(),
+  gpuPartial: z.boolean().optional(),
+  gpuBytes: z.number().int().nonnegative().safe().optional(),
   phase: z.enum(['importing', 'initializing', 'loading', 'prefill', 'generating', 'decoding-audio']),
   completed: z.number().nonnegative().finite(),
   total: z.number().nonnegative().finite(),
@@ -127,7 +146,9 @@ export type Progress = z.infer<typeof progressSchema>;
 export type EngineState =
   | { status: 'unavailable' }
   | { status: 'idle' }
-  | { status: 'working', progress: Progress }
+  // The host can reserve a chat request before the Worker knows whether it
+  // needs a new model. A real Worker prefill can also start with 0 / 0.
+  | { status: 'working', progress: Progress, awaitingSession?: true }
   | { status: 'error', code: ErrorCode };
 export const toolCallSchema = z.object({ id: z.string(), type: z.literal('function'), function: z.object({ name: z.string(), arguments: z.string() }).strict() }).strict();
 const chatMessageSchema = z.object({

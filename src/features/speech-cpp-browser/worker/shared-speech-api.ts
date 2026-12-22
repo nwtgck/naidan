@@ -39,6 +39,7 @@ export function createSharedSpeechApi({ artifact, baseUrl, advertiseResources, r
   const isReleasingResources = () => clearing !== undefined;
   const dialogueRole = createSharedSpeechRole({ artifact, baseUrl, isReleasingResources, onActivityChange: publishResourceActivity });
   const dialogue = createSpeechDialogueWorker({
+    onBuffers: publishResourceActivity,
     endpoint: dialogueRole.endpoint,
     onState({ state }) {
       const reservation = dialogueRole.active();
@@ -76,7 +77,7 @@ export function createSharedSpeechApi({ artifact, baseUrl, advertiseResources, r
     },
   });
   const recognitionRole = createSharedSpeechRole({ artifact, baseUrl, isReleasingResources, onActivityChange: publishResourceActivity });
-  const recognition = createSpeechRecognitionWorker({ endpoint: recognitionRole.endpoint });
+  const recognition = createSpeechRecognitionWorker({ onBuffers: publishResourceActivity, endpoint: recognitionRole.endpoint });
 
   function publishResourceActivity(): void {
     const running = dialogueRole.active()?.kind === 'inference' || recognitionRole.active()?.kind === 'inference';
@@ -86,12 +87,15 @@ export function createSharedSpeechApi({ artifact, baseUrl, advertiseResources, r
     const recognitionLoadingModelGeneration = recognitionRole.getLoadingModelGeneration();
     const dialogueRunningModelGeneration = dialogueRole.getRunningModelGeneration();
     const recognitionRunningModelGeneration = recognitionRole.getRunningModelGeneration();
+    const dialogueBuffers = (dialogueModelGeneration ?? dialogueLoadingModelGeneration) !== undefined ? dialogue.readBuffers() : undefined;
+    const recognitionBuffers = (recognitionModelGeneration ?? recognitionLoadingModelGeneration) !== undefined ? recognition.readBuffers() : undefined;
     const dialogueWasmCapacityBytes = dialogueModelGeneration !== undefined && dialogueRole.active() === undefined ? dialogue.readWasmCapacityBytes() : undefined;
     const recognitionWasmCapacityBytes = recognitionModelGeneration !== undefined && recognitionRole.active() === undefined ? recognition.readWasmCapacityBytes() : undefined;
     if (activity.running === running
       && activity.dialogueModelGeneration === dialogueModelGeneration && activity.recognitionModelGeneration === recognitionModelGeneration
       && activity.dialogueLoadingModelGeneration === dialogueLoadingModelGeneration && activity.recognitionLoadingModelGeneration === recognitionLoadingModelGeneration
       && activity.dialogueRunningModelGeneration === dialogueRunningModelGeneration && activity.recognitionRunningModelGeneration === recognitionRunningModelGeneration
+      && activity.dialogueBuffers === dialogueBuffers && activity.recognitionBuffers === recognitionBuffers
       && activity.dialogueWasmCapacityBytes === dialogueWasmCapacityBytes && activity.recognitionWasmCapacityBytes === recognitionWasmCapacityBytes) {
       return;
     }
@@ -107,6 +111,8 @@ export function createSharedSpeechApi({ artifact, baseUrl, advertiseResources, r
       ...(recognitionLoadingModelGeneration === undefined ? {} : { recognitionLoadingModelGeneration }),
       ...(dialogueRunningModelGeneration === undefined ? {} : { dialogueRunningModelGeneration }),
       ...(recognitionRunningModelGeneration === undefined ? {} : { recognitionRunningModelGeneration }),
+      ...(dialogueBuffers && { dialogueBuffers }),
+      ...(recognitionBuffers && { recognitionBuffers }),
       ...(dialogueWasmCapacityBytes === undefined ? {} : { dialogueWasmCapacityBytes }),
       ...(recognitionWasmCapacityBytes === undefined ? {} : { recognitionWasmCapacityBytes }),
     };
@@ -118,6 +124,20 @@ export function createSharedSpeechApi({ artifact, baseUrl, advertiseResources, r
     }
   }
 
+  function clearIfUnowned(): void {
+    if (retired || connections.size > 0 || (resourceObservers.size > 0 && activity.loadedModelCount > 0)) {
+      return;
+    }
+    discovery?.lifetime.abort();
+    discovery = undefined;
+    if (advertiseResources !== undefined) {
+      clearUnownedResources();
+    }
+    for (const observer of resourceObservers) {
+      observer.revoke({ reason: 'retired' });
+    }
+  }
+
   function observeResourceActivity({ connection }: { connection: SharedWorkerServerConnection }): void {
     if (retired) {
       throw new Error('The speech Shared Worker has retired');
@@ -125,18 +145,7 @@ export function createSharedSpeechApi({ artifact, baseUrl, advertiseResources, r
     connections.add(connection);
     connection.signal.addEventListener('abort', () => {
       connections.delete(connection);
-      if (connections.size === 0) {
-        discovery?.lifetime.abort();
-        discovery = undefined;
-        if (advertiseResources !== undefined) {
-          // An observing Document can keep this Worker alive before or after
-          // its port exists. Release models at the last inference disconnect.
-          clearUnownedResources();
-        }
-        for (const observer of resourceObservers) {
-          observer.revoke({ reason: 'retired' });
-        }
-      }
+      clearIfUnowned();
     }, { once: true });
     advertiseResourceActivity();
   }
@@ -176,9 +185,12 @@ export function createSharedSpeechApi({ artifact, baseUrl, advertiseResources, r
     if (Date.now() >= accepted.deadlineMs) {
       return 'busy';
     }
-    const { role, modelGeneration, workerInstanceId: requestedWorkerInstanceId } = accepted.request;
+    const { role, modelGeneration, workerInstanceId: requestedWorkerInstanceId, idleOnly } = accepted.request;
     if (requestedWorkerInstanceId !== workerInstanceId) {
       return 'idle';
+    }
+    if (idleOnly && { dialogue: dialogueRole, recognition: recognitionRole }[role].active()) {
+      return 'busy';
     }
     switch (role) {
     case 'dialogue': return dialogueRole.releaseModelResource({ modelGeneration, close: dialogue.api.releaseModel });
@@ -254,12 +266,15 @@ export function createSharedSpeechApi({ artifact, baseUrl, advertiseResources, r
 
   return {
     openResources({ connection }: { connection: SharedWorkerServerConnection }): WorkerServerApi<SharedSpeechResourcesWorker> {
-      // A debug observer must not outlive the ports that can use the native models.
-      if (retired || connections.size === 0 || clearingUnowned !== undefined) {
+      // A returning tab may reconnect through an observer holding a resident model.
+      if (retired || (connections.size === 0 && resourceObservers.size === 0) || clearingUnowned !== undefined) {
         throw new Error('No speech inference connection is ready in this Shared Worker');
       }
       resourceObservers.add(connection);
-      connection.signal.addEventListener('abort', () => resourceObservers.delete(connection), { once: true });
+      connection.signal.addEventListener('abort', () => {
+        resourceObservers.delete(connection);
+        clearIfUnowned();
+      }, { once: true });
       return resourceControls({ connection });
     },
     openDialogue({ connection }: { connection: SharedWorkerServerConnection }): WorkerServerApi<SharedDialogueWorker> {

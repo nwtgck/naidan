@@ -430,7 +430,12 @@ export function createLlamaCppWorkerSessionClient({ worker, remote, disposeTrans
     },
     async releaseLoadedModel({ modelId }) {
       const expiresAt = runtimeControlNow() + modelReleaseAdmissionMs;
-      const result = invoke({ call: () => remote.releaseLoadedModel({ modelId, sourceScopeId: undefined, expiresAt }), signal: undefined, onAbort: undefined, abortTimeoutMs: undefined });
+      const call = () => remote.releaseLoadedModel({ modelId, sourceScopeId: undefined, expiresAt });
+      // Side-band control must not replace the in-flight request's error,
+      // diagnostics or cancellation handler. The worker admits only idle slots.
+      const result = rejectActive && !disposed && transportSignal === undefined
+        ? call()
+        : invoke({ call, signal: undefined, onAbort: undefined, abortTimeoutMs: undefined });
       return releaseLoadedModelResultSchema.parse(await waitForRuntimeControl({ result }));
     },
     listModelEntries: async ({ signal }) => modelsSchema.parse(await invoke({ call: () => remote.listModelEntries(), signal, onAbort: undefined, abortTimeoutMs: undefined })),

@@ -22,7 +22,7 @@ export async function generateWithRegisteredGraph({ request, signal, onEvent, on
   native: () => Promise<GenerationResult>,
 }): Promise<GenerationResult> {
   const measured = createGenerationPerformance({ enabled: request.debug === 'on' || request.measurement !== undefined, now: () => performance.now() });
-  const session = await prepareRegisteredGraph({ request, signal, onProgress, purpose: request.messages.some(message => typeof message.content !== 'string' && message.content.some(part => part.type !== 'text')) ? 'vision' : 'text' });
+  const session = await prepareRegisteredGraph({ request, signal, onProgress, ...(!request.measurement && { generation: true }), purpose: request.messages.some(message => typeof message.content !== 'string' && message.content.some(part => part.type !== 'text')) ? 'vision' : 'text' });
   if (!session) {
     return native();
   }

@@ -2231,6 +2231,7 @@ export const settingsToDomain = ({ dto }: { dto: SettingsDto }): Settings => {
       fileExplorer,
       liveConversationModelId,
       translation,
+      browserInferenceMemory,
       browserInferenceWorkers,
       llamaCppBrowser,
       browserImageGeneration,
@@ -2318,6 +2319,11 @@ export const settingsToDomain = ({ dto }: { dto: SettingsDto }): Settings => {
         const { llamaCppBrowser, stableDiffusionCppBrowser, speechCppBrowser, unreadable: _unreadable, ...unhandledWorkers } = browserInferenceWorkers;
         unhandledWorkers satisfies Record<PropertyKey, never>;
         return exactObject<NonNullable<NonNullable<Settings['experimental']>['browserInferenceWorkers']>>()({ llamaCppBrowser, stableDiffusionCppBrowser, speechCppBrowser });
+      })(),
+      browserInferenceMemory: browserInferenceMemory === undefined ? undefined : (() => {
+        const { gpuBytes, cpuBytes, unreadable: _unreadable, ...rest } = browserInferenceMemory;
+        rest satisfies Record<PropertyKey, never>;
+        return { gpuBytes, cpuBytes };
       })(),
       llamaCppBrowser: llamaCppBrowserSettingsToDomain({ dto: llamaCppBrowser }),
       // A structurally unreadable saved image block is not an absent location.
@@ -2416,6 +2422,7 @@ export const settingsToDto = ({ domain }: { domain: Settings }): SettingsDto => 
       fileExplorer,
       liveConversationModelId,
       translation,
+      browserInferenceMemory,
       browserInferenceWorkers,
       llamaCppBrowser,
       browserImageGeneration,
@@ -2536,6 +2543,11 @@ export const settingsToDto = ({ domain }: { domain: Settings }): SettingsDto => 
         const { llamaCppBrowser, stableDiffusionCppBrowser, speechCppBrowser, ...unhandledWorkers } = browserInferenceWorkers;
         unhandledWorkers satisfies Record<PropertyKey, never>;
         return exactObject<NonNullable<NonNullable<SettingsDto['experimental']>['browserInferenceWorkers']>>()({ llamaCppBrowser, stableDiffusionCppBrowser, speechCppBrowser, unreadable: undefined });
+      })(),
+      browserInferenceMemory: browserInferenceMemory === undefined ? undefined : (() => {
+        const { gpuBytes, cpuBytes, ...rest } = browserInferenceMemory;
+        rest satisfies Record<PropertyKey, never>;
+        return { gpuBytes, cpuBytes, unreadable: undefined };
       })(),
       llamaCppBrowser: llamaCppBrowserSettingsToDto({ domain: llamaCppBrowser }),
       browserImageGeneration: browserImageGenerationToDto({ domain: browserImageGeneration }),

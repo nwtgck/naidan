@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, nextTick, watch, useSlots, useId, inject, type Ref } from 'vue';
+import { defineAsyncComponent, ref, computed, nextTick, watch, useSlots, useId, inject, type Ref } from 'vue';
 import { SearchIcon, RefreshCwIcon, ChevronDownIcon, Loader2Icon, XIcon, ArrowLeftIcon, FolderPlusIcon, DownloadIcon, Maximize2Icon, Minimize2Icon } from 'lucide-vue-next';
 import { useWindowSize, useResizeObserver } from '@vueuse/core';
 import { useAnchoredPopup } from '@/composables/useAnchoredPopup';
@@ -13,6 +13,8 @@ import ModelSelectorStoredVariantsRow from './ModelSelectorStoredVariantsRow.vue
 import { groupStoredModelVariants } from '@/features/llama-cpp-browser/hugging-face/stored-model-variant-groups';
 import { splitModelName } from '@/utils/model-name';
 import { modelSearchFilter, type ModelSelectorItem } from './model-selector-item';
+
+const ModelActivity = defineAsyncComponent(() => import('./ModelActivity.vue'));
 
 type ModelSelectorPanel = { id: string, label: string | undefined, placement?: 'before-models' };
 
@@ -105,27 +107,52 @@ const filteredModelIds = computed(() => {
   return modelIds.value.filter(modelId => matches({ fields: [modelId, modelLabel({ modelId }), modelIndex.value.get(modelId)?.description] }));
 });
 
-const modelOptions = computed(() => filteredModelIds.value.map(modelId => ({
-  modelId,
-  title: modelLabel({ modelId }),
-  details: modelIndex.value.get(modelId),
-  parts: displayedModelParts({ modelId }),
-})));
+function groupModels({ ids }: { ids: readonly string[] }) {
+  const items = ids.map(modelId => ({
+    modelId,
+    title: modelLabel({ modelId }),
+    details: modelIndex.value.get(modelId),
+    parts: displayedModelParts({ modelId }),
+  }));
 
-const groupedModels = computed(() => groupStoredModelVariants({
-  items: modelOptions.value,
-  identity: ({ item }) => {
-    const availability = item.details?.availability;
-    switch (availability) {
-    case 'local': return { id: item.modelId, modelId: item.modelId, fallback: { name: item.parts.suffix ?? item.title, source: item.details?.description ?? item.parts.prefix.slice(0, -1) } };
-    case 'download_required': case 'remote': case 'checking': case undefined:
-      return { id: item.modelId, modelId: undefined };
-    default: throw new Error(String(availability satisfies never));
+  return groupStoredModelVariants({
+    items,
+    identity: ({ item }) => {
+      const availability = item.details?.availability;
+      switch (availability) {
+      case 'local': return { id: item.modelId, modelId: item.modelId, fallback: { name: item.parts.suffix ?? item.title, source: item.details?.description ?? item.parts.prefix.slice(0, -1) } };
+      case 'download_required': case 'remote': case 'checking': case undefined:
+        return { id: item.modelId, modelId: undefined };
+      default: throw new Error(String(availability satisfies never));
+      }
+    },
+  }).map(row => {
+    switch (row.kind) {
+    case 'single': return row;
+    case 'variants': return {
+      ...row,
+      choices: row.variants.map(({ item, label }) => ({ id: item.modelId, modelId: item.modelId, label, title: item.title })),
+    };
+    default: throw new Error(String(row satisfies never));
     }
-  },
-}));
+  });
+}
+
+const allGroups = computed(() => groupModels({ ids: modelIds.value }));
+const groupedModels = computed(() => searchQuery.value.trim() ? groupModels({ ids: filteredModelIds.value }) : allGroups.value);
+// Filtering the candidate list must not change the model or variants offered by the inherited choice.
+const inheritedStoredGroup = computed(() => {
+  const id = props.inheritedModel?.id;
+  if (!props.allowClear || !id || modelIndex.value.get(id)?.availability !== 'local') {
+    return undefined;
+  }
+  return allGroups.value.filter(row => row.kind === 'variants').find(row => row.choices.some(choice => choice.id === id));
+});
 
 const isOpen = ref(false);
+const memoryOpen = ref(false);
+const showMemory = computed(() => props.surface === 'composer' || props.surface === 'sidebar' || !!props.panels?.length
+  || props.models.some(model => model.availability === 'local' || model.availability === 'download_required'));
 let openRevision = 0;
 const expanded = ref(false);
 const sizeButton = ref<HTMLButtonElement>();
@@ -518,6 +545,7 @@ function closeDropdown({ restoreFocus }: { restoreFocus: boolean }) {
     dropdownRef.value.close?.();
   }
   isOpen.value = false;
+  memoryOpen.value = false;
   if (restoreFocus) {
     containerRef.value?.querySelector<HTMLButtonElement>('button')?.focus();
   }
@@ -537,6 +565,9 @@ function handleSettingsKeydown({ event }: { event: KeyboardEvent }) {
 }
 
 function handleSidebarFocus({ event }: { event: FocusEvent }) {
+  if (memoryOpen.value) {
+    return;
+  }
   const surface = props.surface;
   switch (surface) {
   case 'sidebar':
@@ -625,20 +656,21 @@ defineExpose({
       :disabled="disabled || (modelSelectionUnavailable && !$slots.settings)"
       :title="displayReference"
       :tw-class="[
-        'w-full flex items-center justify-between gap-2 text-xs text-gray-700 dark:text-gray-200 outline-none disabled:opacity-50 disabled:cursor-not-allowed transition-colors',
+        'w-full flex text-xs text-gray-700 dark:text-gray-200 outline-none disabled:opacity-50 disabled:cursor-not-allowed transition-colors',
+        surface !== 'sidebar' && 'items-center justify-between gap-2',
         surface === 'settings'
           ? frame === 'embedded' ? 'min-h-[58px] rounded-none border-0 bg-transparent px-3.5 py-2.5 font-medium shadow-none hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-blue-500/30 dark:hover:bg-gray-800' : 'rounded-xl border border-gray-200 bg-white font-medium hover:bg-gray-50 focus-visible:ring-2 focus-visible:ring-blue-500/30 dark:border-gray-700/60 dark:bg-gray-800/55 dark:hover:bg-gray-800'
           : surface === 'composer'
             ? 'h-9 px-2 rounded-xl font-medium bg-transparent hover:bg-gray-100 dark:hover:bg-gray-700/50 focus-visible:ring-2 focus-visible:ring-gray-400/50'
             : surface === 'sidebar'
-              ? 'flex-col items-stretch gap-1 rounded-xl border border-transparent bg-transparent px-3 py-2.5 font-semibold hover:bg-gray-100/70 dark:hover:bg-gray-800/60 focus-visible:ring-2 focus-visible:ring-blue-500/25'
+              ? 'min-h-11 flex-col items-stretch justify-center rounded-lg border border-transparent bg-transparent px-2 py-1 font-semibold hover:bg-gray-100/70 dark:hover:bg-gray-800/60 focus-visible:ring-2 focus-visible:ring-blue-500/25'
               : 'bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-xl px-3 py-2.5 font-bold focus:ring-4 focus:ring-blue-500/10 hover:border-gray-300 dark:hover:border-gray-600 shadow-sm',
         surface === 'settings' && frame !== 'embedded' && (triggerSize === 'compact' ? 'min-h-11 px-3 py-1' : 'min-h-[60px] px-3.5 py-2.5'),
         isOpen ? surface === 'settings' ? 'ring-2 ring-inset ring-blue-500/25' : surface === 'composer' ? 'bg-gray-100 dark:bg-gray-700/50' : surface === 'sidebar' ? 'bg-gray-100/80 dark:bg-gray-800/70' : 'ring-4 ring-blue-500/10 border-blue-500/50' : ''
       ]"
       data-testid="model-selector-trigger"
     >
-      <div v-if="surface === 'sidebar' && ($slots['trigger-label'] || $slots['trigger-summary'])" tw-class="flex min-w-0 items-center justify-between gap-3 text-[10px] leading-4 font-medium text-gray-500 dark:text-gray-400">
+      <div v-if="surface === 'sidebar' && ($slots['trigger-label'] || $slots['trigger-summary'])" tw-class="flex min-w-0 items-center justify-between gap-3 text-[10px] leading-3.5 font-medium text-gray-500 dark:text-gray-400">
         <span tw-class="min-w-0 truncate text-left"><slot name="trigger-label"></slot></span>
         <span v-if="$slots['trigger-summary']" class="model-selector-trigger-summary" tw-class="min-w-0 shrink-0 text-right font-normal text-gray-400 dark:text-gray-500"><slot name="trigger-summary"></slot></span>
       </div>
@@ -694,18 +726,18 @@ defineExpose({
         data-testid="model-selector-dropdown"
         class="animate-in fade-in" :tw-class="[
           'm-0 flex flex-col p-0 bg-[var(--model-selector-panel-background)] [--model-selector-panel-background:var(--color-white)] dark:[--model-selector-panel-background:var(--color-gray-800)] [--settings-select-menu-background:var(--model-selector-panel-background)] text-gray-800 dark:text-gray-200 border border-gray-200 dark:border-gray-700 rounded-2xl shadow-xl overflow-hidden duration-200 motion-reduce:animate-none',
-          popupPresentation === 'inline' ? 'static mt-1.5 w-full' : '',
+          popupPresentation === 'inline' ? 'relative mt-1.5 w-full' : '',
         ]"
         :class="[
           'model-selector-dialog',
-          panels?.length && 'model-selector-tabbed',
+          (panels?.length || memoryOpen) && 'model-selector-tabbed',
           expanded && 'model-selector-expanded',
           !expanded && (popupPresentation === 'inline' || dropdownPosition === 'bottom' ? 'slide-in-from-top-2' : 'slide-in-from-bottom-2'),
         ]"
         @keydown="handleDropdownKeydown({ event: $event })"
         @focusin="handleSidebarFocus({ event: $event })"
       >
-        <div v-if="panelView !== 'sources'" tw-class="flex min-h-11 shrink-0 items-end justify-between gap-2 border-b border-gray-200 px-3 pt-1.5 dark:border-gray-700">
+        <div v-if="panelView !== 'sources'" :inert="memoryOpen || undefined" tw-class="flex min-h-11 shrink-0 items-end justify-between gap-2 border-b border-gray-200 px-3 pt-1.5 dark:border-gray-700">
           <div ref="tabStrip" role="group" data-testid="model-selector-tabs" tw-class="relative flex min-w-0 items-center gap-2 overflow-x-auto">
             <span v-if="tabIndicator" :style="tabIndicator" aria-hidden="true" data-testid="model-selector-tab-indicator" :class="{ 'model-selector-tab-indicator-moving': animateTabIndicator }" tw-class="pointer-events-none absolute bottom-0 left-0 h-0.5 rounded-full bg-blue-500/80 dark:bg-blue-400/80" />
             <button v-for="tab in tabs" :key="tab.id" type="button" :aria-pressed="currentTab === tab.id" tw-class="shrink-0 whitespace-nowrap px-2 pb-2.5 pt-2 text-xs font-medium text-gray-500 transition-colors hover:text-gray-800 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-blue-500 aria-pressed:text-gray-900 dark:text-gray-400 dark:hover:text-gray-200 dark:aria-pressed:text-gray-100 motion-reduce:transition-none" @click="selectTab({ id: tab.id })">{{ tab.label }}</button>
@@ -716,11 +748,11 @@ defineExpose({
             <button v-if="expanded" type="button" @click="closeSources" :aria-label="lazyStrings.ModelSelector__close()" tw-class="grid h-8 w-8 place-items-center rounded-lg text-gray-500 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-blue-500 dark:hover:bg-gray-700"><XIcon aria-hidden="true" tw-class="h-4 w-4" /></button>
           </div>
         </div>
-        <div v-else tw-class="flex min-h-11 shrink-0 items-center justify-between gap-3 border-b border-gray-100 px-3 dark:border-gray-800">
+        <div v-else :inert="memoryOpen || undefined" tw-class="flex min-h-11 shrink-0 items-center justify-between gap-3 border-b border-gray-100 px-3 dark:border-gray-800">
           <button ref="sourceBackRef" type="button" @click="backToModels" :aria-label="lazyStrings.ModelSelector__back_to_models()" tw-class="flex min-h-9 min-w-0 items-center gap-2 rounded-lg px-2 text-xs font-medium text-gray-500 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-blue-500 dark:text-gray-300 dark:hover:bg-gray-700"><ArrowLeftIcon aria-hidden="true" tw-class="h-4 w-4 shrink-0" />{{ lazyStrings.ModelSelector__add_model_files() }}</button>
           <button type="button" @click="closeSources" :aria-label="lazyStrings.ModelSelector__close()" tw-class="grid h-8 w-8 shrink-0 place-items-center rounded-lg text-gray-400 hover:bg-gray-100 focus-visible:outline-2 focus-visible:outline-blue-500 dark:hover:bg-gray-700"><XIcon aria-hidden="true" tw-class="h-4 w-4" /></button>
         </div>
-        <div ref="viewport" tw-class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div ref="viewport" :inert="memoryOpen || undefined" tw-class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
           <div v-if="$slots.toolbar && panelView !== 'sources'" tw-class="border-b border-gray-100 px-3 py-2 dark:border-gray-700"><slot name="toolbar" /></div>
           <div v-for="panel in panels" :key="panel.id" v-show="panelView === 'panel' && activePanelId === panel.id" :inert="panelView !== 'panel' || activePanelId !== panel.id || undefined" :aria-hidden="panelView !== 'panel' || activePanelId !== panel.id" tw-class="px-3 pb-3">
             <slot v-if="visitedPanels.has(panel.id)" name="panel" :panel="panel.id" :query="searchQuery" :active="panelView === 'panel' && activePanelId === panel.id" :close="closeSources" :popup-target="dropdownRef ?? undefined" />
@@ -780,8 +812,18 @@ defineExpose({
                 <slot name="unavailable"></slot>
               </div>
               <!-- Inherited / Default option -->
+              <ModelSelectorStoredVariantsRow
+                v-if="inheritedStoredGroup && inheritedModel"
+                :name="inheritedStoredGroup.name" :source="inheritedStoredGroup.source" :choices="inheritedStoredGroup.choices"
+                :selected-id="inheritedModel.id" :inheritance="{ active: !modelValue, source: inheritedModel.source }"
+                :disabled="modelSelectionUnavailable" :popup-target="dropdownRef ?? undefined" :index="0" :highlighted="highlightedIndex === 0"
+                :refresh-after-file-explorer="refreshAfterFileExplorer"
+                @choose="selectModel({ modelId: undefined })" @change-variant="selectModel({ modelId: $event })"
+                @open-file-explorer="closeDropdown({ restoreFocus: true })"
+                @mouseenter="highlightedIndex = 0"
+              />
               <button type="button"
-                      v-if="allowClear"
+                      v-else-if="allowClear"
                       @click="selectModel({ modelId: undefined })"
                       :tw-class="['flex min-h-10 w-full items-center justify-between rounded-lg px-2 py-2 text-left text-xs transition-colors',
                                   !modelValue
@@ -814,7 +856,7 @@ defineExpose({
               <div v-for="row in groupedModels" :key="row.key">
                 <ModelSelectorStoredVariantsRow
                   v-if="row.kind === 'variants'" :name="row.name" :source="row.source"
-                  :choices="row.variants.map(({ item, label }) => ({ id: item.modelId, modelId: item.modelId, label, title: item.title }))"
+                  :choices="row.choices"
                   :selected-id="modelValue || inheritedModel?.id" :disabled="modelSelectionUnavailable"
                   :popup-target="dropdownRef ?? undefined"
                   :index="optionIndices.get(activeStoredVariantId({ variants: row.variants }))" :highlighted="highlightedIndex === optionIndices.get(activeStoredVariantId({ variants: row.variants }))"
@@ -845,9 +887,15 @@ defineExpose({
             </div>
           </div>
         </div>
-        <div v-if="$slots.settings" data-testid="model-selector-settings" tw-class="shrink-0 border-t border-gray-100 px-3 py-2 dark:border-gray-700" @keydown.stop="handleSettingsKeydown({ event: $event })">
+        <div v-if="$slots.settings" :inert="memoryOpen || undefined" data-testid="model-selector-settings" tw-class="shrink-0 border-t border-gray-100 px-3 py-2 dark:border-gray-700" @keydown.stop="handleSettingsKeydown({ event: $event })">
           <slot name="settings" :popup-target="dropdownRef ?? undefined"></slot>
         </div>
+        <ModelActivity
+          v-if="showMemory || memoryOpen"
+          expanded
+          surface="selector"
+          @update:open="memoryOpen = $event"
+        />
       </dialog>
     </Teleport>
   </div>

@@ -10,10 +10,19 @@ export type BrowserInferenceLoadedModel = {
 export type BrowserInferenceLoadedModels = {
   loadedModelCount: number,
   modelIds?: readonly string[],
+  modelAllocations?: readonly (BrowserInferenceAllocationIdentity & { resourceId: string })[],
   models?: readonly BrowserInferenceLoadedModel[],
 };
+export const browserInferenceBuffersSchema = z.strictObject({
+  gpuBytes: z.number().int().nonnegative().safe(),
+  cpuBytes: z.number().int().nonnegative().safe(),
+});
+export type BrowserInferenceBuffers = z.infer<typeof browserInferenceBuffersSchema>;
 export type BrowserInferenceModelActivity = {
+  modelAllocations?: BrowserInferenceLoadedModels['modelAllocations'],
+  buffers?: readonly (BrowserInferenceBuffers & { resourceId: string })[],
   loadingModels?: readonly BrowserInferenceLoadedModel[],
+  runningModels?: readonly BrowserInferenceLoadedModel[],
   runningResourceIds?: readonly string[],
 };
 const uint64Bytes = z.string().refine(value => /^(0|[1-9]\d{0,19})$/.test(value) && BigInt(value) <= 0xffffffffffffffffn, { abort: true });
@@ -33,7 +42,7 @@ export const webGpuBufferCapacitySchema = z.union([
 export type BrowserInferenceWebGpuBufferCapacity = z.infer<typeof webGpuBufferCapacitySchema>;
 export type BrowserInferenceAllocationIdentity = { runtimeId: string, allocationId: string };
 export type BrowserInferenceModelMemory = { resourceId: string, webGpu: BrowserInferenceWebGpuBufferCapacity };
-export type BrowserInferenceAllocationMemory = BrowserInferenceModelMemory & BrowserInferenceAllocationIdentity;
+export type BrowserInferenceAllocationMemory = BrowserInferenceModelMemory & BrowserInferenceAllocationIdentity & { cpuBytes?: number };
 export type BrowserInferenceResourceSnapshot = {
   wasmCapacityBytes?: number,
   runtimeProfiles?: readonly string[],
@@ -51,7 +60,7 @@ export type BrowserInferenceResourceControl = {
   getModelActivity?(): BrowserInferenceModelActivity | undefined,
   subscribe({ listener }: { listener(): void }): () => void,
   release(): Promise<BrowserInferenceResourceReleaseResult>,
-  releaseModel?({ resourceId }: { resourceId: string }): Promise<BrowserInferenceResourceReleaseResult>,
+  releaseModel?({ resourceId, idleOnly }: { resourceId: string, idleOnly?: true }): Promise<BrowserInferenceResourceReleaseResult>,
   readMemorySnapshot?(): Promise<BrowserInferenceResourceSnapshot | undefined>,
   inspectMemory?(): Promise<BrowserInferenceResourceSnapshot | undefined>,
 };

@@ -1,5 +1,5 @@
 import configuration from 'virtual:speech-cpp-browser/config';
-import type { BrowserInferenceLoadedModel, BrowserInferenceResourceControl } from '@/01-models/browser-inference-resources';
+import type { BrowserInferenceBuffers, BrowserInferenceLoadedModel, BrowserInferenceResourceControl } from '@/01-models/browser-inference-resources';
 import { getBrowserInferenceWorkerActualMode, getBrowserInferenceWorkerMode, setBrowserInferenceWorkerActualMode, setBrowserInferenceWorkerAvailability, subscribeBrowserInferenceWorkerState } from '@/logic/browser-inference-worker-config';
 import { observeSharedInferenceWorkers } from '@/logic/shared-inference-worker-discovery';
 import { speechHostedUnavailableReason } from './runtime/hosted-capability';
@@ -15,6 +15,7 @@ type Owner = {
   role: SharedSpeechWorkerRole,
   models: SpeechModelState,
   activity: SpeechModelActivity,
+  buffers: BrowserInferenceBuffers | undefined,
   wasmCapacityBytes: number | undefined,
   release({ modelGeneration }: { modelGeneration: number | undefined }): Promise<ReleaseResult>,
   releaseSharedModel({ request }: { request: SharedSpeechModelResource }): Promise<ReleaseResult>,
@@ -142,7 +143,7 @@ function publish(): void {
   }
 }
 
-export function createSpeechResourceOwner({ role, getStatus, hasSharedControl, getModelState, getModelActivity, getWasmCapacityBytes, stopAndRelease, stopAndReleaseSharedModel }: { role: SharedSpeechWorkerRole, getStatus: () => Status, hasSharedControl: () => boolean, getModelState: () => SpeechModelState, getModelActivity: () => SpeechModelActivity, getWasmCapacityBytes?: () => number | undefined, stopAndRelease: ({ modelGeneration }: { modelGeneration: number | undefined }) => Promise<ReleaseResult>, stopAndReleaseSharedModel: ({ request }: { request: SharedSpeechModelResource }) => Promise<ReleaseResult> }) {
+export function createSpeechResourceOwner({ role, getStatus, hasSharedControl, getModelState, getModelActivity, getBuffers, getWasmCapacityBytes, stopAndRelease, stopAndReleaseSharedModel }: { role: SharedSpeechWorkerRole, getStatus: () => Status, hasSharedControl: () => boolean, getModelState: () => SpeechModelState, getModelActivity: () => SpeechModelActivity, getBuffers?: () => BrowserInferenceBuffers | undefined, getWasmCapacityBytes?: () => number | undefined, stopAndRelease: ({ modelGeneration }: { modelGeneration: number | undefined }) => Promise<ReleaseResult>, stopAndReleaseSharedModel: ({ request }: { request: SharedSpeechModelResource }) => Promise<ReleaseResult> }) {
   const identity = ++nextOwnerId;
   let active = 0;
   let releasing: Promise<ReleaseResult> | undefined;
@@ -168,9 +169,10 @@ export function createSpeechResourceOwner({ role, getStatus, hasSharedControl, g
     const previous = owners.get(identity);
     const models = getModelState();
     const activity = getModelActivity();
+    const buffers = getBuffers?.();
     const wasmCapacityBytes = typeof models === 'number' ? getWasmCapacityBytes?.() : undefined;
-    if (previous?.status !== status || previous.models !== models || previous.activity.loadingModelGeneration !== activity.loadingModelGeneration || previous.activity.runningModelGeneration !== activity.runningModelGeneration || previous.wasmCapacityBytes !== wasmCapacityBytes) {
-      owners.set(identity, { status, role, models, activity, wasmCapacityBytes, release, releaseSharedModel: stopAndReleaseSharedModel });
+    if (previous?.status !== status || previous.models !== models || previous.activity.loadingModelGeneration !== activity.loadingModelGeneration || previous.activity.runningModelGeneration !== activity.runningModelGeneration || previous.buffers !== buffers || previous.wasmCapacityBytes !== wasmCapacityBytes) {
+      owners.set(identity, { status, role, models, activity, buffers, wasmCapacityBytes, release, releaseSharedModel: stopAndReleaseSharedModel });
       publish();
     }
   }
@@ -242,13 +244,13 @@ function collectSharedWorkers() {
   return { sharedWorkers, pendingSnapshot: [...pendingNames].some(name => !knownNames.has(name)) };
 }
 
-function collectModels(): { model: BrowserInferenceLoadedModel, wasmCapacityBytes: number | undefined, release(): Promise<ReleaseResult> }[] | undefined {
+function collectModels(): { model: BrowserInferenceLoadedModel, wasmCapacityBytes: number | undefined, release({ idleOnly }: { idleOnly: true | undefined }): Promise<ReleaseResult> }[] | undefined {
   const engine = sharedSpeechWorkerEngine;
   const { sharedWorkers, pendingSnapshot } = collectSharedWorkers();
   if (pendingSnapshot || (sharedWorkers.size === 0 && getBrowserInferenceWorkerMode({ engine }) === 'shared' && getBrowserInferenceWorkerActualMode({ engine })?.mode !== 'dedicated')) {
     return undefined;
   }
-  const results: { model: BrowserInferenceLoadedModel, wasmCapacityBytes: number | undefined, release(): Promise<ReleaseResult> }[] = [];
+  const results: { model: BrowserInferenceLoadedModel, wasmCapacityBytes: number | undefined, release({ idleOnly }: { idleOnly: true | undefined }): Promise<ReleaseResult> }[] = [];
   for (const [ownerId, owner] of owners) {
     const { role, models, wasmCapacityBytes } = owner;
     if (typeof models === 'number') {
@@ -265,12 +267,31 @@ function collectModels(): { model: BrowserInferenceLoadedModel, wasmCapacityByte
         results.push({
           model: { resourceId: sharedModelResourceId({ workerInstanceId, role, modelGeneration }), role: modelRoles[role] },
           wasmCapacityBytes: capacity[role],
-          release: () => owner.releaseSharedModel({ request: { workerInstanceId, role, modelGeneration } }),
+          release: ({ idleOnly }) => owner.releaseSharedModel({ request: { workerInstanceId, role, modelGeneration, ...(idleOnly && { idleOnly }) } }),
         });
       }
     }
   }
   return results;
+}
+
+// Production workers are short-lived. They contribute to current usage but
+// never enter the releasable model cache or share a worker with other tabs.
+const productionBuffers = new Map<string, BrowserInferenceBuffers>();
+
+export function trackSpeechProduction() {
+  const resourceId = 'production:' + ++nextOwnerId;
+  return {
+    update({ buffers }: { buffers: BrowserInferenceBuffers }) {
+      productionBuffers.set(resourceId, buffers);
+      publish();
+    },
+    close() {
+      if (productionBuffers.delete(resourceId)) {
+        publish();
+      }
+    },
+  };
 }
 
 export const speechCppBrowserResources: BrowserInferenceResourceControl = {
@@ -329,15 +350,27 @@ export const speechCppBrowserResources: BrowserInferenceResourceControl = {
   getModelActivity() {
     const loadingModels: BrowserInferenceLoadedModel[] = [];
     const runningResourceIds: string[] = [];
+    const buffers: (BrowserInferenceBuffers & { resourceId: string })[] = [];
+    const runningModels: BrowserInferenceLoadedModel[] = [];
+    for (const [resourceId, usage] of productionBuffers) {
+      runningModels.push({ resourceId });
+      buffers.push({ resourceId, ...usage });
+    }
     const knownSharedRoles = new Set<string>();
     const { sharedWorkers } = collectSharedWorkers();
     for (const { sharedWorkerName, snapshot } of sharedWorkers.values()) {
       const { workerInstanceId } = snapshot;
+      const measured = { dialogue: snapshot.dialogueBuffers, recognition: snapshot.recognitionBuffers };
       const loaded = { dialogue: snapshot.dialogueModelGeneration, recognition: snapshot.recognitionModelGeneration };
       const loading = { dialogue: snapshot.dialogueLoadingModelGeneration, recognition: snapshot.recognitionLoadingModelGeneration };
       const running = { dialogue: snapshot.dialogueRunningModelGeneration, recognition: snapshot.recognitionRunningModelGeneration };
       for (const role of ['dialogue', 'recognition'] as const) {
         const loadingGeneration = loading[role], runningGeneration = running[role];
+        const usage = measured[role];
+        const modelGeneration = loaded[role] ?? loadingGeneration;
+        if (usage && modelGeneration !== undefined) {
+          buffers.push({ resourceId: sharedModelResourceId({ workerInstanceId, role, modelGeneration }), ...usage });
+        }
         if (loaded[role] !== undefined || loadingGeneration !== undefined) {
           knownSharedRoles.add(JSON.stringify([sharedWorkerName, role]));
         }
@@ -349,8 +382,12 @@ export const speechCppBrowserResources: BrowserInferenceResourceControl = {
         }
       }
     }
-    for (const [ownerId, { role, models, activity }] of owners) {
+    for (const [ownerId, { role, models, activity, buffers: usage }] of owners) {
       const { loadingModelGeneration, runningModelGeneration } = activity;
+      const modelGeneration = models ?? loadingModelGeneration;
+      if (usage && typeof modelGeneration === 'number') {
+        buffers.push({ resourceId: dedicatedModelResourceId({ ownerId, modelGeneration }), ...usage });
+      }
       const sharedWorkerName = typeof models === 'object' ? models.sharedWorkerName : undefined;
       if (loadingModelGeneration !== undefined && !knownSharedRoles.has(JSON.stringify([sharedWorkerName, role]))) {
         loadingModels.push({ resourceId: dedicatedModelResourceId({ ownerId, modelGeneration: loadingModelGeneration }), role: modelRoles[role] });
@@ -359,12 +396,12 @@ export const speechCppBrowserResources: BrowserInferenceResourceControl = {
         runningResourceIds.push(dedicatedModelResourceId({ ownerId, modelGeneration: runningModelGeneration }));
       }
     }
-    return { loadingModels, runningResourceIds };
+    return { loadingModels, runningResourceIds, ...(buffers.length && { buffers }), ...(runningModels.length && { runningModels }) };
   },
-  async releaseModel({ resourceId }) {
+  async releaseModel({ resourceId, idleOnly }) {
     const resource = collectModels()?.find(({ model }) => model.resourceId === resourceId);
     try {
-      return await resource?.release() ?? 'idle';
+      return await resource?.release({ idleOnly }) ?? 'idle';
     } catch {
       return 'failed';
     }

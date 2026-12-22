@@ -370,6 +370,12 @@ export const ExperimentalSettingsDtoSchema = resolveMissingAsUndefined(dtozod.ob
   liveConversationModelId: missingAsUndefined(dtozod.string()),
   // Isolate the deliberately removed Boolean autoTranslate without losing the model.
   translation: missingAsUndefined(optionalExperimentalFieldDtoSchema({ schema: ExperimentalTranslationSettingsDtoSchema })),
+  browserInferenceMemory: missingAsUndefined(optionalExperimentalFieldDtoSchema({
+    schema: resolveMissingAsUndefined(dtozod.object({
+      gpuBytes: missingAsUndefined(dtozod.union([dtozod.number(), dtozod.literal('unlimited')])),
+      cpuBytes: missingAsUndefined(dtozod.union([dtozod.number(), dtozod.literal('unlimited')])),
+    })),
+  })),
   browserInferenceWorkers: missingAsUndefined(optionalExperimentalFieldDtoSchema({
     schema: resolveMissingAsUndefined(dtozod.object({
       llamaCppBrowser: missingAsUndefined(dtozod.enum(['dedicated', 'shared'])),

@@ -100,6 +100,23 @@ describe('ChatSettingsPanel.vue', () => {
     expect(mockCurrentGroup.value.llamaCppBrowser?.multimodalInput?.image).toBe('disabled');
   });
 
+  it.each(['override', 'append'] as const)('restores the saved %s prompt when reopening settings', async behavior => {
+    mockCurrentChat.value.systemPrompt = { behavior, content: 'Saved prompt' };
+    const wrapper = mount(ChatSettingsPanel, { props: { show: true }, global: { stubs: globalStubs } });
+    await flushPromises();
+    const editor = wrapper.get<HTMLTextAreaElement>('[data-testid="chat-setting-system-prompt-textarea"]');
+    expect(editor.element.value).toBe('Saved prompt');
+    await editor.setValue('Updated prompt');
+    await editor.trigger('blur');
+    await flushPromises();
+    wrapper.unmount();
+    expect(mockCurrentChat.value.systemPrompt).toEqual({ behavior, content: 'Updated prompt' });
+    const reopened = mount(ChatSettingsPanel, { props: { show: true }, global: { stubs: globalStubs } });
+    await flushPromises();
+    expect(reopened.get<HTMLTextAreaElement>('[data-testid="chat-setting-system-prompt-textarea"]').element.value).toBe('Updated prompt');
+    reopened.unmount();
+  });
+
   it('synchronizes credential-only external changes without discarding an unsaved prompt', async () => {
     mockCurrentChat.value.endpoint = { type: 'openai', url: 'https://example.invalid/v1', httpHeaders: [['X-Custom', Secret.from({ value: 'before' })]] };
     mockCurrentChat.value.systemPrompt = { behavior: 'override', content: 'original prompt' };

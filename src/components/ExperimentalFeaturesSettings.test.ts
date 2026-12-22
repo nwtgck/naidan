@@ -56,6 +56,7 @@ vi.mock('@/features/fake-lm', () => ({
 }));
 
 vi.mock('lucide-vue-next', () => ({
+  Settings2Icon: { template: '<span />' },
   AlertTriangleIcon: { template: '<span>AlertTriangle</span>' },
   ChevronDownIcon: { template: '<span>ChevronDown</span>' },
   CheckIcon: { template: '<span>Check</span>' },
@@ -497,6 +498,27 @@ describe('ExperimentalFeaturesSettings.vue', () => {
     expect(mockUpdateExperimentalForStorage).toHaveBeenCalledOnce();
     expect(mockSettings.value.experimental).toStrictEqual(expected);
     void cleanup;
+  });
+
+  it('shows GiB but saves integer bytes and leaves worker settings alone', async () => {
+    mockSettings.value.experimental = { llamaCppBrowser: { maxResidentModels: 3 }, browserInferenceMemory: { cpuBytes: 'unlimited' } };
+    const wrapper = mount(ExperimentalFeaturesSettings);
+    using _cleanup = {
+      [Symbol.dispose]() {
+        wrapper.unmount();
+      },
+    };
+    const gpu = wrapper.get<HTMLInputElement>('[data-testid="memory-gpu-value"]');
+    expect(gpu.element.value).toBe('16');
+    expect(wrapper.find('[data-testid="memory-cpu-value"]').exists()).toBe(false);
+    await gpu.setValue('0.1');
+    await wrapper.get('[data-testid="memory-settings"]').trigger('submit');
+    await flushPromises();
+    expect(mockSettings.value.experimental).toEqual({
+      llamaCppBrowser: { maxResidentModels: 3 },
+      browserInferenceMemory: { gpuBytes: 107374182, cpuBytes: 'unlimited' },
+    });
+    expect(gpu.element.value).toBe('0.1');
   });
 
   it('shows the resident model default without saving it and keeps custom values distinct', async () => {

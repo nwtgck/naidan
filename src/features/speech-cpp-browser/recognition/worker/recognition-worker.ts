@@ -1,3 +1,4 @@
+import { createSpeechBuffers } from '@/features/speech-cpp-browser/worker/buffers';
 import { postWorkerNotification, type WorkerServerApi } from '@/utils/worker-transport';
 import { speechError, speechFailure } from '@/features/speech-cpp-browser/types';
 import { loadSpeechCore } from '@/features/speech-cpp-browser/worker/core-loader';
@@ -9,7 +10,8 @@ import { createWorkerSpeechInvestigationObserver } from '@/features/speech-cpp-b
 
 import { createSpeechBlobReader } from '@/features/speech-cpp-browser/worker/model-file';
 
-export function createSpeechRecognitionWorker({ endpoint }: { endpoint: () => MessagePort | undefined }) {
+export function createSpeechRecognitionWorker({ onBuffers, endpoint }: { onBuffers?: () => void, endpoint: () => MessagePort | undefined }) {
+  const meter = createSpeechBuffers({ onChange: onBuffers });
   let model: SpeechRecognitionModelPort | undefined;
   let active: Promise<unknown> | undefined;
   let loadingController: AbortController | undefined;
@@ -42,6 +44,7 @@ export function createSpeechRecognitionWorker({ endpoint }: { endpoint: () => Me
         });
         const loading = (async () => {
           const loaded = await loadSpeechCore({ artifact, baseUrl, onProgress: report });
+          meter.attach({ core: loaded.core });
           observer?.({ event: { kind: 'stage', stage: 'runtime_integrity_verified', state: 'completed', durationMilliseconds: undefined, heapBytes: undefined, details: { wasmSha256: artifact.wasmSha256, schemaSha256: artifact.schemaSha256 } } });
           const readBlob = createSpeechBlobReader();
           model = await openNativeSpeechRecognitionModel({ ...loaded, file, signal: lifetime.signal, readBlob, onProgress: report, investigation: observer });
@@ -49,6 +52,7 @@ export function createSpeechRecognitionWorker({ endpoint }: { endpoint: () => Me
         })();
         active = loading;
         const loaded = await loading;
+        meter.flush();
         completed = true;
         active = undefined;
         const wasmCapacityBytes = readWasmCapacityBytes();
@@ -56,6 +60,9 @@ export function createSpeechRecognitionWorker({ endpoint }: { endpoint: () => Me
       } catch (error) {
         return { kind: 'failed', failure: speechFailure({ error }) };
       } finally {
+        if (!completed) {
+          meter.stop();
+        }
         observation?.finish({ state: completed ? 'completed' : lifetime.signal.aborted ? 'cancelled' : 'failed' });
         loadingController = undefined;
         active = undefined;
@@ -80,6 +87,7 @@ export function createSpeechRecognitionWorker({ endpoint }: { endpoint: () => Me
         const result = await recognizing;
         active = undefined;
         const wasmCapacityBytes = readWasmCapacityBytes();
+        meter.flush();
         return { kind: 'recognized', result, ...(wasmCapacityBytes === undefined ? {} : { wasmCapacityBytes }) };
       } catch (error) {
         return { kind: 'failed', failure: speechFailure({ error }) };
@@ -92,6 +100,7 @@ export function createSpeechRecognitionWorker({ endpoint }: { endpoint: () => Me
       await active?.catch(() => undefined);
       const releasing = model;
       model = undefined;
+      meter.stop();
       await releasing?.release();
     },
   };
@@ -99,7 +108,7 @@ export function createSpeechRecognitionWorker({ endpoint }: { endpoint: () => Me
     loadingController?.abort();
     model?.cancel();
   }
-  return { api, cancel, getModel: () => model?.info, readWasmCapacityBytes };
+  return { api, readBuffers: meter.read, cancel, getModel: () => model?.info, readWasmCapacityBytes };
 }
 
 export const TEST_ONLY = {

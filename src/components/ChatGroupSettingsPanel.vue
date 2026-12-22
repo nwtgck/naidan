@@ -17,7 +17,7 @@ import { useChatModels } from '@/composables/chat/useChatModels';
 import { useCurrentChatState } from '@/composables/chat/ui/useCurrentChatState';
 import { useChatGroupName, type ChatGroupNameChange } from '@/composables/chat/ui/useChatGroupName';
 import { useToast } from '@/composables/useToast';
-import { ChevronDownIcon, FolderOpenIcon, MoreHorizontalIcon, RotateCcwIcon, ChefHatIcon, SearchIcon, PencilIcon, Undo2Icon, SlidersHorizontalIcon, TypeIcon, WrenchIcon, FolderIcon } from 'lucide-vue-next';
+import { XIcon, ChevronDownIcon, FolderOpenIcon, MoreHorizontalIcon, RotateCcwIcon, ChefHatIcon, SearchIcon, PencilIcon, Undo2Icon, SlidersHorizontalIcon, TypeIcon, WrenchIcon, FolderIcon } from 'lucide-vue-next';
 import { SCOPED_SETTING_FIELDS, type LmParameterSettingField, type ScopedSettingChange } from '@/01-models/scoped-setting-change';
 import type { ChatGroup, Endpoint, EndpointType, LmParameters, Reasoning, ScopedTitleGeneration, SystemPrompt } from '@/01-models/types';
 import { EMPTY_LM_PARAMETERS } from '@/01-models/types';
@@ -67,7 +67,64 @@ const LmParametersEditor = defineAsyncComponentAndLoadOnMounted({ loader: () => 
 const RecipeExportModal = defineAsyncComponentAndLoadOnMounted({ loader: () => import('@/features/recipes/components/RecipeExportModal.vue') });
 const ChatGroupToolsSettings = defineAsyncComponentAndLoadOnMounted({ loader: () => import('@/features/tools/components/ChatGroupToolsSettings.vue') });
 
-const { currentChatGroup } = useCurrentChatState();
+const props = defineProps<{ fromChat?: boolean }>();
+const emit = defineEmits<{ close: [] }>();
+const { currentChatGroup, currentChat } = useCurrentChatState();
+const closeButton = ref<HTMLButtonElement>();
+const dialogHeading = useId();
+const opener = props.fromChat && document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+const chatOverrides = computed(() => {
+  const chat = props.fromChat ? currentChat.value : undefined;
+  if (!chat) {
+    return [];
+  }
+  return [
+    chat.endpoint && lazyStrings.ChatGroupSettingsPanel__endpoint_type(),
+    chat.modelId && lazyStrings.ChatGroupSettingsPanel__model(),
+    chat.systemPrompt && lazyStrings.ChatGroupSettingsPanel__system_prompt(),
+    (hasLmParameterOverrides({ lmParameters: chat.lmParameters }) || chat.llamaCppBrowser?.multimodalInput?.image !== undefined || chat.llamaCppBrowser?.mtp?.mode !== undefined) && lazyStrings.ChatGroupSettingsPanel__parameters(),
+    chat.titleGeneration && lazyStrings.ChatGroupSettingsPanel__automatic_title(),
+  ].filter(Boolean);
+});
+
+async function closeDialog(): Promise<void> {
+  if (!props.fromChat) {
+    return;
+  }
+  await saveChangesFromUi();
+  if (!saveError.value) {
+    emit('close');
+  }
+}
+
+function handleDialogKey({ event }: { event: KeyboardEvent }) {
+  if (!props.fromChat || event.defaultPrevented || event.isComposing || event.keyCode === 229) {
+    return;
+  }
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    if (groupActionsMenu.value?.open) {
+      groupActionsMenu.value.open = false;
+      groupActionsTrigger.value?.focus();
+    } else {
+      void closeDialog();
+    }
+    return;
+  }
+  if (event.key !== 'Tab' || !(event.currentTarget instanceof HTMLElement)) {
+    return;
+  }
+  const controls = [...event.currentTarget.querySelectorAll<HTMLElement>('button, a[href], input, textarea, summary, [tabindex="0"]')]
+    .filter(element => !element.matches(':disabled') && !element.closest('[inert]') && element.getClientRects().length);
+  const first = controls[0];
+  const last = controls.at(-1);
+  if (event.shiftKey && document.activeElement === first || !event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    (event.shiftKey ? last : first)?.focus();
+  }
+}
+
 const { settings } = useSettings();
 const rpcEnabled = computed(() => settings.value.experimental?.naidanRpc === 'enabled');
 const { setActiveFocusArea } = useLayout();
@@ -1471,6 +1528,7 @@ async function setChatGroupModelOverride({ modelId }: { modelId: string | undefi
 }
 
 onMounted(() => {
+  closeButton.value?.focus({ preventScroll: true });
   syncLocalWithCurrent({ preserveDirty: false });
   if (currentChatGroup.value) {
     const endpoint = effectiveEndpoint.value;
@@ -1484,6 +1542,7 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  opener?.focus({ preventScroll: true });
   void saveChangesFromUi();
 });
 
@@ -1980,6 +2039,7 @@ function changeMainType({ value }: { value: string }) {
 }
 
 defineExpose({
+  closeDialog,
   ...((__BUILD_MODE_IS_TEST__ && {
     TEST_ONLY: {
       // Export internal state and logic used only for testing here. Do not reference these in production logic.
@@ -1989,10 +2049,13 @@ defineExpose({
 </script>
 
 <template>
-  <div v-if="currentChatGroup" tw-class="relative flex h-full flex-col overflow-hidden bg-white outline-none dark:bg-gray-900" tabindex="-1" @click="setActiveFocusArea({ area: 'chat-group-settings' })" @focusin="setActiveFocusArea({ area: 'chat-group-settings' })">
+  <div v-if="currentChatGroup" :role="fromChat ? 'dialog' : undefined" :aria-modal="fromChat || undefined" :aria-labelledby="fromChat ? dialogHeading : undefined" @keydown="handleDialogKey({ event: $event })" :tw-class="['relative flex h-full flex-col overflow-hidden bg-white outline-none dark:bg-gray-900', fromChat && 'max-h-[90vh] w-full max-w-4xl rounded-3xl border border-gray-200 shadow-2xl dark:border-gray-800']" tabindex="-1" @click="setActiveFocusArea({ area: 'chat-group-settings' })" @focusin="setActiveFocusArea({ area: 'chat-group-settings' })">
     <header tw-class="@container flex shrink-0 items-center justify-between gap-3 border-b border-gray-200/70 px-5 py-3 dark:border-gray-800">
       <div tw-class="flex min-w-0 items-center gap-2">
-        <h2 :title="currentChatGroup.name" tw-class="min-w-0 truncate text-sm font-semibold text-gray-800 dark:text-gray-100">{{ currentChatGroup.name }}</h2>
+        <h2 :id="dialogHeading" :title="currentChatGroup.name" tw-class="min-w-0 truncate text-sm font-semibold text-gray-800 dark:text-gray-100">
+          <span v-if="fromChat" tw-class="block text-[11px] font-medium text-gray-500 dark:text-gray-400">{{ lazyStrings.ChatGroupSettingsPanel__chat_group_settings() }}</span>
+          {{ currentChatGroup.name }}
+        </h2>
         <button type="button" @click="startRenamingChatGroup({ trigger: $event.currentTarget as HTMLElement })" :title="lazyStrings.ChatGroupNameDialog__rename_chat_group()" :aria-label="lazyStrings.ChatGroupNameDialog__rename_chat_group()" tw-class="hidden h-7 w-7 shrink-0 items-center justify-center rounded-lg text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 dark:hover:bg-gray-800 dark:hover:text-gray-200 @min-sm:inline-flex" data-testid="group-setting-rename-button"><PencilIcon tw-class="h-3.5 w-3.5" /></button>
         <button v-if="canUndoModelName" type="button" @click="restoreGroupName({ chatGroupId: currentChatGroup.id, expectedChange: undefined })" :title="lazyStrings.ChatGroupSettingsPanel__restore_previous_group_name()" :aria-label="lazyStrings.ChatGroupSettingsPanel__restore_previous_group_name()" tw-class="inline-flex min-h-7 shrink-0 items-center gap-1.5 rounded-lg px-1.5 text-xs text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/40 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200" data-testid="group-setting-undo-model-name"><Undo2Icon tw-class="h-3.5 w-3.5" /><span tw-class="hidden @min-sm:inline">{{ lazyStrings.ChatGroupSettingsPanel__undo() }}</span></button>
       </div>
@@ -2006,8 +2069,12 @@ defineExpose({
             <button type="button" class="scoped-menu-action" :disabled="!effectiveModelId || isRenamingChatGroup" @click="setGroupNameFromModelId" data-testid="group-setting-set-name-from-model"><TypeIcon tw-class="h-4 w-4 shrink-0" />{{ lazyStrings.ChatGroupSettingsPanel__set_group_name() }}</button>
           </div>
         </details>
+        <button v-if="fromChat" ref="closeButton" type="button" data-testid="close-group-settings" :aria-label="lazyStrings.ChatGroupSettingsPanel__close()" tw-class="grid size-9 place-items-center rounded-lg text-gray-500 hover:bg-gray-100 focus-visible:outline-blue-500 dark:hover:bg-gray-800" @click="closeDialog"><XIcon aria-hidden="true" tw-class="size-4" /></button>
       </div>
     </header>
+    <p v-if="chatOverrides.length" data-testid="group-settings-chat-overrides" tw-class="mx-5 mt-3 text-xs text-gray-500 dark:text-gray-400">
+      {{ lazyStrings.ChatGroupSettingsPanel__overridden_in_this_chat() }} · {{ chatOverrides.join(' · ') }}
+    </p>
     <ChatGroupNameDialog v-if="renamingChatGroup" :chat-group="renamingChatGroup" :restore-focus-to="renameRestoreFocusTo" @close="renamingChatGroup = undefined" />
     <p v-if="saveError" role="alert" tw-class="mx-5 mt-3 rounded-xl bg-red-50 px-4 py-3 text-xs text-red-700 dark:bg-red-950/30 dark:text-red-300" data-testid="chat-group-settings-save-error">{{ saveError }}</p>
     <RecipeExportModal :is-open="showExportModal" :group-name="currentChatGroup.name" :system-prompt="localSettings.systemPrompt" :lm-parameters="localSettings.lmParameters" :initial-model-id="localSettings.modelId" @close="showExportModal = false" />
@@ -2065,6 +2132,7 @@ defineExpose({
           <div v-if="settings.providerProfiles?.length" tw-class="max-w-sm space-y-2"><span class="scoped-field-label">{{ lazyStrings.ChatGroupSettingsPanel__quick_profile_switcher() }}</span><SettingsSelect data-testid="group-setting-profile-select" v-model="selectedProviderProfileId" :options="profileChoices" :label="lazyStrings.ChatGroupSettingsPanel__quick_profile_switcher()" @update:model-value="handleQuickProviderProfileChange" /></div>
           <EndpointPresetButtons :endpoint="effectiveEndpoint" test-id-prefix="group-endpoint-preset" @apply="preset => applyPreset({ preset })" />
         </div></SettingsCollapse>
+        <!-- Start the editor session with the loaded draft, including when a previous save delays a switch. -->
         <section><SystemPromptSettingsEditor
           v-model="localSettings.systemPrompt"
           :title="lazyStrings.ChatGroupSettingsPanel__group_system_prompt()"
@@ -2081,7 +2149,7 @@ defineExpose({
           :type-to-replace-placeholder="lazyStrings.ChatGroupSettingsPanel__start_typing_to_replace()"
           :replace-placeholder="lazyStrings.ChatGroupSettingsPanel__enter_instructions_for_this_chat_group()"
           :append-placeholder="lazyStrings.ChatGroupSettingsPanel__enter_instructions_to_append()"
-          :reset-key="currentChatGroup ? idToRaw({ id: currentChatGroup.id }) : ''"
+          :reset-key="editingChatGroupId ? idToRaw({ id: editingChatGroupId }) : ''"
           test-id-prefix="group-setting-system-prompt"
           :rows="6"
           @save="saveChangesFromUi"

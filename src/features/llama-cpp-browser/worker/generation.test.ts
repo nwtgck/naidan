@@ -517,10 +517,13 @@ describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
     expect(reports[0]?.performance?.outcome).toBe('failed');
   }, 30000);
 
-  it('probes a new native context once and never reuses its temporary tokens or logits', async () => {
+  it('without a native removal query, probes a new native context once and never reuses its temporary tokens or logits', async () => {
     await releaseSession({ releaseRuntime: false });
     host.bytes = Uint8Array.from(createInputSensitiveGguf({ chatTemplate: '{% for message in messages %}{{ message.content }}{% endfor %}' }));
-    const core = host.core!;
+    const req = request({ messages: [{ role: 'user', content: 'aaaaaaaaXX' }] });
+    const { core } = await prepareSession({ request: req, signal: undefined, onProgress: () => {} });
+    await releaseSession({ releaseRuntime: false });
+    const query = core.newContextSequenceRemoval;
     const nativeBatch = core.api.llama_batch_get_one;
     const batches: number[][] = [];
     const batch = vi.spyOn(core.api, 'llama_batch_get_one').mockImplementation(async (destination, tokens, count) => {
@@ -531,11 +534,11 @@ describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
     });
     const decode = vi.spyOn(core.api, 'llama_decode');
     const synchronize = vi.spyOn(core.api, 'llama_synchronize');
-    const req = request({ messages: [{ role: 'user', content: 'aaaaaaaaXX' }] });
     req.stop = ['A', 'B'];
     const original = snapshotWorkerRequest({ request: req });
     await using _cleanupResource = {
       async [Symbol.asyncDispose]() {
+        core.newContextSequenceRemoval = query;
         batch.mockRestore();
         decode.mockRestore();
         synchronize.mockRestore();
@@ -544,6 +547,7 @@ describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
         await prepareSession({ request: request({ messages: [{ role: 'user', content: 'reset fixture' }] }), signal: undefined, onProgress: () => {} });
       },
     };
+    core.newContextSequenceRemoval = undefined;
     const first = await prepareSession({ request: req, signal: undefined, onProgress: () => {} });
     expect(first.sequenceRemoval).toBe('partial');
     expect(first.slidingWindow).toBe(0);
@@ -979,6 +983,8 @@ describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
     await releaseSession({ releaseRuntime: false });
     host.bytes = Uint8Array.from(createInputSensitiveGguf({ chatTemplate: '{% for message in messages %}{{ message.content }}{% endfor %}' }));
     const core = host.core!;
+    const originalQuery = core.newContextSequenceRemoval;
+    const unknown = vi.fn(async () => undefined);
     const decode = vi.spyOn(core.api, 'llama_decode').mockResolvedValueOnce(2);
     const batch = vi.spyOn(core.api, 'llama_batch_get_one');
     const clear = vi.spyOn(core.api, 'llama_memory_clear');
@@ -987,12 +993,14 @@ describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
     first.stop = ['A', 'B'];
     using _cleanupResource = {
       [Symbol.dispose]() {
+        core.newContextSequenceRemoval = originalQuery;
         decode.mockRestore();
         batch.mockRestore();
         clear.mockRestore();
         remove.mockRestore();
       },
     };
+    core.newContextSequenceRemoval = unknown;
     await expect(generate({ request: first, signal: undefined, onEvent: () => {}, onProgress: () => {} })).resolves.toMatchObject({
       content: '',
       reasoningContent: '',
@@ -1000,6 +1008,7 @@ describe('Naidan generation loop with the supplied Wasm on CPU tensors', () => {
       finishReason: 'stop_sequence',
     });
     const session = await prepareSession({ request: first, signal: undefined, onProgress: () => {} });
+    expect(unknown).toHaveBeenCalledExactlyOnceWith({ context: session.context });
     expect(session.sequenceRemoval).toBe('none');
     expect(session.cache.tokens).toEqual([1, ...Array.from(new TextEncoder().encode('aaaaaaaa'), byte => byte + 3)]);
     expect(session.cache.validity).toBe('valid');
@@ -3921,6 +3930,53 @@ describe('verified initial-memory reset elision with the supplied native runtime
       expect(await state({ session: optimizedSession })).toEqual(expectedNextState);
     }, 30000,
   );
+
+  it.each(['attention', 'hybrid'] as const)('preserves %s logits and continuation without a preparation decode', async kind => {
+    host.bytes = Uint8Array.from(kind === 'attention' ? createInputSensitiveGguf({ chatTemplate: template }) : createTinyLfm2Gguf({ chatTemplate: template }));
+    const req = workload();
+    if (integrationProfile === 'webgpu-wasm64-jspi-gpu-profile') {
+      req.measurement = { sequence: 'fresh' };
+    }
+    const input = { request: req, signal: undefined, onProgress: () => {} };
+    const { core } = await prepareSession(input);
+    await releaseSession({ releaseRuntime: false });
+    const original = core.newContextSequenceRemoval;
+    const removal = kind === 'attention' ? 'partial' : 'full-only';
+    const decode = vi.spyOn(core.api, 'llama_decode');
+    const clear = vi.spyOn(core.api, 'llama_memory_clear');
+    const run = async ({ query }: { query: boolean }) => {
+      // Use the supplied runtime's query whenever available. Older profiles
+      // exercise the same generation and continuation with only the answer stubbed.
+      core.newContextSequenceRemoval = query ? original ?? (async () => removal) : undefined;
+      decode.mockClear();
+      clear.mockClear();
+      const session = await prepareSession(input);
+      expect(session.sequenceRemoval).toBe(removal);
+      expect(decode).toHaveBeenCalledTimes(query ? 0 : 1);
+      expect(clear.mock.calls).toEqual(query ? [[session.memory, 0]] : [[session.memory, 1], [session.memory, 1]]);
+      clear.mockClear();
+      const first = await generate({ ...input, onEvent: () => {} });
+      expect(clear).not.toHaveBeenCalled();
+      const initial = await state({ session });
+      const request = { ...req, messages: [...req.messages, { role: 'assistant' as const, content: first.content }, { role: 'user' as const, content: 'XX' }] };
+      if (request.measurement) {
+        request.measurement = { sequence: 'continue' };
+      }
+      const next = await generate({ ...input, request, onEvent: () => {} });
+      return { first, next, initial, continued: await state({ session }) };
+    };
+    try {
+      const reference = await run({ query: false });
+      await releaseSession({ releaseRuntime: false });
+      const actual = await run({ query: true });
+      expectSameGenerationResult({ actual: actual.first, expected: reference.first });
+      expectSameGenerationResult({ actual: actual.next, expected: reference.next });
+      expect(actual.initial).toEqual(reference.initial);
+      expect(actual.continued).toEqual(reference.continued);
+    } finally {
+      core.newContextSequenceRemoval = original;
+    }
+  }, 30000);
 
   it.each(['minimum', 'maximum', 'tokens', 'validity', 'no-proof'] as const)('keeps the clear when %s cannot prove untouched initial memory', async reason => {
     const req = workload();

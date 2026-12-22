@@ -90,13 +90,13 @@ export function createSharedLlamaResourceClient({ name, onReady, onChange, onClo
       await waitForRuntimeControl({ result: connection.call({ operation: ({ remote }) => remote.stopAndReleaseRuntime({ expiresAt }) }) });
       return true;
     },
-    async releaseLoadedModel({ modelId }: { modelId: string }): Promise<ReleaseLoadedModelResult> {
+    async releaseLoadedModel({ modelId, idleOnly }: { modelId: string, idleOnly?: true }): Promise<ReleaseLoadedModelResult> {
       if (closed || connection === undefined || !models?.modelIds?.includes(modelId)) {
         return 'idle';
       }
       const expiresAt = runtimeControlNow() + modelReleaseAdmissionMs;
       return releaseLoadedModelResultSchema.parse(await waitForRuntimeControl({
-        result: connection.call({ operation: ({ remote }) => remote.releaseLoadedModel({ modelId, sourceScopeId: undefined, expiresAt }) }),
+        result: connection.call({ operation: ({ remote }) => remote.releaseLoadedModel({ modelId, sourceScopeId: undefined, expiresAt, ...(idleOnly && { idleOnly }) }) }),
       }));
     },
     async inspectRuntimeMemory() {

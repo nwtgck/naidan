@@ -150,8 +150,8 @@ export function createImageClient({ onReleased, onSharedResourcesReleased, onRes
     return target;
   }
 
-  function updateResources({ target, foreignInferenceActive, activity: { resourceId, loadingResourceId, runningResourceId, wasmCapacityBytes } }: { target: WorkerResources, foreignInferenceActive: boolean, activity: ImageWorkerModelActivity }): void {
-    if (target.foreignInferenceActive === foreignInferenceActive && target.resourceId === resourceId && target.loadingResourceId === loadingResourceId && target.runningResourceId === runningResourceId && target.wasmCapacityBytes === wasmCapacityBytes) {
+  function updateResources({ target, foreignInferenceActive, activity: { resourceId, loadingResourceId, runningResourceId, wasmCapacityBytes, buffers } }: { target: WorkerResources, foreignInferenceActive: boolean, activity: ImageWorkerModelActivity }): void {
+    if (target.foreignInferenceActive === foreignInferenceActive && target.resourceId === resourceId && target.loadingResourceId === loadingResourceId && target.runningResourceId === runningResourceId && target.wasmCapacityBytes === wasmCapacityBytes && target.buffers?.gpuBytes === buffers?.gpuBytes && target.buffers?.cpuBytes === buffers?.cpuBytes) {
       return;
     }
     const foreignInferenceDrained = target.foreignInferenceActive && !foreignInferenceActive;
@@ -160,6 +160,7 @@ export function createImageClient({ onReleased, onSharedResourcesReleased, onRes
     target.loadingResourceId = loadingResourceId;
     target.runningResourceId = runningResourceId;
     target.wasmCapacityBytes = wasmCapacityBytes;
+    target.buffers = buffers;
     if (state?.resources === target) {
       // The foreign run can replace the old context and then stop before loading its own.
       if (foreignInferenceDrained && resourceId === undefined && active === undefined) {
@@ -317,12 +318,12 @@ export function createImageClient({ onReleased, onSharedResourcesReleased, onRes
     }
     retire({ target, reason });
   }
-  async function releaseResources({ resourceId }: { resourceId: string | undefined }): ReturnType<NonNullable<ImageClient['releaseResources']>> {
+  async function releaseResources({ resourceId, idleOnly }: { resourceId: string | undefined, idleOnly?: true }): ReturnType<NonNullable<ImageClient['releaseResources']>> {
     const target = state;
     if (resourceId !== undefined && target?.resources.resourceId !== resourceId) {
       return 'idle';
     }
-    if (releasingResources || (opening && resourceId !== undefined)) {
+    if (releasingResources || (idleOnly && active) || (opening && resourceId !== undefined)) {
       return 'busy';
     }
     if (opening) {
@@ -343,7 +344,7 @@ export function createImageClient({ onReleased, onSharedResourcesReleased, onRes
       const deadlineAt = Date.now() + sharedWorkerStartupTimeoutMs;
       const timer = setTimeout(() => timeout.resolve('failed'), sharedWorkerStartupTimeoutMs);
       try {
-        const acknowledgement = target.connection.call({ operation: ({ remote }) => remote.releaseResources({ resourceId, deadlineAt }) }).then(response => {
+        const acknowledgement = target.connection.call({ operation: ({ remote }) => remote.releaseResources({ resourceId, deadlineAt, ...(idleOnly && { idleOnly }) }) }).then(response => {
           const result = imageResourceReleaseSchema.parse(response);
           const currentResourceId = target.resources.resourceId;
           // A late acknowledgement belongs to the resource and run that requested it.
@@ -376,7 +377,7 @@ export function createImageClient({ onReleased, onSharedResourcesReleased, onRes
     getLoadedModelResourceId: () => state?.resources.resourceId,
     getNativeModelActivity: () => state?.resources,
     releaseResources: () => releaseResources({ resourceId: undefined }),
-    releaseModel: ({ resourceId }) => releaseResources({ resourceId }),
+    releaseModel: ({ resourceId, idleOnly }) => releaseResources({ resourceId, idleOnly }),
     async inspectResourceMemory({ resourceId }) {
       const target = state;
       if (disposed || active || opening || releasingResources || !target || target.closed || target.resources.resourceId !== resourceId || target.resources.foreignInferenceActive) {

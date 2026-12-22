@@ -1,3 +1,4 @@
+import { createSpeechBuffers } from '@/features/speech-cpp-browser/worker/buffers';
 import { postWorkerNotification, type WorkerServerApi } from '@/utils/worker-transport';
 import { createSpeechSession } from '@/features/speech-cpp-browser/runtime/session';
 import { speechError, type SpeechState } from '@/features/speech-cpp-browser/types';
@@ -11,7 +12,8 @@ import { speechInvestigationContextSchema } from './investigation-context';
 
 import { createSpeechBlobReader } from './model-file';
 
-export function createSpeechDialogueWorker({ endpoint, onState }: { endpoint: () => MessagePort | undefined, onState: (({ state }: { state: SpeechState }) => void) | undefined }) {
+export function createSpeechDialogueWorker({ onBuffers, endpoint, onState }: { onBuffers?: () => void, endpoint: () => MessagePort | undefined, onState: (({ state }: { state: SpeechState }) => void) | undefined }) {
+  const meter = createSpeechBuffers({ onChange: onBuffers });
   let selected: { artifact: SpeechArtifact, baseUrl: string } | undefined;
   const session = createSpeechSession({
     maxQueuedSeconds: 2,
@@ -32,12 +34,17 @@ export function createSpeechDialogueWorker({ endpoint, onState }: { endpoint: ()
       let completed = false;
       try {
         const loaded = await loadSpeechCore({ ...selectedArtifact, onProgress: report });
+        meter.attach({ core: loaded.core });
         observer?.({ event: { kind: 'stage', stage: 'runtime_integrity_verified', state: 'completed', durationMilliseconds: undefined, heapBytes: undefined, details: { wasmSha256: selectedArtifact.artifact.wasmSha256, schemaSha256: selectedArtifact.artifact.schemaSha256 } } });
         const readBlob = createSpeechBlobReader();
         const model = await openNativeSpeechModel({ ...loaded, file, signal, readBlob, onProgress: report, investigation: observer });
+        meter.flush();
         completed = true;
         return model;
       } finally {
+        if (!completed) {
+          meter.stop();
+        }
         observation?.finish({ state: completed ? 'completed' : signal.aborted ? 'cancelled' : 'failed' });
       }
     },
@@ -90,10 +97,11 @@ export function createSpeechDialogueWorker({ endpoint, onState }: { endpoint: ()
       void session.stop({ mode: 'cancel' }).catch(() => undefined);
     },
     async releaseModel() {
+      meter.stop();
       await session.releaseModel();
     },
   };
-  return { api, getState: session.getState, waitForInput: session.waitForInput, cancelModelLoad: session.cancelModelLoad, readWasmCapacityBytes: session.readWasmCapacityBytes };
+  return { api, readBuffers: meter.read, getState: session.getState, waitForInput: session.waitForInput, cancelModelLoad: session.cancelModelLoad, readWasmCapacityBytes: session.readWasmCapacityBytes };
 }
 
 export const TEST_ONLY = {

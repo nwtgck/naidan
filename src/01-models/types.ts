@@ -430,6 +430,7 @@ export type BrowserImageModelSelection = {
 };
 
 export type BrowserInferenceWorkerEngine = 'llamaCppBrowser' | 'stableDiffusionCppBrowser' | 'speechCppBrowser';
+export type BrowserInferenceMemoryLimits = { gpuBytes?: number | 'unlimited', cpuBytes?: number | 'unlimited' };
 export type BrowserInferenceWorkerMode = 'dedicated' | 'shared';
 export type BrowserInferenceWorkerModes = Partial<Record<BrowserInferenceWorkerEngine, BrowserInferenceWorkerMode>>;
 export type LlamaCppBrowserModelPlacement = 'per_engine' | 'per_model';
@@ -583,6 +584,7 @@ export interface Settings {
       autoTranslate?: { enabled?: boolean, debounceMs?: number },
     },
     browserInferenceWorkers?: BrowserInferenceWorkerModes,
+    browserInferenceMemory?: BrowserInferenceMemoryLimits,
     llamaCppBrowser?: LlamaCppBrowserSettings,
     browserImageGeneration?: BrowserImageGenerationSettings,
     readonly unreadable?: {
