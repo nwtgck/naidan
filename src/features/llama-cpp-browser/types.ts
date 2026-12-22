@@ -132,16 +132,31 @@ const chatPreparationSchema = z.strictObject({
 });
 export type ChatPreparation = z.infer<typeof chatPreparationSchema>;
 
-export const progressSchema = z.object({
+const progressAmounts = {
   chatPreparation: chatPreparationSchema.optional(),
   allocation: z.strictObject({ runtimeId: z.string().min(1).max(64), allocationId: z.string().min(1).max(64) }).optional(),
   cpuBytes: z.number().int().nonnegative().safe().optional(),
   gpuPartial: z.boolean().optional(),
   gpuBytes: z.number().int().nonnegative().safe().optional(),
-  phase: z.enum(['importing', 'initializing', 'loading', 'prefill', 'generating', 'decoding-audio']),
   completed: z.number().nonnegative().finite(),
   total: z.number().nonnegative().finite(),
-}).strict();
+};
+// Older workers and saved diagnostics have no stage or unit. Keep the high-rate
+// text and audio events numeric, with stage details only during preparation.
+export const progressSchema = z.discriminatedUnion('phase', [
+  z.strictObject({ phase: z.enum(['importing', 'prefill', 'generating', 'decoding-audio']), ...progressAmounts }),
+  z.strictObject({
+    phase: z.literal('initializing'),
+    ...progressAmounts,
+    stage: z.enum(['runtime', 'model-files', 'projector', 'context', 'context-retry', 'context-check', 'lookahead']).optional(),
+  }).refine(value => value.stage === undefined || (value.completed === 0 && value.total === 0)),
+  z.strictObject({
+    phase: z.literal('loading'),
+    ...progressAmounts,
+    unit: z.literal('bytes').optional(),
+  }).refine(value => value.unit === undefined ||
+    (Number.isSafeInteger(value.completed) && Number.isSafeInteger(value.total) && value.total > 0 && value.completed <= value.total)),
+]);
 export type Progress = z.infer<typeof progressSchema>;
 export type EngineState =
   | { status: 'unavailable' }

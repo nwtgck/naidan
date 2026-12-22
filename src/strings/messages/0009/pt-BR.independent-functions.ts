@@ -232,7 +232,18 @@ export const LlamaCppBrowserModelLaunch__could_not_prepare_model = (): string =>
 
 export const LlamaCppBrowserModelLaunch__global_defaults_not_saved = (): string => "O grupo de chats está pronto, mas os padrões globais não foram salvos.";
 
-export const LlamaCppBrowserModelLaunch__initializing_runtime_and_context = (): string => "Inicializando o ambiente de execução e o contexto do modelo…";
+export const LlamaCppBrowserModelLaunch__initializing_runtime_and_context = ({ stage }: { stage: 'runtime' | 'model-files' | 'projector' | 'context' | 'context-retry' | 'context-check' | 'lookahead' | undefined }): string => {
+  switch (stage) {
+  case 'runtime': return "Preparando o ambiente de execução…";
+  case 'model-files': return "Abrindo os arquivos do modelo…";
+  case 'projector': return "Carregando o modelo auxiliar…";
+  case 'context': return "Inicializando o contexto do modelo…";
+  case 'context-retry': return "Tentando inicializar o contexto novamente…";
+  case 'context-check': return "Verificando o cache do contexto…";
+  case 'lookahead': return "Preparando a geração antecipada…";
+  case undefined: return "Inicializando o ambiente de execução e o contexto do modelo…";
+  }
+};
 
 export const LlamaCppBrowserModelLaunch__loading_model = (): string => "Carregando o modelo…";
 

@@ -3,9 +3,15 @@ import { longContextFixture, longContextPrompt, shortPrompt } from './text-promp
 import { toolCallPrompt, toolCallTokenLimit, toolChatSampling, toolContinuationTokenLimit, toolResult } from './tool-continuation';
 import { qwen4DecodeModeSchema } from './qwen4-decode-mode';
 
-export function isQwen4DiagnosticModel({ model }: { model: LocalModel }): boolean {
+export const currentQwen4NameMatching = 2 as const;
+export type Qwen4NameMatching = typeof currentQwen4NameMatching | undefined;
+
+export function isQwen4DiagnosticModel({ model, matching }: { model: LocalModel, matching: Qwen4NameMatching }): boolean {
+  // An unversioned plan must reproduce the inventory filter used to build it.
+  // In newer names underscores separate words and qwen4exp is the architecture.
+  const name = matching === undefined ? /\bqwen4\b/i : /(?:^|[^a-z0-9])qwen4(?:exp)?(?=$|[^a-z0-9])/i;
   return [model.modelId, model.source?.repository, model.source?.primaryRelativePath]
-    .some(value => value !== undefined && /\bqwen4\b/i.test(value));
+    .some(value => value !== undefined && name.test(value));
 }
 
 export function longChatSamplingWorkload({ maxTokens }: { maxTokens: number }) {

@@ -71,7 +71,7 @@ describe('disposable diagnostics URL configuration', () => {
 line 1
 日本語`,
     } satisfies DiagnosticsQueryConfig;
-    expect(Object.keys(diagnosticsQueryParameters)).toHaveLength(Object.keys(config).length + 1);
+    expect(Object.keys(diagnosticsQueryParameters)).toHaveLength(Object.keys(config).length + 2);
     expect(parseDiagnosticsQuery({ query: parseQuery(stringifyQuery(serializeDiagnosticsQuery({ config }))) })).toEqual(config);
     expect(parseDiagnosticsQuery({ query: { contextTokens: '511', visionBf16Storage: 'old' } })).toEqual({});
   });
@@ -95,6 +95,14 @@ line 1
     for (const query of ['', key, `${key}=on`, `${key}=AB`, `${key}=ab&${key}=ab`]) {
       expect(parseDiagnosticsQuery({ query: parseQuery(query) })).toEqual({});
     }
+  });
+
+  it('keeps unique Qwen4 choices in request order and gives them priority over a comparison shortcut', () => {
+    const query = parseQuery('qwen4Comparison=ba&qwen4Optimization=disabled&qwen4Optimization=x&qwen4Optimization=global&qwen4Optimization=disabled');
+    const config = parseDiagnosticsQuery({ query });
+    expect(config).toEqual({ qwen4OptimizationVariants: ['disabled', 'global'] });
+    expect(serializeDiagnosticsQuery({ config })).toEqual({ qwen4Optimization: ['disabled', 'global'] });
+    expect(parseDiagnosticsQuery({ query: parseQuery('qwen4Optimization=x') })).toEqual({});
   });
 
   it('accepts either order for the Qwen4 comparison', () => {

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, useId, useTemplateRef, watch } from 'vue';
 import ChatPreparationProgress from './ChatPreparationProgress.vue';
+import LlamaCppBrowserModelLoadProgress from './LlamaCppBrowserModelLoadProgress.vue';
 import AssistantWaitingIndicator from '@/components/AssistantWaitingIndicator.vue';
 import { Loader2Icon } from 'lucide-vue-next';
 import { lazyStrings } from '@/strings';
@@ -50,7 +51,7 @@ const progress = computed(() => {
   // The chat already has a streaming indicator. maxTokens is not a completion estimate.
   case 'prefill': case 'generating': case 'decoding-audio': return undefined;
   default: {
-    const exhaustive: never = value.phase;
+    const exhaustive: never = value;
     throw new Error(`Unhandled phase: ${exhaustive}`);
   }
   }
@@ -107,7 +108,10 @@ const awaitingSession = computed(() => state.value.status === 'working' && state
 defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
 </script>
 <template>
-  <div v-if="progress" data-testid="llama-cpp-browser-status" :data-chat-preparation="progress.chatPreparation ? '' : undefined">
+  <div v-if="(progress?.phase === 'initializing' && progress.stage) || (progress?.phase === 'loading' && progress.unit === 'bytes')" role="status" tw-class="py-3" data-testid="llama-cpp-browser-status">
+    <LlamaCppBrowserModelLoadProgress :progress="progress" appearance="compact" />
+  </div>
+  <div v-else-if="progress" data-testid="llama-cpp-browser-status" :data-chat-preparation="progress.chatPreparation ? '' : undefined">
     <div role="status" tw-class="relative flex flex-col gap-2.5 py-3">
       <div tw-class="flex items-start justify-between gap-3 text-xs leading-5">
         <div tw-class="flex min-w-0 items-start gap-2">

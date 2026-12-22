@@ -725,8 +725,10 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
                 progressQueue.send({ progress: { ...acceptedProgress, phase: acceptedProgress.phase } });
                 break;
               case 'importing': case 'initializing': case 'loading': case 'decoding-audio':
-                // Preserve immediate native loading progress. Only the high-rate
-                // text-evaluation/generation snapshots use the bounded mailbox.
+                // A new phase can also arrive outside the numeric queue.
+                // A late prefill acknowledgement must not replay stale
+                // progress over deferred lookahead preparation.
+                progressQueue.discardPending();
                 events.send({
                   operation: () => {
                     if (!controller.signal.aborted) {
@@ -736,7 +738,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
                 });
                 break;
               default: {
-                const exhaustive: never = acceptedProgress.phase;
+                const exhaustive: never = acceptedProgress;
                 throw new Error(String(exhaustive));
               }
               }

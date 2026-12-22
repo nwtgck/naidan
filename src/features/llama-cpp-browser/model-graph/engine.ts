@@ -13,11 +13,12 @@ export type ModelGraphEngine = Awaited<ReturnType<typeof createModelGraphEngine>
 /** This owner never fabricates a llama_context and never invokes a model-defined
  * callback. The graph is assembled through the generated GGML C ABI and executed
  * entirely by the backend scheduler. There is one live graph allocation per owner. */
-export async function createModelGraphEngine({ core, definition, inventory, locations, contextSize, batchSize, backend, threads, maximumScratchBytes, signal, onWeightProgress }: {
+export async function createModelGraphEngine({ core, definition, inventory, locations, contextSize, batchSize, backend, threads, maximumScratchBytes, signal, onWeightProgress, onStateAllocation }: {
   core: Core, definition: ModelGraphDefinition, inventory: ModelGraphInventory,
   locations: ReadonlyMap<string, { source: ModelGraphByteSource, offset: number }>,
   contextSize: number, batchSize: number, backend: 'cpu' | 'webgpu', threads: number,
   maximumScratchBytes: number, signal: AbortSignal | undefined,
+  onStateAllocation?: () => void,
   onWeightProgress: (({ loadedBytes, totalBytes }: { loadedBytes: number, totalBytes: number }) => void) | undefined,
 }) {
   if (!Number.isInteger(contextSize) || contextSize < 1 || contextSize > 131072 || !Number.isInteger(batchSize) || batchSize < 1 || batchSize > 2048 || !Number.isInteger(threads) || threads < 1 || threads > 256) {
@@ -291,6 +292,9 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
       }
     }
     if (initialPlan.slots.length || initialPlan.tensors.length) {
+      signal?.throwIfAborted();
+      onStateAllocation?.();
+      signal?.throwIfAborted();
       stateContext = await newContext({ nodeCount: initialPlan.slots.length * 2 + initialPlan.tensors.length, graphSize: 0 });
       for (const slot of initialPlan.slots) {
         const key = await newTensor({ context: stateContext, typeName: slot.precision, shape: [slot.headSize, capacity, slot.heads] });

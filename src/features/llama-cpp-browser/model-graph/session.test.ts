@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import { progressSchema, type Progress } from '@/features/llama-cpp-browser/types';
 import type { WorkerPrepareInput } from '@/features/llama-cpp-browser/worker/types';
 import { resolvedModelFixture } from '@/features/llama-cpp-browser/worker/test-utils/resolved-model.test-support';
 import { createPositionSensitiveGguf } from '@/features/llama-cpp-browser/worker/test-utils/synthetic-gguf.test-support';
@@ -57,6 +58,48 @@ function request({ mode }: { mode: 'when_architecture_unknown' | 'replace_native
 const prepare = ({ value }: { value: WorkerPrepareInput }) => prepareRegisteredGraph({ request: value, signal: undefined, onProgress() {}, purpose: 'text' });
 
 describe('request-boundary model graph authority and ownership', () => {
+  it('distinguishes measured graph weight bytes from state preparation and reuse', async () => {
+    const onProgress = vi.fn();
+    calls.engine.mockImplementationOnce(async ({ onWeightProgress, onStateAllocation }) => {
+      onWeightProgress({ loadedBytes: 1024, totalBytes: 4096 });
+      onStateAllocation();
+      return engine;
+    });
+    const input = { request: request({ mode: 'replace_native' }), signal: undefined, onProgress, purpose: 'text' as const };
+    await prepareRegisteredGraph(input);
+    expect(onProgress.mock.calls).toEqual([
+      [{ progress: { phase: 'initializing', stage: 'model-files', completed: 0, total: 0 } }],
+      [{ progress: { phase: 'loading', unit: 'bytes', completed: 1024, total: 4096 } }],
+      [{ progress: { phase: 'initializing', stage: 'context', completed: 0, total: 0 } }],
+    ]);
+    onProgress.mockClear();
+    await prepareRegisteredGraph(input);
+    expect(onProgress).not.toHaveBeenCalled();
+  });
+
+  it('converts graph bytes to overall chat progress without relabeling percentages as bytes', async () => {
+    const events: Progress[] = [];
+    calls.engine.mockImplementationOnce(async ({ onWeightProgress, onStateAllocation }) => {
+      onWeightProgress({ loadedBytes: 1024, totalBytes: 4096 });
+      onStateAllocation();
+      return engine;
+    });
+    await prepareRegisteredGraph({
+      request: request({ mode: 'replace_native' }),
+      signal: undefined,
+      purpose: 'text',
+      generation: true,
+      onProgress: ({ progress }) => events.push(progressSchema.parse(progress)),
+    });
+    expect(events.map(progress => [progress.phase, progress.chatPreparation?.stage, progress.completed, progress.total])).toEqual([
+      ['initializing', 'weights', 0, 100],
+      ['loading', 'weights', 22.5, 100],
+      ['initializing', 'context', 90, 100],
+      ['initializing', undefined, 100, 100],
+    ]);
+    expect(events.every(progress => !('unit' in progress) && !('stage' in progress))).toBe(true);
+  });
+
   it('does not touch a runtime or model file when disabled', async () => {
     expect(await prepare({ value: { ...request({ mode: 'replace_native' }), modelGraphRegistrations: [] } })).toBeUndefined();
     expect(calls.open).not.toHaveBeenCalled();

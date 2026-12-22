@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { exposeWorkerRemote, releaseWorkerRemote, workerCapability, workerProxy, wrapWorkerRemote, type WorkerCapability, type WorkerServerApi } from '@/utils/worker-transport';
 import type { LlamaCppWorkerApi, WorkerGenerateCall } from './types';
 import type { generate } from './generation';
-import type { GenerationEvent } from '@/features/llama-cpp-browser/types';
+import { progressSchema, type GenerationEvent, type Progress } from '@/features/llama-cpp-browser/types';
 import { createWorkerApi } from './api';
 import { createDeliveryDecode } from './delivery-decode';
 const native = vi.hoisted(() => ({ generate: vi.fn<typeof generate>() }));
@@ -51,6 +51,29 @@ async function request(): Promise<WorkerCapability<WorkerGenerateCall, typeof FI
 }
 
 describe('structured generation over the actual Comlink MessageChannel transport', () => {
+  it('delivers legacy and staged loading events in order through the same channel', async () => {
+    const events: Progress[] = [
+      { phase: 'initializing', completed: 0, total: 0 },
+      { phase: 'initializing', stage: 'model-files', completed: 0, total: 0 },
+      { phase: 'loading', unit: 'bytes', completed: 4096, total: 4096 },
+      { phase: 'initializing', stage: 'context', completed: 0, total: 0 },
+    ];
+    native.generate.mockImplementationOnce(async ({ onProgress }) => {
+      for (const progress of events) {
+        onProgress({ progress });
+      }
+      return { content: '', reasoningContent: '', toolCalls: [], finishReason: 'stop' };
+    });
+    const remote = connect();
+    const delivered = vi.fn();
+    try {
+      await remote.generate(await request(), workerProxy({ value: async () => {} }), workerProxy({ value: delivered }));
+      expect(delivered.mock.calls.map(([progress]) => progressSchema.parse(progress))).toEqual(events);
+    } finally {
+      releaseWorkerRemote({ remote });
+    }
+  });
+
   it('acknowledges draft patches before delivering a completed call', async () => {
     const gate = Promise.withResolvers<void>();
     const events: GenerationEvent[] = [];

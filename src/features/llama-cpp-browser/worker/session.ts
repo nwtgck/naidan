@@ -1,4 +1,6 @@
 import { createPreparationProgress } from './preparation-progress';
+import { supportsSingleTokenDevice, supportsSingleTokenModel, supportsSingleTokenPlacement } from './qwen4-single-token';
+import { readGpuRequests } from '@/features/llama-cpp-browser/runtime/webgpu-request-diagnostics';
 import { sameModelFile } from './model-file-identity';
 import { fileBackedRowsCapability } from '@/features/llama-cpp-browser/runtime/file-backed-rows';
 import { createModelFileDiagnostics } from '@/features/llama-cpp-browser/runtime/model-file-diagnostics';
@@ -43,7 +45,9 @@ export type PromptCache = { tokens: number[], validity: 'valid' | 'invalid', che
 };
 
 type SwaCacheMode = NonNullable<WorkerGenerateInput['measurement']>['swaCacheMode'];
-type ResidentChatMetadata = { requestedContextTokens: number, vocab: LlamaVocabulary, contextTokens: number, memory: LlamaMemory, nativeRollbackTokens: number, prefillBatchTokens: number, prefillMicrobatch?: { requested: DiagnosticMicrobatchWidth, effective: number }, promptLookupCandidates?: PromptLookupCandidateLimit, retireQwen4PairContext?: () => Promise<void> };
+type ResidentChatMetadata = {
+  deferredQwen4Rows?: { prepare: NonNullable<Core['prepareQwen4Rows']>, allowSingleToken: boolean },
+  preferQwen4SingleToken?: true, standardSwaCheckpointWindow?: number, requestedContextTokens: number, vocab: LlamaVocabulary, contextTokens: number, memory: LlamaMemory, nativeRollbackTokens: number, prefillBatchTokens: number, prefillMicrobatch?: { requested: DiagnosticMicrobatchWidth, effective: number }, promptLookupCandidates?: PromptLookupCandidateLimit, retireQwen4PairContext?: () => Promise<void> };
 type RetainedModelReads = {
   shardOrdinal: number,
   counters: Readonly<ReturnType<typeof createModelReadCache>['counters']>,
@@ -765,7 +769,10 @@ export async function prepareRuntime({ request, onProgress, signal }: {
   const gpuProfileProduction = request.measurement?.gpuProfileProduction;
   if (!runtime || runtime.profile !== profile || runtime.assetBaseURL !== request.assetBaseURL || runtime.gpuProfileProduction !== gpuProfileProduction) {
     await releaseSession({ releaseRuntime: true });
-    onProgress({ progress: { phase: "initializing", completed: 0, total: 0 } });
+    onProgress({ progress: { phase: 'initializing', stage: 'runtime', completed: 0, total: 0 } });
+    if (signal?.aborted) {
+      throw new LlamaCppBrowserError({ code: 'aborted', cause: signal.reason });
+    }
     const schedule = gpuProfileProduction === undefined ? {} : { gpuProfileProduction };
     runtime = { profile, requestedProfile: request.options.profile, assetBaseURL: request.assetBaseURL, ...schedule, core: await loadRuntime({ profile, assetBaseURL: request.assetBaseURL, ...schedule }) };
     beginMemoryDiagnostics({ core: runtime.core, profile });
@@ -916,19 +923,6 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     default: return purpose satisfies never;
     }
   })();
-  function reportInitialization({ step }: { step: 'projector' | 'context' | 'checking' }) {
-    if (chatProgress) {
-      chatProgress.initializing({ step });
-      return;
-    }
-    switch (step) {
-    case 'projector': case 'context':
-      onProgress({ progress: { phase: 'initializing', completed: 0, total: 0 } });
-      break;
-    case 'checking': break;
-    default: return step satisfies never;
-    }
-  }
   const checkCancelled = (): void => {
     if (signal?.aborted) {
       const { resident } = slot;
@@ -1043,6 +1037,8 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   }
   checkCancelled();
   if (!slot.resident) {
+    onProgress({ progress: { phase: 'initializing', stage: 'model-files', completed: 0, total: 0 } });
+    checkCancelled();
     setWorkerModelActivity({ model: request.resolvedModel, phase: 'loading' });
     sampleMemoryDiagnostics({ core, checkpoint: 'before-model-load' });
     const fileRows = fileBackedRowsCapability({ core });
@@ -1407,10 +1403,25 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     && requestedPromptLookup === undefined && request.measurement?.observation === undefined
     && q2Placement === undefined && swaCacheMode === undefined ? optionalContextField({ core, field: 'bicore_qwen4_pair' }) : undefined;
   const wantsQwen4Pair = pairField?.kind === 'boolean' && pairField.size === 1;
-  // Tool-enabled generation does not enter the native pair path. Avoid the
-  // resident PLE upload in a new tool context, while reusing a compatible
-  // pair context and its prompt cache if tools are added to a later turn.
-  const deferPairForTools = memoryPolicy === 'speed-priority' && Boolean(request.tools?.length);
+  // Reserve the recurrent slot from the first turn, including tool turns,
+  // only when the runtime can postpone the separate multi-GB row upload.
+  // Leave explicit probes and all other layouts on their existing path.
+  let deferRows: Core['prepareQwen4Rows'];
+  if (wantsQwen4Pair && core.prepareQwen4Rows && profile === 'webgpu-wasm64-jspi'
+    && memoryPolicy === 'speed-priority' && requestedChatContext === 32768 && requestedMicrobatch === undefined
+    && request.measurement?.qwen4DecodeMode === undefined && !request.measurement?.gpuProfileProduction
+    && core.readModelMemoryPlacement && core.decodeWithSampler && core.qwen4Window?.ranked) {
+    try {
+      if (supportsSingleTokenDevice({ metadata: readGpuRequests({ core })?.metadata })) {
+        current.descriptor ??= await readLoadedModelDescriptor({ core, model: current.model });
+        if (supportsSingleTokenModel({ descriptor: current.descriptor })) {
+          deferRows = core.prepareQwen4Rows;
+        }
+      }
+    } catch { /* Missing evidence keeps the existing tool-context policy. */ }
+    checkCancelled();
+  }
+  const deferPairForTools = !deferRows && memoryPolicy === 'speed-priority' && Boolean(request.tools?.length);
   const initializeQwen4Pair = wantsQwen4Pair && !deferPairForTools;
   const reuseQwen4Pair = wantsQwen4Pair && (!deferPairForTools || current.contextQwen4Pair === true);
   const changedContext = purpose.kind === 'chat' && (current.chatMetadata?.requestedContextTokens !== requestedChatContext
@@ -1462,7 +1473,7 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     }
   })();
   if (useProjector && directory.projectorFile && (!current.projector || current.projector.debug !== debug || storageChanged)) {
-    reportInitialization({ step: 'projector' });
+    onProgress({ progress: { phase: 'initializing', stage: 'projector', completed: 0, total: 0 } });
     checkCancelled();
     if (!current.projector && current.context !== 0n && current.contextProjector === 'absent') {
       await releaseResidentContext({ core, current });
@@ -1491,13 +1502,15 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
   checkCancelled();
   if (current.context === 0n) {
     const started = performance.now();
-    reportInitialization({ step: 'context' });
-    checkCancelled();
     switch (storage) {
     case 'automatic':
+      onProgress({ progress: { phase: 'initializing', stage: 'context', completed: 0, total: 0 } });
+      checkCancelled();
       logDiagnostic({ diagnostic: { event: "context-start", profile } });
       break;
     case 'fallback':
+      onProgress({ progress: { phase: 'initializing', stage: 'context-retry', completed: 0, total: 0 } });
+      checkCancelled();
       logDiagnostic({ diagnostic: { event: 'context-retry', profile, reason: 'optional-expert-storage-allocation' } });
       break;
     default: {
@@ -1613,6 +1626,9 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         && readContextUint32({ core, params: cp, field: 'n_rs_seq' }) === 0;
       if (qwen4PairEnabled) {
         core.setField({ name: 'llama_context_params', pointer: cp, field: 'bicore_qwen4_pair', value: 1 });
+        if (deferRows) {
+          core.setField({ name: 'llama_context_params', pointer: cp, field: 'bicore_qwen4_defer_rows', value: 1 });
+        }
       }
       const wantsInitializationAbort = memoryPolicy === 'speed-priority' && signal !== undefined;
       if (qwen4PairEnabled && wantsInitializationAbort && !core.contextInitializationAbortSupported) {
@@ -1623,7 +1639,8 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
       let firstAttempt = true;
       while (true) {
         if (!firstAttempt) {
-          chatProgress?.retryContext();
+          onProgress({ progress: { phase: 'initializing', stage: 'context-retry', completed: 0, total: 0 } });
+          checkCancelled();
         }
         firstAttempt = false;
         core.setField({ name: "llama_context_params", pointer: cp, field: "n_batch", value: configuredPrefillBatchTokens });
@@ -1719,6 +1736,9 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
             core.setField({ name: 'llama_context_params', pointer: cp, field: 'n_outputs_max', value: defaultOutputs });
             if (qwen4PairEnabled) {
               core.setField({ name: 'llama_context_params', pointer: cp, field: 'bicore_qwen4_pair', value: 0 });
+              if (deferRows) {
+                core.setField({ name: 'llama_context_params', pointer: cp, field: 'bicore_qwen4_defer_rows', value: 0 });
+              }
               qwen4PairEnabled = false;
             }
             defaultOutputs = undefined;
@@ -1728,7 +1748,6 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         }
         if (current.context !== 0n) {
           sampleMemoryDiagnostics({ core, checkpoint: 'context-ready' });
-          reportInitialization({ step: 'checking' });
           current.contextProjector = current.projector ? 'present' : 'absent';
           current.contextSwaCacheMode = swaCacheMode;
           current.contextPromptLookup = promptLookupMode;
@@ -1756,7 +1775,10 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
         switch (purpose.kind) {
         // Keep this inside new-context creation, before any warmup, state
         // restore or decode. Only initialization, callbacks and reads precede it.
-        case 'chat': current.sequenceRemoval = await probeNewContextSequenceRemoval({ core, context: current.context });
+        case 'chat':
+          onProgress({ progress: { phase: 'initializing', stage: 'context-check', completed: 0, total: 0 } });
+          checkCancelled();
+          current.sequenceRemoval = await probeNewContextSequenceRemoval({ core, context: current.context });
           break;
         case 'audio': case 'live': break;
         default: {
@@ -1805,6 +1827,33 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
           }
         } : undefined;
         current.chatMetadata = { requestedContextTokens: requestedChatContext!, vocab, contextTokens, memory, nativeRollbackTokens, prefillBatchTokens: Math.min(configuredPrefillBatchTokens, nativeBatchTokens), ...(canVerify && { promptLookupCandidates }), ...(retireQwen4PairContext && { retireQwen4PairContext }) };
+        const allowSingleToken = current.sequenceRemoval === 'full-only' && contextTokens === 32768 && current.chatMetadata.prefillBatchTokens === 512;
+        if (retireQwen4PairContext && deferRows) {
+          // Placement can change during a later request on this same context.
+          current.chatMetadata.deferredQwen4Rows = { prepare: deferRows, allowSingleToken };
+        } else if (retireQwen4PairContext && allowSingleToken && profile === 'webgpu-wasm64-jspi' && (memoryPolicy === 'speed-priority' || memoryPolicy === 'balanced')
+          && core.readModelMemoryPlacement && core.decodeWithSampler && core.qwen4Window?.ranked) {
+          try {
+            if (supportsSingleTokenDevice({ metadata: readGpuRequests({ core })?.metadata })) {
+              current.descriptor ??= await readLoadedModelDescriptor({ core, model: current.model });
+              if (supportsSingleTokenModel({ descriptor: current.descriptor })) {
+                const placement = await core.readModelMemoryPlacement({ model: current.model });
+                if (placement?.requestedPolicy === memoryPolicy && supportsSingleTokenPlacement({ placement })) {
+                  current.chatMetadata.preferQwen4SingleToken = true;
+                }
+              }
+            }
+          } catch { /* Missing placement evidence keeps the standard decode path. */ }
+          checkCancelled();
+        }
+        // The native window length alone does not distinguish standard SWA
+        // from chunked or symmetric attention. Muse Glimmer declares the
+        // standard mask. Use the loaded architecture, never the filename.
+        if (swaCacheMode === 'compact' && current.descriptor?.architecture === 'muse-glimmer'
+          && current.sequenceRemoval === 'partial' && nativeRollbackTokens === 0
+          && current.slidingWindow > 0 && await api.llama_n_seq_max(current.context) === 1) {
+          current.chatMetadata.standardSwaCheckpointWindow = current.slidingWindow;
+        }
         if (requestedMicrobatch !== undefined && effectiveMicrobatch !== undefined) {
           current.chatMetadata.prefillMicrobatch = { requested: requestedMicrobatch, effective: effectiveMicrobatch };
         }

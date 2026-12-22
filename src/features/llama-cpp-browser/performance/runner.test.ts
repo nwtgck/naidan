@@ -101,7 +101,7 @@ it('runs independent Qwen4 optimization arms and keeps an unconfirmed route out 
 });
 
 it('pairs the same confirmed Qwen4 workloads and leaves mismatched results without a ratio', async () => {
-  const test = setup({ mode: 'standard', qwen4Comparison: 'ab' });
+  const test = setup({ mode: 'standard', qwen4Comparison: 'ab', diagnostics: 'placement' });
   const runScope = test.service.runPerformanceOperation.getMockImplementation()!;
   let preference: 'enabled' | 'disabled' = 'disabled';
   test.service.runPerformanceOperation.mockImplementation(async args => {
@@ -143,13 +143,25 @@ it('pairs the same confirmed Qwen4 workloads and leaves mismatched results witho
   expect(row?.optimizedToBaselineRatio).toBe(2);
   expect(row?.sampling).toEqual({ temperature: 0.7, topP: 0.95, seed: 9 });
   expect(row?.optimizedDecodeWindow).toMatchObject({ accepted: 1, ranked: { mismatches: 1 } });
-  const regular = test.generate.mock.calls.filter(([{ input }]) => input.tools === undefined);
+  const placement = test.generate.mock.calls.filter(([{ observation }]) => observation === 'placement');
+  expect(placement).toHaveLength(2);
+  expect(placement.every(([{ samplingSeed, input }]) => samplingSeed === undefined && input.temperature === 0)).toBe(true);
+  expect(summarizeQwen4Comparison({ snapshot })?.pairs.some(pair => pair.scenario === 'placement')).toBe(false);
+  expect(snapshot.execution?.intervals.filter(i => i.kind === 'model-acquire').map(i => i.qwen4Optimization)).toEqual(['disabled', 'enabled']);
+  const regular = test.generate.mock.calls.filter(([{ input, observation }]) => input.tools === undefined && !observation);
   const toolCalls = test.generate.mock.calls.filter(([{ input }]) => input.tools !== undefined);
   expect(regular.length).toBeGreaterThan(0);
   expect(regular.every(([{ input, samplingSeed }]) => input.temperature === 0.7 && input.topP === 0.95 && samplingSeed !== undefined)).toBe(true);
   expect(toolCalls.length).toBeGreaterThan(0);
   expect(toolCalls.every(([{ input, samplingSeed }]) => input.temperature === 0 && input.topP === 1 && samplingSeed === undefined)).toBe(true);
   const trial = snapshot.trials.find(value => value.id === row?.optimizedAttempt)!;
+  expect(row?.optimizedDecodePolicy).toBeUndefined();
+  delete trial.summary!.performance!.qwen4DecodeWindow;
+  trial.summary!.performance!.qwen4DecodePolicy = 'single-token';
+  const direct = summarizeQwen4Comparison({ snapshot })?.pairs.find(pair => pair.position === 'before');
+  expect(direct?.optimizedDecodeWindow).toBeUndefined();
+  expect(direct?.optimizedDecodePolicy).toBe('single-token');
+  expect(direct?.optimizedToBaselineRatio).toBe(2);
   trial.summary!.performance!.sampling!.seed = 10;
   const changedSeed = summarizeQwen4Comparison({ snapshot })?.pairs.find(pair => pair.position === 'before');
   expect(changedSeed?.reasons).toContain('different-input-or-sampling');

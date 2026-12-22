@@ -34,7 +34,26 @@ describe('registered graph real CPU Wasm execution', () => {
     const bytes = createPositionSensitiveGguf({ chatTemplate: 'chatml' });
     const gguf = inspectModelGraphGguf({ source: sourceFromBytes({ bytes }), signal: undefined });
     const { inventory, locations } = combineModelGraphGgufs({ files: [gguf] });
-    const engine = await createModelGraphEngine({ core, definition: llamaGraphFixture(), inventory, locations, contextSize: 128, batchSize: 64, backend: 'cpu', threads: 1, maximumScratchBytes: 64 * 1024 * 1024, signal: undefined, onWeightProgress: undefined });
+    const progress: string[] = [];
+    const engine = await createModelGraphEngine({
+      core,
+      definition: llamaGraphFixture(),
+      inventory,
+      locations,
+      contextSize: 128,
+      batchSize: 64,
+      backend: 'cpu',
+      threads: 1,
+      maximumScratchBytes: 64 * 1024 * 1024,
+      signal: undefined,
+      onWeightProgress: ({ loadedBytes, totalBytes }) => {
+        if (loadedBytes === totalBytes) {
+          progress.push('weights');
+        }
+      },
+      onStateAllocation: () => progress.push('state'),
+    });
+    expect(progress).toEqual(['weights', 'state']);
     await using _engine = {
       async [Symbol.asyncDispose]() {
         await engine.close();

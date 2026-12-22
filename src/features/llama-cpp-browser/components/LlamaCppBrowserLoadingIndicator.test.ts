@@ -62,7 +62,7 @@ describe('scoped inline loading status', () => {
     expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('62');
     expect(wrapper.get('[data-testid="chat-preparation-toggle"]').text()).toBe('Loading model');
     vi.advanceTimersByTime(14000);
-    progress.initializing({ step: 'projector' });
+    progress.report({ progress: { phase: 'initializing', stage: 'projector', completed: 0, total: 0 } });
     progress.projectorProgress?.({ fraction: 0.64 });
     vi.advanceTimersByTime(3000);
     await flushPromises();
@@ -92,7 +92,7 @@ describe('scoped inline loading status', () => {
     await flushPromises();
     expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('90');
     expect(wrapper.text()).not.toContain('100%');
-    progress.initializing({ step: 'context' });
+    progress.report({ progress: { phase: 'initializing', stage: 'context', completed: 0, total: 0 } });
     vi.advanceTimersByTime(6000);
     await flushPromises();
     expect(toggle.attributes('aria-expanded')).toBe('true');
@@ -104,7 +104,7 @@ describe('scoped inline loading status', () => {
     expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('90');
     await toggle.trigger('click');
     expect(toggle.attributes('aria-expanded')).toBe('false');
-    progress.initializing({ step: 'checking' });
+    progress.report({ progress: { phase: 'initializing', stage: 'context-check', completed: 0, total: 0 } });
     await flushPromises();
     expect(wrapper.get('[data-testid="chat-preparation-toggle"]').text()).toBe('Preparing for inference');
     expect(wrapper.get('[data-testid="chat-preparation-overall"]').text()).toBe('99%');
@@ -126,13 +126,13 @@ describe('scoped inline loading status', () => {
     expect(wrapper.find('[data-testid="chat-preparation-runtime"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="chat-preparation-projector"]').exists()).toBe(false);
     expect(wrapper.get('[data-testid="chat-preparation-weights"]').text()).toContain('50%');
-    progress.initializing({ step: 'context' });
+    progress.report({ progress: { phase: 'initializing', stage: 'context', completed: 0, total: 0 } });
     progress.contextProgress?.({ code: 2, done: 0n, total: 0n });
     await flushPromises();
     const context = wrapper.get('[data-testid="chat-preparation-context"]');
     expect(context.text()).toContain('Preparing the model cache');
     expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('92');
-    progress.retryContext();
+    progress.report({ progress: { phase: 'initializing', stage: 'context-retry', completed: 0, total: 0 } });
     await flushPromises();
     expect(context.text()).toContain('Adjusting settings and retrying');
     progress.contextProgress?.({ code: 4, done: 3n, total: 8n });
@@ -144,12 +144,44 @@ describe('scoped inline loading status', () => {
     await flushPromises();
     expect(context.text()).toContain('0%');
     expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBe('96');
-    progress.initializing({ step: 'checking' });
+    progress.report({ progress: { phase: 'initializing', stage: 'context-check', completed: 0, total: 0 } });
     await flushPromises();
     expect(wrapper.get('[data-testid="chat-preparation-toggle"]').text()).toBe('Preparing for inference');
     expect(context.text()).toContain('Inference setup');
     expect(context.text()).not.toContain('Loading additional weights');
     expect(context.text()).not.toContain('%');
+  });
+
+  it('keeps deferred lookahead separate from completed chat setup', async () => {
+    vi.mocked(llamaCppBrowserService.getState).mockReturnValue({ status: 'idle' });
+    const wrapper = mount(LlamaCppBrowserLoadingIndicator, { props: { scope: 'inference', waiting: true } });
+    using _component = { [Symbol.dispose]: () => wrapper.unmount() };
+    const progress = chatPreparation({ withProjector: false });
+    progress.report({ progress: { phase: 'initializing', stage: 'context', completed: 0, total: 0 } });
+    progress.ready();
+    await flushPromises();
+    expect(wrapper.findComponent(AssistantWaitingIndicator).exists()).toBe(true);
+    progress.report({ progress: { phase: 'initializing', stage: 'lookahead', completed: 0, total: 0 } });
+    await flushPromises();
+    expect(wrapper.get('[role="status"]').text()).toBe('Preparing lookahead…');
+    expect(wrapper.get('[role="progressbar"]').attributes('aria-valuenow')).toBeUndefined();
+    expect(wrapper.find('[data-testid="chat-preparation-toggle"]').exists()).toBe(false);
+    progress.report({ progress: { phase: 'generating', completed: 0, total: 12 } });
+    await flushPromises();
+    expect(wrapper.find('[role="progressbar"]').exists()).toBe(false);
+    expect(wrapper.findComponent(AssistantWaitingIndicator).exists()).toBe(true);
+  });
+
+  it('shows the named context stage only in the inference indicator', () => {
+    vi.mocked(llamaCppBrowserService.getState).mockReturnValue({ status: 'working', progress: { phase: 'initializing', stage: 'context-retry', completed: 0, total: 0 } });
+    const chat = mount(LlamaCppBrowserLoadingIndicator, { props: { scope: 'inference', waiting: true } });
+    const importer = mount(LlamaCppBrowserLoadingIndicator, { props: { scope: 'import' } });
+    expect(chat.get('[role="status"]').text()).toBe('Retrying context initialization…');
+    expect(chat.get('[role="progressbar"]').attributes('aria-valuenow')).toBeUndefined();
+    expect(chat.findComponent(AssistantWaitingIndicator).exists()).toBe(false);
+    expect(importer.find('[role="status"]').exists()).toBe(false);
+    chat.unmount();
+    importer.unmount();
   });
 
   it.each<EngineState>([{ status: 'idle' }, { status: 'unavailable' }, { status: 'error', code: 'runtime-error' },

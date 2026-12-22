@@ -25,7 +25,13 @@ export function createInputSensitiveByteBpeGguf({ chatTemplate, preTokenizer }: 
   return createFixtureGguf({ chatTemplate, weights: 'input-sensitive', vocabulary: 'byte-bpe', preTokenizer, userDefinedTokens: [] });
 }
 
-function createFixtureGguf({ chatTemplate, weights, vocabulary, preTokenizer, userDefinedTokens }: { chatTemplate: string, weights: 'constant-output' | 'input-sensitive' | 'position-sensitive', vocabulary: 'byte-spm' | 'byte-bpe' | 'byte-bpe-metadata-only', preTokenizer: 'gpt-2' | 'qwen35', userDefinedTokens: readonly string[] }): Uint8Array {
+// A complete interleaved group of three local layers and one global layer.
+// With n_ubatch=128, the compact 8-token window occupies 256 padded cells.
+export function createTinyMuseGguf({ chatTemplate }: { chatTemplate: string }): Uint8Array {
+  return createFixtureGguf({ chatTemplate, weights: 'position-sensitive', vocabulary: 'byte-spm', preTokenizer: 'gpt-2', userDefinedTokens: [], museWindow: 8 });
+}
+
+function createFixtureGguf({ chatTemplate, weights, vocabulary, preTokenizer, userDefinedTokens, museWindow }: { chatTemplate: string, museWindow?: number, weights: 'constant-output' | 'input-sensitive' | 'position-sensitive', vocabulary: 'byte-spm' | 'byte-bpe' | 'byte-bpe-metadata-only', preTokenizer: 'gpt-2' | 'qwen35', userDefinedTokens: readonly string[] }): Uint8Array {
   function join({ parts }: { parts: Uint8Array[] }): Uint8Array {
     const result = new Uint8Array(parts.reduce((total, part) => total + part.length, 0));
     let offset = 0;
@@ -70,11 +76,16 @@ function createFixtureGguf({ chatTemplate, weights, vocabulary, preTokenizer, us
   })();
   const vocab = [...(bpe?.tokens ?? ['<unk>', '<s>', '</s>', ...Array.from({ length: 256 }, (_, i) => `<0x${i.toString(16).toUpperCase().padStart(2, '0')}>`)]), ...userDefinedTokens];
   const metadata: Uint8Array[] = [];
-  for (const [name, value] of [['general.architecture', 'llama'], ['general.name', 'untrained integration fixture'], ['tokenizer.ggml.model', bpe ? 'gpt2' : 'llama'], ['tokenizer.chat_template', chatTemplate]] satisfies [string, string][]) {
+  const arch = museWindow === undefined ? 'llama' : 'muse-glimmer';
+  for (const [name, value] of [['general.architecture', arch], ['general.name', 'untrained integration fixture'], ['tokenizer.ggml.model', bpe ? 'gpt2' : 'llama'], ['tokenizer.chat_template', chatTemplate]] satisfies [string, string][]) {
     metadata.push(entry({ name, type: 8, data: text({ value }) }));
   }
-  for (const [name, value] of [['llama.context_length', 256], ['llama.embedding_length', 32], ['llama.block_count', 1], ['llama.feed_forward_length', 64], ['llama.attention.head_count', 4], ['llama.attention.head_count_kv', 4], ['llama.rope.dimension_count', 8], ['tokenizer.ggml.bos_token_id', 1], ['tokenizer.ggml.eos_token_id', 2], ['tokenizer.ggml.unknown_token_id', 0]] satisfies [string, number][]) {
+  for (const [name, value] of [[`${arch}.context_length`, museWindow === undefined ? 256 : 1024], [`${arch}.embedding_length`, 32], [`${arch}.block_count`, museWindow === undefined ? 1 : 4], [`${arch}.feed_forward_length`, 64], [`${arch}.attention.head_count`, 4], [`${arch}.attention.head_count_kv`, 4], [`${arch}.rope.dimension_count`, 8], ['tokenizer.ggml.bos_token_id', 1], ['tokenizer.ggml.eos_token_id', 2], ['tokenizer.ggml.unknown_token_id', 0]] satisfies [string, number][]) {
     metadata.push(entry({ name, type: 4, data: u32({ value }) }));
+  }
+  if (museWindow !== undefined) {
+    metadata.push(entry({ name: 'muse-glimmer.attention.sliding_window', type: 4, data: u32({ value: museWindow }) }));
+    metadata.push(entry({ name: 'muse-glimmer.logit_scale', type: 6, data: f32({ value: 1 }) }));
   }
   // Byte fixtures must not silently prepend a space to each separately tokenized marker.
   metadata.push(entry({ name: 'tokenizer.ggml.add_space_prefix', type: 7, data: new Uint8Array([0]) }));
@@ -84,7 +95,7 @@ function createFixtureGguf({ chatTemplate, weights, vocabulary, preTokenizer, us
     metadata.push(entry({ name: 'tokenizer.ggml.add_eos_token', type: 7, data: new Uint8Array([0]) }));
     metadata.push(entry({ name: 'tokenizer.ggml.merges', type: 9, data: join({ parts: [u32({ value: 8 }), u64({ value: bpe.merges.length }), ...bpe.merges.map(value => text({ value }))] }) }));
   }
-  metadata.push(entry({ name: 'llama.attention.layer_norm_rms_epsilon', type: 6, data: f32({ value: 1e-5 }) }));
+  metadata.push(entry({ name: `${arch}.attention.layer_norm_rms_epsilon`, type: 6, data: f32({ value: 1e-5 }) }));
   metadata.push(entry({ name: 'tokenizer.ggml.tokens', type: 9, data: join({ parts: [u32({ value: 8 }), u64({ value: vocab.length }), ...vocab.map(value => text({ value }))] }) }));
   metadata.push(entry({ name: 'tokenizer.ggml.scores', type: 9, data: join({ parts: [u32({ value: 6 }), u64({ value: vocab.length }), ...vocab.map(() => f32({ value: 0 }))] }) }));
   metadata.push(entry({ name: 'tokenizer.ggml.token_type', type: 9, data: join({ parts: [u32({ value: 5 }), u64({ value: vocab.length }), ...vocab.map((_, i) => u32({ value: i === 0 ? 2 : i < 3 ? 3 : i >= vocab.length - userDefinedTokens.length ? 4 : bpe ? 1 : 6 }))] }) }));
@@ -94,6 +105,16 @@ function createFixtureGguf({ chatTemplate, weights, vocabulary, preTokenizer, us
     ['blk.0.attn_v.weight', [32, 32]], ['blk.0.attn_output.weight', [32, 32]], ['blk.0.ffn_norm.weight', [32]],
     ['blk.0.ffn_gate.weight', [32, 64]], ['blk.0.ffn_down.weight', [64, 32]], ['blk.0.ffn_up.weight', [32, 64]],
   ];
+  if (museWindow !== undefined) {
+    shapes.push(['blk.0.post_attention_norm.weight', [32]], ['blk.0.post_ffw_norm.weight', [32]],
+      ['blk.0.attn_q_norm.weight', [8]], ['blk.0.attn_k_norm.weight', [8]], ['blk.0.attn_gate.weight', [32, 32]]);
+    const local = shapes.filter(([name]) => name.startsWith('blk.0.'));
+    for (let i = 1; i < 4; ++i) {
+      for (const [name, shape] of local) {
+        shapes.push([name.replace('blk.0.', `blk.${i}.`), shape]);
+      }
+    }
+  }
   const descriptors: Uint8Array[] = [];
   const payload: Uint8Array[] = [];
   let offset = 0;
@@ -135,12 +156,12 @@ function createFixtureGguf({ chatTemplate, weights, vocabulary, preTokenizer, us
         view.setFloat32((3 + 66) * 32 * 4, 1, true);
         view.setFloat32(((3 + 66) * 32 + 1) * 4, -1, true);
       }
-      if (name === 'blk.0.attn_v.weight' || name === 'blk.0.attn_output.weight') {
+      if (name.endsWith('.attn_v.weight') || name.endsWith('.attn_output.weight')) {
         for (let i = 0; i < 32; i++) {
           view.setFloat32((i * 32 + i) * 4, 1, true);
         }
       }
-      if (weights === 'position-sensitive' && (name === 'blk.0.attn_q.weight' || name === 'blk.0.attn_k.weight')) {
+      if (weights === 'position-sensitive' && (name.endsWith('.attn_q.weight') || name.endsWith('.attn_k.weight'))) {
         for (let i = 0; i < 32; i++) {
           view.setFloat32((i * 32 + i) * 4, 0.25, true);
         }

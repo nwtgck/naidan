@@ -328,7 +328,7 @@ const progressLabel = computed(() => {
     case 'generating': return lazyStrings.audioGeneration__steps_completed({ completed: progress.completed, maximum: progress.total });
     case 'importing': return lazyStrings.audioGeneration__waiting();
     default: {
-      const exhaustive: never = progress.phase;
+      const exhaustive: never = progress;
       throw new Error(String(exhaustive));
     }
     }

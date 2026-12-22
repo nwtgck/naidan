@@ -292,7 +292,7 @@ it.each([createPerformancePlan, createCombinedPerformancePlan, createVisionPerfo
   const source = performancePlan({ mode: 'both' });
   const plan = createPlan({ ...source, settings: { ...source.settings, qwen4Comparison: 'ba', diagnostics: 'placement' } });
   expect(plan.options.profile).toBe('webgpu-wasm64-jspi');
-  expect(plan.steps.every(step => step.scenario !== 'placement')).toBe(true);
+  expect(plan.steps.filter(step => step.scenario === 'placement')).toHaveLength(createPlan === createVisionPerformancePlan ? 0 : 4);
   for (const lane of ['standard', 'gpu-profile'] as const) {
     const steps = plan.steps.filter(step => step.lane === lane);
     const side = steps.length / 2;
@@ -308,7 +308,7 @@ it.each([createPerformancePlan, createCombinedPerformancePlan, createVisionPerfo
   const modified = { ...plan, steps: plan.steps.map((step, index) => index === 0 ? { ...step, prompt: 'changed input' } : step) };
   expect(planSchema.safeParse(modified).success).toBe(false);
   for (const step of plan.steps) {
-    const seeded = step.vision === undefined && step.scenario !== 'tool-call' && step.scenario !== 'tool-continuation';
+    const seeded = step.vision === undefined && step.scenario !== 'placement' && step.scenario !== 'tool-call' && step.scenario !== 'tool-continuation';
     expect(step.sampling).toEqual(seeded ? { temperature: 0.7, topP: 0.95, seed: 8 + step.repetition } : undefined);
   }
   const changedSeed = {
@@ -317,8 +317,105 @@ it.each([createPerformancePlan, createCombinedPerformancePlan, createVisionPerfo
       index === 0 && step.sampling ? { ...step, sampling: { ...step.sampling, seed: 1 } } : step),
   };
   expect(planSchema.safeParse(changedSeed).success).toBe(plan.steps[0]?.sampling === undefined);
-  const previousArchive = { ...plan, steps: plan.steps.map(({ sampling: _sampling, ...step }) => step) };
+  const previousArchive = { ...plan, settings: { ...plan.settings, qwen4NameMatching: undefined }, steps: plan.steps.map(({ sampling: _sampling, ...step }) => step) };
   expect(planSchema.safeParse(previousArchive).success).toBe(true);
+});
+
+it.each([createPerformancePlan, createCombinedPerformancePlan, createVisionPerformancePlan])('expands optimization settings only on matching models for every memory policy', createPlan => {
+  const source = performancePlan({ models: 2, mode: 'both', repeats: 5 });
+  const model = { ...source.models[0]!, modelId: 'user/Qwen4-35B' };
+  const plan = createPlan({
+    ...source,
+    models: [model, source.models[1]!],
+    settings: {
+      ...source.settings,
+      workerMode: 'shared',
+      memoryPolicyVariants: ['global', 'speed-priority'],
+      diagnostics: 'placement',
+      qwen4Selection: { global: 'enabled', variants: ['disabled', 'global', 'enabled'] },
+    },
+  });
+  expect(plan.settings.qwen4Comparison).toBe('ab');
+  expect(plan.settings.workerMode).toBe('shared');
+  for (const policy of plan.settings.memoryPolicyVariants!) {
+    for (const lane of ['standard', 'gpu-profile']) {
+      const group = plan.steps.filter(step => step.lane === lane && step.memoryPolicyVariant === policy);
+      const qwen = group.filter(step => step.modelIndex === 0);
+      expect([...new Set(qwen.map(step => step.qwen4Optimization))]).toEqual(['disabled', 'enabled']);
+      expect(group.length).toBe(qwen.length * 1.5);
+      expect(group.filter(step => step.modelIndex === 1).every(step => !step.qwen4Optimization && !step.sampling)).toBe(true);
+    }
+  }
+  expect(planSchema.safeParse({ ...plan, settings: { ...plan.settings, qwen4Comparison: 'ba' } }).success).toBe(false);
+  expect(planSchema.safeParse({ ...plan, steps: plan.steps.filter(step => step.qwen4Optimization !== 'disabled') }).success).toBe(false);
+});
+
+it('recognizes separated Qwen4 and qwen4exp names in each inventory field without matching other names', () => {
+  const source = performancePlan({ mode: 'standard' });
+  const model = source.models[0]!;
+  const host = { kind: 'host' as const, directoryId: 'd', directoryName: 'models', repository: 'user/r', primaryRelativePath: 'weights.gguf' };
+  const models = [
+    { ...model, modelId: 'qwen4exp' },
+    { ...model, modelId: 'user/a_QwEn4_35B' },
+    { ...model, modelId: 'folder/1', source: { ...host, repository: 'user/Qwen4Exp-GGUF' } },
+    { ...model, modelId: 'folder/2', source: { ...host, primaryRelativePath: 'model_QWEN4EXP_Q4.gguf' } },
+    ...['otherqwen4', 'Qwen40', 'qwen4extra', 'qwen4exp2', 'Qwen3.8'].map(modelId => ({ ...model, modelId })),
+  ];
+  const plan = createPerformancePlan({
+    ...source,
+    models,
+    settings: { ...source.settings, qwen4Selection: { global: 'disabled', variants: ['enabled', 'disabled'] } },
+  });
+  expect(plan.settings.qwen4NameMatching).toBe(2);
+  expect(plan.settings.qwen4Comparison).toBe('ba');
+  expect(models.map((_, index) => plan.steps.filter(step => step.modelIndex === index && step.scenario === 'initial')
+    .map(step => step.qwen4Optimization))).toEqual([
+    ['enabled', 'disabled'], ['enabled', 'disabled'], ['enabled', 'disabled'], ['enabled', 'disabled'],
+    [undefined], [undefined], [undefined], [undefined], [undefined],
+  ]);
+  expect(planSchema.safeParse({ ...plan, settings: { ...plan.settings, qwen4NameMatching: undefined } }).success).toBe(false);
+  expect(planSchema.safeParse({ ...plan, settings: { ...plan.settings, qwen4NameMatching: 3 } }).success).toBe(false);
+});
+
+it('validates unversioned comparison and profiling archives using their original word boundaries', () => {
+  const source = performancePlan({ models: 2, mode: 'both' });
+  const [first, second] = source.models;
+  const models = [{ ...first!, modelId: 'user/Qwen4-35B' }, second!];
+  for (const plan of [
+    createPerformancePlan({
+      ...source,
+      models,
+      settings: { ...source.settings, qwen4Selection: { global: 'enabled', variants: ['disabled', 'enabled'] } },
+    }),
+    createCombinedPerformancePlan({
+      ...source,
+      models,
+      settings: { ...source.settings, chatSamplingProbe: true, gpuProductionProbe: true, longContext: '16k' },
+    }),
+  ]) {
+    const { qwen4NameMatching: _version, ...settings } = plan.settings;
+    const archived = { ...plan, settings, models: [models[0]!, { ...second!, modelId: 'custom_qwen4exp_Q4' }] };
+    expect(planSchema.safeParse(archived).success).toBe(true);
+    expect(planSchema.safeParse({ ...archived, settings: plan.settings }).success).toBe(false);
+  }
+});
+
+it('keeps the ordinary workload and the selected preference when explicit and global agree', () => {
+  const source = performancePlan({ diagnostics: 'placement' });
+  const models = [{ ...source.models[0]!, modelId: 'user/Qwen4-35B' }];
+  for (const variants of [['disabled'], ['global', 'disabled']] as const) {
+    const plan = createPerformancePlan({
+      ...source,
+      models,
+      settings: {
+        ...source.settings,
+        qwen4Selection: { global: variants.length === 1 ? 'enabled' : 'disabled', variants: [...variants] },
+      },
+    });
+    expect(plan.settings.qwen4Comparison).toBeUndefined();
+    expect(plan.options.architectureOptimizations?.qwen4).toBe('disabled');
+    expect(plan.steps).toEqual(createPerformancePlan({ ...source, models }).steps);
+  }
 });
 
 it('compares both SWA modes with identical ordered long inputs and lane-local continuations', () => {

@@ -78,6 +78,7 @@ export function createProgressQueue({ deliver, signal }: {
   };
   return {
     counters,
+    discardPending,
     send({ progress }: { progress: NumericProgress }): void {
       if (!accepting) {
         return;

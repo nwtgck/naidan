@@ -1,3 +1,4 @@
+import { supportsDeferredSingleToken, supportsSingleTokenDevice, supportsSingleTokenModel, supportsSingleTokenPlacement, preferSingleToken } from './qwen4-single-token';
 import { READ_ENV_LCORE_TEST_PROFILE } from '../../../../build/node-env';
 import * as graphCountersModule from './native-graph-counters';
 // @vitest-environment node
@@ -23,11 +24,11 @@ import * as renderingModule from './token-renderer';
 import * as prefillOutputsModule from './prefill-outputs';
 import { prefillBatchTraceEdge } from '@/features/llama-cpp-browser/performance/prefill-batch-schema';
 import { allocNativeTokenBuffer, tokenizePrompt } from './tokenize-prompt';
-import { createInputSensitiveByteBpeGguf, createInputSensitiveGguf, createPositionSensitiveGguf, createSyntheticGguf } from './test-utils/synthetic-gguf.test-support';
+import { createInputSensitiveByteBpeGguf, createInputSensitiveGguf, createPositionSensitiveGguf, createSyntheticGguf, createTinyMuseGguf } from './test-utils/synthetic-gguf.test-support';
 import { createTinyByteBpeLfm2Gguf, createTinyLfm2Gguf } from './test-utils/tiny-lfm2-gguf.test-support';
 import type { WorkerGenerateInput } from './types';
 import type { ResolvedModel } from '@/features/llama-cpp-browser/runtime/model-directory';
-import { gpuProfilingProfile, profileSchema, type GenerationEvent, type GenerationResult } from '@/features/llama-cpp-browser/types';
+import { gpuProfilingProfile, profileSchema, type Progress, type GenerationEvent, type GenerationResult } from '@/features/llama-cpp-browser/types';
 import { diagnosticSchema, subscribeDiagnostics, type Diagnostic } from '@/features/llama-cpp-browser/debug-log';
 import { createProjectorTrace } from './projector-trace';
 import { MemoryStorageProvider } from '@/storage/service/memory-storage';
@@ -2650,6 +2651,130 @@ ${prefix ? `{%- if add_generation_prompt -%}${header}{%- endif -%}` : ''}`;
   }, 30000);
 });
 
+describe('compact SWA checkpoint reuse through the native generation runtime', () => {
+  it('reevaluates a wrapped long prefix without transferring a partial state', async () => {
+    await releaseSession({ releaseRuntime: false });
+    host.bytes = Uint8Array.from(createTinyMuseGguf({ chatTemplate: '{% for message in messages %}{{ message.content }}{% endfor %}' }));
+    const prefix = 'aabba'.repeat(60);
+    const first = request({ messages: [{ role: 'user', content: prefix + 'X' }] });
+    first.measurement = { sequence: 'fresh', swaCacheMode: 'compact' };
+    const session = await sessionModule.prepareGenerationSession({ request: first, signal: undefined, onProgress: () => {} });
+    const { core, memory, cache } = session;
+    using write = vi.spyOn(core.api, 'llama_state_seq_get_data_ext');
+    using restore = vi.spyOn(core.api, 'llama_state_seq_set_data_ext');
+    await generate({ request: first, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+    expect(await core.api.llama_memory_seq_pos_min(memory, 0)).toBeGreaterThan(0);
+    expect(cache.checkpoint).toBeUndefined();
+    const next = request({ messages: [{ role: 'user', content: prefix + 'Y' }] });
+    next.measurement = { sequence: 'continue', swaCacheMode: 'compact' };
+    next.stop = ['A', 'B'];
+    using clear = vi.spyOn(core.api, 'llama_memory_clear');
+    const warm = await generate({ request: next, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+    expect(warm.contextUsage?.reusedInputTokens).toBe(0);
+    expect(clear).toHaveBeenCalledExactlyOnceWith(memory, 1);
+    expect(write).not.toHaveBeenCalled();
+    expect(restore).not.toHaveBeenCalled();
+    const logits = await readNativeLogits();
+    await releaseSession({ releaseRuntime: false });
+    next.measurement = { sequence: 'fresh', swaCacheMode: 'compact' };
+    const cold = await generate({ request: next, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+    expectSameGenerationResult({ actual: warm, expected: cold });
+    expect(logits).toEqual(await readNativeLogits());
+  }, 30000);
+
+  async function prepareWrappedPrefix() {
+    await releaseSession({ releaseRuntime: false });
+    host.bytes = Uint8Array.from(createTinyMuseGguf({ chatTemplate: '{% for message in messages %}{{ message.content }}{% endfor %}' }));
+    // Save a complete eight-token prefix, then wrap the cache during generation.
+    const prefix = 'aabbaab';
+    const first = request({ messages: [{ role: 'user', content: prefix + 'X' }] });
+    first.maxTokens = 300;
+    first.measurement = { sequence: 'fresh', swaCacheMode: 'compact' };
+    const session = await sessionModule.prepareGenerationSession({ request: first, signal: undefined, onProgress: () => {} });
+    expect(session.standardSwaCheckpointWindow).toBe(8);
+    await generate({ request: first, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+    const { core, memory, cache } = session;
+    const checkpoint = cache.checkpoint;
+    if (!checkpoint) {
+      throw new Error('Expected a compact SWA checkpoint');
+    }
+    expect(checkpoint.tokens).toHaveLength(prefix.length + 1);
+    expect(checkpoint.positionMin).toBe(0);
+    const minimum = await core.api.llama_memory_seq_pos_min(memory, 0);
+    expect(minimum).toBeGreaterThan(0);
+    const next = request({ messages: [{ role: 'user', content: prefix + 'Y' }] });
+    next.measurement = { sequence: 'continue', swaCacheMode: 'compact' };
+    next.stop = ['A', 'B'];
+    return { session, core, checkpoint, prefix, next };
+  }
+
+  it('resumes at a changed final token after the local cache wraps and matches cold logits', async () => {
+    const { session, core, checkpoint, prefix, next } = await prepareWrappedPrefix();
+    using restore = vi.spyOn(core.api, 'llama_state_seq_set_data_ext');
+    using clear = vi.spyOn(core.api, 'llama_memory_clear');
+    const batches: number[][] = [];
+    using _capture = captureNativeDecodeTokens({ core, batches });
+    const warm = await generate({ request: next, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+    expect(restore).toHaveBeenCalledExactlyOnceWith(session.context, checkpoint.pointer, BigInt(checkpoint.bytes), 0, 1);
+    expect(clear).not.toHaveBeenCalled();
+    expect(batches).toEqual([[3 + 'Y'.charCodeAt(0)]]);
+    expect(await sequencePosition()).toBe(prefix.length + 1);
+    const logits = await readNativeLogits();
+    await releaseSession({ releaseRuntime: false });
+    next.measurement = { sequence: 'fresh', swaCacheMode: 'compact' };
+    const cold = await generate({ request: next, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+    expectSameGenerationResult({ actual: warm, expected: cold });
+    const expected = await readNativeLogits();
+    expect(logits).toHaveLength(259);
+    logits.forEach((logit, index) => expect(logit).toBeCloseTo(expected[index]!, 5));
+  }, 30000);
+
+  it.each([-1, 1])('rejects a restored window starting %i tokens from the exact boundary', async delta => {
+    const { core, checkpoint, next } = await prepareWrappedPrefix();
+    const restore = core.api.llama_state_seq_set_data_ext;
+    using minimum = vi.spyOn(core.api, 'llama_memory_seq_pos_min');
+    using reader = vi.spyOn(core.api, 'llama_state_seq_set_data_ext').mockImplementationOnce(async (...args) => {
+      const size = await restore(...args);
+      minimum.mockResolvedValueOnce(checkpoint.positionMin + delta);
+      return size;
+    });
+    using clear = vi.spyOn(core.api, 'llama_memory_clear');
+    const result = await generate({ request: next, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+    expect(reader).toHaveBeenCalledOnce();
+    expect(clear).toHaveBeenCalledOnce();
+    expect(result.contextUsage?.reusedInputTokens).toBe(0);
+  }, 30000);
+
+  it('keeps the SWA snapshot alive until an interrupted restore settles', async () => {
+    const { session, core, checkpoint, next } = await prepareWrappedPrefix();
+    const controller = new AbortController();
+    const restore = core.api.llama_state_seq_set_data_ext;
+    const gate = Promise.withResolvers<void>();
+    using reader = vi.spyOn(core.api, 'llama_state_seq_set_data_ext').mockImplementationOnce(async (...args) => {
+      await gate.promise;
+      return restore(...args);
+    });
+    using free = vi.spyOn(core, 'free');
+    using _cleanup = {
+      [Symbol.dispose]() {
+        gate.resolve();
+      },
+    };
+    const pending = generate({ request: next, signal: controller.signal, onEvent: () => {}, onProgress: () => {} });
+    const rejected = expect(pending).rejects.toThrow('aborted');
+    await vi.waitFor(() => expect(reader).toHaveBeenCalledOnce());
+    controller.abort();
+    expect(free.mock.calls.some(([args]) => args.pointer === checkpoint.pointer)).toBe(false);
+    gate.resolve();
+    await rejected;
+    expect(free.mock.calls.filter(([args]) => args.pointer === checkpoint.pointer)).toHaveLength(1);
+    expect(session.cache.checkpoint).toBeUndefined();
+    expect(session.cache.validity).toBe('invalid');
+    const result = await generate({ request: next, signal: undefined, onEvent: () => {}, onProgress: () => {} });
+    expect(result.contextUsage?.reusedInputTokens).toBe(0);
+  }, 30000);
+});
+
 describe('generic checkpoint reuse through the real hybrid generation runtime', () => {
   const template = "{% for message in messages %}{{ message.content }}{% endfor %}{% if add_generation_prompt %}GG{% endif %}";
   function byteTokens({ text }: { text: string }): number[] {
@@ -4670,6 +4795,312 @@ describe('measurement contracts with supplied native Wasm', () => {
     });
     expect(read).toHaveBeenCalledOnce();
     expect(diagnosticSchema.parse(reports[0]).performance?.modelMemoryPlacement).toEqual(mode === 'available' ? placement : undefined);
+  }, 30000);
+
+  it('limits automatic single-token decoding to verified device, model and resident placement', () => {
+    const info = { vendor: 'apple', architecture: 'metal-3', subgroupMinSize: 32, subgroupMaxSize: 32 };
+    expect(supportsSingleTokenDevice({ metadata: { fallbackAdapter: false, adapterInfo: info } })).toBe(true);
+    expect(supportsSingleTokenDevice({ metadata: undefined })).toBe(false);
+    expect(supportsSingleTokenDevice({ metadata: { adapterInfo: info } })).toBe(false);
+    expect(supportsSingleTokenDevice({ metadata: { fallbackAdapter: true, adapterInfo: info } })).toBe(false);
+    for (const diff of [{ vendor: 'arm' }, { architecture: 'metal-2' }, { subgroupMaxSize: 64 },
+      { subgroupMinSize: 16 }, { description: 'SwiftShader' }]) {
+      expect(supportsSingleTokenDevice({ metadata: { adapterInfo: { ...info, ...diff }, fallbackAdapter: false } })).toBe(false);
+    }
+    const descriptor = {
+      source: 'loaded-model-native-api',
+      architecture: 'qwen4exp',
+      fileType: 15,
+      layers: 40,
+      embeddingDimensions: 2048,
+      attentionHeads: 16,
+      keyValueHeads: 2,
+      slidingWindowTokens: 0,
+      parameterCount: '55518065792',
+      tensorBytes: '35996910080',
+    } as const;
+    expect(supportsSingleTokenModel({ descriptor })).toBe(true);
+    for (const diff of [{ architecture: 'qwen35' }, { fileType: 7 }, { layers: 41 }, { embeddingDimensions: 4096 },
+      { attentionHeads: 8 }, { keyValueHeads: 4 }, { slidingWindowTokens: 4096 }, { parameterCount: '0' }, { tensorBytes: '35996910081' }]) {
+      expect(supportsSingleTokenModel({ descriptor: { ...descriptor, ...diff } })).toBe(false);
+    }
+    const placement = {
+      requestedPolicy: 'speed-priority',
+      plePlacement: 'gpu-resident',
+      reason: 'none',
+      pleBytes: '14080315392',
+      residentEmbeddingBytes: '286064640',
+    } as const;
+    expect(supportsSingleTokenPlacement({ placement })).toBe(true);
+    expect(supportsSingleTokenPlacement({ placement: undefined })).toBe(false);
+    const balanced = {
+      requestedPolicy: 'balanced',
+      plePlacement: 'file-backed',
+      reason: 'none',
+      pleBytes: '0',
+      residentEmbeddingBytes: '0',
+    } as const;
+    expect(supportsSingleTokenPlacement({ placement: balanced })).toBe(true);
+    for (const diff of [{ requestedPolicy: 'memory-saving' }, { plePlacement: 'gpu-resident' }, { pleBytes: '1' },
+      { reason: 'allocation-failed' }, { residentEmbeddingBytes: '1' }] as const) {
+      expect(supportsSingleTokenPlacement({ placement: { ...balanced, ...diff } })).toBe(false);
+    }
+    for (const diff of [{ requestedPolicy: 'balanced' }, { plePlacement: 'file-backed' },
+      { reason: 'allocation-failed' }, { pleBytes: '0' }, { residentEmbeddingBytes: '0' }] as const) {
+      expect(supportsSingleTokenPlacement({ placement: { ...placement, ...diff } })).toBe(false);
+    }
+  });
+
+  it('makes the single-token decision once for fresh and fully reused text without relying on seed or output cap', () => {
+    const input = { ...request({ messages: [{ role: 'user', content: 'A different message' }] }), temperature: 0.7 };
+    const balanced = { request: input, promptTokens: 78, reusedTokens: 0 };
+    expect(preferSingleToken(balanced)).toBe(true);
+    for (const policy of ['speed-priority', 'balanced'] as const) {
+      const trial = { ...input, options: { ...input.options, memoryPolicy: policy } };
+      expect(preferSingleToken({ request: trial, promptTokens: 423, reusedTokens: 0 })).toBe(true);
+      expect(preferSingleToken({ request: trial, promptTokens: 424, reusedTokens: 0 })).toBe(false);
+      expect(preferSingleToken({ request: trial, promptTokens: 78, reusedTokens: 78 })).toBe(true);
+      expect(preferSingleToken({ request: trial, promptTokens: 79, reusedTokens: 79 })).toBe(false);
+      expect(preferSingleToken({ request: trial, promptTokens: 78, reusedTokens: 77 })).toBe(false);
+      expect(preferSingleToken({ request: trial, promptTokens: 423, reusedTokens: 78 })).toBe(false);
+    }
+    expect(preferSingleToken({ ...balanced, request: { ...input, options: { ...input.options, memoryPolicy: 'memory-saving' } } })).toBe(false);
+    input.options.memoryPolicy = 'speed-priority';
+    const args = { request: input, promptTokens: 423, reusedTokens: 0 };
+    expect(preferSingleToken(args)).toBe(true);
+    const { maxTokens: _cap, ...uncapped } = input;
+    expect(preferSingleToken({ ...args, request: uncapped })).toBe(true);
+    expect(preferSingleToken({ ...args, request: { ...input, measurement: { sequence: 'fresh', samplingSeed: 999 } } })).toBe(true);
+    expect(preferSingleToken({ ...args, promptTokens: 424 })).toBe(false);
+    expect(preferSingleToken({ ...args, reusedTokens: 1 })).toBe(false);
+    for (const diff of [{ temperature: 0 }, { topP: 0.3 }, { presencePenalty: 0.5 }, { frequencyPenalty: 0.1 }]) {
+      expect(preferSingleToken({ ...args, request: { ...input, ...diff } })).toBe(false);
+    }
+    for (const measurement of [{ sequence: 'continue' }, { sequence: 'fresh', observation: 'placement' },
+      { sequence: 'fresh', promptLookup: 'verify' }, { sequence: 'fresh', prefillMicrobatchWidth: 64 },
+      { sequence: 'fresh', gpuProfileProduction: true, qwen4DecodeMode: 'window-and-pair' },
+      { sequence: 'fresh', gpuProfileProduction: true, qwen4DecodeMode: 'pair-only' },
+      { sequence: 'fresh', gpuProfileProduction: true, qwen4DecodeMode: 't1-only' }] as const) {
+      expect(preferSingleToken({ ...args, request: { ...input, measurement } })).toBe(false);
+    }
+  });
+
+  it('accepts provisional placement only with a positively identified deferred row context', () => {
+    const placement = { requestedPolicy: 'speed-priority', reason: 'unsupported', plePlacement: 'file-backed', pleBytes: '0', residentEmbeddingBytes: '0' } as const;
+    expect(supportsSingleTokenPlacement({ placement })).toBe(false);
+    expect(supportsDeferredSingleToken({ placement, deferred: true })).toBe(true);
+    expect(supportsDeferredSingleToken({ placement, deferred: false })).toBe(false);
+    for (const diff of [{ reason: 'device-limits' }, { reason: 'allocation-failed' }, { requestedPolicy: 'balanced' },
+      { residentEmbeddingBytes: '1' }, { pleBytes: '1' }] as const) {
+      expect(supportsDeferredSingleToken({ placement: { ...placement, ...diff }, deferred: true })).toBe(false);
+    }
+  });
+
+  it.each(['ready', 'cancel-before', 'cancel-after', 'cancelled', 'busy', 'unavailable', 'unsupported-sampler', 'failed', 'query-failed'] as const)(
+    'activates deferred rows only before actual lookahead and owns the sampler through %s', async mode => {
+      host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
+      const input: WorkerGenerateInput = {
+        ...request({ messages: [{ role: 'user', content: 'new prompt' }] }),
+        temperature: 0,
+        maxTokens: 8,
+        measurement: { sequence: 'fresh', samplingSeed: 51 },
+      };
+      input.options.memoryPolicy = 'speed-priority';
+      const controller = new AbortController();
+      const progress: Progress[] = [];
+      const reports: Diagnostic[] = [];
+      const args = {
+        signal: controller.signal,
+        onEvent: () => {},
+        onSummary: ({ diagnostic }: { diagnostic: Diagnostic }) => reports.push(diagnostic),
+        onProgress: ({ progress: current }: { progress: Progress }) => {
+          progress.push(current);
+          if (mode === 'cancel-before' && current.phase === 'initializing' && current.stage === 'lookahead') {
+            controller.abort();
+          }
+        },
+      };
+      const { core } = await prepareSession({ request: input, ...args });
+      const prepareSessionForRequest = sessionModule.prepareGenerationSession;
+      let resident = false;
+      const prepare = vi.fn<NonNullable<Core['prepareQwen4Rows']>>(async ({ sampler }) => {
+        if (!sampler) {
+          if (mode === 'query-failed') {
+            throw new Error('query failed');
+          }
+          return resident ? 'ready' : 'deferred';
+        }
+        switch (mode) {
+        case 'failed': throw new Error('prepare failed');
+        case 'cancel-after': controller.abort();
+          break;
+        case 'cancel-before': throw new Error('unexpected preparation');
+        case 'query-failed': throw new Error('unexpected preparation');
+        case 'ready': break;
+        case 'cancelled': case 'busy': case 'unavailable': case 'unsupported-sampler': return mode;
+        default: {
+          const exhaustive: never = mode;
+          throw new Error(String(exhaustive));
+        }
+        }
+        resident = true;
+        return 'ready';
+      });
+      const retire = vi.fn(async () => {});
+      using _policy = vi.spyOn(sessionModule, 'prepareGenerationSession').mockImplementation(async requestArgs => ({
+        ...await prepareSessionForRequest(requestArgs),
+        qwen4Optimization: { requested: 'enabled', selected: 'enabled' },
+        retireQwen4PairContext: retire,
+        deferredQwen4Rows: { prepare, allowSingleToken: true },
+      }));
+      const before = { requestedPolicy: 'speed-priority', plePlacement: 'file-backed', reason: 'unsupported', pleBytes: '0', residentEmbeddingBytes: '0' } as const;
+      const after = { requestedPolicy: 'speed-priority', plePlacement: 'gpu-resident', reason: 'none', pleBytes: '14080315392', residentEmbeddingBytes: '286064640' } as const;
+      core.readModelMemoryPlacement = async () => resident ? after : before;
+      const decode = core.api.llama_decode;
+      core.decodeWithSampler = ({ context, batch }) => decode(context, batch);
+      const pair = vi.fn<NonNullable<Core['qwen4Pair']>['decode']>(({ context, batch }) => decode(context, batch));
+      const capacity = vi.fn(async () => 0);
+      core.qwen4Pair = { decode: pair, finish: vi.fn() };
+      core.qwen4Window = {
+        resultSize: 32,
+        capacity,
+        decode: vi.fn(),
+        ranked: { capacity, decode: vi.fn(), sample: vi.fn() },
+        ticket: vi.fn(() => 0n),
+        finish: vi.fn(),
+        read: vi.fn(),
+      };
+      if (mode === 'ready') {
+        await generate({ ...args, request: { ...input, maxTokens: 1 } });
+        await generate({ ...args, request: { ...input, measurement: { sequence: 'continue' } } });
+        expect(diagnosticSchema.parse(reports.at(-1)).performance).toMatchObject({
+          cacheReuse: { evaluatedTokens: 0 },
+          qwen4Rows: { initial: 'deferred' },
+          qwen4DecodePolicy: 'single-token',
+        });
+        for (const changes of [{ maxTokens: 2 }, { temperature: 0.7 }]) {
+          await generate({ ...args, request: { ...input, ...changes } });
+        }
+        expect(diagnosticSchema.parse(reports.at(-1)).performance).toMatchObject({
+          qwen4Rows: { initial: 'deferred' },
+          qwen4DecodePolicy: 'single-token',
+          modelMemoryPlacement: before,
+        });
+        expect(prepare.mock.calls.map(([entry]) => entry.sampler)).toEqual([0n, 0n, 0n, 0n]);
+        expect(capacity).not.toHaveBeenCalled();
+        prepare.mockClear();
+      }
+      const result = generate({ ...args, request: input });
+      const errors = {
+        'cancel-before': 'aborted',
+        'cancel-after': 'aborted',
+        cancelled: 'aborted',
+        busy: 'busy',
+        failed: 'prepare failed',
+        'query-failed': 'query failed',
+        unavailable: undefined,
+        'unsupported-sampler': undefined,
+        ready: undefined,
+      };
+      const expectedError = errors[mode];
+      if (expectedError) {
+        await expect(result).rejects.toThrow(expectedError);
+      } else {
+        await expect(result).resolves.toMatchObject({ content: 'AAAAAAAA' });
+      }
+      expect(retire).toHaveBeenCalledTimes(Number(mode === 'failed' || mode === 'query-failed'));
+      const metrics = diagnosticSchema.parse(reports.at(-1)).performance!;
+      const attempted = mode !== 'cancel-before' && mode !== 'query-failed';
+      expect(metrics.qwen4Rows?.initial).toBe(mode === 'query-failed' ? 'failed' : 'deferred');
+      expect(prepare).toHaveBeenCalledTimes(attempted ? 2 : 1);
+      expect(prepare.mock.calls[0]![0].sampler).toBe(0n);
+      if (attempted) {
+        expect(prepare.mock.calls[1]![0].sampler).not.toBe(0n);
+        expect(metrics.qwen4Rows?.placementBefore).toEqual(before);
+        expect(metrics.qwen4Rows?.preparation).toBe(mode === 'cancel-after' ? 'ready' : mode);
+        expect(metrics.modelMemoryPlacement).toEqual(mode === 'failed' ? undefined : resident ? after : before);
+        expect(metrics.stages.some(entry => entry.stage === 'qwen4-rows')).toBe(true);
+      }
+      if (mode === 'ready') {
+        expect(pair).toHaveBeenCalled();
+        expect(capacity).toHaveBeenCalledOnce();
+        expect(prepare.mock.invocationCallOrder.at(-1)!).toBeLessThan(capacity.mock.invocationCallOrder[0]!);
+        await generate({ ...args, request: input });
+        expect(prepare.mock.calls[2]![0].sampler).toBe(0n);
+        expect(prepare).toHaveBeenCalledTimes(3);
+        expect(reports.at(-1)?.performance?.qwen4Rows).toEqual({ initial: 'ready' });
+        expect(progress.filter(p => p.phase === 'initializing' && p.stage === 'lookahead')).toHaveLength(1);
+      } else {
+        expect(capacity).not.toHaveBeenCalled();
+        expect(pair).not.toHaveBeenCalled();
+      }
+    }, 30000);
+
+  it('retains the paired context and borrowed sampler for automatic single-token decoding', async () => {
+    host.bytes = Uint8Array.from(createSyntheticGguf({ chatTemplate: 'chatml' }));
+    const input: WorkerGenerateInput = {
+      ...request({ messages: [{ role: 'user', content: 'new prompt' }] }),
+      temperature: 0.7,
+      maxTokens: 16,
+      measurement: { sequence: 'fresh', samplingSeed: 51 },
+    };
+    const args = { signal: undefined, onProgress: () => {}, onEvent: () => {} };
+    const { core } = await prepareSession({ request: input, ...args });
+    const prepare = sessionModule.prepareGenerationSession;
+    const retireQwen4PairContext = vi.fn(async () => {});
+    using _policy = vi.spyOn(sessionModule, 'prepareGenerationSession').mockImplementation(async requestArgs => ({
+      ...await prepare(requestArgs),
+      qwen4Optimization: { requested: 'enabled', selected: 'enabled' },
+      retireQwen4PairContext,
+      preferQwen4SingleToken: true as const,
+    }));
+    const decode = core.api.llama_decode;
+    const t1 = vi.fn<NonNullable<Core['decodeWithSampler']>>(({ context, batch }) => decode(context, batch));
+    core.decodeWithSampler = t1;
+    const pair = vi.fn<NonNullable<Core['qwen4Pair']>['decode']>(async ({ context, batch }) => decode(context, batch));
+    core.qwen4Pair = { decode: pair, finish: vi.fn() };
+    const capacity = vi.fn(async () => 0);
+    core.qwen4Window = {
+      resultSize: 32,
+      capacity,
+      decode: vi.fn(),
+      ranked: { capacity, decode: vi.fn(), sample: vi.fn() },
+      ticket: vi.fn(() => 0n),
+      finish: vi.fn(),
+      read: vi.fn(),
+    };
+    const reports: Diagnostic[] = [];
+    const result = await generate({ ...args, request: input, onSummary: ({ diagnostic }) => reports.push(diagnostic) });
+    expect(result.content).toBe('A'.repeat(16));
+    expect(t1).toHaveBeenCalledTimes(15);
+    expect(pair).not.toHaveBeenCalled();
+    expect(capacity).not.toHaveBeenCalled();
+    expect(retireQwen4PairContext).not.toHaveBeenCalled();
+    const report = diagnosticSchema.parse(reports[0]);
+    expect(report.performance).toMatchObject({ qwen4DecodePolicy: 'single-token', decodedTokens: 15 });
+    expect(report.performance?.qwen4DecodeWindow).toBeUndefined();
+    expect(report.performance?.qwen4DecodePair).toBeUndefined();
+    const old = structuredClone(report);
+    delete old.performance!.qwen4DecodePolicy;
+    expect(diagnosticSchema.parse(old).performance?.qwen4DecodePolicy).toBeUndefined();
+    await generate({ ...args, request: { ...input, maxTokens: 1 } });
+    const regenerated = await generate({
+      ...args,
+      request: { ...input, measurement: { sequence: 'continue', samplingSeed: 51 } },
+      onSummary: ({ diagnostic }) => reports.push(diagnostic),
+    });
+    expect(regenerated.content).toBe(result.content);
+    expect(diagnosticSchema.parse(reports[1]).performance).toMatchObject({
+      cacheReuse: { evaluatedTokens: 0, cacheComparison: 'identical' },
+      qwen4DecodePolicy: 'single-token',
+      decodedTokens: 15,
+    });
+    expect(capacity).not.toHaveBeenCalled();
+    expect(pair).not.toHaveBeenCalled();
+    await generate({ ...args, request: { ...input, temperature: 0, measurement: { sequence: 'fresh' } } });
+    expect(capacity).toHaveBeenCalledTimes(1);
+    expect(pair).toHaveBeenCalled();
+    expect(retireQwen4PairContext).not.toHaveBeenCalled();
   }, 30000);
 
   it.each(['selected', 'disabled', 'unavailable', 'verification', 'grammar', 'lazy', 'reasoning'] as const)('uses the borrowed sampler only for eligible direct decode: %s', async mode => {

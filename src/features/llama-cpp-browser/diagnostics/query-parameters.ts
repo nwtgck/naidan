@@ -1,5 +1,6 @@
 import type { LocationQuery, LocationQueryRaw } from 'vue-router';
 import { selectableProfiles } from '@/features/llama-cpp-browser/runtime/profile-policy';
+import { optimizationVariantSchema, type OptimizationVariant } from '@/features/llama-cpp-browser/performance/optimization-variants';
 import { longContextModeSchema, measurementModeSchema, measurementWorkerModeSchema, memoryPolicyVariantSchema, qwen4ComparisonSchema, type MemoryPolicyVariant } from '@/features/llama-cpp-browser/performance/types';
 import { minimumChatContextTokens, maximumChatContextTokens, visionBf16StorageSchema } from '@/features/llama-cpp-browser/types';
 
@@ -74,6 +75,15 @@ const models: Codec<string[]> = {
   serialize: ({ value }) => value.length ? [...value] : '',
 };
 
+const optimizationVariants: Codec<OptimizationVariant[]> = {
+  parse: ({ raw }) => {
+    const requested = Array.isArray(raw) ? raw : [raw];
+    const values = [...new Set(requested.flatMap(value => optimizationVariantSchema.safeParse(value).data ?? []))];
+    return values.length ? values : undefined;
+  },
+  serialize: ({ value }) => value,
+};
+
 const memoryPolicies: Codec<MemoryPolicyVariant[]> = {
   parse: ({ raw }) => {
     const requested = Array.isArray(raw) ? raw : [raw];
@@ -103,6 +113,7 @@ export const diagnosticsQueryParameters = {
   placement: parameter({ key: 'placement', codec: flag }),
   q2Placement: parameter({ key: 'q2Placement', codec: choice({ values: ['ab'] }) }),
   swaCache: parameter({ key: 'swaCache', codec: choice({ values: ['ab'] }) }),
+  qwen4OptimizationVariants: parameter({ key: 'qwen4Optimization', codec: optimizationVariants }),
   qwen4Comparison: parameter({ key: 'qwen4Comparison', codec: choice({ values: qwen4ComparisonSchema.options }) }),
   memoryPolicyVariants: parameter({ key: 'memoryPolicy', codec: memoryPolicies }),
   profile: parameter({ key: 'profile', codec: choice({ values: selectableProfiles }) }),
@@ -130,6 +141,9 @@ export function parseDiagnosticsQuery({ query }: { query: LocationQuery }): Diag
   }
   for (const field of fields) {
     read({ field });
+  }
+  if (config.qwen4OptimizationVariants) {
+    delete config.qwen4Comparison;
   }
   if (config.allModels) {
     delete config.modelIds;

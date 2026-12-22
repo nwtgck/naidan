@@ -10,8 +10,8 @@ export function createPreparationProgress({ onProgress, chat }: {
   chat?: { withProjector: boolean },
 }) {
   const weightsEnd = chat?.withProjector ? 82 : 90;
-  const contextStart = chat ? 90 : 93;
-  const checkingStart = chat ? 99 : 98;
+  const contextStart = 90;
+  const checkingStart = 99;
   let detail: ChatPreparation | undefined;
   let lastNativeUpdate = -Infinity;
   function enter({ stage, fraction }: { stage: Stage, fraction?: number }) {
@@ -38,35 +38,6 @@ export function createPreparationProgress({ onProgress, chat }: {
   let completed = 0;
   let started = false;
   return {
-    initializing({ step }: { step: 'projector' | 'context' | 'checking' }) {
-      const milestone = { projector: weightsEnd, context: contextStart, checking: checkingStart }[step];
-      switch (step) {
-      case 'projector': case 'context': enter({ stage: step });
-        break;
-      case 'checking':
-        if (detail) {
-          detail = { ...detail, nativeStep: undefined, fraction: undefined, checking: true, retrying: false };
-        }
-        break;
-      default: return step satisfies never;
-      }
-      completed = Math.max(completed, milestone);
-      started = true;
-      publish({ progress: { phase: 'initializing', completed, total: 100 } });
-    },
-    retryContext() {
-      if (!detail) {
-        return;
-      }
-      switch (detail.stage) {
-      case 'runtime': case 'weights': case 'projector': return;
-      case 'context':
-        detail = { ...detail, retrying: true, nativeStep: undefined, fraction: undefined };
-        publish({ progress: { phase: 'initializing', completed, total: 100 } });
-        break;
-      default: return detail.stage satisfies never;
-      }
-    },
     // BiCore v1 reports a stage boundary with no denominator, or bytes
     // already transferred at an existing GPU synchronization boundary.
     contextProgress: chat ? ({ code, done, total }: { code: number, done: bigint, total: bigint }) => {
@@ -91,6 +62,12 @@ export function createPreparationProgress({ onProgress, chat }: {
       publish({ progress: { phase: 'initializing', completed, total: 100 } });
     } : undefined,
     report({ progress }: { progress: Progress }) {
+      // Launch and diagnostics report the actual unit or an indeterminate
+      // step. Only chat converts these events into an overall percentage.
+      if (!chat) {
+        onProgress({ progress });
+        return;
+      }
       let next: number;
       switch (progress.phase) {
       case 'loading':
@@ -100,20 +77,56 @@ export function createPreparationProgress({ onProgress, chat }: {
         next = weightsEnd * (progress.total > 0 ? Math.min(1, progress.completed / progress.total) : 0);
         break;
       case 'initializing':
-        enter({ stage: 'runtime' });
-        next = 0;
+        switch (progress.stage) {
+        case undefined: case 'runtime':
+          enter({ stage: 'runtime' });
+          next = 0;
+          break;
+        case 'model-files':
+          enter({ stage: 'weights' });
+          next = 0;
+          break;
+        case 'projector':
+          enter({ stage: 'projector' });
+          next = weightsEnd;
+          break;
+        case 'context':
+          enter({ stage: 'context' });
+          next = contextStart;
+          break;
+        case 'context-retry':
+          enter({ stage: 'context' });
+          if (detail) {
+            detail = { ...detail, retrying: true, nativeStep: undefined, checking: false };
+          }
+          next = contextStart;
+          break;
+        case 'context-check':
+          if (detail) {
+            detail = { ...detail, nativeStep: undefined, fraction: undefined, checking: true, retrying: false };
+          }
+          next = checkingStart;
+          break;
+        case 'lookahead':
+          // Deferred weights may be prepared after prefill on a reused context.
+          // This step has no measured total and must not reopen the load bar.
+          onProgress({ progress });
+          return;
+        default: return progress.stage satisfies never;
+        }
         break;
       case 'importing': case 'prefill': case 'generating': case 'decoding-audio':
         onProgress({ progress });
         return;
-      default: return progress.phase satisfies never;
+      default: return progress satisfies never;
       }
       started = true;
       // A storage fallback can repeat an earlier step. Allocation reports
       // also arrive after context creation and must preserve the current stage.
       completed = Math.max(completed, next);
       const phase = completed > 90 || detail?.stage === 'context' || detail?.stage === 'projector' ? 'initializing' : progress.phase;
-      publish({ progress: { ...progress, phase, completed, total: 100 } });
+      const { allocation, cpuBytes, gpuBytes, gpuPartial } = progress;
+      publish({ progress: { phase, completed, total: 100, ...(allocation && { allocation, cpuBytes, gpuBytes, gpuPartial }) } });
     },
     ready() {
       if (started) {

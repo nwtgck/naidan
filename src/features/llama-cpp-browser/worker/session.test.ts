@@ -1,3 +1,4 @@
+import { associateGpuRequests } from '@/features/llama-cpp-browser/runtime/webgpu-request-diagnostics';
 import * as runtimeModule from '@/features/llama-cpp-browser/runtime/load-runtime';
 import * as profileModule from '@/features/llama-cpp-browser/runtime/detect-profile';
 import { subscribeDiagnostics } from '@/features/llama-cpp-browser/debug-log';
@@ -940,6 +941,121 @@ describe('single-output context reservation for WebGPU text generation', () => {
     }
   });
 
+  it.each(['balanced', 'speed-priority', 'tool-first', 'text-first', 'resize'] as const)('checks automatic single-token placement and deferred rows for %s', async mode => {
+    const policy = mode === 'balanced' ? 'balanced' : 'speed-priority';
+    const core = host.core!;
+    using descriptor = vi.spyOn(loadedModelDescriptorModule, 'readLoadedModelDescriptor').mockResolvedValue({
+      source: 'loaded-model-native-api',
+      architecture: 'qwen4exp',
+      fileType: 15,
+      embeddingDimensions: 2048,
+      layers: 40,
+      attentionHeads: 16,
+      keyValueHeads: 2,
+      slidingWindowTokens: 0,
+      parameterCount: '55518065792',
+      tensorBytes: '35996910080',
+    });
+    const placement = vi.fn<NonNullable<Core['readModelMemoryPlacement']>>()
+      .mockResolvedValueOnce(policy === 'speed-priority'
+        ? { requestedPolicy: policy, plePlacement: 'gpu-resident', reason: 'none', pleBytes: '14080315392', residentEmbeddingBytes: '286064640' }
+        : { requestedPolicy: policy, plePlacement: 'file-backed', reason: 'none', pleBytes: '0', residentEmbeddingBytes: '0' })
+      .mockRejectedValueOnce(new Error('No placement available'));
+    core.readModelMemoryPlacement = placement;
+    core.setModelMemoryPolicy = vi.fn();
+    core.qwen4ModelOptimization = { request: vi.fn(), read: vi.fn(() => true) };
+    core.qwen4Pair = { decode: vi.fn(), finish: vi.fn() };
+    core.qwen4Window = {
+      resultSize: 32,
+      capacity: vi.fn(),
+      decode: vi.fn(),
+      ranked: { capacity: vi.fn(), decode: vi.fn(), sample: vi.fn() },
+      ticket: vi.fn(),
+      finish: vi.fn(),
+      read: vi.fn(),
+    };
+    core.newContextSequenceRemoval = async () => 'full-only';
+    core.decodeWithSampler = vi.fn();
+    vi.mocked(core.api.llama_n_ctx).mockResolvedValue(32768);
+    vi.mocked(core.api.llama_model_n_ctx_train).mockResolvedValue(1048576);
+    nativeDefaults.setUint32(20, 1, true);
+    associateGpuRequests({
+      core,
+      snapshot: () => ({
+        bufferCount: 0,
+        bufferBytes: 0,
+        writeCount: 0,
+        writeBytes: 0,
+        largestWriteBytes: 0,
+        writesAtLeast4MiB: 0,
+        metadata: {
+          fallbackAdapter: false,
+          adapterInfo: {
+            vendor: 'apple',
+            architecture: 'metal-3',
+            subgroupMinSize: 32,
+            subgroupMaxSize: 32,
+          },
+        },
+      }),
+    });
+    const input = request({ debug: 'off' });
+    if (policy === 'speed-priority') {
+      input.options.memoryPolicy = policy;
+    }
+    const args = { request: input, signal: undefined, onProgress: () => {} };
+    if (mode !== 'speed-priority') {
+      core.prepareQwen4Rows = vi.fn<NonNullable<Core['prepareQwen4Rows']>>(async () => 'deferred');
+    }
+    if (mode === 'text-first' || mode === 'tool-first' || mode === 'resize') {
+      const tools: WorkerGenerateInput = {
+        ...input,
+        tools: [{ type: 'function', function: { name: 'lookup', description: 'Lookup', parameters: {} } }],
+      };
+      const first = await prepareGenerationSession({ ...args, request: mode === 'text-first' ? input : tools });
+      expect(first.deferredQwen4Rows).toMatchObject({ prepare: core.prepareQwen4Rows, allowSingleToken: true });
+      expect(contextParamWrites({ field: 'bicore_qwen4_pair' })).toEqual([1]);
+      expect(contextParamWrites({ field: 'bicore_qwen4_defer_rows' })).toEqual([1]);
+      first.cache.validity = 'valid';
+      first.cache.tokens = [10, 11];
+      if (mode === 'resize') {
+        const resized = await prepareGenerationSession({ ...args, request: { ...tools, options: { ...tools.options, contextTokens: 512 } } });
+        expect(resized.deferredQwen4Rows).toBeUndefined();
+        expect(resized.retireQwen4PairContext).toBeUndefined();
+        expect(core.api.llama_init_from_model).toHaveBeenCalledTimes(2);
+        expect(core.api.llama_free).toHaveBeenCalledOnce();
+      } else {
+        const second = await prepareGenerationSession({ ...args, request: mode === 'text-first' ? tools : input });
+        expect(second.context).toBe(first.context);
+        expect(second.deferredQwen4Rows).toBe(first.deferredQwen4Rows);
+        expect(second.cache).toBe(first.cache);
+        expect(second.cache.tokens).toEqual([10, 11]);
+        expect(core.api.llama_free).not.toHaveBeenCalled();
+        expect(core.api.llama_init_from_model).toHaveBeenCalledOnce();
+      }
+      expect(core.api.llama_model_load_from_file).toHaveBeenCalledOnce();
+      expect(placement).not.toHaveBeenCalled();
+      expect(descriptor).toHaveBeenCalledOnce();
+      expect(core.prepareQwen4Rows).not.toHaveBeenCalled();
+      return;
+    }
+    const first = await prepareGenerationSession(args);
+    expect(contextParamWrites({ field: 'bicore_qwen4_defer_rows' })).toEqual([]);
+    expect(first.deferredQwen4Rows).toBeUndefined();
+    expect(first.preferQwen4SingleToken).toBe(true);
+    const reused = await prepareGenerationSession(args);
+    expect(reused.preferQwen4SingleToken).toBe(true);
+    expect(reused.cache).toBe(first.cache);
+    expect(placement).toHaveBeenCalledOnce();
+    await first.retireQwen4PairContext!();
+    const next = await prepareGenerationSession(args);
+    expect(next.retireQwen4PairContext).toBeTypeOf('function');
+    expect(next.preferQwen4SingleToken).toBeUndefined();
+    expect(placement).toHaveBeenCalledTimes(2);
+    expect(descriptor).toHaveBeenCalledOnce();
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledOnce();
+  });
+
   it('reserves a Qwen4 decode pair only for compatible text contexts', async () => {
     const core = host.core!;
     using _architecture = vi.spyOn(loadedModelDescriptorModule, 'readLoadedModelArchitecture').mockResolvedValue('qwen4exp');
@@ -1088,7 +1204,17 @@ describe('single-output context reservation for WebGPU text generation', () => {
     const reload = vi.fn(async () => secondModel);
     core.expertStorageRecovery = { initialize, reload, loadWithOutputLimit: undefined };
 
-    const result = await prepareGenerationSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
+    const stages: string[] = [];
+    const result = await prepareGenerationSession({
+      request: { ...request({ debug: 'off' }), measurement: { sequence: 'fresh' as const } },
+      signal: undefined,
+      onProgress: ({ progress }) => {
+        if (progress.phase === 'initializing' && progress.stage) {
+          stages.push(progress.stage);
+        }
+      },
+    });
+    expect(stages).toEqual(['runtime', 'model-files', 'context', 'model-files', 'context-retry', 'context-check']);
     expect(result.model).toBe(secondModel);
     expect(initialize).toHaveBeenCalledOnce();
     expect(reload).toHaveBeenCalledOnce();
@@ -1480,6 +1606,44 @@ describe('dedicated audio context configuration', () => {
 });
 
 describe('preparing a conversation without generating one', () => {
+  it('reports only real stages for a cold text model, a hot request and a deferred companion', async () => {
+    const events: Progress[] = [];
+    const options = { request: { ...request({ debug: 'off' }), measurement: { sequence: 'fresh' as const } }, signal: undefined, onProgress: ({ progress }: { progress: Progress }) => events.push(progress) };
+    await prepareGenerationSession(options);
+    expect(events).toEqual([
+      { phase: 'initializing', stage: 'runtime', completed: 0, total: 0 },
+      { phase: 'initializing', stage: 'model-files', completed: 0, total: 0 },
+      { phase: 'loading', completed: 0, total: 1 },
+      { phase: 'loading', completed: 1, total: 1 },
+      { phase: 'initializing', stage: 'context', completed: 0, total: 0 },
+      { phase: 'initializing', stage: 'context-check', completed: 0, total: 0 },
+    ]);
+    events.length = 0;
+    await prepareGenerationSession(options);
+    expect(events).toEqual([]);
+    await prepareSession(options);
+    expect(events.map(progress => progress.phase === 'initializing' ? progress.stage : progress.phase)).toEqual(['projector', 'context', 'context-check']);
+  });
+
+  it.each(['runtime', 'model-files', 'context-check'])('respects cancellation while reporting %s', async stage => {
+    const controller = new AbortController();
+    await expect(prepareGenerationSession({
+      request: { ...request({ debug: 'off' }), measurement: { sequence: 'fresh' as const } },
+      signal: controller.signal,
+      onProgress: ({ progress }) => {
+        if (progress.phase === 'initializing' && progress.stage === stage) {
+          controller.abort();
+        }
+      },
+    })).rejects.toThrow('aborted');
+    expect(host.core!.api.llama_decode).not.toHaveBeenCalled();
+    if (stage === 'context-check') {
+      expect(host.core!.api.llama_free).toHaveBeenCalledExactlyOnceWith(firstContext);
+    } else {
+      expect(host.core!.api.llama_model_load_from_file).not.toHaveBeenCalled();
+    }
+  });
+
   it('loads the real session from a minimal prepare request and reuses it on the first send', async () => {
     const full = request({ debug: 'off' });
     const prepared = await prepareSession({ request: { modelId: full.modelId, resolvedModel: full.resolvedModel, options: full.options, debug: full.debug, assetBaseURL: full.assetBaseURL }, signal: undefined, onProgress: () => {} });
@@ -1867,7 +2031,17 @@ expect(first.core.api.llama_free).not.toHaveBeenCalled();
     vi.mocked(first.core.api.llama_init_from_model).mockResolvedValueOnce(0n).mockResolvedValueOnce(0n).mockResolvedValueOnce(secondContext);
     const set = vi.mocked(first.core.setField);
     set.mockClear();
-    const next = await prepareSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
+    const stages: string[] = [];
+    const next = await prepareSession({
+      request: request({ debug: 'off' }),
+      signal: undefined,
+      onProgress: ({ progress }) => {
+        if (progress.phase === 'initializing' && progress.stage) {
+          stages.push(progress.stage);
+        }
+      },
+    });
+    expect(stages).toEqual(['projector', 'context', 'context-retry', 'context-retry', 'context-check']);
     expect(next.context).toBe(22n);
     expect(next.preparation.releasedTextContext).toBe(true);
     expect(set.mock.calls.filter(([args]) => args.field === 'n_batch').map(([args]) => args.value)).toEqual([512, 128, 128]);

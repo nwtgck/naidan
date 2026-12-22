@@ -260,7 +260,31 @@ describe('in-app llama Diagnostics page', () => {
     expect(router.currentRoute.value.query).toEqual({ swaCache: 'ab' });
   });
 
-  it('opts into Qwen4 A/B from the form and restores ordinary defaults when unchecked', async () => {
+  it('pairs distinct Qwen4 preferences in selection order without locking placement', async () => {
+    let textRuns = 0;
+    mocks.listModelEntries.mockResolvedValue([{ modelId: 'user/custom_Qwen4exp_35B', size: 4096, importedAt: 1 }]);
+    mocks.runPerformanceOperation.mockImplementation(async ({ options, signal, operation }) => operation({
+      scope: {
+        options,
+        workerMode: 'dedicated',
+        signal: signal ?? new AbortController().signal,
+        generate: async ({ onSummary, samplingSeed }) => {
+          const requested = options.architectureOptimizations!.qwen4!;
+          const diagnostic = performanceReport();
+          if (requested === 'enabled' && samplingSeed !== undefined) {
+            textRuns++;
+            if (textRuns === 1) {
+              diagnostic.performance!.qwen4DecodePolicy = 'single-token';
+            } else if (textRuns === 2) {
+              diagnostic.performance!.qwen4DecodePair = { attempts: 1, tickets: 1, accepted: 0, rejected: 1, discarded: 0 };
+            }
+          }
+          diagnostic.modelExecution = { kind: 'nativeArchitecture', qwen4Optimization: { requested, selected: requested } };
+          onSummary({ diagnostic });
+          return { content: 'answer', reasoningContent: '', toolCalls: [], finishReason: 'stop' };
+        },
+      },
+    }));
     mocks.probeProfiles.mockResolvedValue({
       recommended: 'webgpu-wasm64-jspi',
       profiles: [
@@ -269,33 +293,58 @@ describe('in-app llama Diagnostics page', () => {
       ],
     });
     await router.replace('/llama-cpp-browser/diagnostics?image=0&notes=experiment');
-    wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
+    wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/custom_Qwen4exp_35B' } });
     await flushPromises();
-    const comparison = wrapper.get<HTMLInputElement>('[data-testid="llama-performance-qwen4-comparison"]');
+    const global = wrapper.get<HTMLInputElement>('[data-testid="llama-diagnostics-qwen4-global"]');
+    const enabled = wrapper.get<HTMLInputElement>('[data-testid="llama-diagnostics-qwen4-enabled"]');
+    const disabled = wrapper.get<HTMLInputElement>('[data-testid="llama-diagnostics-qwen4-disabled"]');
     const ordinary = wrapper.get<HTMLInputElement>('[data-testid="llama-performance-mode-standard"]');
     const profiling = wrapper.get<HTMLInputElement>('[data-testid="llama-performance-mode-gpu-profile"]');
     const placement = wrapper.get<HTMLInputElement>('[data-testid="llama-performance-diagnostic"]');
-    expect(comparison.element.checked).toBe(false);
+    expect(global.element.checked).toBe(true);
+    expect(global.element.disabled).toBe(true);
+    expect(enabled.element.checked).toBe(false);
+    expect(disabled.element.checked).toBe(false);
     expect(profiling.element.checked).toBe(true);
     expect(placement.element.checked).toBe(true);
     const actions = wrapper.get('[data-testid="llama-diagnostics-actions"]');
     const runPlan = () => actions.get('[data-testid="llama-performance-qwen4-plan"], [data-testid="llama-performance-qwen4-ab"]').text();
     expect(runPlan()).toBe('Qwen4 optimization is on for compatible models');
 
-    await comparison.setValue(true);
+    await disabled.setValue(true);
+    await global.setValue(false);
     await flushPromises();
-    expect(router.currentRoute.value.query).toEqual({ qwen4Comparison: 'ab', image: '0', notes: 'experiment' });
+    expect(disabled.element.disabled).toBe(true);
+    expect(runPlan()).toBe('Qwen4 optimization is off for this run');
+    await enabled.setValue(true);
+    await flushPromises();
+    expect(router.currentRoute.value.query).toEqual({ qwen4Optimization: ['disabled', 'enabled'], image: '0', notes: 'experiment' });
     expect(runPlan()).toBe('Compare Qwen4 optimization (off → on)');
     expect(wrapper.get('[data-testid="llama-performance-qwen4-sampling"]').text()).toContain('same random seed');
+    expect(wrapper.get('[data-testid="llama-performance-qwen4-sampling"]').text()).toContain('lookahead depends on the input');
     expect(ordinary.element.checked).toBe(true);
-    expect(placement.element.disabled).toBe(true);
+    expect(placement.element.disabled).toBe(false);
+    expect(placement.element.checked).toBe(true);
+    expect(wrapper.text()).toContain('1 models · 16 generations including preparation');
     await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
     await saveManually();
     expect(mocks.runPerformanceOperation.mock.calls.map(([{ options }]) => [
       options.profile, options.architectureOptimizations?.qwen4,
     ])).toEqual([['webgpu-wasm64-jspi', 'disabled'], ['webgpu-wasm64-jspi', 'enabled']]);
 
-    await comparison.setValue(false);
+    const snapshot: PerformanceSnapshot = mocks.archive.mock.calls[0]![0].snapshot;
+    expect(snapshot.plan.settings.qwen4NameMatching).toBe(2);
+    expect(snapshot.plan.settings.qwen4Selection).toEqual({ global: 'enabled', variants: ['disabled', 'enabled'] });
+    expect(snapshot.plan.steps.filter(step => step.scenario === 'placement')).toHaveLength(2);
+    const results = wrapper.findAll('[data-testid="llama-performance-qwen4-result"]').map(row => row.text());
+    expect(results).toContain('Qwen4 optimization is enabled for this model');
+    expect(results).toContain('Qwen4 optimization is off');
+    expect(results).toContain('Qwen4 optimization is on. Single-token decoding was selected.');
+    expect(results).toContain('Qwen4 optimization is on. Lookahead was used.');
+    expect(results.filter(result => result.includes('without lookahead'))).toEqual(['Qwen4 model optimization is on. This diagnostic runs without lookahead.']);
+    await global.setValue(true);
+    await disabled.setValue(false);
+    await enabled.setValue(false);
     await flushPromises();
     expect(router.currentRoute.value.query).toEqual({ image: '0', notes: 'experiment' });
     expect(runPlan()).toBe('Qwen4 optimization is on for compatible models');
@@ -306,9 +355,10 @@ describe('in-app llama Diagnostics page', () => {
   });
 
   it('requires Wasm64 WebGPU before starting a Qwen4 comparison', async () => {
+    mocks.listModelEntries.mockResolvedValue([{ modelId: 'user/Qwen4-35B', size: 4096, importedAt: 1 }]);
     mocks.probeProfiles.mockResolvedValue({ recommended: 'cpu-wasm32', profiles: [{ profile: 'cpu-wasm32', status: 'available' }] });
     await router.replace('/llama-cpp-browser/diagnostics?qwen4Comparison=ab&mode=standard');
-    wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
+    wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/Qwen4-35B' } });
     await flushPromises();
 
     expect(wrapper.get('[data-testid="llama-performance-qwen4-ab-unavailable"]').text()).toContain('webgpu-wasm64-jspi');
@@ -387,6 +437,7 @@ describe('in-app llama Diagnostics page', () => {
   });
 
   it('distinguishes Qwen4 comparison arms even if both fail to load', async () => {
+    mocks.listModelEntries.mockResolvedValue([{ modelId: 'user/Qwen4-35B', size: 4096, importedAt: 1 }]);
     mocks.probeProfiles.mockResolvedValue({
       recommended: 'webgpu-wasm64-jspi',
       profiles: [
@@ -396,11 +447,14 @@ describe('in-app llama Diagnostics page', () => {
     });
     mocks.runPerformanceOperation.mockRejectedValue(new Error('model load failed'));
     await router.replace('/llama-cpp-browser/diagnostics?qwen4Comparison=ba&image=0');
-    wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/m0' } });
+    wrapper = mount(LlamaCppBrowserDiagnosticsPage, { global: { plugins: [router] }, props: { defaultModel: 'user/Qwen4-35B' } });
     await flushPromises();
 
     expect(wrapper.get('[data-testid="llama-performance-qwen4-ab"]').text()).toBe('Compare Qwen4 optimization (on → off)');
-    expect(wrapper.get<HTMLInputElement>('[data-testid="llama-performance-qwen4-comparison"]').element.checked).toBe(true);
+    expect(wrapper.get<HTMLInputElement>('[data-testid="llama-diagnostics-qwen4-enabled"]').element.checked).toBe(true);
+    expect(wrapper.get<HTMLInputElement>('[data-testid="llama-diagnostics-qwen4-disabled"]').element.checked).toBe(true);
+    expect(wrapper.get<HTMLInputElement>('[data-testid="llama-diagnostics-qwen4-global"]').element.checked).toBe(false);
+    expect(wrapper.get<HTMLInputElement>('[data-testid="llama-performance-diagnostic"]').element.checked).toBe(false);
     expect(wrapper.get<HTMLInputElement>('[data-testid="llama-performance-mode-standard"]').element.checked).toBe(true);
     await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
     await saveManually();
@@ -410,8 +464,8 @@ describe('in-app llama Diagnostics page', () => {
       { modelIndex: 0, lane: 'standard', qwen4Optimization: 'enabled', error: 'model load failed' },
       { modelIndex: 0, lane: 'standard', qwen4Optimization: 'disabled', error: 'model load failed' },
     ]);
-    expect(wrapper.text()).toContain('standard · Qwen4 enabled');
-    expect(wrapper.text()).toContain('standard · Qwen4 disabled');
+    expect(wrapper.text()).toContain('standard · Qwen4 On');
+    expect(wrapper.text()).toContain('standard · Qwen4 Off');
   });
 
   it('blocks inconsistent SWA settings until they are reset', async () => {
@@ -452,6 +506,7 @@ describe('in-app llama Diagnostics page', () => {
   });
 
   it('shows actual model-loading progress without treating an output limit as a completion estimate', async () => {
+    let reportContext: (() => void) | undefined;
     mocks.runPerformanceOperation.mockImplementationOnce(async ({ options, signal, operation }) => operation({
       scope: {
         options,
@@ -459,6 +514,7 @@ describe('in-app llama Diagnostics page', () => {
         signal: signal ?? new AbortController().signal,
         generate: ({ onProgress, signal: requestSignal }) => new Promise((_, reject) => {
           onProgress?.({ progress: { phase: 'loading', completed: 0.5, total: 1 } });
+          reportContext = () => onProgress?.({ progress: { phase: 'initializing', stage: 'context-check', completed: 0, total: 0 } });
           requestSignal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
         }),
       },
@@ -468,6 +524,10 @@ describe('in-app llama Diagnostics page', () => {
     await flushPromises();
     await wrapper.get('[data-testid="llama-performance-start"]').trigger('click');
     await vi.waitFor(() => expect(wrapper!.find('[data-testid="model-load-percentage"]').text()).toBe('50%'));
+    reportContext!();
+    await vi.waitFor(() => expect(wrapper!.get('[data-testid="model-launch-loading"]').text()).toContain('Checking the context cache…'));
+    expect(wrapper.find('[data-testid="model-load-percentage"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="llama-performance-phase"]').exists()).toBe(false);
     await wrapper.get('[data-testid="llama-performance-stop"]').trigger('click');
     await flushPromises();
     expect(wrapper.find('[data-testid="model-load-percentage"]').exists()).toBe(false);

@@ -1332,6 +1332,7 @@ describe('generation progress mailbox integration', () => {
     calls.generate.mockImplementationOnce(async ({ onProgress }) => {
       onProgress({ progress: { phase: 'loading', completed: 0, total: 1 } });
       onProgress({ progress: { phase: 'loading', completed: 1, total: 1 } });
+      onProgress({ progress: { phase: 'initializing', stage: 'context', completed: 0, total: 0 } });
       onProgress({ progress: { phase: 'prefill', completed: 1, total: 2 } });
       onProgress({ progress: { phase: 'prefill', completed: 2, total: 2 } });
       onProgress({ progress: { phase: 'generating', completed: 1, total: 1 } });
@@ -1339,18 +1340,39 @@ describe('generation progress mailbox integration', () => {
     });
     const api = createWorkerApi();
     const pending = api.generate(request({ generationId: 1 }), async () => {}, progress => {
-      seen.push(`${progress.phase}:${progress.completed}`);
+      seen.push(progress.phase === 'initializing' ? `stage:${progress.stage}` : `${progress.phase}:${progress.completed}`);
       if (progress.phase === 'loading') {
         return loading.promise;
       }
       return progress.phase === 'prefill' ? prefill.promise : generating.promise;
     });
-    await vi.waitFor(() => expect(seen).toEqual(['loading:0', 'loading:1', 'prefill:1', 'generating:1']));
+    await vi.waitFor(() => expect(seen).toEqual(['loading:0', 'loading:1', 'stage:context', 'prefill:1', 'generating:1']));
     generating.resolve();
     prefill.resolve();
     loading.resolve();
     await pending;
-    expect(seen).toEqual(['loading:0', 'loading:1', 'prefill:1', 'generating:1']);
+    expect(seen).toEqual(['loading:0', 'loading:1', 'stage:context', 'prefill:1', 'generating:1']);
+  });
+
+  it('does not replay a queued prefill snapshot over deferred lookahead while the upload is running', async () => {
+    const prefill = deferred();
+    const seen: string[] = [];
+    calls.generate.mockImplementationOnce(async ({ onProgress }) => {
+      onProgress({ progress: { phase: 'prefill', completed: 1, total: 2 } });
+      onProgress({ progress: { phase: 'prefill', completed: 2, total: 2 } });
+      onProgress({ progress: { phase: 'initializing', stage: 'lookahead', completed: 0, total: 0 } });
+      // The first acknowledgement arrives before the upload finishes.
+      prefill.resolve();
+      await prefill.promise;
+      onProgress({ progress: { phase: 'generating', completed: 0, total: 1 } });
+      return completed();
+    });
+    const api = createWorkerApi();
+    await api.generate(request({ generationId: 1 }), async () => {}, progress => {
+      seen.push(progress.phase === 'initializing' ? `stage:${progress.stage}` : `${progress.phase}:${progress.completed}`);
+      return progress.phase === 'prefill' ? prefill.promise : undefined;
+    });
+    expect(seen).toEqual(['prefill:1', 'stage:lookahead', 'generating:0']);
   });
 
   it('cancels unsent progress but drains accepted text and already posted callbacks', async () => {

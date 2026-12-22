@@ -75,7 +75,7 @@ export const llamaCppPerformance__checking_profiling_support = (): string => "GP
 
 export const llamaCppPerformance__clear_selection = (): string => "Clear selection";
 
-export const llamaCppPerformance__compare_qwen4_optimization = (): string => 'Qwen4 mit und ohne Optimierung vergleichen';
+export const llamaCppPerformance__compare_qwen4_optimization = (): string => 'Qwen4-Optimierung';
 
 export const llamaCppPerformance__completed_trials = (): string => "Completed attempts";
 
@@ -171,7 +171,7 @@ export const llamaCppPerformance__open_speed_investigation = (): string => "Open
 
 export const llamaCppPerformance__operation_diagnostic = (): string => "Collect operation placement metadata";
 
-export const llamaCppPerformance__operation_diagnostic_help = (): string => "Adds a separate two-token diagnostic. Records operation types and shapes; buffer location and WebGPU support require compatible bicore bindings. It does not measure kernel duration or exact CPU/GPU utilization. Instrumented runs are excluded from speed summaries.";
+export const llamaCppPerformance__operation_diagnostic_help = (): string => "Fügt eine separate Diagnose mit bis zu zwei Tokens hinzu. Sie erfasst Art und Form der Operationen sowie nach Möglichkeit die Speicherorte der Puffer und die WebGPU-Unterstützung. Qwen4-Lookahead ist dabei deaktiviert. Die Diagnose zählt nicht zur Geschwindigkeitsstatistik und misst weder Kernel-Laufzeiten noch die genaue CPU- oder GPU-Auslastung.";
 
 export const llamaCppPerformance__output_preview = (): string => "Output preview (latest excerpt)";
 
@@ -207,10 +207,12 @@ export const llamaCppPerformance__profiling_requires_hosted_mode = (): string =>
 
 export const llamaCppPerformance__profiling_runtime_not_installed = (): string => "Das installierte Laufzeitpaket enthält kein GPU-Profiling. Verwenden Sie ein browser-inference-core-Artefakt mit Diagnoseprofil, um es zu aktivieren.";
 
-export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "Für reguläre Textvergleiche verwenden beide Messungen die Standard-Sampling-Einstellungen des Chats und denselben Zufalls-Seed.";
+export const llamaCppPerformance__qwen4_comparison_uses_matched_sampling = (): string => "Für reguläre Textvergleiche verwenden beide Messungen die Standard-Sampling-Einstellungen des Chats und denselben Zufalls-Seed. Auch bei aktiver Qwen4-Optimierung hängt der Einsatz von Lookahead von der Eingabe und den Laufzeiteinstellungen ab.";
 
-export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'off' | 'fallback' }) {
+export function llamaCppPerformance__qwen4_optimization_status({ state }: { state: 'option-on' | 'option-off' | 'checking' | 'planned-on' | 'planned-off' | 'profile-unavailable' | 'compare-off-first' | 'compare-on-first' | 'using' | 'using-placement' | 'using-single-token' | 'using-lookahead' | 'off' | 'fallback' }) {
   return {
+    'option-on': 'Ein',
+    'option-off': 'Aus',
     'checking': 'Einstellung für Qwen4-Optimierung wird geprüft…',
     'planned-on': 'Qwen4-Optimierung ist für kompatible Modelle aktiviert',
     'planned-off': 'Qwen4-Optimierung ist für diesen Lauf deaktiviert',
@@ -218,6 +220,9 @@ export function llamaCppPerformance__qwen4_optimization_status({ state }: { stat
     'compare-off-first': 'Vergleich der Qwen4-Optimierung (aus → an)',
     'compare-on-first': 'Vergleich der Qwen4-Optimierung (an → aus)',
     'using': 'Qwen4-Optimierung ist für dieses Modell aktiviert',
+    'using-placement': 'Die Qwen4-Modelloptimierung ist aktiv. Diese Diagnose läuft ohne Lookahead.',
+    'using-single-token': 'Die Qwen4-Optimierung ist aktiv. Die Ausgabe wird Token für Token ohne Lookahead erzeugt.',
+    'using-lookahead': 'Die Qwen4-Optimierung ist aktiv. Lookahead wurde verwendet.',
     'off': 'Qwen4-Optimierung ist deaktiviert',
     'fallback': 'Qwen4-Standardpfad',
   }[state];

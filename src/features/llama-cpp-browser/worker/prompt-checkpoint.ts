@@ -19,6 +19,7 @@ export type PromptCheckpoint = {
   pointer: LlamaStateBuffer,
   bytes: number,
   tokens: number[],
+  // Exact bounds expected after the native snapshot has been read back.
   positionMin: number,
   positionMax: number,
 };
@@ -31,8 +32,8 @@ export function disposePromptCheckpoint({ core, checkpoint }: { core: Pick<Core,
 
 /** Keep one host-side Wasm allocation, with no duplicate JavaScript state buffer.
  * ON_DEVICE copies outlive host blobs, so this path permits explicit disposal. */
-export async function capturePromptCheckpoint({ core, context, tokens, observer }: {
-  core: CheckpointCore, context: LlamaContext, tokens: number[], observer?: CheckpointObserver,
+export async function capturePromptCheckpoint({ core, context, tokens, observer, standardSwaWindow }: {
+  core: CheckpointCore, context: LlamaContext, tokens: number[], observer?: CheckpointObserver, standardSwaWindow?: number,
 }): Promise<PromptCheckpoint | undefined> {
   try {
     const started = performance.now();
@@ -44,7 +45,15 @@ export async function capturePromptCheckpoint({ core, context, tokens, observer 
     }
     const positionMin = await api.llama_memory_seq_pos_min(memory, 0);
     const positionMax = await api.llama_memory_seq_pos_max(memory, 0);
-    if (positionMin < 0 || positionMin > positionMax || positionMax !== tokens.length - 1) {
+    if (!Number.isSafeInteger(positionMin) || positionMin < 0 || positionMin > positionMax || positionMax !== tokens.length - 1) {
+      return undefined;
+    }
+    // SWA serialization drops masked rows and can repack a wrapped cache.
+    // Even identical min/max positions cannot guarantee the same attention
+    // reduction order. Keep only complete prefixes that fit the window.
+    if (standardSwaWindow !== undefined && (!Number.isSafeInteger(standardSwaWindow)
+      || positionMin !== 0 || tokens.length > standardSwaWindow)) {
+      logDiagnostic({ diagnostic: { event: 'checkpoint-skipped', reason: 'checkpoint-invalid', tokens: tokens.length } });
       return undefined;
     }
     observer?.enter({ phase: 'capture-size' });

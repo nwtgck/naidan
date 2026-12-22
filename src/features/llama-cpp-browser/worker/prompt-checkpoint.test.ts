@@ -79,6 +79,52 @@ describe('owned host prompt checkpoints', () => {
     expect(api.llama_state_seq_get_data_ext).not.toHaveBeenCalled();
   });
 
+  it.each([7, 8])('verifies the complete %i-token prefix inside an eight-token window', async count => {
+    const { core, api } = fixture();
+    const tokens = Array.from({ length: count }, (_, i) => i);
+    api.llama_memory_seq_pos_min.mockResolvedValue(0);
+    api.llama_memory_seq_pos_max.mockResolvedValue(count - 1);
+    const checkpoint = await capturePromptCheckpoint({ core, context, tokens, standardSwaWindow: 8 });
+    if (!checkpoint) {
+      throw new Error('Expected SWA checkpoint');
+    }
+    expect(checkpoint.positionMin).toBe(0);
+    await expect(restorePromptCheckpoint({ core, context, checkpoint })).resolves.toBe(true);
+    api.llama_memory_seq_pos_min.mockResolvedValue(1);
+    await expect(restorePromptCheckpoint({ core, context, checkpoint })).resolves.toBe(false);
+    api.llama_memory_seq_pos_min.mockResolvedValue(-1);
+    await expect(restorePromptCheckpoint({ core, context, checkpoint })).resolves.toBe(false);
+    disposePromptCheckpoint({ core, checkpoint });
+  });
+
+  it.each([
+    { count: 9, min: 0, window: 8 },
+    { count: 4096, min: 1792, window: 2048 },
+    { count: 4096, min: 2048, window: 2048 },
+  ])('skips SWA serialization beyond the window even at a matching minimum ($count from $min)', async ({ count, min, window }) => {
+    const { core, api } = fixture();
+    api.llama_memory_seq_pos_min.mockResolvedValue(min);
+    api.llama_memory_seq_pos_max.mockResolvedValue(count - 1);
+    const tokens = Array.from({ length: count }, (_, i) => i);
+    await expect(capturePromptCheckpoint({ core, context, tokens, standardSwaWindow: window })).resolves.toBeUndefined();
+    expect(api.llama_state_seq_get_size_ext).not.toHaveBeenCalled();
+    expect(core.tryAlloc).not.toHaveBeenCalled();
+    expect(api.llama_state_seq_get_data_ext).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { min: 1, max: 3, window: 4 }, { min: 3, max: 3, window: 2 },
+    { min: 0, max: 2, window: 2 }, { min: 0, max: 4, window: 2 },
+    { min: 0, max: 3, window: 0 }, { min: 0, max: 3, window: NaN },
+  ])('declines incomplete or invalid SWA ranges ($min to $max, width $window)', async ({ min, max, window }) => {
+    const { core, api } = fixture();
+    api.llama_memory_seq_pos_min.mockResolvedValue(min);
+    api.llama_memory_seq_pos_max.mockResolvedValue(max);
+    await expect(capturePromptCheckpoint({ core, context, tokens: [1, 2, 3, 4], standardSwaWindow: window })).resolves.toBeUndefined();
+    expect(api.llama_state_seq_get_size_ext).not.toHaveBeenCalled();
+    expect(core.tryAlloc).not.toHaveBeenCalled();
+  });
+
   it('declines a null allocation without calling the native writer', async () => {
     const { core, api } = fixture();
     core.tryAlloc.mockReturnValue(undefined);
