@@ -111,7 +111,24 @@ it('hides an empty indicator, shows measured bytes in the collapsed sidebar and 
   expect(wrapper.find('button').exists()).toBe(false);
 });
 
+it.each([
+  { surface: 'expanded sidebar', expanded: true, selector: false },
+  { surface: 'collapsed sidebar', expanded: false, selector: false },
+  { surface: 'model selector', expanded: true, selector: true },
+])('shows the activity dot only in the model selector and keeps status accessible in the $surface', async ({ expanded, selector }) => {
+  loadedLm();
+  engines.llama.getStatus.mockReturnValue('busy');
+  engines.llama.getModelActivity.mockReturnValue({ runningResourceIds: ['private/A:Q4'] });
+  using pane = mountActivity({ expanded, selector });
+  await flushPromises();
+  const trigger = pane.wrapper.get(selector ? '[data-testid="model-selector-memory"]' : '[data-testid="sidebar-model-memory"]');
+  expect(trigger.find('[data-testid="memory-active-dot"]').exists()).toBe(selector);
+  expect(trigger.attributes('aria-label')).toContain('Running');
+  expect(trigger.attributes('title')).toContain('Running');
+});
+
 it('preserves the selector on back and submits settings through the same panel without native selects', async () => {
+  vi.stubGlobal('SharedWorker', class {});
   loadedLm();
   settings.value.experimental = { llamaCppBrowser: { contextTokens: 8192 }, browserInferenceMemory: { cpuBytes: 3 * gibibyte } };
   using pane = mountActivity({ selector: true });
@@ -119,6 +136,7 @@ it('preserves the selector on back and submits settings through the same panel w
   await flushPromises();
   await wrapper.get('[data-testid="model-selector-memory"]').trigger('click');
   await wrapper.get('[data-testid="memory-open-settings"]').trigger('click');
+  expect(wrapper.get('[data-testid="memory-sharing-shared"]').attributes('aria-pressed')).toBe('true');
   expect(wrapper.find('select').exists()).toBe(false);
   await wrapper.get('[data-testid="memory-policy"]').trigger('click');
   await wrapper.get('[data-testid="settings-select-option-memory-saving"]').trigger('click');
@@ -132,6 +150,58 @@ it('preserves the selector on back and submits settings through the same panel w
   });
   await wrapper.get('[data-testid="memory-back"]').trigger('click');
   expect(wrapper.emitted('update:open')?.at(-1)).toEqual([false]);
+});
+
+it('shows a per-engine opt-out and restores sharing only after applying the reset', async () => {
+  vi.stubGlobal('SharedWorker', class {});
+  settings.value.experimental = { browserInferenceWorkers: { llamaCppBrowser: 'dedicated' } };
+  loadedLm();
+  using pane = mountActivity();
+  const { wrapper } = pane;
+  await flushPromises();
+  await wrapper.get('[data-testid="sidebar-model-memory"]').trigger('click');
+  await wrapper.get('[data-testid="memory-open-settings"]').trigger('click');
+  expect(wrapper.get('[data-testid="memory-sharing-individual"]').attributes('aria-pressed')).toBe('true');
+  const switches = wrapper.findAll<HTMLInputElement>('[data-testid="memory-settings"] input[role="switch"]');
+  expect(switches.map(row => row.element.checked)).toEqual([false, true, true]);
+  await wrapper.get('[data-testid="memory-sharing-dedicated"]').trigger('click');
+  await wrapper.get('[data-testid="memory-sharing-individual"]').trigger('click');
+  expect(wrapper.findAll<HTMLInputElement>('[data-testid="memory-settings"] input[role="switch"]').map(row => row.element.checked)).toEqual([false, false, false]);
+  await wrapper.get('[data-testid="memory-reset"]').trigger('click');
+  expect(wrapper.get('[data-testid="memory-sharing-shared"]').attributes('aria-pressed')).toBe('true');
+  expect(settings.value.experimental.browserInferenceWorkers).toEqual({ llamaCppBrowser: 'dedicated' });
+  await wrapper.get('[data-testid="memory-settings"]').trigger('submit');
+  await flushPromises();
+  expect(settings.value.experimental.browserInferenceWorkers?.llamaCppBrowser).toBeUndefined();
+});
+
+it('saves only the engine opted out of the shared default', async () => {
+  vi.stubGlobal('SharedWorker', class {});
+  loadedLm();
+  using pane = mountActivity();
+  const { wrapper } = pane;
+  await flushPromises();
+  await wrapper.get('[data-testid="sidebar-model-memory"]').trigger('click');
+  await wrapper.get('[data-testid="memory-open-settings"]').trigger('click');
+  await wrapper.get('[data-testid="memory-sharing-individual"]').trigger('click');
+  const switches = wrapper.findAll<HTMLInputElement>('[data-testid="memory-settings"] input[role="switch"]');
+  expect(switches.map(row => row.element.checked)).toEqual([true, true, true]);
+  await switches[1]!.setValue(false);
+  await wrapper.get('[data-testid="memory-settings"]').trigger('submit');
+  await flushPromises();
+  expect(settings.value.experimental?.browserInferenceWorkers).toStrictEqual({ stableDiffusionCppBrowser: 'dedicated' });
+});
+
+it('keeps the memory panel on dedicated workers when sharing is unavailable', async () => {
+  vi.stubGlobal('SharedWorker', undefined);
+  loadedLm();
+  using pane = mountActivity();
+  const { wrapper } = pane;
+  await flushPromises();
+  await wrapper.get('[data-testid="sidebar-model-memory"]').trigger('click');
+  await wrapper.get('[data-testid="memory-open-settings"]').trigger('click');
+  expect(wrapper.get('[data-testid="memory-sharing-dedicated"]').attributes('aria-pressed')).toBe('true');
+  expect(wrapper.get<HTMLButtonElement>('[data-testid="memory-sharing-shared"]').element.disabled).toBe(true);
 });
 
 it('shows load progress and token throughput with one-click unload for an active resident', async () => {

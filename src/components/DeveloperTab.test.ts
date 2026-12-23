@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { mount } from '@vue/test-utils';
+import { registerInferenceWorker } from '@/logic/browser-inference-worker-lifetime';
+import { flushPromises, mount } from '@vue/test-utils';
 import DeveloperTab from './DeveloperTab.vue';
 import ActionButton from './ActionButton.vue';
 import { usePWAUpdate } from '@/composables/usePWAUpdate';
@@ -72,6 +73,57 @@ describe('DeveloperTab', () => {
     expect(wrapper.find('[data-testid="setting-create-long-sample-button"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="data-deletion-factory-reset-preset-button"]').exists()).toBe(true);
     expect(wrapper.find('[data-testid="fake-lm-debug-mode-toggle"]').exists()).toBe(false);
+  });
+
+  it('stops only the selected engine without confirmation or restarting workers on settings changes', async () => {
+    const wrapper = mountDeveloperTab();
+    using _view = { [Symbol.dispose]: () => wrapper.unmount() };
+    const button = wrapper.get('[data-testid="force-stop-llamaCppBrowser"]');
+    const speech = wrapper.get('[data-testid="force-stop-speechCppBrowser"]');
+    const image = wrapper.get('[data-testid="force-stop-stableDiffusionCppBrowser"]');
+    expect(wrapper.text()).toContain('other tabs');
+    expect(button.attributes('disabled')).toBeDefined();
+    expect(image.attributes('disabled')).toBeDefined();
+    const waiting = Promise.withResolvers<void>();
+    const stop = vi.fn(() => waiting.promise);
+    const other = vi.fn();
+    const unregister = registerInferenceWorker({ engine: 'llamaCppBrowser', stop });
+    using _running = { [Symbol.dispose]: unregister };
+    using _speech = { [Symbol.dispose]: registerInferenceWorker({ engine: 'speechCppBrowser', stop: other }) };
+    await wrapper.vm.$nextTick();
+    expect(button.attributes('disabled')).toBeUndefined();
+    expect(speech.attributes('disabled')).toBeUndefined();
+    await button.trigger('click');
+    expect(button.attributes('disabled')).toBeDefined();
+    expect(button.text()).toContain('Stopping');
+    expect(showConfirm).not.toHaveBeenCalled();
+    expect(stop).toHaveBeenCalledOnce();
+    expect(other).not.toHaveBeenCalled();
+    unregister();
+    waiting.resolve();
+    await flushPromises();
+    expect(button.attributes('disabled')).toBeDefined();
+    expect(speech.attributes('disabled')).toBeUndefined();
+    using _next = { [Symbol.dispose]: registerInferenceWorker({ engine: 'llamaCppBrowser', stop: vi.fn() }) };
+    await wrapper.vm.$nextTick();
+    expect(button.attributes('disabled')).toBeUndefined();
+    expect(stop).toHaveBeenCalledOnce();
+  });
+
+  it('keeps an unacknowledged stop retryable', async () => {
+    const stop = vi.fn().mockRejectedValueOnce(new Error('timeout')).mockResolvedValueOnce(undefined);
+    using _worker = { [Symbol.dispose]: registerInferenceWorker({ engine: 'stableDiffusionCppBrowser', stop }) };
+    const wrapper = mountDeveloperTab();
+    using _view = { [Symbol.dispose]: () => wrapper.unmount() };
+    const button = wrapper.get('[data-testid="force-stop-stableDiffusionCppBrowser"]');
+    await button.trigger('click');
+    await flushPromises();
+    expect(wrapper.text()).toContain('Could not confirm shutdown');
+    expect(button.attributes('disabled')).toBeUndefined();
+    await button.trigger('click');
+    await flushPromises();
+    expect(stop).toHaveBeenCalledTimes(2);
+    expect(wrapper.text()).not.toContain('Could not confirm shutdown');
   });
 
   it('requests the app-level model support investigation host with an empty target', async () => {

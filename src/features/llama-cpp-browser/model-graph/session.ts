@@ -1,3 +1,4 @@
+import { yieldBeforeModelReady } from '@/logic/browser-inference-worker-lifetime';
 import { createPreparationProgress } from '@/features/llama-cpp-browser/worker/preparation-progress';
 import { logDiagnostic } from '@/features/llama-cpp-browser/debug-log';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
@@ -234,6 +235,9 @@ export async function prepareRegisteredGraph({ request, signal, onProgress, purp
       onWeightProgress: ({ loadedBytes, totalBytes }) => preparation.report({ progress: { phase: 'loading', unit: 'bytes', completed: loadedBytes, total: totalBytes } }),
       onStateAllocation: () => preparation.report({ progress: { phase: 'initializing', stage: 'context', completed: 0, total: 0 } }),
     });
+    if (signal && !signal.aborted) {
+      await yieldBeforeModelReady();
+    }
     signal?.throwIfAborted();
     const execution: RegisteredGraphSession['execution'] = { kind: 'registeredModelGraph', registrationId: selected.id, label: selected.label, architecture, format: definition.format, definitionSha256: selected.sourceSha256, nativeExtensionSha256: boundary.schemaSha256 };
     const session: RegisteredGraphSession = { core, boundary, vocabulary, engine, execution, vocabularySize, contextSize, batchSize, modelAllocation: createMemoryAllocationIdentity() };

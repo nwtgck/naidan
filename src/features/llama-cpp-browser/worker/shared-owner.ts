@@ -14,6 +14,7 @@ import { modelReleaseAdmissionMs, releaseLoadedModelRequestSchema, runtimeContro
 import { createLoadedModelsPublisher, subscribeWorkerLoadedModelsChanged } from './loaded-model-events';
 import { readWorkerModelActivity, subscribeWorkerModelActivity } from './model-activity';
 import type { IdleModelRelease } from './idle-model-release';
+import { hasRuntime } from './session';
 
 export interface LlamaCppSharedWorkerApi extends LlamaCppWorkerApi {
   probeSnapshot({ file }: { file: File }): Promise<SharedProfileSnapshot>;
@@ -176,6 +177,13 @@ export function createSharedLlamaOwner({ api, retire, releaseTemporarySourceScop
   function releaseUnusedRuntime(): void {
     if (retired || active || live || closingLive || releasing || manualRelease) {
       return;
+    }
+    // The API may have discarded an empty runtime after a cancelled load
+    // or the last model release. Resource ports outlive that particular heap.
+    if (runtimeUsed && !hasRuntime()) {
+      runtimeUsed = false;
+      temporarySources.clear();
+      detachedTemporarySources.clear();
     }
     // Resource ports keep the cache alive across a producer reload without
     // gaining an inference binding or access to that producer's private files.

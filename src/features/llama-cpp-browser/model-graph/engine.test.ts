@@ -131,6 +131,14 @@ describe('registered graph real CPU Wasm execution', () => {
     aborted.abort();
     await expect(engine.step({ tokens: [69], signal: aborted.signal })).rejects.toThrow();
     expect(engine.processedTokens).toBe(3);
+    const stop = new AbortController();
+    const partial = engine.step({ tokens: [69], signal: stop.signal });
+    stop.abort();
+    await expect(partial).rejects.toBe(stop.signal.reason);
+    expect(engine.processedTokens).toBe(0);
+    expect(() => engine.logitsPointer).toThrow('unavailable');
+    await engine.step({ tokens: [68, 69, 68], signal: undefined });
+    expect(core.bytes({ pointer: engine.logitsPointer, length: first.length })).toEqual(first);
   }, 30000);
 
   it('executes a stateless graph without unused native input buffers and reuses it past position 64', async () => {

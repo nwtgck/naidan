@@ -58,6 +58,20 @@ function request({ mode }: { mode: 'when_architecture_unknown' | 'replace_native
 const prepare = ({ value }: { value: WorkerPrepareInput }) => prepareRegisteredGraph({ request: value, signal: undefined, onProgress() {}, purpose: 'text' });
 
 describe('request-boundary model graph authority and ownership', () => {
+  it('closes a new graph if Stop was queued during initialization and reloads it on the next request', async () => {
+    const stop = new AbortController();
+    calls.engine.mockImplementationOnce(async () => {
+      setTimeout(() => stop.abort(), 0);
+      return engine;
+    });
+    const value = request({ mode: 'replace_native' });
+    await expect(prepareThroughRouter({ request: value, signal: stop.signal, onProgress() {}, purpose: 'text' })).rejects.toMatchObject({ name: 'AbortError' });
+    expect(closeEngine).toHaveBeenCalledOnce();
+    expect(closeVocab).toHaveBeenCalledOnce();
+    await prepare({ value });
+    expect(calls.engine).toHaveBeenCalledTimes(2);
+  });
+
   it('distinguishes measured graph weight bytes from state preparation and reuse', async () => {
     const onProgress = vi.fn();
     calls.engine.mockImplementationOnce(async ({ onWeightProgress, onStateAllocation }) => {

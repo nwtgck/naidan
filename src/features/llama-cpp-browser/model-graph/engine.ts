@@ -110,6 +110,12 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
       graph = undefined;
     }
   };
+  const clearSequence = async (): Promise<void> => {
+    if (stateBuffer) {
+      await api.ggml_backend_buffer_clear(stateBuffer, 0);
+    }
+    past = 0;
+  };
   const close = async (): Promise<void> => {
     if (closed) {
       return;
@@ -574,10 +580,7 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
       }
       running = true;
       try {
-        if (stateBuffer) {
-          await api.ggml_backend_buffer_clear(stateBuffer, 0);
-        }
-        past = 0;
+        await clearSequence();
       } catch (error) {
         failed = true;
         throw error;
@@ -664,8 +667,15 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
         }
         return total;
       } catch (error) {
-        // A failure may have written only some state slots. Never continue from it.
+        // A cancellation checkpoint runs between native calls. Discard any
+        // partial execution plan and state updates, keeping immutable weights.
+        // Native failures and incomplete cleanup still poison the owner.
         failed = true;
+        if (stepSignal?.aborted && error === stepSignal.reason) {
+          await clearGraph();
+          await clearSequence();
+          failed = false;
+        }
         throw error;
       } finally {
         running = false;

@@ -1,3 +1,4 @@
+import { registerInferenceWorker } from '@/logic/browser-inference-worker-lifetime';
 import { subscribeWorkerNotifications, type WorkerRemote } from '@/utils/worker-transport';
 import { q8DiagnosticNotificationSchema, q8DiagnosticWorkerRequestSchema, q8DiagnosticWorkerResultSchema, type Q8DiagnosticClient, type Q8DiagnosticWorkerApi, type Q8DiagnosticWorkerRequest, type Q8DiagnosticWorkerResult } from './q8-diagnostic-worker-types';
 
@@ -31,9 +32,10 @@ export function createQ8DiagnosticClientSession({ worker, remote, disposeTranspo
     }
     }
     state = 'disposed';
+    unregister();
     disposeTransport();
   };
-  return {
+  const client: Q8DiagnosticClient = {
     async run({ signal, timeoutMs, onProgress }) {
       switch (state) {
       case 'idle': break;
@@ -126,6 +128,8 @@ export function createQ8DiagnosticClientSession({ worker, remote, disposeTranspo
       }
     },
   };
+  const unregister = registerInferenceWorker({ engine: 'llamaCppBrowser', stop: client.dispose });
+  return client;
 }
 
 export const TEST_ONLY = {

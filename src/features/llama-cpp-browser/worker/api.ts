@@ -174,6 +174,29 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
   let active: { generationId: number, controller: AbortController, finishAudio?: () => void, previewAudio?: ({ requestVersion }: { requestVersion: number }) => void } | undefined;
   let releasingLoadedModel = false;
   const isBusy = (): boolean => active !== undefined || releasingLoadedModel || live.ownsSession();
+  async function releaseEmptyRuntime(): Promise<void> {
+    // Count every owner, including private models hidden from this port.
+    // Never do this inside a native idle boundary: a new slot can still be
+    // under construction and using the same device.
+    if (live.ownsSession() || loadedModelsForScope({ sourceScopeId: undefined }).loadedModelCount !== 0) {
+      return;
+    }
+    sampledMemory = undefined;
+    await releaseSession({ releaseRuntime: true });
+  }
+
+  async function finishInference({ signal }: { signal: AbortSignal }): Promise<void> {
+    try {
+      if (signal.aborted) {
+        // A cancelled load may leave an initialized, empty backend. During
+        // generation the prepared model remains resident and reusable.
+        await releaseEmptyRuntime();
+      }
+    } finally {
+      active = undefined;
+    }
+  }
+
   // Single-file and folder imports must share this lifetime: cancellation is
   // acknowledged only after the importer has closed its streams and rolled back.
   async function importWithCancellation({ generationId, report, operation }: {
@@ -307,7 +330,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
           if (!live.ownsSession()) {
             liveModel = undefined;
           }
-          active = undefined;
+          await finishInference({ signal: controller.signal });
         }
       }
     },
@@ -346,7 +369,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
         try {
           await events.finish();
         } finally {
-          active = undefined;
+          await finishInference({ signal: controller.signal });
         }
       }
     },
@@ -384,7 +407,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
         try {
           await events.finish();
         } finally {
-          active = undefined;
+          await finishInference({ signal: controller.signal });
         }
       }
     },
@@ -463,7 +486,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
         try {
           await events.finish();
         } finally {
-          active = undefined;
+          await finishInference({ signal: controller.signal });
         }
       }
     },
@@ -523,7 +546,11 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
           await modelGraphs?.releaseRegisteredGraph();
         }
         const releasedNative = await releaseNativeLoadedModel({ modelId: target.modelId, sourceScopeId: target.sourceScopeId });
-        return releaseGraph || releasedNative ? 'released' : 'idle';
+        if (!releaseGraph && !releasedNative) {
+          return 'idle';
+        }
+        await releaseEmptyRuntime();
+        return 'released';
       } finally {
         releasingLoadedModel = false;
       }
@@ -789,7 +816,7 @@ export function createWorkerApi({ coordinatedReads: useCoordinatedReads, idleMod
           try {
             await progressQueue.finish();
           } finally {
-            active = undefined;
+            await finishInference({ signal: controller.signal });
             switch (accepted.debug) {
             case 'on':
               try {

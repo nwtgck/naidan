@@ -114,6 +114,18 @@ it('keeps native ownership until cancellation settles and reuses a markerless OP
   expect(mocks.release).not.toHaveBeenCalled();
 });
 
+it('starts fresh on another port after the image worker discarded a cancelled load', async () => {
+  const owner = createSharedImageOwner({ shutdown: vi.fn() });
+  using first = attach({ owner, connectionId: 'first' });
+  using second = attach({ owner, connectionId: 'second' });
+  mocks.generate.mockResolvedValueOnce({ cancelled: true, modelResident: false });
+  await expect(first.api.generate(managedRequest(), vi.fn())).resolves.toEqual({ cancelled: true, modelResident: false });
+  await expect(first.api.inspectEngine()).resolves.toEqual({ status: 'unavailable', reason: 'not-loaded' });
+  await second.api.generate(managedRequest(), vi.fn());
+  expect(mocks.create).toHaveBeenCalledTimes(2);
+  expect(mocks.release).not.toHaveBeenCalled();
+});
+
 it('reloads identical basenames from distinct repositories and same-path files with changed metadata', async () => {
   const owner = createSharedImageOwner({ shutdown: vi.fn() });
   using first = attach({ owner, connectionId: 'first' });

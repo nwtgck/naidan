@@ -29,9 +29,17 @@ export function createImageWorker({ reportDiagnostic, reportPreview, reportModel
   let monitor: ReturnType<typeof observeInferenceBuffers>;
   let session: ReturnType<typeof createImageGenerationSession> | undefined;
   let observed: ReturnType<typeof observeImageGpu> | undefined, boundary: ReturnType<typeof installImageWebGpu> | undefined;
-  let current: { request: Request, trace: ReturnType<typeof createImageTrace>, phase: Progress['phase'], latest: PreviewControl, cancelRequested: boolean,
+  let current: { request: Request, trace: ReturnType<typeof createImageTrace>, phase: Progress['phase'], latest: PreviewControl, cancelRequested: 'loading' | 'generation' | undefined,
     measured: boolean, finishPerformance: ({ outcome }: { outcome: MeasurementOutcome }) => void,
     log: ({ message, level }: { message: string, level?: number }) => void } | undefined;
+  function loadCancelled(): boolean {
+    const stage = current?.cancelRequested;
+    switch (stage) {
+    case 'loading': return true;
+    case 'generation': case undefined: return false;
+    default: return stage satisfies never;
+    }
+  }
   function notifyModelActivity(): void {
     if (reportModelActivity === undefined) {
       return;
@@ -92,6 +100,25 @@ export function createImageWorker({ reportDiagnostic, reportPreview, reportModel
       } catch { /* observational */ }
     }
   };
+  // Enter only after the native call and its per-run cleanup have settled.
+  async function releaseRuntime(): Promise<void> {
+    try {
+      monitor?.stop();
+      monitor = undefined;
+      buffers = undefined;
+      await session?.close();
+      session = undefined;
+      identity = undefined;
+      resourceId = undefined;
+      contextLoaded = false;
+    } finally {
+      boundary?.dispose();
+      boundary = undefined;
+      observed?.dispose();
+      observed = undefined;
+    }
+  }
+
   const api: WorkerServerApi<ImageWorker> = {
     async inspectEngine() {
       if (failed) {
@@ -174,8 +201,15 @@ export function createImageWorker({ reportDiagnostic, reportPreview, reportModel
           diagnostics.shift();
         }
       };
-      current = { request, trace, measured, finishPerformance, cancelRequested: false, phase: 'runtime', latest: { type: 'naidan-image-preview-control-v1', runId: request.runId, revision: 0, settings: request.preview }, log };
+      current = { request, trace, measured, finishPerformance, cancelRequested: undefined, phase: 'runtime', latest: { type: 'naidan-image-preview-control-v1', runId: request.runId, revision: 0, settings: request.preview }, log };
       const operation = current;
+      const cancelLoad = async () => {
+        outcome = 'cancelled';
+        finishPerformance({ outcome });
+        await releaseRuntime();
+        trace.emit({ event: 'cancelled', stage: 'worker', message: 'Stopped loading the image model', fields: { modelResident: false } });
+        return cancelledResultSchema.parse({ cancelled: true, modelResident: false });
+      };
       if (session) {
         observed?.beginRun({ runId: request.runId });
       }
@@ -260,6 +294,9 @@ export function createImageWorker({ reportDiagnostic, reportPreview, reportModel
           notify({ event: { phase: 'runtime', step: 0, steps: 0 } });
           trace.emit({ event: 'start', stage: 'runtime-fetch', message: undefined, fields: {} });
           const { create, wasmBinary, moduleUrl, helpers } = await loadCoreFactory({ artifact: request.artifact, baseUrl: request.baseUrl });
+          if (operation.cancelRequested) {
+            return await cancelLoad();
+          }
           trace.emit({ event: 'complete', stage: 'runtime-fetch', message: undefined, fields: { bytes: wasmBinary.length } });
           trace.emit({ event: 'start', stage: 'runtime-init', message: undefined, fields: {} });
           const module = await create({
@@ -299,6 +336,9 @@ export function createImageWorker({ reportDiagnostic, reportPreview, reportModel
             },
           });
           trace.emit({ event: 'complete', stage: 'runtime-init', message: undefined, fields: { wasmBytes: module.HEAPU8?.byteLength ?? 0, ioCapabilities: module._bicore_model_io_capabilities?.() ?? 0 } });
+          if (operation.cancelRequested && !failed) {
+            return await cancelLoad();
+          }
           if (module._bicore_abi_version() !== 3) {
             throw new Error('Image core ABI 3 is required');
           }
@@ -321,6 +361,9 @@ export function createImageWorker({ reportDiagnostic, reportPreview, reportModel
             helpers,
             reader: new FileReaderSync(),
             onModelLoaded() {
+              if (loadCancelled()) {
+                return;
+              }
               monitor?.flush();
               contextLoaded = true;
               notifyModelActivity();
@@ -351,6 +394,9 @@ export function createImageWorker({ reportDiagnostic, reportPreview, reportModel
         const generated = await pendingGeneration;
         if (failed) {
           throw new Error('Image runtime aborted during generation');
+        }
+        if (loadCancelled()) {
+          return await cancelLoad();
         }
         if ('cancelled' in generated || operation.cancelRequested) {
           outcome = 'cancelled';
@@ -420,7 +466,9 @@ export function createImageWorker({ reportDiagnostic, reportPreview, reportModel
       if (!parsed.success || !current || failed || control.runId !== current.request.runId) {
         return;
       }
-      current.cancelRequested = true;
+      // new_sd_ctx can finish after Stop was pressed. Decide whether the
+      // context should survive at the time of the request, not on return.
+      current.cancelRequested ??= contextLoaded ? 'generation' : 'loading';
       try {
         session?.cancel({ control: parsed.data });
       } catch (error) {
@@ -469,22 +517,11 @@ export function createImageWorker({ reportDiagnostic, reportPreview, reportModel
       }
       busy = true;
       try {
-        monitor?.stop();
-        monitor = undefined;
-        buffers = undefined;
-        await session?.close();
-        session = undefined;
-        identity = undefined;
-        resourceId = undefined;
-        contextLoaded = false;
+        await releaseRuntime();
       } catch (error) {
         failed = true;
         throw error;
       } finally {
-        boundary?.dispose();
-        boundary = undefined;
-        observed?.dispose();
-        observed = undefined;
         busy = false;
         notifyModelActivity();
       }

@@ -61,18 +61,23 @@ export async function loadRuntime({ profile, assetBaseURL, gpuProfileProduction 
       },
     },
   });
-  if (gpuProfileProduction && Reflect.get(core.module, 'bicoreWebGpuProductionProfilingVersion') !== 1) {
-    throw new LlamaCppBrowserError({ code: 'unsupported-input', details: 'The profiling core does not support production WebGPU scheduling.' });
-  }
-  await core.api.llama_backend_init();
-  if (usesWebGpu({ profile })) {
-    const device = await core.api.ggml_backend_dev_by_type(core.constant({ name: 'GGML_BACKEND_DEVICE_TYPE_GPU' }));
-    if (device === 0n) {
-      throw new LlamaCppBrowserError({ code: 'unavailable' });
+  try {
+    if (gpuProfileProduction && Reflect.get(core.module, 'bicoreWebGpuProductionProfilingVersion') !== 1) {
+      throw new LlamaCppBrowserError({ code: 'unsupported-input', details: 'The profiling core does not support production WebGPU scheduling.' });
     }
+    await core.api.llama_backend_init();
+    if (usesWebGpu({ profile })) {
+      const device = await core.api.ggml_backend_dev_by_type(core.constant({ name: 'GGML_BACKEND_DEVICE_TYPE_GPU' }));
+      if (device === 0n) {
+        throw new LlamaCppBrowserError({ code: 'unavailable' });
+      }
+    }
+    logDiagnostic({ diagnostic: { event: 'runtime-ready', profile } });
+    return core;
+  } catch (error) {
+    core.destroyGpuDevices?.();
+    throw error;
   }
-  logDiagnostic({ diagnostic: { event: 'runtime-ready', profile } });
-  return core;
 }
 
 export const TEST_ONLY = {

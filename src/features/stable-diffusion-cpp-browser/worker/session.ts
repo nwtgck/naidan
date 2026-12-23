@@ -1,3 +1,4 @@
+import { yieldBeforeModelReady } from '@/logic/browser-inference-worker-lifetime';
 import type { ImageGenerationSampling } from '@/01-models/image-generation-history';
 import type { NativePerformanceSignal } from './run-performance';
 import { imageErrorContext, type ImageDiagnosticInput, type createImageTrace } from '@/features/stable-diffusion-cpp-browser/diagnostics';
@@ -545,6 +546,10 @@ export function createImageGenerationSession({ core, helpers, reader, onModelLoa
       throw new Error('This context does not support image generation');
     }
     modelVersion = core.readUtf8(await core.api.sd_get_model_version_name(context), 256) ?? 'Unknown';
+    await yieldBeforeModelReady();
+    if (active?.cancelRequested) {
+      return;
+    }
     try {
       onModelLoaded?.();
     } catch { /* Resource observers cannot interrupt inference. */ }

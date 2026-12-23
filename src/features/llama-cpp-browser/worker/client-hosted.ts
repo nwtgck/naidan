@@ -1,5 +1,7 @@
+import { registerInferenceWorker } from '@/logic/browser-inference-worker-lifetime';
 import { z } from 'zod';
 import { releaseWorkerRemote, subscribeWorkerNotifications, wrapWorkerRemote } from '@/utils/worker-transport';
+import { trackSharedInferenceWorker } from '@/logic/shared-inference-worker-lifetime';
 import { openSharedWorkerConnection, SharedWorkerConnectionError, sharedWorkerStartupTimeoutMs, type SharedWorkerConnection } from '@/utils/shared-worker-connection';
 import { LlamaCppBrowserError, usesWebGpu, type RuntimeOptions } from '@/features/llama-cpp-browser/types';
 import { resolveProfilePreference } from '@/features/llama-cpp-browser/runtime/profile-capabilities';
@@ -24,7 +26,7 @@ function createDedicatedClient({ route }: { route: LlamaCppWorkerRoute | undefin
     ? remote.configureResidency({ mode: route.residency, fileAccess: route.fileAccess })
     : undefined;
   void configured?.catch(() => {});
-  return createLlamaCppWorkerSessionClient({
+  const client = createLlamaCppWorkerSessionClient({
     worker,
     remote,
     ready: configured,
@@ -38,6 +40,8 @@ function createDedicatedClient({ route }: { route: LlamaCppWorkerRoute | undefin
     },
     getAssetBaseURL: llamaCppRuntimeAssetBaseURL,
   });
+  client.subscribeDisposed({ listener: registerInferenceWorker({ engine: llamaCppSharedWorkerEngine, stop: client.dispose }) });
+  return client;
 }
 
 let temporaryModelRouteScopeId: string | undefined;
@@ -66,15 +70,17 @@ async function sharedWorkerName({ route }: { route: LlamaCppWorkerRoute }): Prom
   return `${llamaCppSharedWorkerPageNamePrefix()}${visibility}${key}`;
 }
 
-function openLlamaCppSharedConnection({ name, role }: { name: string, role: string }) {
+async function openLlamaCppSharedConnection({ name, role }: { name: string, role: string }) {
   const worker = new SharedWorker(new URL('./shared-entry.ts', import.meta.url), { type: 'module', name });
-  return openSharedWorkerConnection<LlamaCppSharedWorkerApi>({
+  const connection = await openSharedWorkerConnection<LlamaCppSharedWorkerApi>({
     worker,
     buildId: __PWA_BUILD_ID__,
     engine: llamaCppSharedWorkerEngine,
     role,
     startupTimeoutMs: sharedWorkerStartupTimeoutMs,
   });
+  trackSharedInferenceWorker({ engine: llamaCppSharedWorkerEngine, connection });
+  return connection;
 }
 
 async function stopSharedRuntimeOnConnection({ connection }: { connection: SharedWorkerConnection<LlamaCppSharedWorkerApi> }): Promise<void> {
@@ -175,7 +181,7 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
     if (disposed) {
       throw new LlamaCppBrowserError({ code: 'worker-failed' });
     }
-    if (dedicated === undefined) {
+    if (!dedicated?.canReuse()) {
       dedicated = createDedicatedClient({ route });
       dedicated.subscribeModelResources?.({ listener: publishModelResources });
     }
@@ -311,6 +317,9 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
           transportSignal: connection.signal,
           connectionId: connection.connectionId,
           disposeTransport() {
+            if (connection.signal.reason instanceof SharedWorkerConnectionError && connection.signal.reason.reason === 'retired') {
+              measuredRuntimeUnconfirmed = false;
+            }
             if (measuredRuntimeUnconfirmed) {
               rememberUnconfirmedMeasurement({ name });
             }
@@ -349,7 +358,7 @@ function createSharedClient({ route }: { route: LlamaCppWorkerRoute }): LlamaCpp
     } catch (error) {
       // A timeout may mean an existing owner is inside synchronous native work.
       // Page detachment likewise must not start an unrelated physical Worker.
-      if (error instanceof SharedWorkerConnectionError && (error.reason === 'startup-timeout' || error.reason === 'closed')) {
+      if (error instanceof SharedWorkerConnectionError && (error.reason === 'startup-timeout' || error.reason === 'closed' || error.reason === 'retired')) {
         throw new LlamaCppBrowserError({ code: 'worker-failed', cause: error });
       }
       if (!disposed && !route.measurement) {

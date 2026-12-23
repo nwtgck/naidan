@@ -3,7 +3,7 @@ import { postWorkerNotification, type WorkerServerApi } from '@/utils/worker-tra
 import { createSpeechSession } from '@/features/speech-cpp-browser/runtime/session';
 import { speechError, type SpeechState } from '@/features/speech-cpp-browser/types';
 import { speechAudioSchema, speechLoadSchema, speechStopSchema, speechStateEnvelopeSchema, speechFrameEnvelopeSchema, decodeSpeechStart, type SpeechWorker } from './protocol';
-import { loadSpeechCore } from './core-loader';
+import { loadSpeechCore, loadSpeechModel } from './core-loader';
 import { openNativeSpeechModel } from './native-model';
 import type { SpeechArtifact } from '@/features/speech-cpp-browser/artifacts';
 import { createSpeechLoadReporter, createSpeechLoadObservation } from './load-progress';
@@ -33,11 +33,16 @@ export function createSpeechDialogueWorker({ onBuffers, endpoint, onState }: { o
       });
       let completed = false;
       try {
-        const loaded = await loadSpeechCore({ ...selectedArtifact, onProgress: report });
-        meter.attach({ core: loaded.core });
-        observer?.({ event: { kind: 'stage', stage: 'runtime_integrity_verified', state: 'completed', durationMilliseconds: undefined, heapBytes: undefined, details: { wasmSha256: selectedArtifact.artifact.wasmSha256, schemaSha256: selectedArtifact.artifact.schemaSha256 } } });
-        const readBlob = createSpeechBlobReader();
-        const model = await openNativeSpeechModel({ ...loaded, file, signal, readBlob, onProgress: report, investigation: observer });
+        const model = await loadSpeechModel({
+          signal,
+          async open({ devices }) {
+            const loaded = await loadSpeechCore({ ...selectedArtifact, devices, onProgress: report });
+            meter.attach({ core: loaded.core });
+            observer?.({ event: { kind: 'stage', stage: 'runtime_integrity_verified', state: 'completed', durationMilliseconds: undefined, heapBytes: undefined, details: { wasmSha256: selectedArtifact.artifact.wasmSha256, schemaSha256: selectedArtifact.artifact.schemaSha256 } } });
+            const readBlob = createSpeechBlobReader();
+            return openNativeSpeechModel({ ...loaded, file, signal, readBlob, onProgress: report, investigation: observer });
+          },
+        });
         meter.flush();
         completed = true;
         return model;

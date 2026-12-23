@@ -48,6 +48,32 @@ describe('core-factory WebGPU scope', () => {
     },
   );
 
+  it('destroys devices requested by a failed factory, including late device promises', async () => {
+    const first = { destroy: vi.fn(), queue: {}, limits: { maxComputeWorkgroupsPerDimension: 65535 } };
+    const late = { ...first, destroy: vi.fn() };
+    const gate = Promise.withResolvers<typeof late>();
+    const requestDevice = vi.fn().mockResolvedValueOnce(first).mockReturnValueOnce(gate.promise);
+    vi.stubGlobal('navigator', { gpu: { requestAdapter: async () => ({ requestDevice }) } });
+    let pending: Promise<GPUDevice> | undefined;
+    const failure = new Error('failed after device creation');
+    host.load.mockImplementationOnce(async ({ moduleOptions }) => {
+      const adapter = await moduleOptions.hostNavigator!.gpu.requestAdapter();
+      await adapter!.requestDevice();
+      pending = adapter!.requestDevice();
+      expect(first.destroy).not.toHaveBeenCalled();
+      throw failure;
+    });
+    await expect(createCore({
+      profile: 'webgpu-wasm64-jspi',
+      baseURL: undefined,
+      moduleOptions: { wasmBinary: new Uint8Array([0]), print() {}, printErr() {} },
+    })).rejects.toBe(failure);
+    expect(first.destroy).toHaveBeenCalledOnce();
+    gate.resolve(late);
+    await expect(pending).rejects.toThrow('released');
+    expect(late.destroy).toHaveBeenCalledOnce();
+  });
+
   it('preserves a supplied complete ArrayBuffer without another payload copy', async () => {
     const wasmBinary = new Uint8Array([0, 97, 115, 109]).buffer;
     const handoff = new Error('loader handoff fixture');

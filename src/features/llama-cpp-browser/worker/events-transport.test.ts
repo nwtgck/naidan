@@ -7,9 +7,13 @@ import type { generate } from './generation';
 import { progressSchema, type GenerationEvent, type Progress } from '@/features/llama-cpp-browser/types';
 import { createWorkerApi } from './api';
 import { createDeliveryDecode } from './delivery-decode';
-const native = vi.hoisted(() => ({ generate: vi.fn<typeof generate>() }));
+const native = vi.hoisted(() => ({ generate: vi.fn<typeof generate>(), release: vi.fn() }));
 vi.mock('./generation', () => ({ generate: native.generate }));
-vi.mock('./session', () => ({ invalidateStoredModel: async () => {} }));
+vi.mock('./session', () => ({
+  invalidateStoredModel: async () => {},
+  readNativeLoadedModels: () => ({ loadedModelCount: 1, modelIds: ['temp/fixture'] }),
+  releaseSession: native.release,
+}));
 vi.mock('../runtime/model-store', () => ({ withModelStoreLock: async ({ operation }: { operation: () => Promise<unknown> }) => operation(), importStoredModel: vi.fn(), listStoredModels: vi.fn(), removeStoredModel: vi.fn() }));
 vi.mock('../runtime/model-directory', () => ({ importModelDirectory: vi.fn() }));
 const links: MessageChannel[] = [];
@@ -175,6 +179,7 @@ describe('structured generation over the actual Comlink MessageChannel transport
     expect(signal?.aborted).toBe(true);
     gate.resolve();
     await pending;
+    expect(native.release).not.toHaveBeenCalled();
     expect(events).toEqual([{ type: 'text', text: 'accepted' }, { type: 'tool_call_start', index: 0 }, { type: 'tool_call', index: 0, toolCall: call }]);
   });
 
@@ -263,6 +268,7 @@ describe('structured generation over the actual Comlink MessageChannel transport
       }
     }
     expect(events).toEqual([{ type: 'text', text: 'first' }]);
+    expect(native.release).not.toHaveBeenCalled();
     native.generate.mockResolvedValueOnce({ content: '', reasoningContent: '', toolCalls: [], finishReason: 'stop' });
     await expect(remote.generate({ ...await request(), generationId: 3 }, workerProxy({ value: async () => {} }), workerProxy({ value: () => {} }))).resolves.toHaveProperty('finishReason', 'stop');
   });

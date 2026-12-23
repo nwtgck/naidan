@@ -1,3 +1,4 @@
+import { yieldBeforeModelReady } from '@/logic/browser-inference-worker-lifetime';
 import { createPreparationProgress } from './preparation-progress';
 import { supportsSingleTokenDevice, supportsSingleTokenModel, supportsSingleTokenPlacement } from './qwen4-single-token';
 import { readGpuRequests } from '@/features/llama-cpp-browser/runtime/webgpu-request-diagnostics';
@@ -79,6 +80,10 @@ export function readNativeLoadedModels({ sourceScopeId }: { sourceScopeId: strin
       modelAllocations: visible.map(({ modelId, modelAllocation }) => ({ resourceId: modelId, ...modelAllocation })),
     }),
   };
+}
+
+export function hasRuntime(): boolean {
+  return runtime !== undefined;
 }
 
 export function readRuntimeMemory(): Pick<WorkerRuntimeMemory, 'wasmCapacityBytes' | 'runtimeProfiles'> {
@@ -260,15 +265,18 @@ export async function releaseSession({ releaseRuntime }: { releaseRuntime: boole
       failure ??= { error };
     }
   }
-  if (releaseRuntime || failure) {
-    runtime = undefined;
+  if (!releaseRuntime && !failure) {
+    return;
   }
-  if (failure) {
-    throw failure.error;
-  }
-  if (releaseRuntime) {
+  runtime = undefined;
+  try {
+    if (failure) {
+      throw failure.error;
+    }
     await previous.core.api.llama_backend_free();
     sampleMemoryDiagnostics({ core: previous.core, checkpoint: 'runtime-released' });
+  } finally {
+    previous.core.destroyGpuDevices?.();
   }
 }
 
@@ -821,6 +829,13 @@ async function prepareResidentSession({ request, purpose, onProgress, signal }: 
     }
     try {
       return await prepareWithOptionalStorageFallback({ request, purpose, onProgress, signal, slot: singleSlot, beforeLoad: undefined });
+    } catch (error) {
+      // Weights can already belong to the slot when cancellation arrives
+      // between model load and context/projector initialization.
+      if (signal?.aborted && singleSlot.resident && singleSlot.resident !== initialResident) {
+        await releaseSlot({ slot: singleSlot });
+      }
+      throw error;
     } finally {
       if (initialResident !== singleSlot.resident || initialModelId !== singleSlot.resident?.modelId) {
         notifyWorkerLoadedModelsChanged();
@@ -1894,6 +1909,10 @@ async function prepareResidentSessionAttempt({ request, purpose, onProgress, sig
     logDiagnostic({ diagnostic: { event: 'native-info', stage: 'session', slidingWindowTokens: current.slidingWindow } });
   }
   if (current !== resident && current.context !== 0n) {
+    if (signal && !request.measurement) {
+      await yieldBeforeModelReady();
+      checkCancelled();
+    }
     await request.onNativeIdle?.({ beforeRelease: undefined });
     checkCancelled();
     await accountLoadedModel({ request, slot, onProgress });

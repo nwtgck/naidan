@@ -1,3 +1,4 @@
+import { forceStopInferenceWorkers, inferenceWorkerState } from '@/logic/browser-inference-worker-lifetime';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createImageClient } from './client-hosted';
 import { requestFixture as request } from '@/features/stable-diffusion-cpp-browser/test-fixtures';
@@ -28,6 +29,24 @@ beforeEach(() => {
 });
 
 afterEach(() => vi.unstubAllGlobals());
+
+it('force-stops a suspended image worker and recreates it only on the next generation', async () => {
+  const engine = 'stableDiffusionCppBrowser';
+  const client = createImageClient();
+  using lifetime = { [Symbol.dispose]: client.dispose };
+  mocks.generate.mockReturnValueOnce(new Promise(() => {}));
+  const run = () => client.generate({ request: request(), signal: new AbortController().signal, onProgress: vi.fn() });
+  const stopped = expect(run()).rejects.toMatchObject({ name: 'AbortError' });
+  await forceStopInferenceWorkers({ engine });
+  await stopped;
+  expect(mocks.terminate).toHaveBeenCalledOnce();
+  expect(mocks.constructed).toHaveBeenCalledOnce();
+  expect(inferenceWorkerState({ engine })).toBe('stopped');
+  mocks.generate.mockResolvedValueOnce({ png: new Blob(['fixture'], { type: 'image/png' }), width: 256, height: 256, modelVersion: 'next' });
+  await expect(run()).resolves.toMatchObject({ modelVersion: 'next' });
+  expect(mocks.constructed).toHaveBeenCalledTimes(2);
+  void lifetime;
+});
 
 it('does not start a Worker for inspection and rejects observations during an active generation', async () => {
   const client = createImageClient();

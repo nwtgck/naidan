@@ -25,6 +25,7 @@ function fixture() {
     },
   };
   const device = Object.assign(new EventTarget(), {
+    destroy: vi.fn(),
     limits: { maxComputeWorkgroupsPerDimension: 65535 },
     features: new Set(),
     lost: new Promise(() => {}),
@@ -74,6 +75,7 @@ it.each(['off', 'on'] as const)('splits 65536 through the published factory acqu
     expect(f.draws.map(draw => draw.counts)).toEqual([[65535, 1, 1], [1, 1, 1], [9, 1, 1]]);
     expect(f.draws[1]?.constants).toMatchObject({ naidan_dispatch_offset_x: 65535, naidan_dispatch_grid_x: 65536 });
     expect(f.draws[2]?.constants).toBeUndefined();
+    expect(f.device.destroy).not.toHaveBeenCalled();
     expect(device.limits.maxComputeWorkgroupsPerDimension).toBe(65535);
     expect(emit).toHaveBeenCalledWith(expect.objectContaining({ event: 'gpu', fields: { axis: 'x', count: 65536, limit: 65535, chunks: 2 } }));
   } finally {
@@ -81,6 +83,7 @@ it.each(['off', 'on'] as const)('splits 65536 through the published factory acqu
     boundary.dispose();
     observation.dispose();
   }
+  expect(f.device.destroy).toHaveBeenCalledOnce();
   expect(f.gpu.requestAdapter).toBe(f.original);
   expect(f.adapter.requestDevice).toBe(f.originalDevice);
 });

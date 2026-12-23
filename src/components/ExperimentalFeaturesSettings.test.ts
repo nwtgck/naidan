@@ -302,7 +302,7 @@ describe('ExperimentalFeaturesSettings.vue', () => {
     setBrowserInferenceWorkerAvailability({ engine: 'llamaCppBrowser', availability: { status: 'available' } });
     setBrowserInferenceWorkerAvailability({ engine: 'stableDiffusionCppBrowser', availability: { status: 'unavailable', reason: 'not-implemented' } });
     setBrowserInferenceWorkerAvailability({ engine: 'speechCppBrowser', availability: { status: 'available' } });
-    mockSettings.value.experimental = { locale: 'ja', browserInferenceWorkers: { llamaCppBrowser: 'shared', stableDiffusionCppBrowser: 'shared' } };
+    mockSettings.value.experimental = { locale: 'ja', browserInferenceWorkers: { llamaCppBrowser: 'dedicated', stableDiffusionCppBrowser: 'shared' } };
     const wrapper = mount(ExperimentalFeaturesSettings);
     using cleanup = {
       [Symbol.dispose]() {
@@ -313,6 +313,8 @@ describe('ExperimentalFeaturesSettings.vue', () => {
     const dedicated = wrapper.get<HTMLInputElement>('[data-testid="browser-inference-worker-dedicated"]');
     const shared = wrapper.get<HTMLInputElement>('[data-testid="browser-inference-worker-shared"]');
     expect(wrapper.get('[data-testid="browser-inference-worker-mixed"]').text()).toContain('settings differ');
+    expect(wrapper.text()).toContain('llama.cpp · Run in each tab');
+    expect(wrapper.text()).toContain('speech.cpp · Share across tabs');
     expect(dedicated.element.checked).toBe(false);
     expect(shared.element.checked).toBe(false);
     await dedicated.setValue();
@@ -371,7 +373,7 @@ describe('ExperimentalFeaturesSettings.vue', () => {
   it('shows the mode still in use while a different saved mode is already selected', async () => {
     vi.stubGlobal('SharedWorker', class {});
     setBrowserInferenceWorkerAvailability({ engine: 'llamaCppBrowser', availability: { status: 'available' } });
-    setBrowserInferenceWorkerActualMode({ engine: 'llamaCppBrowser', mode: 'dedicated', reason: undefined });
+    setBrowserInferenceWorkerActualMode({ engine: 'llamaCppBrowser', mode: 'shared', reason: undefined });
     const wrapper = mount(ExperimentalFeaturesSettings);
     using cleanup = {
       [Symbol.dispose]() {
@@ -382,14 +384,14 @@ describe('ExperimentalFeaturesSettings.vue', () => {
     };
 
     expect(wrapper.find('[data-testid="browser-inference-worker-in-use"]').exists()).toBe(false);
-    const sharing = wrapper.get<HTMLInputElement>('[data-testid="browser-inference-worker-shared"]');
-    await sharing.setValue();
+    const dedicated = wrapper.get<HTMLInputElement>('[data-testid="browser-inference-worker-dedicated"]');
+    await dedicated.setValue();
     await flushPromises();
-    expect(sharing.element.checked).toBe(true);
-    expect(wrapper.get('[data-testid="browser-inference-worker-in-use"]').text()).toBe('llama.cpp is currently using “Run in each tab”.');
+    expect(dedicated.element.checked).toBe(true);
+    expect(wrapper.get('[data-testid="browser-inference-worker-in-use"]').text()).toBe('llama.cpp is currently using “Share across tabs”.');
     expect(wrapper.find('[data-testid="browser-inference-worker-fallback"]').exists()).toBe(false);
 
-    setBrowserInferenceWorkerActualMode({ engine: 'llamaCppBrowser', mode: 'shared', reason: undefined });
+    setBrowserInferenceWorkerActualMode({ engine: 'llamaCppBrowser', mode: 'dedicated', reason: undefined });
     await flushPromises();
     expect(wrapper.find('[data-testid="browser-inference-worker-in-use"]').exists()).toBe(false);
     void cleanup;
@@ -456,9 +458,9 @@ describe('ExperimentalFeaturesSettings.vue', () => {
 
   it.each([
     {
-      changedRadio: 'browser-inference-worker-shared',
+      changedRadio: 'browser-inference-worker-dedicated',
       openDetails: false,
-      expected: { locale: 'ja', browserInferenceWorkers: { llamaCppBrowser: 'shared', stableDiffusionCppBrowser: 'shared', speechCppBrowser: 'shared' } },
+      expected: { locale: 'ja', browserInferenceWorkers: { llamaCppBrowser: 'dedicated', stableDiffusionCppBrowser: 'dedicated', speechCppBrowser: 'dedicated' } },
     },
     {
       changedRadio: 'browser-inference-model-placement-per_model',
@@ -466,9 +468,9 @@ describe('ExperimentalFeaturesSettings.vue', () => {
       expected: { locale: 'ja', llamaCppBrowser: { modelPlacement: 'per_model' } },
     },
     {
-      changedRadio: 'browser-inference-worker-llamaCppBrowser-shared',
+      changedRadio: 'browser-inference-worker-llamaCppBrowser-dedicated',
       openDetails: true,
-      expected: { locale: 'ja', browserInferenceWorkers: { llamaCppBrowser: 'shared' } },
+      expected: { locale: 'ja', browserInferenceWorkers: { llamaCppBrowser: 'dedicated' } },
     },
   ])('displays unset inference defaults without persisting them when changing $changedRadio', async ({ changedRadio, openDetails, expected }) => {
     vi.stubGlobal('__BUILD_MODE_IS_STANDALONE__', false);
@@ -485,13 +487,16 @@ describe('ExperimentalFeaturesSettings.vue', () => {
       },
     };
 
-    expect(wrapper.get<HTMLInputElement>('[data-testid="browser-inference-worker-dedicated"]').element.checked).toBe(true);
+    expect(wrapper.get<HTMLInputElement>('[data-testid="browser-inference-worker-shared"]').element.checked).toBe(true);
     expect(wrapper.get<HTMLInputElement>('[data-testid="browser-inference-model-placement-per_engine"]').element.checked).toBe(true);
     expect(mockSettings.value.experimental).toStrictEqual({ locale: 'ja' });
     expect(mockUpdateExperimentalForStorage).not.toHaveBeenCalled();
 
     if (openDetails) {
       await wrapper.get('[data-testid="browser-inference-worker-details-toggle"]').trigger('click');
+      for (const engine of BROWSER_INFERENCE_WORKER_ENGINES) {
+        expect(wrapper.get<HTMLInputElement>(`[data-testid="browser-inference-worker-${engine}-shared"]`).element.checked).toBe(true);
+      }
     }
     await wrapper.get<HTMLInputElement>(`[data-testid="${changedRadio}"]`).setValue();
     await flushPromises();
@@ -629,6 +634,7 @@ describe('ExperimentalFeaturesSettings.vue', () => {
   it('keeps worker and placement radios active and selected while changes are saved in order', async () => {
     vi.stubGlobal('SharedWorker', class {});
     setBrowserInferenceWorkerAvailability({ engine: 'llamaCppBrowser', availability: { status: 'available' } });
+    mockSettings.value.experimental = { browserInferenceWorkers: { llamaCppBrowser: 'dedicated' } };
     const firstWrite = Promise.withResolvers<void>();
     const secondWrite = Promise.withResolvers<void>();
     for (const write of [firstWrite, secondWrite]) {

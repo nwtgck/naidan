@@ -27,6 +27,21 @@ See changelog-unreleased/AGENTS.md for instructions.
 Do not add entries directly here during ordinary development.
 -->
 
+## [0.84.0] - 2026-12-23
+
+### Added
+
+- In Developer settings, force stop the workers for llama.cpp, stable-diffusion.cpp or speech.cpp. Stopping a shared worker also interrupts other tabs using it. The next request starts a new worker automatically.
+
+### Changed
+
+- Remove the green activity dot from the sidebar memory indicator. Open **Models and memory** to see which models are running.
+- By default, tabs running the same version of Naidan now share loaded llama.cpp, stable-diffusion.cpp and speech.cpp models when the browser supports sharing. Existing choices for each engine are preserved. Choose **Run in each tab** in Developer settings or **Models and memory** to keep models separate.
+
+### Fixed
+
+- Release GPU resources when the last model is unloaded or a model load is cancelled, even while other tabs stay open. Stopping generation keeps the loaded model available for reuse.
+
 ## [0.83.0] - 2026-12-22
 
 ### Added
@@ -1540,7 +1555,8 @@ Do not add entries directly here during ordinary development.
 - Concurrent responses in different chats and synchronization between browser tabs.
 - Browser-local conversation storage, data import/export, standalone browser downloads, and a local HTTP-server executable.
 
-[Unreleased]: https://github.com/nwtgck/naidan/compare/v0.83.0...develop
+[Unreleased]: https://github.com/nwtgck/naidan/compare/v0.84.0...develop
+[0.84.0]: https://github.com/nwtgck/naidan/compare/v0.83.0...v0.84.0
 [0.83.0]: https://github.com/nwtgck/naidan/compare/v0.82.0...v0.83.0
 [0.82.0]: https://github.com/nwtgck/naidan/compare/v0.81.0...v0.82.0
 [0.81.0]: https://github.com/nwtgck/naidan/compare/v0.80.0...v0.81.0

@@ -41,6 +41,8 @@ import { importModelGraphRegistrations, setModelGraphUseRule } from '@/features/
 import { modelGraphRequestRegistrations } from '@/features/llama-cpp-browser/model-graph/request-registry';
 import { llamaGraphFixture } from '@/features/llama-cpp-browser/model-graph/fixtures.test-support';
 const graphCalls = vi.hoisted(() => ({ prepare: vi.fn(), generate: vi.fn(), release: vi.fn() }));
+const readLoadedModels = vi.hoisted(() => vi.fn<typeof import('./session').readNativeLoadedModels>());
+const hasRuntime = vi.hoisted(() => vi.fn(() => true));
 const readModelMemory = vi.hoisted(() => vi.fn<typeof readNativeModelMemory>(() => []));
 const releaseNativeLoadedModel = vi.hoisted(() => vi.fn<typeof import('./session').releaseNativeLoadedModel>());
 vi.mock('../model-graph/worker-router', () => ({ prepare: graphCalls.prepare, generateWithRegisteredGraph: graphCalls.generate, releaseRegisteredGraph: graphCalls.release, readRegisteredGraphModel: () => undefined, readRegisteredGraphMemory: () => undefined }));
@@ -74,10 +76,11 @@ vi.mock("./audio-generation", () => ({ generateAudio: calls.audio }));
 vi.mock("./generation", () => ({ generate: calls.generate }));
 vi.mock('./live-session', () => ({ createLiveSessionController: () => liveCalls }));
 vi.mock("./session", () => ({
+  hasRuntime,
   prepareSession: calls.prepare,
   prepareAudioSession: calls.prepareAudio,
   invalidateStoredModel: calls.release,
-  readNativeLoadedModels: () => ({ loadedModelCount: 1, modelIds: ['user/local.gguf'] }),
+  readNativeLoadedModels: readLoadedModels,
   readNativeModelMemory: readModelMemory,
   releaseNativeLoadedModel,
   readRuntimeMemory: () => ({ wasmCapacityBytes: 2 ** 30, runtimeProfiles: ['cpu-wasm32'] }),
@@ -118,6 +121,7 @@ function deferred() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  readLoadedModels.mockReset().mockReturnValue({ loadedModelCount: 1, modelIds: ['user/local.gguf'] });
   readModelMemory.mockReset();
   readModelMemory.mockReturnValue([]);
   graphCalls.prepare.mockReset();
@@ -133,6 +137,59 @@ beforeEach(() => {
   calls.remove.mockResolvedValue(undefined);
   calls.release.mockResolvedValue(undefined);
   calls.mutation.mockImplementation(async ({ operation }: { operation: () => Promise<unknown> }) => operation());
+});
+
+it('frees the runtime after the final explicit release and keeps admission closed through teardown', async () => {
+  const api = createWorkerApi();
+  const release = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  releaseNativeLoadedModel.mockResolvedValueOnce(true);
+  readLoadedModels.mockReturnValue({ loadedModelCount: 0, modelIds: [] });
+  calls.releaseSession.mockImplementationOnce(() => {
+    started.resolve();
+    return release.promise;
+  });
+  const pending = api.releaseLoadedModel({ modelId: 'user/local.gguf', sourceScopeId: 'observer', expiresAt: runtimeControlNow() + modelReleaseAdmissionMs });
+  await started.promise;
+  expect(releaseNativeLoadedModel).toHaveBeenCalledBefore(calls.releaseSession);
+  expect(calls.releaseSession).toHaveBeenCalledExactlyOnceWith({ releaseRuntime: true });
+  await expect(api.generate(request({ generationId: 1 }), async () => {}, () => {})).rejects.toThrow('busy');
+  release.resolve();
+  await expect(pending).resolves.toBe('released');
+  calls.generate.mockResolvedValueOnce(completed());
+  await expect(api.generate(request({ generationId: 2 }), async () => {}, () => {})).resolves.toEqual(completed());
+});
+
+it('keeps the backend when the last model visible to the releasing port has gone but another tab owns weights', async () => {
+  const api = createWorkerApi();
+  releaseNativeLoadedModel.mockResolvedValueOnce(true);
+  readLoadedModels.mockReturnValue({ loadedModelCount: 1, modelIds: [] });
+  await expect(api.releaseLoadedModel({ modelId: 'user/local.gguf', sourceScopeId: 'observer', expiresAt: runtimeControlNow() + modelReleaseAdmissionMs })).resolves.toBe('released');
+  expect(calls.releaseSession).not.toHaveBeenCalled();
+});
+
+it.each(['empty-load', 'another-model', 'generating'] as const)('checks remaining GPU owners after cancellation during %s', async scenario => {
+  const api = createWorkerApi();
+  const started = Promise.withResolvers<void>();
+  const cancelled = async ({ signal }: { signal: AbortSignal | undefined }): Promise<never> => {
+    started.resolve();
+    await new Promise<void>(resolve => signal!.addEventListener('abort', () => resolve(), { once: true }));
+    throw new LlamaCppBrowserError({ code: 'aborted' });
+  };
+  calls.generate.mockImplementationOnce(cancelled);
+  if (scenario !== 'generating') {
+    readLoadedModels.mockReturnValue({ loadedModelCount: scenario === 'empty-load' ? 0 : 1, modelIds: [] });
+  }
+  const pending = api.generate(request({ generationId: 5 }), async () => {}, () => {});
+  const rejected = expect(pending).rejects.toThrow('aborted');
+  await started.promise;
+  await api.cancelGeneration({ generationId: 5 });
+  await rejected;
+  if (scenario === 'empty-load') {
+    expect(calls.releaseSession).toHaveBeenCalledExactlyOnceWith({ releaseRuntime: true });
+  } else {
+    expect(calls.releaseSession).not.toHaveBeenCalled();
+  }
 });
 
 it('shares idle memory collection between ports without exposing another port’s temporary allocation', async () => {
@@ -239,6 +296,34 @@ it('does not unload a Shared runtime with another live owner and releases when t
   await released.promise;
   expect(release).toHaveBeenCalledOnce();
   await expect(pageB.release()).rejects.toMatchObject({ name: 'AbortError' });
+});
+
+it('reports an empty runtime to observers after unloading the last model without retiring the port', async () => {
+  const lifetime = new AbortController();
+  using _cleanup = { [Symbol.dispose]: () => lifetime.abort() };
+  const retire = vi.fn();
+  const owner = createSharedLlamaOwner({
+    api: { ...createWorkerApi(), generate: async () => completed() },
+    retire,
+    releaseTemporarySourceScope: async () => {},
+  });
+  const connect = ({ connectionId }: { connectionId: string }) => testConnection({ connectionId, lifetime, isOwnerAlive: async () => true });
+  const page = owner.forConnection({ connection: connect({ connectionId: 'loader' }) });
+  const observer = owner.forConnection({ connection: connect({ connectionId: 'viewer' }), purpose: 'resources' });
+  const generate = () => page.generate({ ...request({ generationId: 1 }), assetBaseURL: new URL('/profiles/', location.href).href }, async () => {}, () => {});
+  await generate();
+  await expect(observer.readResourceSnapshot()).resolves.toMatchObject({ resident: true });
+  releaseNativeLoadedModel.mockImplementationOnce(async () => {
+    readLoadedModels.mockReturnValue({ loadedModelCount: 0, modelIds: [] });
+    return true;
+  });
+  hasRuntime.mockReturnValueOnce(false);
+  await expect(observer.releaseLoadedModel({ modelId: 'user/local.gguf', sourceScopeId: undefined, expiresAt: runtimeControlNow() + modelReleaseAdmissionMs })).resolves.toBe('released');
+  await expect(observer.readResourceSnapshot()).resolves.toMatchObject({ resident: false, busy: false, models: { loadedModelCount: 0 } });
+  expect(calls.releaseSession).toHaveBeenCalledOnce();
+  await generate();
+  await expect(observer.readResourceSnapshot()).resolves.toMatchObject({ resident: true });
+  expect(retire).not.toHaveBeenCalled();
 });
 
 it('stops a Shared generation with an unacknowledged callback before manual release', async () => {
