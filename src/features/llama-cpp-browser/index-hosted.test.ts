@@ -510,9 +510,10 @@ describe('model-scoped worker routing', () => {
     const change = vi.fn();
     const stop = vi.fn();
     observeWorkers.mockReturnValue(stop);
+    setBrowserInferenceWorkerPreferences({ modes: { llamaCppBrowser: 'dedicated' }, modelPlacement: undefined });
     using _subscription = { [Symbol.dispose]: resources.subscribe({ listener: change }) };
     expect(observeWorkers).not.toHaveBeenCalled();
-    setBrowserInferenceWorkerPreferences({ modes: { llamaCppBrowser: 'shared' }, modelPlacement: undefined });
+    setBrowserInferenceWorkerPreferences({ modes: undefined, modelPlacement: undefined });
     const announce = observeWorkers.mock.lastCall![0].listener;
     const namePrefix = llamaCppSharedWorkerPageNamePrefix();
     const mixedName = `${namePrefix}${'a'.repeat(64)}`;
@@ -582,7 +583,7 @@ describe('model-scoped worker routing', () => {
     expect(resourceWorker.releaseLoadedModel).toHaveBeenCalledExactlyOnceWith({ modelId: 'user/mixed' });
     expect(mixed.remote.releaseLoadedModel).toHaveBeenCalledOnce();
 
-    setBrowserInferenceWorkerPreferences({ modes: undefined, modelPlacement: undefined });
+    setBrowserInferenceWorkerPreferences({ modes: { llamaCppBrowser: 'dedicated' }, modelPlacement: undefined });
     expect(stop).toHaveBeenCalledOnce();
     expect(mixed.connection.close).toHaveBeenCalledOnce();
     expect(single.connection.close).toHaveBeenCalledOnce();
@@ -674,6 +675,8 @@ describe('model-scoped worker routing', () => {
 
   it('forwards a manual unload to a dedicated worker before another model finishes loading', async () => {
     const { llamaCppBrowserResources: resources } = await import('./index-hosted');
+    const { setBrowserInferenceWorkerPreferences } = await import('@/logic/browser-inference-worker-config');
+    setBrowserInferenceWorkerPreferences({ modes: { llamaCppBrowser: 'dedicated' }, modelPlacement: undefined });
     const native = Promise.withResolvers<GenerationResult>();
     worker.generate.mockReturnValueOnce(native.promise);
     resourceWorker.getLoadedModels.mockReturnValue({ loadedModelCount: 1, modelIds: ['user/target'] });
@@ -794,7 +797,7 @@ describe('model-scoped worker routing', () => {
   it('stops and retires an exact Dedicated per-model lane without creating a replacement', async () => {
     const { llamaCppBrowserResources: resources } = await import('./index-hosted');
     const { setBrowserInferenceWorkerPreferences } = await import('@/logic/browser-inference-worker-config');
-    setBrowserInferenceWorkerPreferences({ modes: undefined, modelPlacement: 'per_model' });
+    setBrowserInferenceWorkerPreferences({ modes: { llamaCppBrowser: 'dedicated' }, modelPlacement: 'per_model' });
     const native = Promise.withResolvers<GenerationResult>();
     worker.generate.mockImplementationOnce(({ signal }) => {
       signal?.addEventListener('abort', () => native.reject(new LlamaCppBrowserError({ code: 'aborted' })), { once: true });
@@ -880,7 +883,7 @@ describe('model-scoped worker routing', () => {
     expect(factory).toHaveBeenCalledTimes(2);
   });
 
-  it('queues requests for different models on the same multiple-model Worker by default', async () => {
+  it('queues requests for different models on the same multiple-model SharedWorker by default', async () => {
     const native = Promise.withResolvers<GenerationResult>();
     worker.generate.mockReturnValueOnce(native.promise);
     const first = service.generate({ input: input(), onEvent: () => {}, signal: undefined });
@@ -890,7 +893,7 @@ describe('model-scoped worker routing', () => {
       second = service.generate({ input: { ...input(), modelId: 'user/other' }, onEvent: () => {}, signal: undefined });
       await vi.waitFor(() => expect(resolveModel).toHaveBeenCalledTimes(2));
       expect(worker.generate).toHaveBeenCalledOnce();
-      expect(factory).toHaveBeenCalledExactlyOnceWith({ route: { type: 'dedicated', modelId: undefined, residency: 'multiple', fileAccess: 'snapshot-opfs' } });
+      expect(factory).toHaveBeenCalledExactlyOnceWith({ route: { type: 'shared', modelId: undefined, residency: 'multiple', fileAccess: 'snapshot-opfs' } });
     } finally {
       native.resolve({ content: '', reasoningContent: '', toolCalls: [], finishReason: 'stop' });
       await first;
@@ -960,7 +963,7 @@ describe('model-scoped worker routing', () => {
 
   it('runs another model during a tool wait and keeps the first model and its capture pinned', async () => {
     const { setBrowserInferenceWorkerPreferences } = await import('@/logic/browser-inference-worker-config');
-    setBrowserInferenceWorkerPreferences({ modes: undefined, modelPlacement: 'per_model' });
+    setBrowserInferenceWorkerPreferences({ modes: { llamaCppBrowser: 'dedicated' }, modelPlacement: 'per_model' });
     const tool = Promise.withResolvers<void>();
     const toolStarted = Promise.withResolvers<void>();
     const request = input();
@@ -992,6 +995,7 @@ describe('model-scoped worker routing', () => {
 
   it('waits for an accepted operation before switching Worker modes', async () => {
     const { getBrowserInferenceWorkerActualMode, setBrowserInferenceWorkerPreferences } = await import('@/logic/browser-inference-worker-config');
+    setBrowserInferenceWorkerPreferences({ modes: { llamaCppBrowser: 'dedicated' }, modelPlacement: undefined });
     const operation = Promise.withResolvers<GenerationResult>();
     worker.generate.mockReturnValueOnce(operation.promise);
     const sending = service.generate({ input: input(), onEvent: () => {}, signal: undefined });

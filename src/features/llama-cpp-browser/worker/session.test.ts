@@ -112,6 +112,53 @@ afterEach(async () => {
   configureModelResidency({ mode: 'single', fileAccess: 'default' });
 });
 
+it.each(['success', 'model-free-failure', 'backend-free-failure'] as const)('retires the GPU device after native cleanup on %s', async scenario => {
+  const core = host.core!;
+  const destroy = vi.fn();
+  core.destroyGpuDevices = destroy;
+  await prepareGenerationSession({ request: request({ debug: 'off' }), signal: undefined, onProgress: () => {} });
+  const failure = new Error('native cleanup failed');
+  switch (scenario) {
+  case 'success': break;
+  case 'model-free-failure': vi.mocked(core.api.llama_model_free).mockRejectedValueOnce(failure);
+    break;
+  case 'backend-free-failure': vi.mocked(core.api.llama_backend_free).mockRejectedValueOnce(failure);
+    break;
+  default: {
+    const exhaustive: never = scenario;
+    throw new Error(exhaustive);
+  }
+  }
+  const release = releaseSession({ releaseRuntime: scenario !== 'model-free-failure' });
+  if (scenario === 'success') {
+    await release;
+  } else {
+    await expect(release).rejects.toBe(failure);
+  }
+  expect(core.api.llama_model_free).toHaveBeenCalledBefore(destroy);
+  if (scenario !== 'model-free-failure') {
+    expect(core.api.llama_backend_free).toHaveBeenCalledBefore(destroy);
+  }
+  await releaseSession({ releaseRuntime: true });
+  expect(destroy).toHaveBeenCalledOnce();
+});
+
+it('frees published weights when stopping a single model before context creation', async () => {
+  const controller = new AbortController();
+  await expect(prepareSession({
+    request: request({ debug: 'off' }),
+    signal: controller.signal,
+    onProgress({ progress }) {
+      if (progress.phase === 'loading' && progress.completed === progress.total && progress.total > 0) {
+        controller.abort();
+      }
+    },
+  })).rejects.toThrow('aborted');
+  expect(host.core!.api.llama_model_free).toHaveBeenCalledExactlyOnceWith(firstModel);
+  expect(host.core!.api.llama_init_from_model).not.toHaveBeenCalled();
+  expect(readNativeLoadedModels({ sourceScopeId: undefined }).loadedModelCount).toBe(0);
+});
+
 describe('multiple native resident models', () => {
   function inputFor({ modelId }: { modelId: string }): WorkerGenerateInput {
     return { ...request({ debug: 'off' }), modelId, resolvedModel: { modelId, location: { kind: 'opfs-user', rootName: modelId }, directory: host.directory! } };
@@ -128,6 +175,24 @@ describe('multiple native resident models', () => {
   });
 
   afterEach(() => vi.unstubAllGlobals());
+
+  it('processes a queued Stop before committing new weights and leaves the previous model reusable', async () => {
+    const core = host.core!;
+    const stop = new AbortController();
+    vi.mocked(core.api.llama_model_load_from_file).mockResolvedValueOnce(firstModel).mockResolvedValueOnce(secondModel);
+    const previous = await prepare({ modelId: 'A' });
+    vi.mocked(core.api.llama_init_from_model).mockImplementationOnce(async () => {
+      setTimeout(() => stop.abort(), 0);
+      return secondContext;
+    });
+    await expect(prepare({ modelId: 'B', signal: stop.signal })).rejects.toThrow('aborted');
+    expect(core.api.llama_free).toHaveBeenCalledExactlyOnceWith(secondContext);
+    expect(core.api.llama_model_free).toHaveBeenCalledExactlyOnceWith(secondModel);
+    expect(core.api.llama_backend_free).not.toHaveBeenCalled();
+    expect(readNativeLoadedModels({ sourceScopeId: undefined }).modelIds).toEqual(['A']);
+    expect((await prepare({ modelId: 'A' })).cache).toBe(previous.cache);
+    expect(core.api.llama_model_load_from_file).toHaveBeenCalledTimes(2);
+  });
 
   it('unloads an older resident between loading weights and creating the context, then finishes a single progress bar', async () => {
     const core = host.core!;

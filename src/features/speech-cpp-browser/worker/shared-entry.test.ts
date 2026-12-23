@@ -1,5 +1,7 @@
 // @vitest-environment node
 import { expect, it, vi } from 'vitest';
+import { forceStopInferenceWorkers } from '@/logic/browser-inference-worker-lifetime';
+import { trackSharedInferenceWorker } from '@/logic/shared-inference-worker-lifetime';
 import { openSharedWorkerConnection } from '@/utils/shared-worker-connection';
 import { sharedSpeechResourceRole, sharedSpeechWorkerEngine, type SharedSpeechResourcesWorker } from './shared-protocol';
 
@@ -24,13 +26,13 @@ function fakeWorker({ scope }: { scope: EventTarget }) {
 
 it('rejects a stale observation before probing WebGPU and reuses the ordinary startup probe for later observers', async () => {
   const requestAdapter = vi.fn(async () => ({}));
-  const scope = Object.assign(new EventTarget(), { location: new URL('https://example.test/assets/speech.js') });
+  const scope = Object.assign(new EventTarget(), { close: vi.fn(), location: new URL('https://example.test/assets/speech.js') });
   vi.stubGlobal('self', scope);
   vi.stubGlobal('name', 'naidan-speech-cpp-browser:test:/');
   vi.stubGlobal('navigator', { gpu: { requestAdapter } });
   using globals = { [Symbol.dispose]: () => vi.unstubAllGlobals() };
   await import('./shared-entry');
-  const options = { engine: sharedSpeechWorkerEngine, buildId: __PWA_BUILD_ID__, startupTimeoutMs: 1000 };
+  const options = { engine: sharedSpeechWorkerEngine, buildId: __PWA_BUILD_ID__, startupTimeoutMs: 1000 } as const;
   using stale = fakeWorker({ scope });
   await expect(openSharedWorkerConnection({ ...options, role: sharedSpeechResourceRole, worker: stale.worker })).rejects.toMatchObject({ reason: 'startup-error' });
   expect(requestAdapter).not.toHaveBeenCalled();
@@ -41,9 +43,14 @@ it('rejects a stale observation before probing WebGPU and reuses the ordinary st
   expect(requestAdapter).toHaveBeenCalledOnce();
   using observer = fakeWorker({ scope });
   const resources = await openSharedWorkerConnection<SharedSpeechResourcesWorker>({ ...options, role: sharedSpeechResourceRole, worker: observer.worker });
+  trackSharedInferenceWorker({ engine: sharedSpeechWorkerEngine, connection: resources });
   using closingObservation = { [Symbol.dispose]: resources.close };
   await expect(resources.call({ operation: ({ remote }) => remote.getResourceActivity() })).resolves.toMatchObject({ loadedModelCount: 0 });
   expect(requestAdapter).toHaveBeenCalledOnce();
+  await forceStopInferenceWorkers({ engine: sharedSpeechWorkerEngine });
+  expect(scope.close).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(normal.signal.aborted).toBe(true));
+  expect(resources.signal.aborted).toBe(true);
   void globals;
   void closingOwner;
   void closingObservation;

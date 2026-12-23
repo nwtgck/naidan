@@ -1,3 +1,4 @@
+import { registerInferenceWorker } from '@/logic/browser-inference-worker-lifetime';
 import { imageDiagnosticEnvelopeSchema, sanitizeImageLog, imageErrorContext, type ImageDiagnostic } from '@/features/stable-diffusion-cpp-browser/diagnostics';
 import { releaseWorkerRemote, workerProxy, wrapWorkerRemote, subscribeWorkerNotifications, postWorkerNotification, type WorkerRemote } from '@/utils/worker-transport';
 import { progressSchema, requestSchema, workerResultSchema, cancelControlSchema, previewSettingsSchema, previewControlSchema, previewFrameSchema, type PreviewSettings, type WorkerResult } from '@/features/stable-diffusion-cpp-browser/types';
@@ -140,6 +141,15 @@ export function createImageClient({ onReleased, onSharedResourcesReleased, onRes
     const resources: WorkerResources = { foreignInferenceActive: false };
     const target: WorkerState = { mode: 'dedicated', endpoint: worker, remote, resources, modelKey, profile, requestedWorkerMode, clientSessionId: String(++nextClientSession), closed: false, unsubscribe: [] };
     subscribe({ target, errorTarget: worker });
+    target.unsubscribe.push(registerInferenceWorker({
+      engine: sharedImageWorkerEngine,
+      stop() {
+        if (active?.state === target) {
+          active.reject({ error: new DOMException('Image Worker stopped', 'AbortError') });
+        }
+        retire({ target, reason: 'forced-abort' });
+      },
+    }));
     target.unsubscribe.push(subscribeWorkerNotifications({
       endpoint: target.endpoint,
       schema: imageWorkerActivitySchema,
@@ -176,7 +186,7 @@ export function createImageClient({ onReleased, onSharedResourcesReleased, onRes
       connection = await openSharedImageWorker();
     } catch (error) {
       signal.throwIfAborted();
-      if (error instanceof SharedWorkerConnectionError && (error.reason === 'closed' || error.reason === 'startup-timeout')) {
+      if (error instanceof SharedWorkerConnectionError && (error.reason === 'closed' || error.reason === 'retired' || error.reason === 'startup-timeout')) {
         throw error;
       }
       setBrowserInferenceWorkerAvailability({ engine: sharedImageWorkerEngine, availability: { status: 'unavailable', reason: 'startup-failed' } });
@@ -216,7 +226,7 @@ export function createImageClient({ onReleased, onSharedResourcesReleased, onRes
       if (probeTimedOut) {
         throw new SharedWorkerConnectionError({ reason: 'startup-timeout', cause: error });
       }
-      if (error instanceof SharedWorkerConnectionError && error.reason === 'closed') {
+      if (error instanceof SharedWorkerConnectionError && (error.reason === 'closed' || error.reason === 'retired')) {
         throw error;
       }
       setBrowserInferenceWorkerAvailability({ engine: sharedImageWorkerEngine, availability: { status: 'unavailable', reason: 'startup-failed' } });

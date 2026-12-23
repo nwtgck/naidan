@@ -3,10 +3,10 @@ import { computed, onScopeDispose, ref, watch } from 'vue';
 import { Settings2Icon, Columns2Icon, BoxIcon } from 'lucide-vue-next';
 import { automaticCpuGiB, defaultGpuGiB, displayGiB, gibibyte, memoryLimitsSchema } from '@/01-models/browser-inference-memory';
 import { DEFAULT_LLAMA_CPP_BROWSER_MEMORY_POLICY } from '@/01-models/llama-cpp-browser-memory-policy';
-import type { BrowserInferenceWorkerModes, Settings } from '@/01-models/types';
+import type { BrowserInferenceWorkerMode, BrowserInferenceWorkerModes, Settings } from '@/01-models/types';
 import { useSettings } from '@/composables/useSettings';
 import { defaultMaxResidentModels, maxResidentModelsSchema, memoryPolicySchema } from '@/features/llama-cpp-browser/types';
-import { BROWSER_INFERENCE_WORKER_ENGINES, DEFAULT_LLAMA_CPP_BROWSER_MODEL_PLACEMENT, getBrowserInferenceWorkerAvailability, subscribeBrowserInferenceWorkerState } from '@/logic/browser-inference-worker-config';
+import { BROWSER_INFERENCE_WORKER_ENGINES, DEFAULT_LLAMA_CPP_BROWSER_MODEL_PLACEMENT, canShareBrowserInferenceWorker, defaultBrowserInferenceWorkerMode, getBrowserInferenceWorkerAvailability, subscribeBrowserInferenceWorkerState } from '@/logic/browser-inference-worker-config';
 import { lazyStrings } from '@/strings';
 import SettingsChoiceControl from './SettingsChoiceControl.vue';
 import SettingsSelect from './SettingsSelect.vue';
@@ -37,13 +37,10 @@ const modes = computed(() => [
   { value: 'dedicated', label: lazyStrings.BrowserInferenceWorkerSettings__run_in_each_tab() },
   { value: 'shared', label: lazyStrings.BrowserInferenceWorkerSettings__share_across_tabs() },
   { value: 'individual', label: lazyStrings.ModelActivity__by_engine() },
-]);
+] as const);
 
 function available() {
-  return BROWSER_INFERENCE_WORKER_ENGINES.filter(engine => {
-    const state = getBrowserInferenceWorkerAvailability({ engine });
-    return state.status === 'available' || state.reason === 'startup-failed';
-  });
+  return BROWSER_INFERENCE_WORKER_ENGINES.filter(engine => canShareBrowserInferenceWorker({ availability: getBrowserInferenceWorkerAvailability({ engine }) }));
 }
 
 const shareable = ref(available());
@@ -56,11 +53,18 @@ onScopeDispose(subscribeBrowserInferenceWorkerState({
 function makeDraft({ experimental }: { experimental: Settings['experimental'] }) {
   const { gpuBytes, cpuBytes } = memoryLimitsSchema.safeParse(experimental?.browserInferenceMemory).data ?? {};
   const count = maxResidentModelsSchema.safeParse(experimental?.llamaCppBrowser?.maxResidentModels).data;
-  const engines = BROWSER_INFERENCE_WORKER_ENGINES.map(engine => ({
-    engine,
-    name: names[engine],
-    shared: experimental?.browserInferenceWorkers?.[engine] === 'shared',
-  }));
+  const engines = BROWSER_INFERENCE_WORKER_ENGINES.map(engine => {
+    const defaultMode = defaultBrowserInferenceWorkerMode({ availability: getBrowserInferenceWorkerAvailability({ engine }) });
+    return {
+      engine,
+      name: names[engine],
+      // Reset clears the override so a different environment can choose its own default.
+      mode: experimental?.browserInferenceWorkers?.[engine],
+      get shared(): boolean {
+        return (this.mode ?? defaultMode) === 'shared';
+      },
+    };
+  });
   const enabled = engines.filter(item => shareable.value.includes(item.engine));
   return {
     gpu: { mode: gpuBytes === 'unlimited' ? 'unlimited' : 'manual', value: typeof gpuBytes === 'number' ? displayGiB({ bytes: gpuBytes }) : defaultGpuGiB },
@@ -86,14 +90,18 @@ watch([() => settings.value.storageType, initialized, () => settings.value.exper
   failed.value = false;
 });
 
-function chooseSharing({ mode }: { mode: string }) {
+function chooseSharing({ mode }: { mode: BrowserInferenceWorkerMode | 'individual' }) {
   draft.value.sharing = mode;
-  if (mode !== 'individual') {
+  switch (mode) {
+  case 'individual': return;
+  case 'shared': case 'dedicated':
     for (const item of draft.value.engines) {
-      if (shareable.value.includes(item.engine)) {
-        item.shared = mode === 'shared';
+      if (shareable.value.includes(item.engine) && item.shared !== (mode === 'shared')) {
+        item.mode = mode;
       }
     }
+    return;
+  default: throw new Error(String(mode satisfies never));
   }
 }
 
@@ -118,8 +126,8 @@ async function save() {
   const isCurrent = captureExperimentalStorage();
   const changes: BrowserInferenceWorkerModes = {};
   for (const item of engines) {
-    if (shareable.value.includes(item.engine) && item.shared !== original.engines.find(row => row.engine === item.engine)?.shared) {
-      changes[item.engine] = item.shared ? 'shared' : 'dedicated';
+    if (shareable.value.includes(item.engine) && item.mode !== original.engines.find(row => row.engine === item.engine)?.mode) {
+      changes[item.engine] = item.mode;
     }
   }
   const before = original;
@@ -214,7 +222,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
           <div v-if="draft.sharing === 'individual'" tw-class="space-y-1">
             <label v-for="engine in draft.engines" :key="engine.name" tw-class="flex min-h-8 cursor-pointer items-center justify-between gap-2">
               {{ engine.name }}
-              <SettingsChoiceControl presentation="switch"><input v-model="engine.shared" type="checkbox" role="switch" :disabled="!shareable.includes(engine.engine)" /></SettingsChoiceControl>
+              <SettingsChoiceControl presentation="switch"><input :checked="engine.shared" type="checkbox" role="switch" :disabled="!shareable.includes(engine.engine)" @change="engine.mode = engine.shared ? 'dedicated' : 'shared'" /></SettingsChoiceControl>
             </label>
           </div>
           <p tw-class="text-[11px] leading-relaxed text-gray-500 dark:text-gray-400">{{ shareable.length ? lazyStrings.BrowserInferenceWorkerSettings__reuse_loaded_models_across_tabs() : lazyStrings.BrowserInferenceWorkerSettings__tab_sharing_unavailable() }}</p>
@@ -223,7 +231,7 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
       <p v-if="failed" role="alert" tw-class="px-4 py-2 text-amber-700 dark:text-amber-400">{{ lazyStrings.BrowserInferenceWorkerSettings__could_not_save_inference_settings() }}</p>
     </div>
     <footer tw-class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-gray-100 px-4 py-3 dark:border-gray-800">
-      <button type="button" :disabled="saving || !initialized" tw-class="min-h-8 rounded-lg px-1 font-medium text-gray-500 hover:text-gray-900 focus-visible:outline-blue-500 dark:text-gray-400 dark:hover:text-gray-100" @click="reset">{{ lazyStrings.LlamaCppBrowserRuntimeSettings__reset_to_default() }}</button>
+      <button type="button" :disabled="saving || !initialized" data-testid="memory-reset" tw-class="min-h-8 rounded-lg px-1 font-medium text-gray-500 hover:text-gray-900 focus-visible:outline-blue-500 dark:text-gray-400 dark:hover:text-gray-100" @click="reset">{{ lazyStrings.LlamaCppBrowserRuntimeSettings__reset_to_default() }}</button>
       <button type="submit" :disabled="saving || !initialized" data-testid="memory-apply" tw-class="min-h-8 rounded-lg bg-blue-600 px-4 font-semibold text-white hover:bg-blue-500 focus-visible:outline-blue-500 disabled:opacity-50">{{ lazyStrings.ModelActivity__save() }}</button>
     </footer>
   </form>

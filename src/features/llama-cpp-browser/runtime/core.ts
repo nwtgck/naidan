@@ -1,3 +1,4 @@
+import { createWebGpuDeviceLifetime } from '@/utils/webgpu-device-lifetime';
 import { associateGpuRequests, createGpuRequestObserver, gpuAllocationWindow } from './webgpu-request-diagnostics';
 import { copyNativeUtf8 } from './native-utf8';
 import type { LlamaAllocation, LlamaCharBuffer, LlamaConstant, LlamaContext, LlamaModel, LlamaModelPathTable, LlamaRecordAllocation } from './native-handles';
@@ -754,7 +755,7 @@ export function attachCore({ module, callMode }: { module: CoreModule, callMode:
   };
 }
 
-export type Core = ReturnType<typeof attachCore> & { chat: NativeChat };
+export type Core = ReturnType<typeof attachCore> & { chat: NativeChat, destroyGpuDevices?: () => void };
 
 function wasmModuleBinary({ binary }: { binary: CoreModuleOptions['wasmBinary'] }): ArrayBuffer {
   if (!binary || binary.byteLength === 0) {
@@ -796,13 +797,20 @@ export async function createCore({ profile, baseURL, moduleOptions }: {
     }
     }
   }) : undefined;
+  // The backend owns its buffers, but its module-scoped WebGPU device can
+  // survive llama_backend_free in a long-lived worker. Track only devices
+  // requested through this particular Wasm factory, before any diagnostics.
+  const { track, destroy: destroyGpuDevices } = createWebGpuDeviceLifetime();
   const options: CoreModuleOptions = usesWebGpu({ profile }) ? {
     ...moduleOptions,
     wasmBinary,
     ...(profile === gpuProfilingProfile && allocations ? { hostGpuBufferOwnershipObserver: allocations.nativeOwnershipObserver } : {}),
     hostNavigator: createCoreWebGpuNavigator({
       navigator: globalThis.navigator,
-      observeDevice: profiler ? ({ device, adapter, gpu }) => gpuRequests.wrapDevice({ device: profiler.wrapDevice({ device }), adapter, gpu }) : gpuRequests.wrapDevice,
+      observeDevice({ device, adapter, gpu }) {
+        track({ device });
+        return gpuRequests.wrapDevice({ device: profiler ? profiler.wrapDevice({ device }) : device, adapter, gpu });
+      },
       report({ axis, count, limit, chunks }) {
         logDiagnostic({
           diagnostic: {
@@ -818,29 +826,34 @@ export async function createCore({ profile, baseURL, moduleOptions }: {
       },
     }),
   } : { ...moduleOptions, wasmBinary };
-  const { module, chat } = await loadCoreModule({ profile, baseURL, moduleOptions: options });
-  switch (profile) {
-  case 'webgpu-wasm32-asyncify': {
-    const core = { ...attachCore({ module, callMode: 'asyncify' }), chat };
-    associateGpuRequests({ core, snapshot: gpuRequests.snapshot, closeAllocations: allocations?.close });
-    return core;
-  }
-  case 'webgpu-wasm64-jspi-gpu-profile':
-  case 'webgpu-wasm64-jspi': case 'webgpu-wasm32-jspi': {
-    const core = { ...attachCore({ module, callMode: 'jspi' }), chat };
-    associateGpuRequests({
-      core,
-      snapshot: gpuRequests.snapshot,
-      closeAllocations: allocations?.close,
-      ...(moduleOptions.bicoreWebGpuProfileMode && { queue: gpuRequests.queueSnapshot, nativeOwners: allocations?.nativeOwners }),
-    });
-    return core;
-  }
-  case 'cpu-wasm32': return { ...attachCore({ module, callMode: 'direct' }), chat };
-  default: {
-    const exhaustive: never = profile;
-    throw new Error(`Unhandled profile: ${exhaustive}`);
-  }
+  try {
+    const { module, chat } = await loadCoreModule({ profile, baseURL, moduleOptions: options });
+    switch (profile) {
+    case 'webgpu-wasm32-asyncify': {
+      const core = { ...attachCore({ module, callMode: 'asyncify' }), chat, destroyGpuDevices };
+      associateGpuRequests({ core, snapshot: gpuRequests.snapshot, closeAllocations: allocations?.close });
+      return core;
+    }
+    case 'webgpu-wasm64-jspi-gpu-profile':
+    case 'webgpu-wasm64-jspi': case 'webgpu-wasm32-jspi': {
+      const core = { ...attachCore({ module, callMode: 'jspi' }), chat, destroyGpuDevices };
+      associateGpuRequests({
+        core,
+        snapshot: gpuRequests.snapshot,
+        closeAllocations: allocations?.close,
+        ...(moduleOptions.bicoreWebGpuProfileMode && { queue: gpuRequests.queueSnapshot, nativeOwners: allocations?.nativeOwners }),
+      });
+      return core;
+    }
+    case 'cpu-wasm32': return { ...attachCore({ module, callMode: 'direct' }), chat };
+    default: {
+      const exhaustive: never = profile;
+      throw new Error(`Unhandled profile: ${exhaustive}`);
+    }
+    }
+  } catch (error) {
+    destroyGpuDevices();
+    throw error;
   }
 }
 

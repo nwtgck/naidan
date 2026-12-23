@@ -47,6 +47,24 @@ describe('prebuilt runtime loading', () => {
     expect(fetcher).not.toHaveBeenCalled();
   });
 
+  it('releases WebGPU devices if backend initialization fails before a session takes ownership', async () => {
+    vi.stubGlobal('navigator', { gpu: {} });
+    vi.spyOn(artifacts, 'loadWasmBinary').mockResolvedValue(new Uint8Array(1));
+    vi.spyOn(artifacts, 'preloadCoreModule').mockResolvedValue(undefined);
+    const destroyGpuDevices = vi.fn();
+    const failure = new Error('backend initialization failed');
+    vi.spyOn(coreModule, 'createCore').mockResolvedValue({
+      api: {
+        llama_backend_init: async () => {
+          throw failure;
+        },
+      },
+      destroyGpuDevices,
+    } as unknown as coreModule.Core);
+    await expect(loadRuntime({ profile: 'webgpu-wasm32-asyncify', assetBaseURL: undefined })).rejects.toBe(failure);
+    expect(destroyGpuDevices).toHaveBeenCalledOnce();
+  });
+
   it('requests the wasm32 JSPI artifact when JSPI is available', async () => {
     vi.stubGlobal('WebAssembly', { promising() {}, Suspending() {} });
     vi.stubGlobal('navigator', { gpu: {} });

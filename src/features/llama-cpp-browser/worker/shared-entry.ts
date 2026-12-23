@@ -1,4 +1,5 @@
-import { acceptSharedWorkerConnection, type SharedWorkerServerConnection } from '@/utils/shared-worker-connection';
+import { createSharedInferenceWorkerLifetime } from '@/logic/shared-inference-worker-lifetime';
+import { acceptSharedWorkerConnection } from '@/utils/shared-worker-connection';
 import { advertiseSharedInferenceWorker } from '@/logic/shared-inference-worker-discovery';
 import { createWorkerApi } from './api';
 import { createIdleModelRelease } from './idle-model-release';
@@ -8,8 +9,13 @@ import { isDiscoverableLlamaCppSharedWorkerName, llamaCppSharedMultiResidentRole
 
 const scope = globalThis as unknown as Pick<EventTarget, 'addEventListener'> & { close(): void };
 const runtimeId = crypto.randomUUID();
-const connections = new Set<SharedWorkerServerConnection>();
 const discovery = new AbortController();
+const lifetime = createSharedInferenceWorkerLifetime({
+  close() {
+    discovery.abort();
+    scope.close();
+  },
+});
 const discoverable = isDiscoverableLlamaCppSharedWorkerName(Reflect.get(globalThis, 'name'));
 let selectedRole: string | undefined;
 let announce: (() => void) | undefined;
@@ -33,13 +39,7 @@ const owner: ReturnType<typeof createSharedLlamaOwner> = createSharedLlamaOwner(
       announce?.();
     }
   },
-  retire() {
-    discovery.abort();
-    for (const connection of connections) {
-      connection.revoke({ reason: 'retired' });
-    }
-    scope.close();
-  },
+  retire: lifetime.shutdown,
 });
 scope.addEventListener('connect', event => {
   const port = (event as MessageEvent<unknown>).ports[0];
@@ -69,8 +69,7 @@ scope.addEventListener('connect', event => {
       return owner.forConnection({ connection });
     },
   });
-  connections.add(pending);
-  pending.signal.addEventListener('abort', () => connections.delete(pending), { once: true });
+  lifetime.track({ connection: pending });
 });
 
 export const TEST_ONLY = {

@@ -257,27 +257,22 @@ it('treats an idle native abort as terminal without publishing a previous prompt
   expect(mocks.load).toHaveBeenCalledOnce();
 });
 
-it('delivers an early cancellation after initialization and retains the same session for the next request', async () => {
+it('skips initialization when cancelled during the runtime fetch and loads normally next time', async () => {
   const source = loaded(), loadGate = Promise.withResolvers<Awaited<ReturnType<typeof mocks.load>>>();
   const value = await mocks.load();
   mocks.load.mockClear();
   mocks.load.mockReturnValueOnce(loadGate.promise);
   const request = requestFixture();
   request.runId = 11;
-  const settled = Promise.withResolvers<{ cancelled: true, modelResident: boolean }>();
-  mocks.generate.mockReturnValueOnce(settled.promise);
-  mocks.cancel.mockImplementation(() => {
-    settled.resolve({ cancelled: true, modelResident: true });
-    return true;
-  });
   const worker = createImageWorker({ reportDiagnostic: undefined });
   const task = worker.generate(request, vi.fn());
   worker.cancel({ control: { type: 'naidan-image-cancel-v1', runId: 99 } });
   worker.cancel({ control: { type: 'naidan-image-cancel-v1', runId: 11 } });
   expect(mocks.cancel).not.toHaveBeenCalled();
   loadGate.resolve(value);
-  await expect(task).resolves.toEqual({ cancelled: true, modelResident: true });
-  expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith({ control: { type: 'naidan-image-cancel-v1', runId: 11 } });
+  await expect(task).resolves.toEqual({ cancelled: true, modelResident: false });
+  expect(source.create).not.toHaveBeenCalled();
+  expect(mocks.generate).not.toHaveBeenCalled();
   expect(mocks.encode).not.toHaveBeenCalled();
   expect(mocks.close).not.toHaveBeenCalled();
   worker.cancel({ control: { type: 'naidan-image-cancel-v1', runId: 11 } });
@@ -285,7 +280,43 @@ it('delivers an early cancellation after initialization and retains the same ses
   await worker.generate({ ...request, runId: 12 }, vi.fn());
   expect(source.create).toHaveBeenCalledOnce();
   expect(mocks.createSession).toHaveBeenCalledOnce();
-  expect(mocks.cancel).toHaveBeenCalledOnce();
+  expect(mocks.cancel).not.toHaveBeenCalled();
+});
+
+it.each(['loading', 'generation'] as const)('drops only an unfinished image model when stopping during %s', async stage => {
+  const source = loaded();
+  const settled = Promise.withResolvers<{ cancelled: true, modelResident: boolean }>();
+  const entered = Promise.withResolvers<void>();
+  mocks.generate.mockImplementationOnce(() => {
+    entered.resolve();
+    return settled.promise;
+  });
+  const reportModelActivity = vi.fn();
+  const worker = createImageWorker({ reportDiagnostic: undefined, reportModelActivity });
+  const request = { ...requestFixture(), runId: 11 };
+  const task = worker.generate(request, vi.fn());
+  await entered.promise;
+  const ready = mocks.createSession.mock.calls[0]![0].onModelLoaded!;
+  const keep = stage === 'generation';
+  if (keep) {
+    ready();
+  }
+  worker.cancel({ control: { type: 'naidan-image-cancel-v1', runId: 99 } });
+  worker.cancel({ control: { type: 'naidan-image-cancel-v1', runId: 11 } });
+  expect(mocks.cancel).toHaveBeenCalledExactlyOnceWith({ control: { type: 'naidan-image-cancel-v1', runId: 11 } });
+  if (!keep) {
+    ready();
+  }
+  expect(mocks.close).not.toHaveBeenCalled();
+  settled.resolve({ cancelled: true, modelResident: true });
+  await expect(task).resolves.toEqual({ cancelled: true, modelResident: keep });
+  expect(mocks.close).toHaveBeenCalledTimes(keep ? 0 : 1);
+  expect(reportModelActivity).toHaveBeenLastCalledWith({ activity: keep ? { resourceId: expect.any(String) } : {} });
+  expect(mocks.encode).not.toHaveBeenCalled();
+  mocks.generate.mockResolvedValueOnce(pixels());
+  await worker.generate({ ...request, runId: 12 }, vi.fn());
+  expect(source.create).toHaveBeenCalledTimes(keep ? 1 : 2);
+  expect(mocks.createSession).toHaveBeenCalledTimes(keep ? 1 : 2);
 });
 
 it.each(['cancelled', 'native-abort'] as const)('settles cancellation during preview draining before starting final encoding: %s', async outcome => {
@@ -448,6 +479,7 @@ for (const failure of ['device-lost', 'uncaptured', 'error-scope', 'abort'] as c
     const scope = Promise.withResolvers<GPUError | undefined>();
     const done = vi.fn(() => queue.promise);
     const device = Object.assign(new EventTarget(), {
+      destroy: vi.fn(),
       features: new Set(['shader-f16']),
       limits: { maxBufferSize: 1024, maxStorageBufferBindingSize: 512, maxComputeWorkgroupsPerDimension: 65535, maxComputeInvocationsPerWorkgroup: 256, maxComputeWorkgroupStorageSize: 16384 },
       lost: lost.promise,
@@ -516,6 +548,7 @@ for (const failure of ['device-lost', 'uncaptured', 'error-scope', 'abort'] as c
     // this test, and ensure catch/finally cannot publish a second total.
     native.reject(new Error('test native unwind'));
     await expect(task).rejects.toThrow('test native unwind');
+    expect(device.destroy).toHaveBeenCalledOnce();
     queue.resolve();
     await Promise.resolve();
     expect(diagnostic.mock.calls.filter(([e]) => e.diagnostic.fields.metric === 'run-wall')).toHaveLength(1);

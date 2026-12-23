@@ -1,3 +1,4 @@
+import { createSharedInferenceWorkerLifetime } from '@/logic/shared-inference-worker-lifetime';
 import { acceptSharedWorkerConnection } from '@/utils/shared-worker-connection';
 import { advertiseSharedInferenceWorker } from '@/logic/shared-inference-worker-discovery';
 import { checkJspi, supportsMemory64 } from '@/features/llama-cpp-browser/runtime/capability-probes';
@@ -21,11 +22,12 @@ const artifact = (() => {
 const workerName: unknown = Reflect.get(globalThis, 'name');
 const suffixStart = typeof workerName === 'string' ? workerName.lastIndexOf(sharedSpeechInvestigationSuffix) : -1;
 const discoverable = typeof workerName === 'string' && workerName.length > 0 && (suffixStart < 0 || !/^[0-9a-f-]{36}$/u.test(workerName.slice(suffixStart + sharedSpeechInvestigationSuffix.length)));
+const lifetime = createSharedInferenceWorkerLifetime({ close: () => self.close() });
 const api = artifact && createSharedSpeechApi({
   artifact,
   baseUrl,
   advertiseResources: discoverable ? ({ signal }) => advertiseSharedInferenceWorker({ engine: sharedSpeechWorkerEngine, role: sharedSpeechResourceRole, signal }) : undefined,
-  retireRuntime: () => self.close(),
+  retireRuntime: lifetime.shutdown,
 });
 const buildId = __PWA_BUILD_ID__;
 const runtimeId = crypto.randomUUID();
@@ -49,7 +51,7 @@ scope.addEventListener('connect', event => {
   if (!port) {
     return;
   }
-  acceptSharedWorkerConnection<SharedSpeechWorker>({
+  const connection = acceptSharedWorkerConnection<SharedSpeechWorker>({
     port,
     engine: sharedSpeechWorkerEngine,
     buildId,
@@ -80,6 +82,7 @@ scope.addEventListener('connect', event => {
       }
     },
   });
+  lifetime.track({ connection });
 });
 
 export const TEST_ONLY = {

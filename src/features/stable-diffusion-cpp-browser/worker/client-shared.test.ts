@@ -102,7 +102,8 @@ function requestWithJspiProfile(): ReturnType<typeof requestFixture> {
   };
 }
 
-it('uses a live Shared port until its generation completes, then applies the Dedicated preference', async () => {
+it('shares by default and keeps the live port until generation completes before applying the Dedicated preference', async () => {
+  setBrowserInferenceWorkerPreferences({ modes: undefined, modelPlacement: undefined });
   const pending = Promise.withResolvers<WorkerResult>();
   mocks.generate.mockReturnValueOnce(pending.promise);
   const client = createImageClient();
@@ -118,7 +119,7 @@ it('uses a live Shared port until its generation completes, then applies the Ded
   await vi.waitFor(() => expect(mocks.generate).toHaveBeenCalledOnce());
   expect(mocks.probe).toHaveBeenCalledOnce();
   expect(getBrowserInferenceWorkerActualMode({ engine: 'stableDiffusionCppBrowser' })?.mode).toBe('shared');
-  setBrowserInferenceWorkerPreferences({ modes: undefined, modelPlacement: undefined });
+  setBrowserInferenceWorkerPreferences({ modes: { stableDiffusionCppBrowser: 'dedicated' }, modelPlacement: undefined });
   expect(mocks.close).not.toHaveBeenCalled();
   expect(mocks.dedicated).not.toHaveBeenCalled();
   expect(getBrowserInferenceWorkerActualMode({ engine: 'stableDiffusionCppBrowser' })?.mode).toBe('shared');

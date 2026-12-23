@@ -1193,7 +1193,23 @@ it.each([4, 8] as const)('cooperatively cancels native sampling, cleans run memo
   expect(h.api.free_sd_ctx).toHaveBeenCalledTimes(1);
 });
 
-it('waits for initialization to return and keeps the context when cancelled while loading', async () => {
+it('handles a queued cancellation before reporting that the context is ready to the worker', async () => {
+  const h = harness({ pointerBytes: 8, outcome: 'success', channels: 3 });
+  const onModelLoaded = vi.fn();
+  const session = createImageGenerationSession({ ...h, onModelLoaded });
+  const request = { ...requestFixture(), runId: 1 };
+  vi.mocked(h.api.new_sd_ctx).mockImplementationOnce(async () => {
+    setTimeout(() => session.cancel({ control: { type: 'naidan-image-cancel-v1', runId: 1 } }), 0);
+    return contextAddress;
+  });
+  await expect(session.generate({ run: { request, onProgress: vi.fn(), onLog: vi.fn() } })).resolves.toMatchObject({ cancelled: true });
+  expect(onModelLoaded).not.toHaveBeenCalled();
+  expect(h.api.generate_image).not.toHaveBeenCalled();
+  await session.close();
+  expect(h.api.free_sd_ctx).toHaveBeenCalledOnce();
+});
+
+it('waits for initialization to return and leaves context disposition to the owning worker', async () => {
   const h = harness({ pointerBytes: 8, outcome: 'success', channels: 3 });
   const entered = Promise.withResolvers<void>(), load = Promise.withResolvers<ImageContext>();
   vi.mocked(h.api.new_sd_ctx).mockImplementationOnce(() => {

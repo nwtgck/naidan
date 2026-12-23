@@ -94,6 +94,7 @@ it('discovers both speech roles from the resource panel before the page uses spe
     },
   });
   vi.stubGlobal('SharedWorker', class extends EventTarget {});
+  setBrowserInferenceWorkerPreferences({ modes: { speechCppBrowser: 'dedicated' }, modelPlacement: undefined });
   const listener = vi.fn();
   using cleanup = {
     unsubscribe: speechCppBrowserResources.subscribe({ listener }),
@@ -107,7 +108,7 @@ it('discovers both speech roles from the resource panel before the page uses spe
 
   expect(observeWorkers).not.toHaveBeenCalled();
   setBrowserInferenceWorkerActualMode({ engine, mode: 'dedicated', reason: 'startup-failed', owner: dedicatedOwner });
-  setBrowserInferenceWorkerPreferences({ modes: { speechCppBrowser: 'shared' }, modelPlacement: undefined });
+  setBrowserInferenceWorkerPreferences({ modes: undefined, modelPlacement: undefined });
   expect(observeWorkers).toHaveBeenCalledOnce();
   const observation = observeWorkers.mock.calls[0]?.[0];
   if (observation === undefined) {

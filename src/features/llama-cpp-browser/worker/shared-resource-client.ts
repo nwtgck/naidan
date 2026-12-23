@@ -1,3 +1,4 @@
+import { trackSharedInferenceWorker } from '@/logic/shared-inference-worker-lifetime';
 import { openSharedWorkerConnection, sharedWorkerStartupTimeoutMs, type SharedWorkerConnection } from '@/utils/shared-worker-connection';
 import { subscribeWorkerNotifications } from '@/utils/worker-transport';
 import { waitForRuntimeControl } from './client-session';
@@ -37,6 +38,7 @@ export function createSharedLlamaResourceClient({ name, onReady, onChange, onClo
       return;
     }
     connection = attached;
+    trackSharedInferenceWorker({ engine: llamaCppSharedWorkerEngine, connection });
     attached.signal.addEventListener('abort', close, { once: true });
     unsubscribe = subscribeWorkerNotifications({
       endpoint: attached.endpoint,

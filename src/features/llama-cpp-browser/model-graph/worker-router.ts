@@ -8,8 +8,10 @@ export { readRegisteredGraphMemory, readRegisteredGraphModel, releaseRegisteredG
 
 /** A trap or incomplete destruction invalidates the shared module, not merely
  * the current graph. Keep a bad heap out of subsequent native model requests. */
-async function retireFailure({ error }: { error: unknown }): Promise<void> {
-  if (error instanceof ResidentModelLimitError) {
+async function retireFailure({ error, signal }: { error: unknown, signal: AbortSignal | undefined }): Promise<void> {
+  // Loading cleans up uncommitted resources locally. A cooperative stop
+  // after readiness leaves a reusable owner, unlike a trap during shutdown.
+  if (error instanceof ResidentModelLimitError || (signal?.aborted && error === signal.reason)) {
     return;
   }
   let discardRuntime = error instanceof WebAssembly.RuntimeError;
@@ -32,7 +34,7 @@ export async function prepare({ request, signal, onProgress, purpose }: {
   try {
     return await prepareRegisteredGraph({ request, signal, onProgress, purpose }) !== undefined;
   } catch (error) {
-    await retireFailure({ error });
+    await retireFailure({ error, signal });
     throw error;
   }
 }
@@ -46,7 +48,7 @@ export async function generateWithRegisteredGraph({ request, signal, onEvent, on
   try {
     return await generateGraph({ request, signal, onEvent, onProgress, onSummary, native });
   } catch (error) {
-    await retireFailure({ error });
+    await retireFailure({ error, signal });
     throw error;
   }
 }
