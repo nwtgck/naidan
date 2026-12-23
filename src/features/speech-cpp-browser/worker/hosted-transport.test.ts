@@ -212,8 +212,7 @@ it.each(['model', 'engine'] as const)('bounds %s release without closing the spe
   void timers;
 });
 
-it('records the actual Dedicated worker and Shared startup failure in an investigation', async () => {
-  setBrowserInferenceWorkerPreferences({ modes: { speechCppBrowser: 'shared' }, modelPlacement: undefined });
+it('records the Dedicated fallback when the default Shared worker fails to start', async () => {
   attach.mockRejectedValue(new Error('Blocked by the hosting policy'));
   const ports = new MessageChannel();
   const transport = await openSpeechHostedTransport({

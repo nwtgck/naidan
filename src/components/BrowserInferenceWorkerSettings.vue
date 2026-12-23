@@ -8,10 +8,11 @@ import { defaultMaxResidentModels, maxResidentModelsSchema } from '@/features/ll
 import {
   BROWSER_INFERENCE_WORKER_ENGINES,
   DEFAULT_LLAMA_CPP_BROWSER_MODEL_PLACEMENT,
+  canShareBrowserInferenceWorker,
+  defaultBrowserInferenceWorkerMode,
   getBrowserInferenceWorkerActualMode,
   getBrowserInferenceWorkerAvailability,
   subscribeBrowserInferenceWorkerState,
-  type BrowserInferenceWorkerAvailability,
   type BrowserInferenceWorkerUnavailableReason,
 } from '@/logic/browser-inference-worker-config';
 import { lazyStrings } from '@/strings';
@@ -48,22 +49,15 @@ const engineLabels = {
 } as const satisfies Record<BrowserInferenceWorkerEngine, string>;
 
 function readEngineStates() {
-  return BROWSER_INFERENCE_WORKER_ENGINES.map(engine => ({
-    engine,
-    availability: getBrowserInferenceWorkerAvailability({ engine }),
-    actualMode: getBrowserInferenceWorkerActualMode({ engine }),
-  }));
-}
-
-function allowsSharing({ availability }: { availability: BrowserInferenceWorkerAvailability }): boolean {
-  switch (availability.status) {
-  case 'available': return true;
-  case 'unavailable': return availability.reason === 'startup-failed';
-  default: {
-    const exhaustive: never = availability;
-    return exhaustive;
-  }
-  }
+  return BROWSER_INFERENCE_WORKER_ENGINES.map(engine => {
+    const availability = getBrowserInferenceWorkerAvailability({ engine });
+    return {
+      engine,
+      availability,
+      defaultMode: defaultBrowserInferenceWorkerMode({ availability }),
+      actualMode: getBrowserInferenceWorkerActualMode({ engine }),
+    };
+  });
 }
 
 const engineStates = shallowRef(readEngineStates());
@@ -95,14 +89,14 @@ watch([() => displayedChoices.value.maxResidentModels, () => settings.value.stor
   limitDraft.value = limitInputValue.value;
 });
 const limitSaveFailed = computed(() => failedSaves.value.get('resident_model_limit')?.() === true);
-const availableEngines = computed(() => engineStates.value.filter(({ availability }) => allowsSharing({ availability })));
+const availableEngines = computed(() => engineStates.value.filter(canShareBrowserInferenceWorker));
 const currentMode = computed<BrowserInferenceWorkerMode | 'mixed'>(() => {
-  const engines = availableEngines.value;
   const { modes } = displayedChoices.value;
-  if (engines.length === 0 || engines.every(({ engine }) => (modes[engine] ?? 'dedicated') === 'dedicated')) {
+  const selected = availableEngines.value.map(({ engine, defaultMode }) => modes[engine] ?? defaultMode);
+  if (selected.every(mode => mode === 'dedicated')) {
     return 'dedicated';
   }
-  if (engines.every(({ engine }) => modes[engine] === 'shared')) {
+  if (selected.every(mode => mode === 'shared')) {
     return 'shared';
   }
   return 'mixed';
@@ -144,7 +138,7 @@ function actualModeLabel({ engine, mode }: { engine: BrowserInferenceWorkerEngin
 }
 
 function choose({ mode, engines }: { mode: BrowserInferenceWorkerMode, engines: readonly BrowserInferenceWorkerEngine[] }): void {
-  if (engines.length === 0 || (mode === 'shared' && engines.some(engine => !allowsSharing({ availability: getBrowserInferenceWorkerAvailability({ engine }) })))) {
+  if (engines.length === 0 || (mode === 'shared' && engines.some(engine => !canShareBrowserInferenceWorker({ availability: getBrowserInferenceWorkerAvailability({ engine }) })))) {
     return;
   }
   const patch: BrowserInferenceWorkerModes = {};
@@ -249,12 +243,12 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
       <template v-if="currentMode === 'mixed'">
         <p tw-class="leading-relaxed text-gray-600 dark:text-gray-400" data-testid="browser-inference-worker-mixed">{{ lazyStrings.BrowserInferenceWorkerSettings__inference_settings_differ_by_engine() }}</p>
         <ul tw-class="space-y-1 text-gray-600 dark:text-gray-400">
-          <li v-for="{ engine } in availableEngines" :key="engine">{{ engineLabels[engine] }} · {{ modeLabels[displayedChoices.modes[engine] ?? 'dedicated'] }}</li>
+          <li v-for="{ engine, defaultMode } in availableEngines" :key="engine">{{ engineLabels[engine] }} · {{ modeLabels[displayedChoices.modes[engine] ?? defaultMode] }}</li>
         </ul>
       </template>
-      <template v-for="{ engine, actualMode } in engineStates" :key="engine">
+      <template v-for="{ engine, defaultMode, actualMode } in engineStates" :key="engine">
         <p
-          v-if="actualMode !== undefined && (actualMode.reason !== undefined || actualMode.mode !== (savedModes?.[engine] ?? 'dedicated'))"
+          v-if="actualMode !== undefined && (actualMode.reason !== undefined || actualMode.mode !== (savedModes?.[engine] ?? defaultMode))"
           :tw-class="['leading-relaxed', actualMode.reason === undefined ? 'text-gray-600 dark:text-gray-400' : 'text-amber-700 dark:text-amber-400']"
           :data-testid="actualMode.reason === undefined ? 'browser-inference-worker-in-use' : 'browser-inference-worker-fallback'"
         >
@@ -285,11 +279,11 @@ defineExpose({ ...((__BUILD_MODE_IS_TEST__ && { TEST_ONLY: {} }) || {}) });
         <div tw-class="overflow-hidden">
           <div v-if="detailsExpanded" tw-class="mt-1 space-y-3 rounded-lg border border-gray-200/80 bg-gray-50/80 px-3 py-2 text-xs text-gray-600 dark:border-gray-800 dark:bg-gray-950/35 dark:text-gray-400">
             <p tw-class="leading-relaxed">{{ lazyStrings.BrowserInferenceWorkerSettings__dedicatedworker_and_sharedworker() }}</p>
-            <fieldset v-for="{ engine, availability } in engineStates" :key="engine" :disabled="savingUnavailable" tw-class="min-w-0 space-y-1.5">
+            <fieldset v-for="{ engine, availability, defaultMode } in engineStates" :key="engine" :disabled="savingUnavailable" tw-class="min-w-0 space-y-1.5">
               <legend tw-class="mb-1 font-medium text-gray-600 dark:text-gray-300">{{ engineLabels[engine] }}</legend>
               <div tw-class="flex flex-wrap gap-x-4 gap-y-2">
                 <label v-for="(label, mode) in modeLabels" :key="mode" tw-class="flex cursor-pointer items-center gap-1.5 text-gray-600 dark:text-gray-400">
-                  <RadioButton tone="amber" :name="`${groupName}-${engine}`" :value="mode" :checked="(displayedChoices.modes[engine] ?? 'dedicated') === mode" :disabled="mode === 'shared' && !allowsSharing({ availability })" :data-testid="`browser-inference-worker-${engine}-${mode}`" :aria-describedby="availability.status === 'unavailable' ? `${groupName}-${engine}-reason` : undefined" @change="choose({ mode, engines: [engine] })" />
+                  <RadioButton tone="amber" :name="`${groupName}-${engine}`" :value="mode" :checked="(displayedChoices.modes[engine] ?? defaultMode) === mode" :disabled="mode === 'shared' && !canShareBrowserInferenceWorker({ availability })" :data-testid="`browser-inference-worker-${engine}-${mode}`" :aria-describedby="availability.status === 'unavailable' ? `${groupName}-${engine}-reason` : undefined" @change="choose({ mode, engines: [engine] })" />
                   <span>{{ label }}</span>
                 </label>
               </div>

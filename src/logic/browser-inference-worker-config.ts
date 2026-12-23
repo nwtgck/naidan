@@ -44,21 +44,34 @@ export function setBrowserInferenceWorkerPreferences({ modes, modelPlacement, ma
 }): void {
   preferredMemoryLimits = memoryLimitsSchema.safeParse(memoryLimits).data;
   preferredMaxResidentModels = maxResidentModelsSchema.safeParse(maxResidentModels).data;
-  const nextModes = {
-    llamaCppBrowser: modes?.llamaCppBrowser ?? 'dedicated',
-    stableDiffusionCppBrowser: modes?.stableDiffusionCppBrowser ?? 'dedicated',
-    speechCppBrowser: modes?.speechCppBrowser ?? 'dedicated',
-  } satisfies BrowserInferenceWorkerModes;
-  if (modelPlacement === preferredModelPlacement && BROWSER_INFERENCE_WORKER_ENGINES.every(engine => nextModes[engine] === getBrowserInferenceWorkerMode({ engine }))) {
+  if (modelPlacement === preferredModelPlacement && BROWSER_INFERENCE_WORKER_ENGINES.every(engine => modes?.[engine] === preferredModes[engine])) {
     return;
   }
   preferredModelPlacement = modelPlacement;
-  preferredModes = nextModes;
+  // Keep explicit choices separate from defaults that depend on this environment.
+  preferredModes = { ...modes };
   notify();
 }
 
+export function canShareBrowserInferenceWorker({ availability }: { availability: BrowserInferenceWorkerAvailability }): boolean {
+  // A failed startup can be retried. Keep the preference while the current
+  // request uses a dedicated worker.
+  switch (availability.status) {
+  case 'available': return true;
+  case 'unavailable': return availability.reason === 'startup-failed';
+  default: {
+    const exhaustive: never = availability;
+    return exhaustive;
+  }
+  }
+}
+
+export function defaultBrowserInferenceWorkerMode({ availability }: { availability: BrowserInferenceWorkerAvailability }): BrowserInferenceWorkerMode {
+  return canShareBrowserInferenceWorker({ availability }) ? 'shared' : 'dedicated';
+}
+
 export function getBrowserInferenceWorkerMode({ engine }: { engine: BrowserInferenceWorkerEngine }): BrowserInferenceWorkerMode {
-  return preferredModes[engine] ?? 'dedicated';
+  return preferredModes[engine] ?? defaultBrowserInferenceWorkerMode({ availability: getBrowserInferenceWorkerAvailability({ engine }) });
 }
 
 export function getLlamaCppBrowserModelPlacementPreference(): LlamaCppBrowserModelPlacement | undefined {
