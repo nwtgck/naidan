@@ -2,7 +2,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { createCore, type Core } from '@/features/llama-cpp-browser/runtime/core';
 import { createPositionSensitiveGguf } from '@/features/llama-cpp-browser/worker/test-utils/synthetic-gguf.test-support';
 import { allocNativeTokenBuffer } from '@/features/llama-cpp-browser/worker/tokenize-prompt';
@@ -28,6 +28,31 @@ describe('registered graph real CPU Wasm execution', () => {
     const baseURL = pathToFileURL(path.resolve('node_modules/llama-cpp-browser-core/runtimes/llama-cpp-browser-core/profiles') + '/');
     core = await createCore({ profile: 'cpu-wasm32', baseURL, moduleOptions: { wasmBinary: await readFile(new URL('cpu-wasm32/browser/core.wasm', baseURL)), print() {}, printErr() {} } });
     await core.api.llama_backend_init();
+  });
+
+  it('passes the integrated device to backend initialization and frees the CPU backend on failure', async () => {
+    const { definition, inventory } = graphFixture();
+    const device = await core.api.ggml_backend_dev_by_type(core.constant({ name: 'GGML_BACKEND_DEVICE_TYPE_CPU' }));
+    expect(device).not.toBe(0n);
+    const lookup = vi.fn<Core['api']['ggml_backend_dev_by_type']>().mockResolvedValueOnce(0n).mockResolvedValueOnce(device);
+    const init = vi.fn<Core['api']['ggml_backend_dev_init']>().mockResolvedValue(0n);
+    const free = vi.fn(core.api.ggml_backend_free);
+    await expect(createModelGraphEngine({
+      core: { ...core, api: { ...core.api, ggml_backend_dev_by_type: lookup, ggml_backend_dev_init: init, ggml_backend_free: free } },
+      definition,
+      inventory,
+      locations: new Map(),
+      contextSize: 128,
+      batchSize: 8,
+      backend: 'webgpu',
+      threads: 1,
+      maximumScratchBytes: 65536,
+      signal: undefined,
+      onWeightProgress: undefined,
+    })).rejects.toThrow('Native graph allocation failed: WebGPU backend');
+    expect(lookup.mock.calls).toEqual([[core.constant({ name: 'GGML_BACKEND_DEVICE_TYPE_GPU' })], [core.constant({ name: 'GGML_BACKEND_DEVICE_TYPE_IGPU' })]]);
+    expect(init).toHaveBeenCalledExactlyOnceWith(device, 0n);
+    expect(free).toHaveBeenCalledOnce();
   });
 
   it('matches native Llama logits through prefill, single-token reuse and cache growth', async () => {

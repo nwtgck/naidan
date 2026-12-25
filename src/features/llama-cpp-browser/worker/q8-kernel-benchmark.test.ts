@@ -203,6 +203,18 @@ describe('explicit Q8 kernel benchmark', () => {
     expect(shape.samples.filter(sample => sample.round === 1).map(sample => sample.position)).toEqual([0, 1, 2, 4, 5]);
   });
 
+  it('does not initialize a backend or run any kernels when no WebGPU device is registered', async () => {
+    await using fixture = createBenchmarkFixture({ base });
+    fixture.core.api.ggml_backend_dev_by_type = async () => 0n;
+    await expect(TEST_ONLY.runBenchmark({
+      input: { core: fixture.core, diagnostic: fixture.diagnostic, signal: undefined, onProgress() {} },
+      shapes: [[32, 3]],
+      pairedShapes: [],
+      validate: ({ result }) => result,
+    })).rejects.toThrow('WebGPU backend initialization failed');
+    expect(fixture.events).toEqual([]);
+  });
+
   it('does not issue backend/native calls when already cancelled', async () => {
     await using fixture = createBenchmarkFixture({ base });
     const controller = new AbortController();

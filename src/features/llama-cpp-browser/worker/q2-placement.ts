@@ -1,5 +1,6 @@
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
 import type { LlamaAllocation, LlamaRecordAllocation } from '@/features/llama-cpp-browser/runtime/native-handles';
+import { findWebGpuDevice } from '@/features/llama-cpp-browser/runtime/webgpu-device';
 import { readGpuRequests } from '@/features/llama-cpp-browser/runtime/webgpu-request-diagnostics';
 import { LlamaCppBrowserError, usesWebGpu, type LlamaCppProfile } from '@/features/llama-cpp-browser/types';
 import { prefillMicroBatchTokens } from './prefill-config';
@@ -111,8 +112,7 @@ export async function resolveQ2PlacementDevice({ core, profile }: { core: Q2Core
     unavailable({ reason: 'runtime lacks the required device or GGUF ABI' });
   }
   const { api } = core;
-  // loadRuntime has initialized and selected this device through the same lookup.
-  const device = await api.ggml_backend_dev_by_type(core.constant({ name: 'GGML_BACKEND_DEVICE_TYPE_GPU' }));
+  const device = await findWebGpuDevice({ core });
   const registry = device === 0n ? 0n : await api.ggml_backend_dev_backend_reg(device);
   if (registry === 0n) {
     unavailable({ reason: 'runtime has no selected WebGPU device' });

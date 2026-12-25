@@ -1,6 +1,7 @@
 import { promiseAllKeyed } from '@/utils/promise';
 import { loadWasmBinary, preloadCoreModule } from '@/features/llama-cpp-browser/runtime/artifacts';
 import { createCore, type Core } from './core';
+import { findWebGpuDevice } from './webgpu-device';
 import { gpuProfilingProfile, LlamaCppBrowserError, usesWebGpu, type LlamaCppProfile } from '@/features/llama-cpp-browser/types';
 import { logDiagnostic, logNativeDiagnostic } from '@/features/llama-cpp-browser/debug-log';
 
@@ -67,7 +68,7 @@ export async function loadRuntime({ profile, assetBaseURL, gpuProfileProduction 
     }
     await core.api.llama_backend_init();
     if (usesWebGpu({ profile })) {
-      const device = await core.api.ggml_backend_dev_by_type(core.constant({ name: 'GGML_BACKEND_DEVICE_TYPE_GPU' }));
+      const device = await findWebGpuDevice({ core });
       if (device === 0n) {
         throw new LlamaCppBrowserError({ code: 'unavailable' });
       }
