@@ -42,7 +42,7 @@
     "marked": "^18.1.2",
     "marked-highlight": "^2.2.4",
     "marked-katex-extension": "^5.1.13",
-    "mermaid": "11.17.2",
+    "mermaid": "12.3.0",
     "nanoid": "^6.0.2",
     "speech-cpp-browser-core": "https://github.com/nwtgck/browser-inference-core/releases/download/s-c5dde6c2d9f0-a-95fd94070de2/browser-inference-core.tgz",
     "stable-diffusion-cpp-browser-core": "https://github.com/nwtgck/browser-inference-core/releases/download/s-afb0e4e5aaff-a-05006b3ce56f/browser-inference-core.tgz",
