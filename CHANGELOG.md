@@ -27,6 +27,12 @@ See changelog-unreleased/AGENTS.md for instructions.
 Do not add entries directly here during ordinary development.
 -->
 
+## [0.85.0] - 2026-12-26
+
+### Fixed
+
+- Include missing image projector buffer sizes in browser llama.cpp inference diagnostics.
+
 ## [0.84.0] - 2026-12-23
 
 ### Added
@@ -1555,7 +1561,8 @@ Do not add entries directly here during ordinary development.
 - Concurrent responses in different chats and synchronization between browser tabs.
 - Browser-local conversation storage, data import/export, standalone browser downloads, and a local HTTP-server executable.
 
-[Unreleased]: https://github.com/nwtgck/naidan/compare/v0.84.0...develop
+[Unreleased]: https://github.com/nwtgck/naidan/compare/v0.85.0...develop
+[0.85.0]: https://github.com/nwtgck/naidan/compare/v0.84.0...v0.85.0
 [0.84.0]: https://github.com/nwtgck/naidan/compare/v0.83.0...v0.84.0
 [0.83.0]: https://github.com/nwtgck/naidan/compare/v0.82.0...v0.83.0
 [0.82.0]: https://github.com/nwtgck/naidan/compare/v0.81.0...v0.82.0
