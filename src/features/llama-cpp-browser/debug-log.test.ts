@@ -79,6 +79,9 @@ private`,
   it.each([
     undefined, 128, {},
     'llama_kv_cache: private device KV buffer size = 128.00 MiB',
+    'llama_kv_cache: WebGPU1 KV buffer size = 128.00 MiB',
+    'llama_kv_cache: WebGPU00 KV buffer size = 128.00 MiB',
+    'llama_kv_cache: CPU0 KV buffer size = 128.00 MiB',
     'llama_kv_cache: /private/model.gguf KV buffer size = 128.00 MiB',
     'llama_kv_cache: WebGPU KV buffer size = -1.00 MiB',
     'llama_kv_cache: WebGPU KV buffer size = NaN MiB',
@@ -280,6 +283,9 @@ describe('native operation diagnostics', () => {
     { message: 'warmup: WARNING: the CLIP graph uses unsupported operators by the backend', expected: { event: 'native-info', stage: 'media-encode', nativeOperation: 'unsupported-image-ops' } },
     { message: 'reserve_compute_meta: graph splits = 99, nodes = 1000', expected: { event: 'native-info', stage: 'media-encode', nativeOperation: 'image-graph', nativeGraphSplits: 99, nativeGraphNodes: 1000 } },
     { message: 'reserve_compute_meta:     WebGPU compute buffer size =     8.50 MiB', expected: { event: 'native-info', stage: 'media-encode', nativeMetric: 'compute_buffer_mib', nativeValue: 8.5, nativeBackend: 'WebGPU' } },
+    { message: 'mtmd_context:     WebGPU compute buffer size =    13.25 MiB', expected: { event: 'native-info', stage: 'projector-load', nativeMetric: 'compute_buffer_mib', nativeValue: 13.25, nativeBackend: 'WebGPU' } },
+    { message: 'mtmd_context:    WebGPU0 compute buffer size =     8.50 MiB', expected: { event: 'native-info', stage: 'projector-load', nativeMetric: 'compute_buffer_mib', nativeValue: 8.5, nativeBackend: 'WebGPU' } },
+    { message: 'mtmd_context:        CPU compute buffer size =     0.00 MiB', expected: { event: 'native-info', stage: 'projector-load', nativeMetric: 'compute_buffer_mib', nativeValue: 0, nativeBackend: 'CPU' } },
     { message: 'encoding image slice...', expected: { event: 'operation-start', stage: 'media-encode', mediaType: 'image' } },
     { message: 'image slice encoded in 234 ms\n', expected: { event: 'operation-complete', stage: 'media-encode', mediaType: 'image', elapsedMs: 234 } },
     { message: 'decoding image batch 1/2, n_tokens_batch = 512', expected: { event: 'operation-start', stage: 'media-decode', mediaType: 'image', batchIndex: 1, batchCount: 2, batchTokens: 512 } },
@@ -290,6 +296,10 @@ describe('native operation diagnostics', () => {
     { message: 'sched_reserve: graph nodes  = 1064', expected: { event: 'native-info', nativeMetric: 'graph_nodes', nativeValue: 1064 } },
     { message: 'sched_reserve: graph splits = 2 (with bs=512), 1 (with bs=1)', expected: { event: 'native-info', nativeMetric: 'graph_splits', nativeValue: 2, batchTokens: 512, nativeSingleTokenValue: 1 } },
     { message: 'sched_reserve:     WebGPU compute buffer size =   123.45 MiB', expected: { event: 'native-info', nativeMetric: 'compute_buffer_mib', nativeValue: 123.45, nativeBackend: 'WebGPU' } },
+    { message: 'sched_reserve:    WebGPU0 compute buffer size =   123.45 MiB', expected: { event: 'native-info', nativeMetric: 'compute_buffer_mib', nativeValue: 123.45, nativeBackend: 'WebGPU' } },
+    { message: 'load_tensors:      WebGPU0 model buffer size =    45.00 MiB', expected: { event: 'native-info', nativeMetric: 'model_buffer_mib', nativeValue: 45, nativeBackend: 'WebGPU' } },
+    { message: 'llama_kv_cache:    WebGPU0 KV buffer size =   128.00 MiB', expected: { event: 'native-info', nativeMetric: 'kv_buffer_mib', nativeValue: 128, nativeBackend: 'WebGPU' } },
+    { message: 'llama_memory_recurrent:    WebGPU0 RS buffer size =    62.81 MiB', expected: { event: 'native-info', nativeMetric: 'recurrent_buffer_mib', nativeValue: 62.81, nativeBackend: 'WebGPU' } },
     { message: 'load_tensors:   CPU_Mapped model buffer size =    45.00 MiB', expected: { event: 'native-info', nativeMetric: 'model_buffer_mib', nativeValue: 45, nativeBackend: 'CPU_Mapped' } },
     { message: 'mtmd_batch_encode_impl: encoding batch with 2 entries and total 685 tokens', expected: { event: 'native-info', stage: 'media-encode', nativeOperation: 'encode-batch', nativeEntries: 2, tokens: 685 } },
     { message: 'clip_encode: copying image 1/2 to input buffer (nx=328, ny=92)', expected: { event: 'native-info', stage: 'media-encode', nativeOperation: 'copy-image', batchIndex: 1, batchCount: 2, imageWidth: 328, imageHeight: 92 } },
@@ -318,6 +328,7 @@ private`, 'decoding image batch 0/2, n_tokens_batch = 512',
     'image slice encoded in 9007199254740992 ms', 'image decoded (batch 1/2) in -1 ms',
     'llama_context: n_ctx = 9007199254740992', 'sched_reserve: graph nodes = 1 private',
     'sched_reserve: private device compute buffer size = 1.00 MiB', 'load_tensors: private.gguf model buffer size = 1.00 MiB',
+    'mtmd_context: WebGPU0-private compute buffer size = 1.00 MiB', 'load_tensors: WebGPU1 model buffer size = 1.00 MiB',
     'clip_encode: copying image 3/2 to input buffer (nx=328, ny=92)',
     'clip_encode: output embedding shape [9007199254740992, 1, 1]',
     'clip_encode: output embedding shape [1024, 70, 1] private',
@@ -550,10 +561,12 @@ describe('sanitized model-load and file-backed read failures', () => {
     expect(readDiagnostics({ calls: debug.mock.calls })).toEqual([{ event: 'native-error', failureKind: 'native-buffer-allocation', nativeBackend: 'CPU', requestedBytes: 69685383680 }]);
   });
 
-  it('distinguishes a native model allocation error from JavaScript exceptions', () => {
+  it.each([
+    ['CPU', 'CPU'], ['WebGPU', 'WebGPU'], ['WebGPU0', 'WebGPU'],
+  ])('distinguishes a native %s model allocation error from JavaScript exceptions', (buffer, nativeBackend) => {
     const debug = vi.spyOn(console, 'log').mockImplementation(() => {});
-    logNativeDiagnostic({ message: 'llama_model_load: error loading model: unable to allocate CPU buffer' });
-    expect(readDiagnostics({ calls: debug.mock.calls })).toEqual([{ event: 'native-error', stage: 'model-load', failureKind: 'native-buffer-allocation', nativeBackend: 'CPU' }]);
+    logNativeDiagnostic({ message: `llama_model_load: error loading model: unable to allocate ${buffer} buffer` });
+    expect(readDiagnostics({ calls: debug.mock.calls })).toEqual([{ event: 'native-error', stage: 'model-load', failureKind: 'native-buffer-allocation', nativeBackend }]);
   });
 
   it('classifies the constant row-reader error without exposing paths or row IDs', () => {
@@ -567,6 +580,7 @@ describe('sanitized model-load and file-backed read failures', () => {
     'ggml_backend_cpu_buffer_type_alloc_buffer: failed to allocate buffer of size -1',
     'ggml_backend_cpu_buffer_type_alloc_buffer: failed to allocate buffer of size 128 /private/model.gguf',
     'llama_model_load: error loading model: unable to allocate private-backend buffer',
+    'llama_model_load: error loading model: unable to allocate WebGPU1 buffer',
     'qwen4exp_file_rows: gather failed /private/model.gguf',
     'qwen4exp_file_rows: gather failed' + '\n\n',
     'qwen4exp_file_rows: gather failed' + '\u2028',

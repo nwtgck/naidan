@@ -20,7 +20,11 @@ async function turn(): Promise<void> {
 beforeEach(() => {
   host.binary.mockReset().mockResolvedValue(bytes);
   host.factory.mockReset().mockResolvedValue(undefined);
-  core = { api: { llama_backend_init: vi.fn(async () => {}), ggml_backend_dev_by_type: vi.fn(async () => 1n) }, constant: vi.fn(() => 2) } as unknown as Core;
+  core = {
+    api: { llama_backend_init: vi.fn(async () => {}), ggml_backend_dev_by_type: vi.fn(async () => 1n) },
+    constant: vi.fn(({ name }: { name: string }) => name === 'GGML_BACKEND_DEVICE_TYPE_GPU' ? 1 : name === 'GGML_BACKEND_DEVICE_TYPE_IGPU' ? 2 : 0),
+    destroyGpuDevices: vi.fn(),
+  } as unknown as Core;
   host.create.mockReset().mockResolvedValue(core);
   vi.stubGlobal('navigator', { gpu: {} });
   vi.stubGlobal('WebAssembly', { promising() {}, Suspending() {} });
@@ -148,7 +152,37 @@ describe('selected runtime startup inputs', () => {
     expect(host.binary).toHaveBeenCalledExactlyOnceWith({ profile: selected, assetBaseURL, signal: expect.any(AbortSignal) });
     expect(host.factory).toHaveBeenCalledExactlyOnceWith({ profile: selected, baseURL: assetBaseURL });
     expect(host.create.mock.calls[0]![0]).toMatchObject({ profile: selected, baseURL: assetBaseURL, moduleOptions: { wasmBinary: bytes } });
-    expect(core.api.ggml_backend_dev_by_type).toHaveBeenCalledTimes(selected.startsWith('webgpu') ? 1 : 0);
+    if (selected.startsWith('webgpu')) {
+      expect(core.api.ggml_backend_dev_by_type).toHaveBeenCalledExactlyOnceWith(1);
+    } else {
+      expect(core.api.ggml_backend_dev_by_type).not.toHaveBeenCalled();
+    }
+  });
+
+  it('accepts an integrated WebGPU device when the GPU lookup returns no device', async () => {
+    const lookup = vi.mocked(core.api.ggml_backend_dev_by_type);
+    lookup.mockResolvedValueOnce(0n);
+    await expect(loadRuntime({ profile: 'webgpu-wasm32-asyncify', assetBaseURL })).resolves.toBe(core);
+    expect(lookup.mock.calls).toEqual([[1], [2]]);
+    expect(core.constant).toHaveBeenNthCalledWith(2, { name: 'GGML_BACKEND_DEVICE_TYPE_IGPU' });
+    expect(core.destroyGpuDevices).not.toHaveBeenCalled();
+  });
+
+  it('releases the runtime when neither GPU type is registered', async () => {
+    const lookup = vi.mocked(core.api.ggml_backend_dev_by_type);
+    lookup.mockResolvedValue(0n);
+    await expect(loadRuntime({ profile: 'webgpu-wasm64-jspi', assetBaseURL })).rejects.toThrow('unavailable');
+    expect(lookup.mock.calls).toEqual([[1], [2]]);
+    expect(core.destroyGpuDevices).toHaveBeenCalledOnce();
+  });
+
+  it('propagates a failed GPU lookup without retrying another device type', async () => {
+    const failure = new Error('device lookup failed');
+    const lookup = vi.mocked(core.api.ggml_backend_dev_by_type);
+    lookup.mockRejectedValueOnce(failure);
+    await expect(loadRuntime({ profile: 'webgpu-wasm32-jspi', assetBaseURL })).rejects.toBe(failure);
+    expect(lookup).toHaveBeenCalledExactlyOnceWith(1);
+    expect(core.destroyGpuDevices).toHaveBeenCalledOnce();
   });
 
   it('retains the standalone undefined URL for both acquisition paths', async () => {

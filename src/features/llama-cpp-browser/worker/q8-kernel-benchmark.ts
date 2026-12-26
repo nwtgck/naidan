@@ -1,13 +1,14 @@
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
 import type { Q8KernelDiagnosticAdapter, Q8KernelDiagnosticResult, Q8KernelDiagnosticVariant } from '@/features/llama-cpp-browser/runtime/q8-kernel-diagnostic';
 import { beginGpuProfileMeasurement } from '@/features/llama-cpp-browser/runtime/gpu-profiler';
+import { initWebGpuBackend } from '@/features/llama-cpp-browser/runtime/webgpu-device';
 import { q8KernelBenchmarkSchema, q8KernelBenchmarkProgressSchema, createQ8KernelPairedSchedule, q8KernelPairedShapes, q8KernelPairedVariants, q8KernelProfileQualified, q8KernelShapes, q8KernelVariants, type Q8KernelBenchmark, type Q8KernelBenchmarkProgress, type Q8KernelShape, type Q8KernelSample } from '@/features/llama-cpp-browser/performance/q8-kernel-schema';
 
 const transferBytes = 64 * 1024;
 const fixtureSeed = 0x6d2b79f5;
 type Shape = readonly [number, number];
 type NativeCall = { report: Q8KernelDiagnosticResult, wallMs: number };
-type Backend = Awaited<ReturnType<Core['api']['ggml_backend_init_by_name']>>;
+type Backend = Awaited<ReturnType<typeof initWebGpuBackend>>;
 type Context = Awaited<ReturnType<Core['api']['ggml_init']>>;
 type BackendBuffer = Awaited<ReturnType<Core['api']['ggml_backend_alloc_ctx_tensors']>>;
 type Tensor = Awaited<ReturnType<Core['api']['ggml_new_tensor_2d']>>;
@@ -121,14 +122,7 @@ async function runBenchmark({ input, shapes, pairedShapes, validate }: { input: 
     boundary();
     await native({ call: () => core.api.ggml_backend_load_all() });
     boundary();
-    const name = nativeSync({ call: () => core.utf8({ text: 'WebGPU' }) });
-    try {
-      backend = await native({ call: () => core.api.ggml_backend_init_by_name(name, 0n) });
-    } finally {
-      if (safeToCleanup) {
-        nativeSync({ call: () => core.free({ pointer: name }) });
-      }
-    }
+    backend = await native({ call: () => initWebGpuBackend({ core }) });
     if (!backend) {
       fail({ message: 'Q8 diagnostic WebGPU backend initialization failed' });
     }

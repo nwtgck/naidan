@@ -24,6 +24,10 @@ export type DiagnosticStage = z.infer<typeof stageSchema>;
 const failureKindSchema = z.enum(['native-model-load-failed', 'native-buffer-allocation', 'native-file-backed-read', 'wasm-trap', 'native-exception', 'binding-error', 'type-error', 'range-error',
   'webgpu-dispatch-limit', 'webgpu-validation', 'webgpu-device-error', 'webgpu-device-lost', 'native-graph-error', 'native-output-mismatch', 'validation-error', 'abort-error', 'javascript-error', 'unknown-exception']);
 const nativeMetricSchema = z.enum(['n_ctx', 'n_ctx_seq', 'n_batch', 'n_ubatch', 'n_seq_max', 'graph_nodes', 'graph_splits', 'kv_base_cells', 'kv_swa_cells', 'compute_buffer_mib', 'model_buffer_mib', 'kv_buffer_mib', 'recurrent_buffer_mib']);
+const nativeBackendSchema = z.enum(['CPU', 'CPU_Mapped', 'WebGPU']);
+// The browser registers only adapter zero. Preserve the backend label used by
+// memory reports whether ggml includes its index in the buffer name or not.
+const bufferBackendSchema = z.preprocess(name => name === 'WebGPU0' ? 'WebGPU' : name, nativeBackendSchema);
 
 const eventSchema = z.enum(['import-start', 'import-complete', 'runtime-ready', 'load-complete',
   'load-start', 'file-read-performance', 'model-reused', 'context-start', 'context-ready', 'context-retry', 'cache-reuse', 'checkpoint-created', 'checkpoint-restored', 'checkpoint-skipped', 'prefill-start', 'prefill-complete', 'generation-start', 'sampler-ready', 'first-token-sampled', 'generation-performance', 'generation-progress', 'generation-complete', 'cancelled', 'released', 'failed', 'operation-start', 'operation-complete', 'operation-waiting', 'native-error', 'native-info', 'native-node-start', 'native-node-complete']);
@@ -415,7 +419,7 @@ export const diagnosticSchema = z.object({
   nativeMetric: nativeMetricSchema.optional(),
   nativeValue: z.number().finite().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   nativeSingleTokenValue: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
-  nativeBackend: z.enum(['CPU', 'CPU_Mapped', 'WebGPU']).optional(),
+  nativeBackend: nativeBackendSchema.optional(),
   nativeOperation: z.enum(['encode-batch', 'copy-image', 'output-embedding', 'preprocess-image', 'bf16-f32', 'matmul-placement', 'unsupported-image-ops', 'image-graph', 'dispatch-split']).optional(),
   nativeEntries: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
   nativeGridX: z.number().int().min(-2147483648).max(2147483647).optional(),
@@ -774,7 +778,7 @@ function nativeInfoDiagnostic({ message }: { message: unknown }): Diagnostic | u
     }
     return { event: 'native-info', nativeMetric: nativeMetricSchema.parse(`graph_${graph[1]}`), nativeValue, ...(batchTokens === undefined ? {} : { batchTokens, nativeSingleTokenValue }) };
   }
-  const buffer = /^(?:sched_reserve:[ \t]+(CPU|CPU_Mapped|WebGPU) compute|load_tensors:[ \t]+(CPU|CPU_Mapped|WebGPU) model) buffer size =[ \t]+(\d+\.\d{2}) MiB$/.exec(line);
+  const buffer = /^(?:sched_reserve:[ \t]+(CPU|CPU_Mapped|WebGPU0?) compute|load_tensors:[ \t]+(CPU|CPU_Mapped|WebGPU0?) model) buffer size =[ \t]+(\d+\.\d{2}) MiB$/.exec(line);
   if (!buffer) {
     return undefined;
   }
@@ -782,7 +786,7 @@ function nativeInfoDiagnostic({ message }: { message: unknown }): Diagnostic | u
   if (!Number.isFinite(nativeValue) || nativeValue > Number.MAX_SAFE_INTEGER) {
     return undefined;
   }
-  return { event: 'native-info', nativeMetric: buffer[1] ? 'compute_buffer_mib' : 'model_buffer_mib', nativeValue, nativeBackend: z.enum(['CPU', 'CPU_Mapped', 'WebGPU']).parse(buffer[1] ?? buffer[2]) };
+  return { event: 'native-info', nativeMetric: buffer[1] ? 'compute_buffer_mib' : 'model_buffer_mib', nativeValue, nativeBackend: bufferBackendSchema.parse(buffer[1] ?? buffer[2]) };
 }
 
 /** Actual per-backend allocation, rounded by upstream to hundredths of MiB.
@@ -797,7 +801,7 @@ function nativeStateAllocationDiagnostic({ message }: { message: unknown }): Dia
   if (/[\r\n\u2028\u2029]/.test(line)) {
     return undefined;
   }
-  const buffer = /^(?:llama_kv_cache:[ \t]+(CPU|CPU_Mapped|WebGPU) KV|llama_memory_recurrent:[ \t]+(CPU|CPU_Mapped|WebGPU) RS) buffer size =[ \t]+(\d+\.\d{2}) MiB$/.exec(line);
+  const buffer = /^(?:llama_kv_cache:[ \t]+(CPU|CPU_Mapped|WebGPU0?) KV|llama_memory_recurrent:[ \t]+(CPU|CPU_Mapped|WebGPU0?) RS) buffer size =[ \t]+(\d+\.\d{2}) MiB$/.exec(line);
   if (!buffer) {
     return undefined;
   }
@@ -809,7 +813,7 @@ function nativeStateAllocationDiagnostic({ message }: { message: unknown }): Dia
     event: 'native-info',
     nativeMetric: buffer[1] ? 'kv_buffer_mib' : 'recurrent_buffer_mib',
     nativeValue,
-    nativeBackend: z.enum(['CPU', 'CPU_Mapped', 'WebGPU']).parse(buffer[1] ?? buffer[2]),
+    nativeBackend: bufferBackendSchema.parse(buffer[1] ?? buffer[2]),
   };
 }
 
@@ -913,20 +917,21 @@ function nativeProjectorDiagnostic({ message }: { message: unknown }): Diagnosti
     }
     return { event: 'native-info', stage: 'media-encode', nativeOperation: 'image-graph', nativeGraphSplits, nativeGraphNodes };
   }
-  const buffer = /^reserve_compute_meta:[ \t]+(CPU|CPU_Mapped|WebGPU) compute buffer size =[ \t]+(\d+\.\d{2}) MiB$/.exec(line);
+  const buffer = /^(reserve_compute_meta|mtmd_context):[ \t]+(CPU|CPU_Mapped|WebGPU0?) compute buffer size =[ \t]+(\d+\.\d{2}) MiB$/.exec(line);
   if (!buffer) {
     return undefined;
   }
-  const nativeValue = Number(buffer[2]);
+  const [, source, backend, size] = buffer;
+  const nativeValue = Number(size);
   if (!Number.isFinite(nativeValue) || nativeValue > Number.MAX_SAFE_INTEGER) {
     return undefined;
   }
   return {
     event: 'native-info',
-    stage: 'media-encode',
+    stage: source === 'mtmd_context' ? 'projector-load' : 'media-encode',
     nativeMetric: 'compute_buffer_mib',
     nativeValue,
-    nativeBackend: z.enum(['CPU', 'CPU_Mapped', 'WebGPU']).parse(buffer[1]),
+    nativeBackend: bufferBackendSchema.parse(backend),
   };
 }
 
@@ -945,9 +950,9 @@ function nativeModelLoadDiagnostic({ message }: { message: unknown }): Diagnosti
     }
     return { event: 'native-error', failureKind: 'native-buffer-allocation', nativeBackend: 'CPU', requestedBytes };
   }
-  const model = /^llama_model_load: error loading model: unable to allocate (CPU|WebGPU) buffer$/.exec(line);
+  const model = /^llama_model_load: error loading model: unable to allocate (CPU|WebGPU0?) buffer$/.exec(line);
   if (model) {
-    return { event: 'native-error', stage: 'model-load', failureKind: 'native-buffer-allocation', nativeBackend: model[1] === 'CPU' ? 'CPU' : 'WebGPU' };
+    return { event: 'native-error', stage: 'model-load', failureKind: 'native-buffer-allocation', nativeBackend: bufferBackendSchema.parse(model[1]) };
   }
   if (line === 'qwen4exp_file_rows: gather failed') {
     return { event: 'native-error', failureKind: 'native-file-backed-read' };
