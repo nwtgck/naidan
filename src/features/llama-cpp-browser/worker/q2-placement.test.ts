@@ -26,6 +26,13 @@ const size = 235929600n;
 const inklingShape = [1152n, 2304n, 128n, 1n];
 const inklingSize = 95551488n;
 const flashNextDown = { width: 640n, rows: 2560n, experts: 512n, selected: 10n };
+const constants = new Map([
+  ['GGML_MAX_NAME', 64],
+  ['GGML_TYPE_Q2_0', 34],
+  ['GGML_BACKEND_DEVICE_TYPE_CPU', 0],
+  ['GGML_BACKEND_DEVICE_TYPE_GPU', 1],
+  ['GGML_BACKEND_DEVICE_TYPE_IGPU', 2],
+]);
 
 const valid = ({ name }: { name: string }): Tensor => ({ name, kind: 34, shape, size });
 
@@ -119,7 +126,10 @@ function fixture({ entries, pointerBytes }: { entries: Tensor[][], pointerBytes:
     recordSize: () => 2 * pointerBytes,
     bytes: ({ pointer, length }) => new Uint8Array(buffer, Number(pointer), Number(length)),
     constant<Name extends string>({ name }: { name: Name }): LlamaConstant<Name> {
-      const value = name === 'GGML_MAX_NAME' ? 64 : name === 'GGML_TYPE_Q2_0' ? 34 : name === 'GGML_BACKEND_DEVICE_TYPE_CPU' ? 0 : 1;
+      const value = constants.get(name);
+      if (value === undefined) {
+        throw new Error(`Unexpected Q2 constant: ${name}`);
+      }
       return value as LlamaConstant<Name>;
     },
   } satisfies Q2Core;
@@ -160,6 +170,7 @@ describe('Q2 placement device admission', () => {
     await expect(resolveQ2PlacementDevice({ core, profile: 'webgpu-wasm64-jspi' })).rejects.toThrow('lacks the required');
     expect(api.ggml_backend_dev_by_type).not.toHaveBeenCalled();
     await expect(resolveQ2PlacementDevice({ core, profile: 'webgpu-wasm64-jspi' })).resolves.toEqual({ buft: 72n, maxAllocation: 268435456n, limits });
+    expect(api.ggml_backend_dev_by_type).toHaveBeenCalledExactlyOnceWith(1);
     const marker = api.ggml_backend_reg_get_proc_address.mock.calls[0]?.[1];
     expect(marker).toBeDefined();
     if (marker !== undefined) {
@@ -168,6 +179,23 @@ describe('Q2 placement device admission', () => {
     }
     api.ggml_backend_reg_get_proc_address.mockResolvedValueOnce(0n);
     await expect(resolveQ2PlacementDevice({ core, profile: 'webgpu-wasm64-jspi' })).rejects.toThrow('does not advertise');
+  });
+
+  it('checks the integrated GPU registry and buffer when no other GPU is registered', async () => {
+    const { core, api } = fixture({ entries: [], pointerBytes: 8 });
+    api.ggml_backend_dev_by_type.mockResolvedValueOnce(0n);
+    await expect(resolveQ2PlacementDevice({ core, profile: 'webgpu-wasm64-jspi' })).resolves.toEqual({ buft: 72n, maxAllocation: 268435456n, limits });
+    expect(api.ggml_backend_dev_by_type.mock.calls).toEqual([[1], [2]]);
+    expect(api.ggml_backend_dev_backend_reg).toHaveBeenCalledExactlyOnceWith(70n);
+    expect(api.ggml_backend_dev_buffer_type).toHaveBeenCalledExactlyOnceWith(70n);
+  });
+
+  it('rejects GPU placement without querying the CPU as a fallback', async () => {
+    const { core, api } = fixture({ entries: [], pointerBytes: 8 });
+    api.ggml_backend_dev_by_type.mockResolvedValue(0n);
+    await expect(resolveQ2PlacementDevice({ core, profile: 'webgpu-wasm64-jspi' })).rejects.toThrow('no selected WebGPU device');
+    expect(api.ggml_backend_dev_by_type.mock.calls).toEqual([[1], [2]]);
+    expect(api.ggml_backend_dev_backend_reg).not.toHaveBeenCalled();
   });
 
   it('checks actual allocation, two-binding and alignment boundaries', () => {

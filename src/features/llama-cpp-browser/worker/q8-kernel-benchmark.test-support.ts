@@ -47,9 +47,17 @@ export function createBenchmarkFixture({ base }: { base: Core }) {
     api: {
       ...base.api,
 
-      async ggml_backend_init_by_name() {
+      async ggml_backend_dev_by_type(type) {
+        // Expose the real CPU fixture under the integrated adapter type only.
+        if (type !== base.constant({ name: 'GGML_BACKEND_DEVICE_TYPE_IGPU' })) {
+          return 0n;
+        }
+        return base.api.ggml_backend_dev_by_type(base.constant({ name: 'GGML_BACKEND_DEVICE_TYPE_CPU' }));
+      },
+
+      async ggml_backend_dev_init(device, params) {
         events.push('backend-init');
-        const pointer = await base.api.ggml_backend_cpu_init();
+        const pointer = await base.api.ggml_backend_dev_init(device, params);
         backends.add(pointer);
         return pointer;
       },

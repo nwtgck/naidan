@@ -2,6 +2,7 @@ import type { CGgmlBackend, CGgmlBackendBuffer, CGgmlBackendSched, CGgmlCgraph, 
 import { allocateModelGraph } from './graph-allocation';
 import { checkModelGraphAddressWidth, checkModelGraphMemoryBudget } from './memory-budget';
 import type { Core } from '@/features/llama-cpp-browser/runtime/core';
+import { initWebGpuBackend } from '@/features/llama-cpp-browser/runtime/webgpu-device';
 import { compileModelGraph, type ModelGraphInventory, type ModelGraphPlan } from './compile';
 import { graphStorageFormats, type GraphTensorType } from './tensor-layout';
 import type { ModelGraphDefinition } from './definition';
@@ -216,12 +217,7 @@ export async function createModelGraphEngine({ core, definition, inventory, loca
     switch (backend) {
     case 'cpu': break;
     case 'webgpu': {
-      const name = core.utf8({ text: 'WebGPU' });
-      try {
-        gpu = checked({ pointer: await api.ggml_backend_init_by_name(name, 0n), operation: 'WebGPU backend' });
-      } finally {
-        core.free({ pointer: name });
-      }
+      gpu = checked({ pointer: await initWebGpuBackend({ core }), operation: 'WebGPU backend' });
       break;
     }
     default: {
